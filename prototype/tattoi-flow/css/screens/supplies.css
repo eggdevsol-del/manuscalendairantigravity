@@ -1,0 +1,107 @@
+/* Tattoi Flow: Supplies. Styles for this screen and the product sheet, prefixed with the screen name. */
+
+/* ---------------------------------------------------------------- the figure */
+.supplies-figure { margin: 6px 0 8px; }
+.supplies-figure-lead { display: block; font-size: 22px; line-height: 1.2; font-weight: 400; letter-spacing: 0; color: var(--ink-2); margin-bottom: 4px; }
+
+/* ---------------------------------------------------------------- product art: simple shapes on a glass tile */
+.supplies-art { display: inline-flex; flex: none; width: var(--art-size, 56px); height: var(--art-size, 56px); border-radius: calc(var(--art-size, 56px) * .3);
+  background: radial-gradient(120% 100% at 28% 0%, rgba(255, 255, 255, .26), rgba(255, 255, 255, .07) 70%); box-shadow: 0 0 0 1px var(--hair) inset, 0 1px 0 0 var(--edge) inset;
+  --art: #3a2f73; --art-cap: #564a9c; --art-label: rgba(255, 255, 255, .9); --art-mark: rgba(20, 16, 40, .5); }
+.supplies-art svg { width: 100%; height: 100%; padding: 12%; overflow: visible; filter: drop-shadow(0 3px 4px rgba(0, 0, 0, .22)); }
+.supplies-art .b { fill: var(--art); stroke: rgba(255, 255, 255, .34); stroke-width: 1; }
+.supplies-art .c { fill: var(--art-cap); stroke: rgba(255, 255, 255, .34); stroke-width: 1; }
+.supplies-art .l { fill: var(--art-label); }
+.supplies-art .m { fill: none; stroke: var(--art-mark); stroke-width: 1.75; stroke-linecap: round; }
+.supplies-art .s { fill: none; stroke: rgba(255, 255, 255, .6); stroke-width: 1.75; stroke-linecap: round; }
+.supplies-art--grey { --art: #8f95ad; --art-cap: #5d6380; }
+/* product drawings stay neutral: the accent is kept for what is selected */
+.supplies-art--accent { --art: #b9b2d6; --art-cap: #fbf7f2; --art-label: rgba(255, 255, 255, .92); }
+.supplies-art--pale { --art: #f4efe7; --art-cap: #d6cec1; --art-label: rgba(20, 16, 40, .14); }
+.supplies-art--green { --art: #5fc48d; --art-cap: #f4efe7; }
+.supplies-art--blue { --art: #8fb8e6; --art-cap: #5f8fcf; }
+
+/* ---------------------------------------------------------------- an order on its way */
+.supplies-flight { display: flex; flex-direction: column; gap: 16px; animation: supplies-rise var(--t-slow) var(--spring) both; }
+.supplies-flight-icon { width: 36px; height: 36px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center; background: var(--well); color: var(--paid); box-shadow: 0 0 0 1px var(--hair) inset; }
+.supplies-flight .tf-sub { margin-top: 2px; }
+@keyframes supplies-rise { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- Your usual */
+.supplies-usual { display: flex; flex-direction: column; gap: 16px; }
+.supplies-usual-head { display: flex; flex-direction: column; gap: 2px; }
+.supplies-lines { display: flex; flex-direction: column; gap: 14px; }
+.supplies-line { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.supplies-line-open { flex: none; border-radius: 16px; transition: transform var(--t-fast) var(--ease), opacity var(--t); }
+.supplies-line-open:active { transform: scale(.94); }
+.supplies-line-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.supplies-line-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 20px; }
+.supplies-line-name { font-weight: 600; font-size: 15.5px; line-height: 1.25; overflow-wrap: anywhere; }
+.supplies-line-opt { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.supplies-line-total { flex: none; font-size: 15px; font-variant-numeric: tabular-nums; color: var(--ink); transition: opacity var(--t); }
+.supplies-line .tf-fill-text { font-size: 15px; padding: 0 24px 0 14px; }
+/* skipped: an empty well with the words, no sliver of fill */
+.supplies-line .tf-fill-bar { transition: width var(--t-fast) var(--ease), opacity var(--t-fast); }
+.supplies-line.is-skipped .tf-fill-bar { opacity: 0; }
+.supplies-line.is-skipped .tf-fill-text { color: var(--ink-2); }
+.supplies-line.is-skipped .supplies-line-open, .supplies-line.is-skipped .supplies-line-total, .supplies-line.is-skipped .supplies-line-name { opacity: .6; }
+
+.supplies-delivery { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.supplies-delivery-text { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sub); font-weight: 500; }
+.supplies-delivery-icon { display: inline-flex; color: var(--ink-2); transition: color var(--t); }
+.supplies-delivery-track { height: 8px; border-radius: var(--r-pill); background: var(--well); overflow: hidden; }
+.supplies-delivery-track i { display: block; height: 100%; min-width: 8px; border-radius: var(--r-pill); background: var(--accent); transition: width var(--t) var(--ease), background var(--t); }
+.supplies-delivery.is-empty .supplies-delivery-track i { min-width: 0; }
+.supplies-delivery.is-free .supplies-delivery-track i { background: var(--paid); }
+.supplies-delivery.is-free .supplies-delivery-icon { color: var(--paid); }
+
+.supplies-costs { border-top: 1px solid var(--hair); padding-top: 8px; }
+.supplies-costs .tf-kv--total { font-size: 17px; }
+.supplies-free { font-weight: 600; }
+.supplies-dash { color: var(--ink-2); }
+.supplies-costs [hidden] { display: none; }
+.supplies-usual-foot { padding-top: 2px; }
+.supplies-ordered { display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 16px; border-radius: 18px; background: var(--glass); box-shadow: 0 0 0 1px var(--hair) inset, 0 1px 0 0 var(--edge) inset; }
+.supplies-ordered .tf-status-line { font-weight: 600; font-size: 15px; }
+.supplies-ordered .tf-cap { margin-top: 3px; white-space: nowrap; }
+.supplies-ordered .tf-btn { flex: none; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- shelves */
+.supplies-section-head { flex-wrap: wrap; margin-top: 16px; }
+.supplies-cat { font-size: 16px; font-weight: 600; line-height: 1.2; }
+.supplies-shelf { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.supplies-shelf-row { gap: 10px; padding-bottom: 4px; }
+.supplies-tile { width: 124px; display: flex; flex-direction: column; gap: 2px; padding: 8px 8px 12px; border-radius: 22px; text-align: left; background: var(--glass); -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3); backdrop-filter: blur(var(--blur)) saturate(1.3);
+  box-shadow: 0 0 0 1px var(--hair) inset, 0 1px 0 0 var(--edge) inset; transition: transform var(--t-fast) var(--ease); }
+.supplies-tile:active { transform: scale(.96); }
+.supplies-tile-art { position: relative; display: flex; align-items: flex-end; justify-content: center; height: 112px; padding-bottom: 8px; margin-bottom: 8px; border-radius: 16px; background: rgba(0, 0, 0, .16); }
+.supplies-tile-art .supplies-art { background: none; box-shadow: none; }
+.supplies-tile-badge { position: absolute; left: 8px; top: 8px; display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px 0 6px; border-radius: 11px; font-size: 11.5px; font-weight: 700; background: var(--accent); color: var(--on-accent); }
+.supplies-tile-name { padding: 0 4px; font-size: 14.5px; font-weight: 600; line-height: 1.2; min-height: 35px; overflow-wrap: anywhere; }
+.supplies-tile-price { padding: 0 4px; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------- past orders */
+.supplies-orders { margin-top: 12px; padding-bottom: 6px; }
+.supplies-orders > .tf-h { margin-bottom: 4px; }
+.supplies-order + .supplies-order { border-top: 1px solid var(--hair); }
+.supplies-order-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 60px; padding: 8px 0; }
+.supplies-order-status { flex: none; }
+.supplies-order-status .tf-status-line { color: var(--ink-2); }
+.supplies-order-chev { flex: none; color: var(--ink-2); transition: transform var(--t) var(--ease); }
+.supplies-order.is-open .supplies-order-chev { transform: rotate(180deg); }
+.supplies-order-detail { display: flex; flex-direction: column; gap: 10px; padding: 2px 0 14px; animation: supplies-open var(--t) var(--ease) both; }
+.supplies-order-line { display: flex; align-items: center; gap: 10px; font-size: 15px; min-width: 0; }
+.supplies-order-line-name { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.supplies-order-line .tf-num { flex: none; }
+.supplies-order-costs { border-top: 1px solid var(--hair); padding-top: 4px; }
+@keyframes supplies-open { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- product sheet */
+.supplies-product-hero { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 4px 0 6px; text-align: center; }
+/* at the least (one) the fill is a full thumb, not a sliver; at the most the grip stays clear of the number */
+.supplies-product-qty .tf-fill-bar { min-width: 44px; }
+.supplies-product-qty .tf-fill-text { padding-right: 26px; }
+.supplies-product-total { font-size: 17px; padding: 8px 0 0; }
+.supplies-product-total > :last-child { font-weight: 600; }
+.supplies-product-note { padding: 0; }
+.supplies-product-foot { display: flex; flex-direction: column; gap: 4px; }

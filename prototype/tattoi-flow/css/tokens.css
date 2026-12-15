@@ -1,0 +1,118 @@
+/* Tattoi Flow: tokens. Wallpapers, glass, type scale, spacing, motion.
+   Contrast is checked for every wallpaper (white and secondary text, on the wallpaper and on glass, 4.5:1 or
+   better at the lightest point of the gradient with a drifting light on top). See CONTRACT.md, "Contrast". */
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+
+  /* type scale */
+  --fs-figure: 64px;   --lh-figure: 1.02;   --fw-figure: 200;
+  --fs-figure-sm: 44px;
+  --fs-title: 28px;    --fw-title: 300;
+  --fs-h: 20px;        --fw-h: 600;
+  --fs-body: 16px;
+  --fs-sub: 14px;
+  --fs-cap: 12.5px;
+
+  /* ink on wallpaper and glass */
+  --ink: #ffffff;
+  --ink-2: rgba(255, 255, 255, .86);
+  --ink-3: rgba(255, 255, 255, .62);       /* large or non-essential text only */
+  --hair: rgba(255, 255, 255, .16);
+  --edge: rgba(255, 255, 255, .26);
+
+  /* colour is information only, always with words */
+  --paid: #7fe3aa;
+  --waiting: #ffd071;
+  --attention: #ff9186;
+
+  /* spacing */
+  --gutter: 20px;
+  --gap: 12px;
+  --pad: 16px;
+  --tap: 44px;
+  --tap-primary: 56px;
+  --r-card: 24px;
+  --r-inner: 16px;
+  --r-pill: 999px;
+
+  /* glass */
+  --glass-a: .18;
+  --blur: 28px;
+  --glass: linear-gradient(rgba(var(--glass-rgb), var(--glass-a)), rgba(var(--glass-rgb), var(--glass-a))), linear-gradient(rgba(0, 0, 0, var(--glass-scrim)), rgba(0, 0, 0, var(--glass-scrim)));
+  --glass-strong: linear-gradient(rgba(var(--glass-rgb), .24), rgba(var(--glass-rgb), .24)), linear-gradient(rgba(0, 0, 0, var(--glass-scrim)), rgba(0, 0, 0, var(--glass-scrim)));
+  --well: rgba(0, 0, 0, .34);              /* troughs: fill-bar and slide-bar tracks, inputs */
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, .14) inset, 0 10px 30px rgba(0, 0, 0, .14);
+
+  /* motion */
+  --ease: cubic-bezier(.25, .8, .25, 1);
+  --spring: cubic-bezier(.2, .9, .3, 1.08);
+  --t-fast: 180ms;
+  --t: 320ms;
+  --t-slow: 440ms;
+
+  /* safe areas (the frame overrides these) */
+  --safe-top: max(env(safe-area-inset-top, 0px), 10px);
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), 14px);
+}
+
+/* ---------------------------------------------------------------- the six wallpapers
+   w1-w4 gradient stops (top to bottom), glow1/glow2 the two drifting lights, accent + the ink that sits on it,
+   glass-rgb the tint of frosted cards, wall-scrim a veil over the whole wallpaper, glass-scrim the veil under
+   glass, sheet-rgb the body colour of sheets, bezel the phone frame. */
+[data-wall="midnight"], :root {
+  --w1: #1b1840; --w2: #2e2766; --w3: #4b3592; --w4: #7a4cad;
+  --glow1: #ff7eb6; --glow2: #6aa8ff; --glow-a: .30;
+  --accent: #ff6a5c; --on-accent: #3a0b06; --accent-rgb: 255, 106, 92;
+  --glass-rgb: 205, 190, 255; --wall-scrim: .18; --glass-scrim: .30;
+  --sheet-rgb: 38, 31, 88; --bezel: #1d1740;
+}
+[data-wall="ocean"] {
+  --w1: #10427c; --w2: #0d4f88; --w3: #0f6090; --w4: #17799a;
+  --glow1: #35e0d0; --glow2: #5b8cff; --glow-a: .26;
+  --accent: #ff9ed2; --on-accent: #40082a; --accent-rgb: 255, 158, 210;
+  --glass-rgb: 175, 220, 255; --wall-scrim: .26; --glass-scrim: .36;
+  --sheet-rgb: 9, 44, 78; --bezel: #0a2444;
+}
+[data-wall="sunset"] {
+  --w1: #5c1a60; --w2: #8a2458; --w3: #ad3644; --w4: #c2542b;
+  --glow1: #ff9a5a; --glow2: #ff5a8a; --glow-a: .26;
+  --accent: #8fe3ff; --on-accent: #06283a; --accent-rgb: 143, 227, 255;
+  --glass-rgb: 255, 200, 190; --wall-scrim: .26; --glass-scrim: .36;
+  --sheet-rgb: 74, 20, 56; --bezel: #3a1238;
+}
+[data-wall="forest"] {
+  --w1: #124c3c; --w2: #17594a; --w3: #1f6a52; --w4: #2f7a55;
+  --glow1: #b6f08a; --glow2: #3fd0b0; --glow-a: .22;
+  --accent: #d9c2ff; --on-accent: #2a1650; --accent-rgb: 217, 194, 255;
+  --glass-rgb: 190, 240, 210; --wall-scrim: .26; --glass-scrim: .38;
+  --sheet-rgb: 14, 52, 42; --bezel: #0e2f27;
+}
+[data-wall="rose"] {
+  --w1: #6c1c56; --w2: #8e2662; --w3: #b0326e; --w4: #c24a78;
+  --glow1: #ffb3c8; --glow2: #b28dff; --glow-a: .24;
+  --accent: #c8f1ff; --on-accent: #06283a; --accent-rgb: 200, 241, 255;
+  --glass-rgb: 255, 195, 225; --wall-scrim: .26; --glass-scrim: .36;
+  --sheet-rgb: 84, 22, 62; --bezel: #43153a;
+}
+[data-wall="dawn"] {
+  --w1: #5a3c8c; --w2: #8a4a8c; --w3: #b85a80; --w4: #d47a68;
+  --glow1: #ffc38a; --glow2: #8fb4ff; --glow-a: .24;
+  --accent: #a9c8ff; --on-accent: #0c1f44; --accent-rgb: 169, 200, 255;
+  --glass-rgb: 255, 205, 215; --wall-scrim: .36; --glass-scrim: .40;
+  --sheet-rgb: 70, 44, 104; --bezel: #3a2a5c;
+}
+
+/* the wallpaper itself: use on any box (the phone, a mini lock-screen preview, the demo backdrop) */
+.tf-wall { position: absolute; inset: 0; overflow: hidden; background: linear-gradient(168deg, var(--w1) 0%, var(--w2) 34%, var(--w3) 68%, var(--w4) 100%); }
+.tf-wall .tf-glow { position: absolute; width: 85%; aspect-ratio: 1; border-radius: 50%; filter: blur(46px); opacity: var(--glow-a); will-change: transform; }
+.tf-wall .tf-glow.g1 { left: -30%; top: 6%; background: radial-gradient(circle, var(--glow1) 0%, transparent 68%); animation: tf-drift-a 46s ease-in-out infinite alternate; }
+.tf-wall .tf-glow.g2 { right: -34%; bottom: 4%; background: radial-gradient(circle, var(--glow2) 0%, transparent 68%); animation: tf-drift-b 58s ease-in-out infinite alternate; }
+.tf-wall .tf-wall-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, var(--wall-scrim)); }
+@keyframes tf-drift-a { from { transform: translate3d(0, 0, 0) scale(1); } to { transform: translate3d(42%, 36%, 0) scale(1.15); } }
+@keyframes tf-drift-b { from { transform: translate3d(0, 0, 0) scale(1.1); } to { transform: translate3d(-40%, -44%, 0) scale(.92); } }
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-fast: 1ms; --t: 1ms; --t-slow: 1ms; }
+  .tf-wall .tf-glow { animation: none; }
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+}

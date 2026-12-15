@@ -1,0 +1,147 @@
+/* Tattoi Flow: Pay sheet. One big figure, the fee on its own line, a wallet button that closes into a ring. */
+.pay { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* who you are paying */
+.pay-head { display: flex; align-items: center; gap: 12px; padding-right: 48px; min-height: 44px; }
+.pay-head-text { min-width: 0; }
+.pay-head-title { font-size: 17px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.pay-head-sub { font-size: 14px; line-height: 1.3; color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* the one big figure */
+.pay-figure-wrap { min-width: 0; }
+.pay-figure { margin-top: 2px; font-size: 64px; white-space: nowrap; }
+.pay-figure--long { font-size: 54px; }
+.pay .tf-figure-cap { margin-top: 6px; }
+
+/* split bar and plain rows (TF.parts.payLines) */
+.pay-lines { display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 10px; border-radius: var(--r-card); background: linear-gradient(rgba(255, 255, 255, .10), rgba(255, 255, 255, .10));
+  box-shadow: 0 0 0 1px var(--hair) inset, 0 1px 0 0 var(--edge) inset; min-width: 0; }
+.pay-rows { display: flex; flex-direction: column; }
+.pay-rows .tf-kv { font-size: 15px; }
+.pay-rows .tf-kv > :first-child { min-width: 0; }
+.pay-rows .tf-kv > :last-child { white-space: nowrap; }
+.pay-now-part { position: relative; overflow: hidden; }
+.pay-now-part::after { content: ""; position: absolute; inset: 0; background: var(--paid); transform: scaleX(0); transform-origin: 0 50%; transition: transform var(--pay-fill-ms, 1000ms) cubic-bezier(.45, .05, .35, 1); }
+.pay-now-part.is-filling::after { transform: scaleX(1); }
+
+/* sittings as dated dots, tap to expand */
+.pay-sits { border-radius: 18px; background: rgba(255, 255, 255, .07); box-shadow: 0 0 0 1px var(--hair) inset; min-width: 0; }
+.pay-sits-toggle { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 12px 6px 16px; border-radius: 18px; text-align: left; font-size: 15px; }
+.pay-sits-sum { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pay-sits-chev { display: inline-flex; flex: none; color: var(--ink-2); transition: transform var(--t) var(--ease); }
+.pay-sits-chev.is-open { transform: rotate(180deg); }
+.pay-dots { display: inline-flex; align-items: center; flex: none; }
+.pay-dot { position: relative; display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1.5px var(--ink-2) inset; }
+.pay-dot.is-now { background: var(--accent); box-shadow: none; }
+.pay-dot.is-done { background: var(--paid); box-shadow: none; }
+.pay-dots .pay-dot + .pay-dot { margin-left: 9px; }
+.pay-dots .pay-dot + .pay-dot::before { content: ""; position: absolute; right: 100%; top: 50%; width: 9px; height: 1.5px; margin-top: -.75px; background: var(--edge); }
+.pay-sits-list { list-style: none; margin: 0; padding: 2px 16px 6px; display: flex; flex-direction: column; animation: pay-in var(--t) var(--ease) both; }
+.pay-sit { display: flex; align-items: flex-start; gap: 12px; padding: 9px 0; border-top: 1px solid var(--hair); }
+.pay-sit .pay-dot { margin-top: 5px; }
+.pay-sit-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pay-sit-when { font-size: 15px; font-variant-numeric: tabular-nums; }
+.pay-sit-note { font-size: 13.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.pay-where { display: flex; align-items: flex-start; gap: 9px; margin: 0; padding: 10px 16px 14px 13px; border-top: 1px solid var(--hair); font-size: 13.5px; color: var(--ink-2); animation: pay-in var(--t) var(--ease) both; }
+.pay-where svg { flex: none; margin-top: 1px; }
+
+.pay-terms { font-size: 13.5px; line-height: 1.45; color: var(--ink-2); padding: 0; }
+.pay-dots--one { color: var(--ink-2); }
+.pay-error { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; padding: 12px 14px; border-radius: 16px; background: rgba(255, 255, 255, .10); box-shadow: 0 0 0 1px var(--hair) inset; }
+.pay-error .tf-dot { margin-top: 6px; }
+
+/* a visitor's two details */
+.pay-details { display: grid; grid-template-columns: 1fr; gap: 10px; }
+
+/* actions */
+.pay-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.pay-go { position: relative; display: flex; justify-content: center; height: var(--tap-primary); }
+.pay-go-btn { display: flex; align-items: center; justify-content: center; width: 100%; height: var(--tap-primary); padding: 0 18px; border-radius: 28px; background: #fff; color: #14122b; font-size: 17px; font-weight: 600; overflow: hidden; white-space: nowrap;
+  transition: width 460ms var(--ease), background 320ms var(--ease), padding 460ms var(--ease), opacity var(--t-fast), transform var(--t-fast) var(--ease); }
+.pay-go-btn:active:not(:disabled) { transform: scale(.98); }
+.pay-go-btn:disabled { opacity: 1; background: rgba(255, 255, 255, .14); color: var(--ink-2); box-shadow: 0 0 0 1px var(--hair) inset; }
+.pay-go-label { display: inline-flex; align-items: center; justify-content: center; gap: 10px; transition: opacity 200ms var(--ease); font-variant-numeric: tabular-nums; }
+.pay-go-ring { position: absolute; left: 50%; top: 0; width: 56px; height: 56px; margin-left: -28px; pointer-events: none; opacity: 0; fill: none; overflow: visible; transition: opacity 200ms var(--ease) 260ms; }
+.pay-go-track { stroke: rgba(255, 255, 255, .22); stroke-width: 3; }
+.pay-go-arc { stroke: #fff; stroke-width: 3; stroke-linecap: round; transition: stroke-dashoffset 720ms cubic-bezier(.5, .1, .3, 1) 400ms, stroke 300ms var(--ease); }
+.pay-go-tick { stroke: var(--paid); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 340ms var(--ease); }
+.pay-go.is-confirming .pay-go-btn { width: 56px; padding: 0; background: rgba(255, 255, 255, .10); opacity: 1; pointer-events: none; }
+.pay-go.is-confirming .pay-go-label { opacity: 0; }
+.pay-go.is-confirming .pay-go-ring { opacity: 1; }
+.pay-go.is-confirming .pay-go-arc { stroke-dashoffset: 0; }
+.pay-go.is-done .pay-go-arc { stroke: var(--paid); }
+.pay-go.is-done .pay-go-tick { stroke-dashoffset: 0; }
+/* with the card open, the card button is the one white button */
+.pay.has-card .pay-go:not(.pay-go--card):not(.is-confirming) .pay-go-btn { background: rgba(255, 255, 255, .14); color: var(--ink); box-shadow: 0 0 0 1px var(--edge) inset; }
+.pay.is-confirming .pay-quiet, .pay.is-confirming .pay-card-top, .pay.is-confirming .pay-card-fields, .pay.is-confirming .pay-sits, .pay.is-confirming .pay-details,
+.pay.is-confirming .pay-go:not(.is-confirming) { pointer-events: none; opacity: .5; transition: opacity var(--t) var(--ease); }
+
+.pay-hint { text-align: center; padding: 2px 8px 0; }
+.pay-hint[hidden] { display: none; }
+.pay-quiet { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 -4px; }
+.pay-quiet .tf-btn { color: var(--ink); }
+.pay-quiet .tf-btn:only-child { margin: 0 auto; }
+.pay-demo { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 2px; font-size: 12.5px; color: var(--ink-2); text-align: center; }
+.pay-demo svg { flex: none; }
+
+/* pay by card: three inline fields */
+.pay-card { display: flex; flex-direction: column; gap: 12px; animation: pay-in var(--t) var(--ease) both; }
+.pay-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.pay-card-top .tf-chip { min-height: 44px; padding: 0 16px; }
+/* fields and the chip are light glass wells here, never the dark trough */
+.pay .tf-input, .pay-card-top .tf-chip { background: rgba(255, 255, 255, .10); box-shadow: 0 0 0 1px var(--hair) inset; }
+.pay .tf-input:focus-visible { box-shadow: 0 0 0 2px #fff inset; }
+.pay-card-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pay-card-f--num { grid-column: 1 / -1; }
+.pay-card-f { display: block; min-width: 0; position: relative; }
+.pay-card-f .tf-input { font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.pay-card-hint { margin: -2px 2px 0; min-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* decline with one confirm */
+.pay-decline { display: flex; flex-direction: column; gap: 6px; animation: pay-in var(--t) var(--ease) both; }
+.pay-decline-title { font-size: 17px; font-weight: 600; }
+.pay-decline-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.pay-decline-btns .tf-btn { padding: 0 10px; min-height: 48px; }
+
+/* paid */
+.pay-done { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding-top: 4px; }
+.pay-done-ring { display: inline-flex; width: 56px; height: 56px; flex: none; position: relative; z-index: 2; will-change: transform; }
+.pay-done-ring svg { stroke: var(--paid); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.pay-sit-one { margin: 0; padding: 10px 16px 12px 38px; border-top: 1px solid var(--hair); font-size: 14.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; animation: pay-in var(--t) var(--ease) both; }
+.pay-done-figure { font-size: 48px; font-weight: 200; }
+.pay-next { display: flex !important; align-items: center; gap: 14px; text-align: left; padding: 14px 12px 14px 14px; background: linear-gradient(rgba(255, 255, 255, .16), rgba(255, 255, 255, .16)) !important; }
+.pay-next-icon { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; flex: none; background: #fff; color: #14122b; }
+.pay-next-text { display: flex; flex-direction: column; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.pay-next-title { font-size: 17px; font-weight: 600; line-height: 1.25; }
+.pay-next-sub { font-size: 14px; color: var(--ink-2); }
+.pay-next-chev { display: inline-flex; flex: none; color: var(--ink-2); }
+.pay.is-fresh > * { animation: pay-in 420ms var(--ease) both; }
+.pay.is-fresh > :nth-child(2) { animation-delay: 40ms; } .pay.is-fresh > :nth-child(3) { animation-delay: 110ms; }
+.pay.is-fresh > :nth-child(4) { animation-delay: 170ms; } .pay.is-fresh > :nth-child(5) { animation-delay: 230ms; }
+.pay.is-fresh > :first-child { animation: none; }
+/* the ring arrives from the button on its own; only the words beside it rise in */
+.pay.is-fresh > .pay-done { animation: none; }
+.pay.is-fresh > .pay-done > .pay-figure-wrap { animation: pay-in 420ms var(--ease) 120ms both; }
+
+/* scrolled content fades out under the sheet's top edge, and the Close button keeps a solid disc */
+.tf-sheet--pay .tf-sheet-body.is-scrolled { -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 6px, #000 46px); mask-image: linear-gradient(to bottom, transparent 0, transparent 6px, #000 46px); }
+.tf-sheet--pay .tf-sheet-close { background: linear-gradient(rgba(255, 255, 255, .14), rgba(255, 255, 255, .14)), rgb(var(--sheet-rgb)); box-shadow: 0 0 0 1px var(--hair) inset; }
+
+/* cannot be paid any more */
+.pay-gone { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 6px 0 8px; }
+.pay-gone-mark { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 50%; background: rgba(255, 255, 255, .08); box-shadow: 0 0 0 1.5px var(--waiting) inset; color: var(--waiting); margin-bottom: 4px; }
+.pay-gone-mark.is-attention { box-shadow: 0 0 0 1.5px var(--attention) inset; color: var(--attention); }
+.pay-gone-title { font-size: 30px; font-weight: 300; line-height: 1.12; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.pay-gone-text { font-size: 16px; line-height: 1.45; color: var(--ink-2); }
+
+@keyframes pay-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 374px) {
+  .pay-figure { font-size: 58px; } .pay-figure--long { font-size: 48px; }
+  .pay-go-btn { font-size: 16px; padding: 0 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pay-go-btn, .pay-go-label, .pay-go-ring, .pay-go-arc, .pay-go-tick, .pay-now-part::after, .pay-sits-chev { transition: none !important; }
+  .pay-card, .pay-decline, .pay-sits-list, .pay-where, .pay.is-fresh > *, .pay.is-fresh > .pay-done > .pay-figure-wrap { animation: none !important; }
+  .pay-done-ring { transition: none !important; transform: none !important; }
+}

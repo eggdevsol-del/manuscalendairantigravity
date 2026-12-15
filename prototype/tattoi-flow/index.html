@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1840">
+<title>Tattoi Flow</title>
+<meta name="claude:search" content="Tattoi Flow is a working phone-sized prototype of a tattoo booking and payments app with sample data. You switch between the artist and three clients to send a request, quote it with one slide, pay deposits and balances, sign forms, fill free days, move or cancel sittings and reorder supplies. It looks like an iOS lock screen: a coloured gradient wallpaper, frosted glass cards and one big thin figure per screen.">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/kit.css">
+<link rel="stylesheet" href="css/parts.css">
+<link rel="stylesheet" href="css/screens/home.css">
+<link rel="stylesheet" href="css/screens/quote.css">
+<link rel="stylesheet" href="css/screens/calendar.css">
+<link rel="stylesheet" href="css/screens/sitting.css">
+<link rel="stylesheet" href="css/screens/thread.css">
+<link rel="stylesheet" href="css/screens/money.css">
+<link rel="stylesheet" href="css/screens/people.css">
+<link rel="stylesheet" href="css/screens/supplies.css">
+<link rel="stylesheet" href="css/screens/settings.css">
+<link rel="stylesheet" href="css/screens/client-page.css">
+<link rel="stylesheet" href="css/screens/client-home.css">
+<link rel="stylesheet" href="css/screens/pay.css">
+</head>
+<body data-wall="midnight" data-persona="jess">
+<div class="tf-stage">
+  <div class="tf-backdrop" aria-hidden="true"><div class="tf-wall"><i class="tf-glow g1"></i><i class="tf-glow g2"></i><div class="tf-wall-scrim"></div></div></div>
+  <aside class="tf-demo" id="demo" aria-label="Demo controls"></aside>
+  <div class="tf-phone" id="phone">
+    <div class="tf-wall" aria-hidden="true"><i class="tf-glow g1"></i><i class="tf-glow g2"></i><div class="tf-wall-scrim"></div></div>
+    <div class="tf-status" aria-hidden="true">
+      <span id="status-time">8:40</span>
+      <span class="tf-island"></span>
+      <span class="tf-status-icons">
+        <svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>
+        <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 4.2a9.5 9.5 0 0 1 13 0"/><path d="M4 7a6 6 0 0 1 8 0"/><path d="M6.6 9.7a2.2 2.2 0 0 1 2.8 0"/></svg>
+        <svg width="27" height="13" viewBox="0 0 27 13" fill="none"><rect x=".7" y=".7" width="22.6" height="11.6" rx="3.6" stroke="currentColor" stroke-opacity=".5" stroke-width="1.2"/><rect x="2.4" y="2.4" width="16" height="8.2" rx="2.2" fill="currentColor"/><path d="M25 4.5v4c.8-.3 1.3-1.1 1.3-2s-.5-1.7-1.3-2z" fill="currentColor" fill-opacity=".5"/></svg>
+      </span>
+    </div>
+    <main class="tf-app" id="app"></main>
+    <div class="tf-sheets" id="sheets"></div>
+    <div class="tf-toasts" id="toasts" aria-live="polite"></div>
+    <button type="button" class="tf-demo-pill" id="demo-pill" aria-label="Open the demo controls"><i></i>Demo</button>
+  </div>
+</div>
+<noscript>Tattoi Flow needs JavaScript to run.</noscript>
+<script src="js/core/rules.js"></script>
+<script src="js/core/data.js"></script>
+<script src="js/core/store.js"></script>
+<script src="js/core/ui.js"></script>
+<script src="js/core/router.js"></script>
+<script src="js/core/parts.js"></script>
+<script src="js/screens/home.js"></script>
+<script src="js/screens/quote.js"></script>
+<script src="js/screens/calendar.js"></script>
+<script src="js/screens/sitting.js"></script>
+<script src="js/screens/thread.js"></script>
+<script src="js/screens/money.js"></script>
+<script src="js/screens/people.js"></script>
+<script src="js/screens/supplies.js"></script>
+<script src="js/screens/settings.js"></script>
+<script src="js/screens/client-page.js"></script>
+<script src="js/screens/client-home.js"></script>
+<script src="js/screens/pay.js"></script>
+<script src="js/core/demo.js"></script>
+</body>
+</html>

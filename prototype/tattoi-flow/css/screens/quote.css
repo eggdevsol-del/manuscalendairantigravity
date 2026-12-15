@@ -1,0 +1,109 @@
+/* Tattoi Flow: Quote sheet. Everything here is prefixed quote- and lives inside .tf-sheet--quote. */
+.tf-sheet--quote .tf-sheet-body { gap: 22px; }
+
+/* ---- the request on top */
+.quote-req { display: flex; flex-direction: column; gap: 12px; }
+.quote-req > .tf-over, .quote-sec > .tf-over { margin: 0; }
+.quote-req > p { margin: 0; }
+.quote-photos { gap: 8px; }
+.quote-photos .tf-photo { width: 112px; }
+.quote-photos.is-one .tf-photo { width: 100%; }
+.quote-who { display: flex; align-items: center; gap: 12px; }
+.quote-change { align-self: center; flex: none; min-height: 44px; display: inline-flex; align-items: center; }
+.quote-who-name { font-size: 20px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.quote-idea { margin: 0; font-size: 16px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+.quote-facts { gap: 6px; }
+.quote-note { display: flex; flex-direction: column; gap: 6px; }
+.quote-note p { margin: 0; line-height: 1.4; }
+.quote-link { position: relative; align-self: flex-start; min-height: 28px; padding: 0; font-size: 14px; font-weight: 600; color: var(--ink); text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px; }
+.quote-link::before { content: ""; position: absolute; inset: -8px -10px; }
+.quote-link:focus-visible, .quote-day:focus-visible, .quote-person:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+/* ---- who is it for (opened from a free slot) */
+.quote-cards { gap: 10px; }
+.quote-people { gap: 6px; }
+.quote-person { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 64px; padding: 4px 0; border-radius: 16px; font-size: 13px; font-weight: 500; color: var(--ink); }
+.quote-person span.tf-clip { max-width: 100%; }
+.quote-person:active { transform: scale(.96); }
+
+/* ---- sections */
+.quote-sec { display: flex; flex-direction: column; gap: 10px; }
+.quote-sec > p { margin: 0; line-height: 1.4; }
+.quote-bleed.tf-chips--scroll { margin: -4px calc(var(--gutter) * -1); padding: 4px var(--gutter); }
+.quote-bleed .tf-chip { flex: none; white-space: nowrap; }
+.quote-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.quote-slots .tf-chip { width: 100%; padding: 8px 12px; white-space: nowrap; }
+.quote-other-chip { align-self: flex-start; min-height: 44px; gap: 8px; padding: 0 14px; }
+.quote-other-chip .tf-icon--down { transition: transform var(--t-fast) var(--ease); opacity: .8; }
+.quote-other-chip.is-open { box-shadow: 0 0 0 1.5px var(--ink) inset; }
+.quote-other-chip.is-open .tf-icon--down { transform: rotate(180deg); }
+.quote-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.quote-row-title { font-size: 17px; font-weight: 600; }
+.quote-row .tf-cap { line-height: 1.4; margin-top: 2px; }
+
+/* ---- the proposal as the client sees it (TF.parts.proposalPreview: also used outside this sheet) */
+
+/* ---- Other day: a strip of days, free ones carry a dot */
+.quote-other { display: flex; flex-direction: column; gap: 12px; }
+.quote-days { display: flex; align-items: stretch; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -12px; padding: 3px 12px; }
+.quote-days::-webkit-scrollbar { display: none; }
+.quote-day { flex: none; width: 46px; height: 66px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; background: var(--well); box-shadow: 0 0 0 1px var(--hair) inset; color: var(--ink); transition: transform var(--t-fast) var(--ease), background var(--t-fast); }
+.quote-day:active { transform: scale(.95); }
+.quote-day small { font-size: 11.5px; font-weight: 500; color: var(--ink-2); }
+.quote-day b { font-size: 17px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.quote-day i { width: 6px; height: 6px; margin-top: 3px; border-radius: 50%; background: var(--ink); }
+.quote-day em { height: 9px; margin-top: 0; font-style: normal; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; line-height: 9px; color: var(--ink-2); }
+.quote-day.is-full { background: none; }
+.quote-day.is-closed { background: none; box-shadow: none; }
+.quote-day.is-closed b, .quote-day.is-closed small { color: var(--ink-3); font-weight: 500; }
+.quote-day.is-closed i { background: none; }
+.quote-day[aria-pressed="true"] { background: var(--accent); box-shadow: none; }
+.quote-day[aria-pressed="true"] b, .quote-day[aria-pressed="true"] small { color: var(--on-accent); }
+.quote-day[aria-pressed="true"] i { background: var(--on-accent); }
+.quote-day[aria-pressed="true"] em { color: var(--on-accent); }
+.quote-day.is-closed[aria-pressed="true"] i { background: none; }
+.quote-month { flex: none; align-self: center; writing-mode: vertical-rl; transform: rotate(180deg); padding: 0 1px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); }
+.quote-other-head { display: flex; flex-direction: column; gap: 2px; }
+.quote-other-head b { font-size: 16px; font-weight: 600; }
+.quote-manual-line .tf-status-line { align-items: flex-start; line-height: 1.35; }
+.quote-manual-line .tf-dot { margin-top: 6px; flex: none; }
+.quote-manual-use:empty { display: none; }
+.quote-manual-use .tf-btn { min-height: 44px; }
+
+/* ---- sittings stepper: 44 px targets that keep focus at either end */
+.quote-stepper button { width: 44px; height: 44px; }
+.quote-stepper button.is-off { opacity: .35; cursor: default; }
+.quote-stepper button:focus-visible { outline: 3px solid #fff; outline-offset: 1px; }
+
+/* ---- deposit on Free: a true quarter, read-only */
+.quote-lock { position: relative; height: 56px; border-radius: 18px; background: var(--well); box-shadow: 0 0 0 1px var(--hair) inset; overflow: hidden; }
+.quote-lock:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.quote-lock-fill { position: absolute; inset: 0 auto 0 0; display: flex; align-items: center; justify-content: center; border-radius: 18px; color: var(--ink);
+  background: linear-gradient(rgba(var(--accent-rgb), .42), rgba(var(--accent-rgb), .42)); box-shadow: 0 0 0 1px rgba(var(--accent-rgb), .55) inset; }
+.quote-lock-text { position: absolute; left: calc(25% + 14px); right: 14px; top: 0; bottom: 0; display: flex; align-items: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---- money to the artist, and the send bar */
+.quote-usual { margin: 0; }
+.quote-receive { display: flex; flex-direction: column; gap: 3px; padding-top: 6px; }
+.quote-receive-line { font-size: 17px; }
+.quote-receive-line b { font-weight: 600; }
+.quote-receive .tf-cap { line-height: 1.4; }
+.quote-why { display: flex; justify-content: center; text-align: center; margin-bottom: 10px; }
+.quote-why .tf-status-line { font-weight: 500; align-items: flex-start; text-align: left; line-height: 1.35; }
+.quote-why .tf-dot { margin-top: 6px; flex: none; }
+.quote-foot-pay { display: flex; justify-content: center; max-height: 0; opacity: 0; overflow: hidden; font-size: 15px; color: var(--ink); text-align: center; transition: max-height var(--t) var(--ease), opacity var(--t) var(--ease), margin var(--t) var(--ease); }
+.quote-foot-pay.is-on { max-height: 48px; opacity: 1; margin-bottom: 10px; }
+.quote-foot-pay b { font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .quote-day, .quote-person, .quote-foot-pay, .quote-other-chip .tf-icon--down { transition: none; }
+}
+
+/* the send bar sits on solid sheet colour so nothing reads through it */
+.quote-foot { padding-top: 22px; background: linear-gradient(rgba(var(--sheet-rgb), 0), rgba(var(--sheet-rgb), .96) 16px, rgb(var(--sheet-rgb)) 26px); }
+
+/* content fades out under the title row instead of being cut, to match the fade above the send bar */
+.tf-sheet--quote .tf-sheet-body { padding-top: 20px; -webkit-mask-image: linear-gradient(transparent 0, #000 20px); mask-image: linear-gradient(transparent 0, #000 20px); }
+.tf-sheet--quote .tf-sheet-head { padding-bottom: 0; min-height: 52px; }
+/* a lighter scrim in the wallpaper's own hue, so the strip above the sheet never reads as black */
+.tf-sheet-layer:has(> .tf-sheet--quote) .tf-scrim { background: rgba(var(--sheet-rgb), .5); }

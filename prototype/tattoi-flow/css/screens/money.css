@@ -1,0 +1,152 @@
+/* Tattoi Flow: Money. The week figure, the money river, facts, lists, the payment sheet and the plan card
+   (TF.parts.planCard, also shown in Settings). Everything here is prefixed money-. */
+
+/* ---------------------------------------------------------------- figure */
+.money-head { margin-top: 10px; }
+.money-head .tf-over { margin-bottom: 8px; }
+.money-figure { white-space: nowrap; overflow-wrap: normal; transition: font-size var(--t-fast) var(--ease); }
+.money-figure.is-long { font-size: 54px; }
+@media (max-width: 380px) { .money-figure { font-size: 58px; } .money-figure.is-long { font-size: 48px; } }
+
+/* ---------------------------------------------------------------- the river */
+.money-river { position: relative; height: 182px; margin: 2px calc(var(--gutter) * -1) 0; touch-action: pan-y; cursor: ew-resize; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.money-river:focus-visible { outline: none; box-shadow: none; }
+.money-river-svg { display: block; overflow: visible; }
+.money-river-g1 { stop-color: #fff; stop-opacity: .8; }
+.money-river-g2 { stop-color: #fff; stop-opacity: .42; }
+.money-river-sheen { fill: #fff; opacity: .34; }
+.money-river-rim { fill: none; stroke: #fff; stroke-width: 1.5; }
+.money-river-glow { fill: var(--accent); opacity: .26; }
+.money-river-hatch-base { fill: #fff; opacity: .1; }
+.money-river-hatch-line { fill: #fff; opacity: .56; }
+.money-river-hatchsel-base { fill: var(--accent); opacity: .5; }
+.money-river-hatchsel-line { fill: #fff; opacity: .62; }
+.money-river-edge { fill: none; stroke: rgba(255, 255, 255, .72); stroke-width: 1.25; }
+/* the chosen week: a plain accent fill for what is earned and an accent hatch for what is booked, set off from
+   the band by a hair of the wallpaper. No dark outline. */
+.money-river-sel { fill: var(--accent); }
+.money-river-selbase { fill: none; }
+.money-river-selrim { fill: none; stroke: none; }
+.money-river-selbox { fill: none; stroke: rgb(var(--sheet-rgb)); stroke-opacity: .5; stroke-width: 1; }
+.money-river-col { fill: rgba(255, 255, 255, .06); stroke: none; }
+.money-river-move { transition: transform var(--t) var(--ease); }
+.money-river.is-scrubbing .money-river-move { transition-duration: 90ms; }
+.money-river-thumb { fill: var(--accent); stroke: none; }
+.money-river-thumb-ring { fill: #fff; }
+.money-river:focus-visible .money-river-thumb-ring { r: 11px; }
+.money-river:focus-visible .money-river-col { stroke: #fff; stroke-width: 2; }
+.money-river-axis circle { fill: rgba(255, 255, 255, .78); }
+.money-river-axis circle.is-ahead { fill: none; stroke: rgba(255, 255, 255, .78); stroke-width: 1.2; }
+.money-river-axis text { fill: var(--ink-2); font-size: 11.5px; font-weight: 500; letter-spacing: .02em; }
+.money-river-today line { stroke: rgba(255, 255, 255, .4); stroke-width: 1; }
+.money-river-today text { fill: #fff; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; }
+.money-river-flow.is-in { transform-box: view-box; transform-origin: 50% 78px; animation: money-river-in 720ms var(--ease) both; }
+@keyframes money-river-in { from { transform: scaleY(.12); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.money-legend { display: flex; align-items: center; gap: 16px; min-height: 44px; margin-top: -8px; font-size: 13px; color: var(--ink-2); }
+.money-key { display: inline-flex; align-items: center; gap: 7px; }
+.money-key-solid, .money-key-hatch { display: inline-block; width: 16px; height: 10px; border-radius: 4px; flex: none; }
+.money-key-solid { background: rgba(255, 255, 255, .9); }
+.money-key-hatch { background: repeating-linear-gradient(-45deg, rgba(255, 255, 255, .7) 0 2px, rgba(255, 255, 255, .12) 2px 4.5px); box-shadow: 0 0 0 1px rgba(255, 255, 255, .6) inset; }
+
+/* ---------------------------------------------------------------- fact row */
+.money-facts { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr) minmax(0, 1fr); padding: 14px 4px; container-type: inline-size; }
+.money-fact { display: flex; flex-direction: column; gap: 3px; padding: 0 8px 0 10px; min-width: 0; }
+.money-fact + .money-fact { border-left: 1px solid var(--hair); }
+.money-fact-label { font-size: 12px; font-size: clamp(11px, 3.5cqw, 12px); white-space: nowrap; color: var(--ink-2); line-height: 1.2; }
+.money-fact-value { font-size: 16px; font-size: clamp(13.5px, 4.5cqw, 17px); font-weight: 600; letter-spacing: -.015em; line-height: 1.25; white-space: nowrap; }
+.money-fact-sub { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+.money-fact-sub .money-key-hatch { width: 12px; height: 8px; border-radius: 3px; }
+
+/* ---------------------------------------------------------------- sections and lists */
+.money-section { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; min-width: 0; }
+.money-section-head { flex-wrap: wrap; gap: 2px 12px; }
+.money-section-head > * { white-space: nowrap; }
+.money-card { padding: 8px var(--pad); }
+.money-card > .tf-status-line, .money-card > .tf-sub { display: flex; padding: 10px 0; }
+.money-list .tf-row { min-height: 56px; }
+/* one line each: the sheet behind the row has the full words */
+.money-card .tf-row-title, .money-card .tf-row-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+@media (max-width: 379px) { .money-w { display: none; } }
+.money-day { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--ink-2); padding: 10px 0 2px; }
+.money-day + .tf-row { border-top: 0; }
+.tf-row + .money-day { border-top: 1px solid var(--hair); }
+.money-list > .money-day:first-child { padding-top: 6px; }
+.money-amt { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; }
+.money-amt b { font-size: 15.5px; font-weight: 600; color: var(--ink); }
+.money-amt b.tf-strike { color: var(--ink-2); font-weight: 500; }
+.money-amt-sub { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
+.money-amt-sub .tf-dot { width: 7px; height: 7px; }
+.money-thumb { width: 44px; flex: none; box-shadow: 0 0 0 1px var(--hair) inset; }
+.money-ico { width: 40px; height: 40px; border-radius: 12px; flex: none; display: inline-flex; align-items: center; justify-content: center; background: var(--well); box-shadow: 0 0 0 1px var(--hair) inset; }
+.money-more { display: flex; justify-content: center; border-top: 1px solid var(--hair); padding: 6px 0 0; }
+.money-more .tf-btn { min-height: 44px; }
+.money-more .tf-btn::before { content: none; }
+.money-note { border-top: 1px solid var(--hair); padding: 11px 0 8px; font-size: 13.5px; color: var(--ink-2); }
+.money-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 10px 0; }
+
+/* still to collect */
+.money-owed + .money-owed { border-top: 1px solid var(--hair); margin-top: 8px; padding-top: 4px; }
+.money-owed-state { display: flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--ink-2); padding: 0 0 10px 52px; }
+.money-acts { display: flex; gap: 8px; padding-bottom: 8px; }
+.money-acts .tf-btn { flex: 1 1 0; min-width: 0; padding: 0 6px; min-height: 44px; white-space: nowrap; -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(255, 255, 255, .14); }
+.money-acts .tf-btn::before { content: none; }
+.money-cash { display: flex; flex-direction: column; gap: 10px; padding-bottom: 4px; animation: money-cash-in var(--t) var(--ease) both; }
+.money-cash .money-pay-note { padding: 0; }
+.money-cash .money-more { border-top: 0; padding: 0; }
+@keyframes money-cash-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* while a toast or the Undo pill is up, the last control of the screen and of the payment sheet clears it */
+.tf-screen--money { transition: padding-bottom var(--t) var(--ease); }
+:root:has(#toasts > .tf-toast:not(.is-out)) .tf-screen--money { padding-bottom: calc(var(--safe-bottom) + 96px); }
+:root:has(#toasts > .tf-toast:not(.is-out)) .money-pay-body { padding-bottom: calc(var(--safe-bottom) + 80px); }
+
+/* ---------------------------------------------------------------- payment sheet */
+.money-pay-head { display: flex; flex-direction: column; gap: 4px; }
+.money-pay-head .tf-over { margin-top: 12px; }
+.money-pay-figure { white-space: nowrap; overflow-wrap: normal; }
+.money-pay-figure.tf-strike { text-decoration-thickness: 1.5px; }
+.money-pay-state { display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--ink); margin-top: 2px; }
+.money-pay-card { display: flex; flex-direction: column; gap: 12px; }
+.money-pay-card .tf-split-legend { gap: 6px 14px; }
+.money-pay-lines { border-top: 1px solid var(--hair); padding-top: 6px; }
+.money-pay-lines .tf-kv > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.money-pay-lines .tf-kv > :last-child { flex: none; }
+.money-pay-note { font-size: 14px; line-height: 1.4; color: var(--ink-2); padding: 0; }
+.money-refund { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; }
+.money-refund .money-more { border-top: 0; padding: 0; }
+
+/* ---------------------------------------------------------------- plan card */
+.money-plan { display: flex; flex-direction: column; gap: 12px; }
+.money-plan-bar { display: flex; flex-direction: column; gap: 6px; }
+.money-plan-cross { position: relative; height: 18px; font-size: 12.5px; color: var(--ink-2); }
+.money-plan-cross i { position: absolute; left: var(--at); top: -6px; width: 2px; height: 11px; margin-left: -1px; border-radius: 1px; background: rgba(255, 255, 255, .8); }
+.money-plan-cross span { position: absolute; left: calc(var(--at) + 8px); top: 0; white-space: nowrap; }
+.money-plan-rows { display: flex; flex-direction: column; gap: 8px; }
+.money-plan-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 12px 14px 13px 12px; border-radius: var(--r-inner); text-align: left; background: var(--well); box-shadow: 0 0 0 1px var(--hair) inset; transition: background var(--t-fast), box-shadow var(--t-fast), transform var(--t-fast) var(--ease); }
+.money-plan-row:active { transform: scale(.985); }
+.money-plan-row.is-on { background: rgba(255, 255, 255, .16); box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .8) inset; }
+.money-plan-row.is-pick { background: rgba(255, 255, 255, .1); box-shadow: 0 0 0 1.5px rgba(var(--accent-rgb), .8) inset; }
+.money-plan-row.is-pick .money-plan-radio { box-shadow: 0 0 0 2px var(--accent) inset; }
+.money-plan-least { font-size: 12px; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
+.money-plan-radio { width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1.5px var(--ink-3) inset; color: transparent; transition: background var(--t-fast), color var(--t-fast); }
+.money-plan-radio svg { stroke-width: 2.6; }
+.money-plan-row.is-on .money-plan-radio { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.money-plan-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.money-plan-name { display: flex; align-items: center; gap: 8px; height: 22px; white-space: nowrap; }
+.money-plan-name b { font-size: 16px; font-weight: 600; }
+.money-plan-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; background: rgba(255, 255, 255, .16); color: var(--ink); white-space: nowrap; }
+.money-plan-sub { font-size: 13px; line-height: 1.3; color: var(--ink-2); }
+.money-plan-meter { display: block; height: 5px; margin-top: 7px; border-radius: 3px; background: rgba(0, 0, 0, .3); overflow: hidden; }
+.money-plan-meter i { display: block; height: 100%; width: 0; border-radius: 3px; background: rgba(255, 255, 255, .8); transition: width var(--t-fast) var(--ease); }
+.money-plan-row.is-cheapest .money-plan-meter i { background: var(--accent); }
+.money-plan-price { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; width: 92px; text-align: right; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.money-plan-per { display: inline-flex; align-items: center; gap: 5px; height: 17px; }
+.money-plan-per .tf-dot { width: 7px; height: 7px; }
+@media (max-width: 379px) { .money-plan-price { width: 84px; } .money-plan-row { gap: 10px; } }
+.money-plan-cost { font-size: 17px; font-weight: 600; color: var(--ink); line-height: 22px; }
+.money-plan-line { font-size: 15px; line-height: 1.35; color: var(--ink); padding: 0; min-height: 41px; }
+.money-plan-action { display: flex; flex-direction: column; justify-content: center; gap: 8px; min-height: 100px; }
+.money-plan-action .tf-status-line { padding: 4px 0; }
+.money-plan-hint { font-size: 13px; line-height: 1.35; color: var(--ink-2); text-align: center; padding: 0 8px; }
+
+@media (prefers-reduced-motion: reduce) { .money-river-flow.is-in { animation: none; } }
