@@ -1,0 +1,2474 @@
+/* Tattoi Flow: the component kit. Wallpaper colours come from the token blocks at the top of
+   ../design/ios-modern.css; this file adds the scale tokens and every kit rule.
+   Every kit rule sits under .tf-root, so nothing here reaches a page that has not moved to the kit.
+   The one exception is .tf-wall (the wallpaper itself), which is mounted outside any screen.
+   Never write a colour here: ink, glass, wells and status colours are tokens, so all eight wallpapers
+   (six coloured, Dark and White) stay readable. */
+
+html:root {
+  --font:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+    "Segoe UI", system-ui, sans-serif;
+
+  /* type scale */
+  --fs-figure: 64px;
+  --lh-figure: 1.02;
+  --fw-figure: 200;
+  --fs-figure-sm: 44px;
+  --fs-title: 28px;
+  --fw-title: 300;
+  --fs-h: 20px;
+  --fw-h: 600;
+  --fs-body: 16px;
+  --fs-sub: 14px;
+  --fs-cap: 12.5px;
+
+  /* spacing */
+  --gutter: 20px;
+  --gap: 12px;
+  --pad: 16px;
+  --tap: 44px;
+  --tap-primary: 56px;
+  --r-card: 24px;
+  --r-inner: 16px;
+  --r-pill: 999px;
+
+  /* motion */
+  --ease: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --spring: cubic-bezier(0.2, 0.9, 0.3, 1.08);
+  --t-fast: 180ms;
+  --t: 320ms;
+  --t-slow: 440ms;
+
+  --safe-top: max(var(--app-safe-top, env(safe-area-inset-top, 0px)), 10px);
+  --safe-bottom: max(
+    var(--app-safe-bottom, env(safe-area-inset-bottom, 0px)),
+    14px
+  );
+}
+
+/* ---------------------------------------------------------------- the wallpaper */
+.tf-wall {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--tf-wall);
+  pointer-events: none;
+}
+.tf-wall--app {
+  position: fixed;
+  z-index: -1;
+}
+.tf-wall .tf-glow {
+  position: absolute;
+  width: 85%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  filter: blur(46px);
+  opacity: var(--glow-a);
+  will-change: transform;
+}
+.tf-wall--app .tf-glow {
+  width: min(85vw, 85vh, 720px);
+}
+.tf-wall .tf-glow--1 {
+  left: -30%;
+  top: 6%;
+  background: radial-gradient(circle, var(--glow1) 0%, transparent 68%);
+  animation: tf-drift-a 46s ease-in-out infinite alternate;
+}
+.tf-wall .tf-glow--2 {
+  right: -34%;
+  bottom: 4%;
+  background: radial-gradient(circle, var(--glow2) 0%, transparent 68%);
+  animation: tf-drift-b 58s ease-in-out infinite alternate;
+}
+.tf-wall .tf-wall-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, var(--wall-scrim));
+}
+.tf-wall--mini .tf-glow {
+  filter: blur(12px);
+  animation: none;
+}
+@keyframes tf-drift-a {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(42%, 36%, 0) scale(1.15);
+  }
+}
+@keyframes tf-drift-b {
+  from {
+    transform: translate3d(0, 0, 0) scale(1.1);
+  }
+  to {
+    transform: translate3d(-40%, -44%, 0) scale(0.92);
+  }
+}
+
+/* ---------------------------------------------------------------- base, inside the kit only */
+.tf-root {
+  font-family: var(--font);
+  font-size: var(--fs-body);
+  line-height: 1.35;
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+.tf-root,
+.tf-root *,
+.tf-root *::before,
+.tf-root *::after {
+  box-sizing: border-box;
+}
+:where(.tf-root) :where(button, input, textarea, select) {
+  font: inherit;
+  color: inherit;
+}
+:where(.tf-root) :where(button) {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  text-align: inherit;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+:where(.tf-root) :where(button:disabled) {
+  cursor: default;
+}
+:where(.tf-root) :where(a) {
+  color: inherit;
+  text-decoration: none;
+}
+:where(.tf-root) :where(h1, h2, h3, p) {
+  margin: 0;
+  font-family: inherit;
+  font-weight: inherit;
+  font-size: inherit;
+  letter-spacing: inherit;
+}
+:where(.tf-root) :where(img) {
+  display: block;
+  max-width: 100%;
+}
+:where(.tf-root) :where(svg) {
+  display: block;
+  flex: none;
+}
+.tf-root :focus {
+  outline: none;
+}
+.tf-root :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--focus-halo);
+}
+.tf-root [hidden] {
+  display: none !important;
+}
+.tf-root .tf-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- type */
+.tf-root .tf-figure {
+  font-family: var(--font);
+  font-size: var(--fs-figure);
+  line-height: var(--lh-figure);
+  font-weight: var(--fw-figure);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-figure--sm {
+  font-size: var(--fs-figure-sm);
+  font-weight: 250;
+}
+/* a long real amount or name steps down instead of wrapping mid-number */
+.tf-root .tf-figure.is-long {
+  font-size: clamp(40px, 12.5vw, 52px);
+}
+.tf-root .tf-figure--sm.is-long {
+  font-size: 34px;
+}
+.tf-root .tf-figure-cap {
+  margin-top: 8px;
+  font-size: var(--fs-body);
+  color: var(--ink-2);
+}
+.tf-root .tf-title {
+  font-family: var(--font);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-title);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+.tf-root .tf-h {
+  font-family: var(--font);
+  font-size: var(--fs-h);
+  font-weight: var(--fw-h);
+  line-height: 1.2;
+}
+.tf-root .tf-sub {
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+.tf-root .tf-cap {
+  font-size: var(--fs-cap);
+  color: var(--ink-2);
+}
+.tf-root .tf-over {
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.tf-root .tf-dim {
+  color: var(--ink-2);
+}
+.tf-root .tf-num {
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-strike {
+  text-decoration: line-through;
+  color: var(--ink-2);
+}
+.tf-root .tf-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.tf-root .tf-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines, 3);
+  overflow: hidden;
+}
+
+/* ---------------------------------------------------------------- layout helpers */
+.tf-root .tf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+}
+.tf-root .tf-stack--tight {
+  gap: 6px;
+}
+.tf-root .tf-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.tf-root .tf-line--between {
+  justify-content: space-between;
+}
+.tf-root .tf-line--top {
+  align-items: flex-start;
+}
+.tf-root .tf-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tf-root .tf-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tf-root .tf-hscroll {
+  display: flex;
+  gap: var(--gap);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 2px var(--gutter);
+  scroll-padding: 0 var(--gutter);
+}
+.tf-root .tf-hscroll::-webkit-scrollbar,
+.tf-root .tf-chips--scroll::-webkit-scrollbar {
+  display: none;
+}
+.tf-root .tf-hscroll > * {
+  flex: none;
+  scroll-snap-align: start;
+}
+/* a section label with its right-hand value: both sit on the gutter, on every screen */
+.tf-root .tf-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.tf-root .tf-section-head > :last-child:not(:first-child) {
+  font-size: var(--fs-cap);
+  color: var(--ink-2);
+  text-align: right;
+}
+.tf-root .tf-divider {
+  height: 1px;
+  background: var(--hair);
+  border: 0;
+  margin: 4px 0;
+}
+
+/* ---------------------------------------------------------------- card */
+.tf-root .tf-card {
+  position: relative;
+  border-radius: var(--r-card);
+  padding: var(--pad);
+  background: var(--tf-glass);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  color: var(--ink);
+}
+.tf-root .tf-card--tight {
+  padding: 12px;
+  border-radius: 20px;
+}
+.tf-root .tf-card--flush {
+  padding: 0;
+  overflow: hidden;
+}
+.tf-root .tf-card--strong {
+  background: var(--tf-glass-strong);
+}
+.tf-root button.tf-card,
+.tf-root a.tf-card {
+  display: block;
+  width: 100%;
+  transition:
+    transform var(--t-fast) var(--ease),
+    background var(--t-fast);
+}
+.tf-root button.tf-card:active,
+.tf-root a.tf-card:active {
+  transform: scale(0.985);
+}
+
+/* ---------------------------------------------------------------- buttons */
+.tf-root .tf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--tap);
+  padding: 0 18px;
+  border-radius: var(--r-pill);
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--ink);
+  background: var(--tf-glass-strong);
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  transition:
+    transform var(--t-fast) var(--ease),
+    opacity var(--t-fast),
+    background var(--t-fast);
+}
+.tf-root .tf-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.tf-root .tf-btn:disabled,
+.tf-root .tf-btn[aria-disabled="true"] {
+  opacity: 0.5;
+}
+.tf-root .tf-btn--primary {
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.tf-root .tf-btn--white {
+  background: var(--tf-solid);
+  color: var(--tf-on-solid);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.tf-root .tf-btn--quiet {
+  background: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  padding: 0 12px;
+  font-weight: 500;
+}
+.tf-root .tf-btn--big {
+  min-height: var(--tap-primary);
+  width: 100%;
+  font-size: 17px;
+  border-radius: 28px;
+}
+.tf-root .tf-btn--small {
+  padding: 0 16px;
+  font-size: 14.5px;
+}
+.tf-root .tf-btn--block {
+  width: 100%;
+}
+.tf-root .tf-iconbtn {
+  position: relative;
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--ink);
+  transition:
+    transform var(--t-fast) var(--ease),
+    background var(--t-fast);
+}
+.tf-root .tf-iconbtn--glass {
+  background: var(--tf-glass);
+  box-shadow: var(--shadow-card);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+}
+.tf-root .tf-iconbtn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.tf-root .tf-iconbtn:disabled {
+  opacity: 0.5;
+}
+.tf-root .tf-badge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--attention);
+  color: var(--on-attention);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ---------------------------------------------------------------- chips and status */
+.tf-root .tf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  font-size: 14.5px;
+  font-weight: 500;
+  position: relative;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  transition:
+    background var(--t-fast),
+    color var(--t-fast),
+    transform var(--t-fast) var(--ease);
+}
+.tf-root button.tf-chip {
+  min-height: var(--tap);
+  padding: 0 16px;
+}
+.tf-root button.tf-chip:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.tf-root .tf-chip[aria-pressed="true"],
+.tf-root .tf-chip.is-on {
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  box-shadow: none;
+  font-weight: 600;
+}
+.tf-root .tf-chip--fact {
+  background: rgba(var(--ink-rgb), 0.1);
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 13.5px;
+}
+.tf-root .tf-chip--two {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  padding: 8px 14px;
+  min-height: 52px;
+  border-radius: 18px;
+  white-space: normal;
+}
+.tf-root .tf-chip--two small {
+  font-size: 12.5px;
+  opacity: 0.86;
+  font-weight: 500;
+}
+.tf-root .tf-chip:disabled {
+  opacity: 0.45;
+}
+.tf-root .tf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tf-root .tf-chips--scroll {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 calc(var(--pad) * -1);
+  padding: 4px var(--pad);
+}
+.tf-root .tf-chips--scroll > * {
+  flex: none;
+}
+.tf-root .tf-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
+}
+.tf-root .tf-dot--paid {
+  background: var(--paid);
+}
+.tf-root .tf-dot--waiting {
+  background: var(--waiting);
+}
+.tf-root .tf-dot--attention {
+  background: var(--attention);
+}
+.tf-root .tf-dot--accent {
+  background: var(--tf-accent);
+}
+.tf-root .tf-dot--ring {
+  background: none;
+  box-shadow: 0 0 0 1.5px var(--ink-2) inset;
+}
+.tf-root .tf-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-sub);
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- rows */
+.tf-root .tf-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  width: 100%;
+  padding: 6px 0;
+  min-width: 0;
+  color: var(--ink);
+}
+.tf-root .tf-row + .tf-row {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tf-root .tf-row-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-row-sub {
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-row-trail {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: var(--fs-sub);
+}
+.tf-root .tf-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  font-size: 15px;
+}
+.tf-root .tf-kv > :first-child {
+  color: var(--ink-2);
+}
+.tf-root .tf-kv > :last-child {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.tf-root .tf-kv--total {
+  border-top: 1px solid var(--hair);
+  margin-top: 4px;
+  padding-top: 11px;
+  font-weight: 600;
+}
+.tf-root .tf-kv--total > :first-child {
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- avatar orb and ring */
+.tf-root .tf-avatar {
+  position: relative;
+  width: var(--size, 44px);
+  height: var(--size, 44px);
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  font-size: calc(var(--size, 44px) * 0.36);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--on-photo);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  /* fixed lightness in oklch, so the initials pass 4.5:1 on any hue; the hsl line is the fallback */
+  background: hsl(var(--hue, 260) 55% 36%);
+  background: radial-gradient(
+    120% 120% at 28% 20%,
+    oklch(0.6 0.15 var(--hue, 260)) 0%,
+    oklch(0.48 0.16 calc(var(--hue, 260) + 28)) 52%,
+    oklch(0.36 0.13 calc(var(--hue, 260) + 50)) 100%
+  );
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.28) inset,
+    0 4px 10px rgba(0, 0, 0, 0.18);
+}
+.tf-root .tf-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tf-root .tf-ring {
+  position: relative;
+  width: var(--size, 64px);
+  height: var(--size, 64px);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+}
+.tf-root .tf-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  overflow: visible;
+}
+.tf-root .tf-ring-in svg {
+  position: static;
+  width: auto;
+  height: auto;
+  transform: none;
+}
+.tf-root .tf-ring circle {
+  fill: none;
+  stroke-linecap: round;
+}
+.tf-root .tf-ring .tf-ring-track {
+  stroke: var(--track);
+}
+.tf-root .tf-ring .tf-ring-value {
+  stroke: var(--ring-colour, var(--tf-accent));
+  transition: stroke-dashoffset 700ms var(--ease);
+}
+.tf-root .tf-ring .tf-ring-second {
+  stroke: rgba(var(--ink-rgb), 0.78);
+  transition: stroke-dashoffset 700ms var(--ease);
+}
+.tf-root .tf-ring--paid {
+  --ring-colour: var(--paid);
+}
+.tf-root .tf-ring--waiting {
+  --ring-colour: var(--waiting);
+}
+.tf-root .tf-ring--attention {
+  --ring-colour: var(--attention);
+}
+.tf-root .tf-ring--white {
+  --ring-colour: var(--ink);
+}
+.tf-root .tf-ring-in {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.1;
+  max-width: 78%;
+}
+.tf-root .tf-ring-in:has(> .tf-avatar) {
+  max-width: none;
+}
+.tf-root .tf-ring-label {
+  font-size: calc(var(--size, 64px) * 0.22);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-ring-label--long {
+  font-size: calc(var(--size, 64px) * 0.15);
+}
+.tf-root .tf-ring-sub {
+  font-size: 11px;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+
+/* ---------------------------------------------------------------- split bar */
+.tf-root .tf-split {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.tf-root .tf-split-bar {
+  display: flex;
+  height: var(--h, 14px);
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  background: var(--well);
+  gap: 2px;
+}
+.tf-root .tf-split-part {
+  height: 100%;
+  min-width: 0;
+  flex: 0 0 auto;
+  transition: width 600ms var(--ease);
+  background: rgba(var(--ink-rgb), 0.5);
+}
+.tf-root .tf-split-part--accent {
+  background: var(--tf-accent);
+}
+.tf-root .tf-split-part--paid {
+  background: var(--paid);
+}
+.tf-root .tf-split-part--white {
+  background: var(--ink);
+}
+.tf-root .tf-split-part--dim {
+  background: rgba(var(--ink-rgb), 0.34);
+}
+.tf-root .tf-split-part--hatch {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(var(--ink-rgb), 0.46) 0 3px,
+    rgba(var(--ink-rgb), 0.14) 3px 7px
+  );
+}
+.tf-root .tf-split-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.tf-root .tf-split-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tf-root .tf-split-legend b {
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-split-key {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+
+/* ---------------------------------------------------------------- inputs, switch, stepper, tick box */
+.tf-root .tf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-root .tf-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.tf-root .tf-label > :last-child:not(:first-child) {
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 500;
+  font-size: var(--fs-cap);
+}
+/* the class is repeated to outrank the app-wide input rule in ios-modern.css until that rule is retired */
+.tf-root .tf-input.tf-input.tf-input,
+.tf-root .tf-textarea.tf-textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border-radius: var(--r-inner);
+  border: 0;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  color: var(--ink);
+  font-size: 16px;
+}
+.tf-root .tf-textarea.tf-textarea {
+  min-height: 96px;
+  resize: none;
+  line-height: 1.4;
+  display: block;
+}
+.tf-root .tf-input::placeholder,
+.tf-root .tf-textarea::placeholder {
+  color: var(--ink-2);
+  opacity: 1;
+}
+.tf-root .tf-input.tf-input.tf-input:focus-visible,
+.tf-root .tf-textarea.tf-textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ink) inset;
+}
+.tf-root .tf-input.tf-input.tf-input[aria-invalid="true"],
+.tf-root .tf-textarea.tf-textarea[aria-invalid="true"] {
+  box-shadow: 0 0 0 2px var(--attention) inset;
+}
+.tf-root .tf-hint {
+  font-size: var(--fs-cap);
+  color: var(--ink-2);
+}
+.tf-root .tf-hint--good {
+  color: var(--paid);
+}
+.tf-root .tf-hint--bad {
+  color: var(--attention);
+}
+/* the button is the 44 px target; the 52 x 32 track is drawn inside it */
+.tf-root .tf-switch {
+  position: relative;
+  width: 52px;
+  height: var(--tap);
+  flex: none;
+}
+/* the app-wide switch rule in ios-modern.css paints the whole button green: the kit draws its own track */
+.tf-root .tf-switch[aria-checked] {
+  background: none;
+}
+.tf-root .tf-switch::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 6px;
+  height: 32px;
+  border-radius: 16px;
+  background: var(--switch-off);
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  transition: background var(--t) var(--ease);
+}
+.tf-root .tf-switch::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 3px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  transition: transform var(--t) var(--spring);
+}
+.tf-root .tf-switch[aria-checked="true"]::before {
+  background: var(--tf-accent);
+  box-shadow: none;
+}
+.tf-root .tf-switch[aria-checked="true"]::after {
+  transform: translateX(20px);
+}
+.tf-root .tf-switch:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.tf-root .tf-switch:focus-visible::before {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-switch:disabled {
+  opacity: 0.5;
+}
+.tf-root .tf-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--r-pill);
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  padding: 2px;
+  color: var(--ink);
+}
+.tf-root .tf-stepper button {
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.tf-root .tf-stepper button:disabled {
+  opacity: 0.35;
+}
+.tf-root .tf-stepper output {
+  min-width: 30px;
+  padding: 0 2px;
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+/* the button is the 44 px target; the 26 px box is drawn inside it */
+.tf-root .tf-check {
+  width: var(--tap);
+  height: var(--tap);
+  margin: -9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  position: relative;
+  border-radius: 12px;
+}
+.tf-root .tf-check-box {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--well);
+  box-shadow: 0 0 0 1.5px var(--edge) inset;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: transparent;
+  transition: background var(--t-fast);
+}
+.tf-root .tf-check[aria-checked="true"] .tf-check-box {
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  box-shadow: none;
+}
+.tf-root .tf-check:disabled {
+  opacity: 0.5;
+}
+
+/* ---------------------------------------------------------------- photos, postcard, sitting block */
+.tf-root .tf-photo {
+  position: relative;
+  overflow: hidden;
+  background: var(--well);
+  border-radius: var(--r-inner);
+  aspect-ratio: var(--ratio, 4 / 5);
+}
+.tf-root .tf-photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tf-root .tf-photo-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+}
+.tf-root .tf-photo--tint::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--sheet-rgb), 0.1) 0%,
+    rgba(var(--sheet-rgb), 0.3) 55%,
+    rgba(var(--sheet-rgb), 0.86) 100%
+  );
+}
+.tf-root .tf-postcard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  width: 176px;
+  height: 208px;
+  border-radius: var(--r-card);
+  overflow: hidden;
+  text-align: left;
+  flex: none;
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  transition: transform var(--t) var(--ease);
+  background: var(--well);
+}
+.tf-root button.tf-postcard:active,
+.tf-root a.tf-postcard:active {
+  transform: scale(0.975);
+}
+.tf-root .tf-postcard img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tf-root .tf-postcard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  pointer-events: none;
+}
+.tf-root .tf-postcard-stamp {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+/* tags and captions sit on a plate of the sheet colour, so they read on any photo, on every wallpaper */
+.tf-root .tf-postcard-tag {
+  padding: 5px 10px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(var(--sheet-rgb), var(--plate-a));
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.tf-root .tf-postcard-cap {
+  position: relative;
+  margin: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-inner);
+  background: rgba(var(--sheet-rgb), var(--plate-a));
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-postcard-name {
+  display: block;
+  font-size: 17px;
+  font-weight: 600;
+}
+.tf-root .tf-postcard-sub {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-top: 1px;
+}
+.tf-root .tf-postcard--mini {
+  width: 132px;
+  height: 168px;
+  border-radius: 20px;
+}
+.tf-root .tf-postcard--mini .tf-postcard-cap {
+  margin: 6px;
+  padding: 7px 9px;
+  border-radius: 14px;
+}
+.tf-root .tf-postcard--mini .tf-postcard-name {
+  font-size: 14.5px;
+}
+.tf-root .tf-postcard--wide {
+  width: 100%;
+  height: 220px;
+}
+.tf-root .tf-postcard.is-lapsed img {
+  filter: saturate(0.3) brightness(0.8);
+}
+.tf-root .tf-postcard-empty {
+  position: absolute;
+  inset: 0;
+  background: hsl(var(--hue, 260) 50% 34%);
+  background: radial-gradient(
+    120% 90% at 30% 10%,
+    oklch(0.5 0.14 var(--hue, 260)),
+    oklch(0.34 0.11 calc(var(--hue, 260) + 40))
+  );
+}
+/* no photo: the idea itself is the picture */
+.tf-root .tf-postcard-idea {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 46px;
+  font-size: 17px;
+  font-weight: 300;
+  line-height: 1.24;
+  letter-spacing: -0.005em;
+  color: var(--on-photo);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.25);
+}
+.tf-root .tf-postcard:not(:has(.tf-postcard-stamp)) .tf-postcard-idea {
+  top: 14px;
+}
+.tf-root .tf-postcard--mini .tf-postcard-idea {
+  top: 12px;
+  left: 10px;
+  right: 10px;
+  font-size: 14px;
+  -webkit-line-clamp: 4;
+}
+
+.tf-root .tf-block {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 54px;
+  height: var(--h, 160px);
+  border-radius: 22px;
+  overflow: hidden;
+  text-align: left;
+  color: var(--ink);
+  background: var(--well);
+  box-shadow: var(--shadow-float);
+  container-type: inline-size;
+}
+.tf-root .tf-block img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tf-root .tf-block-empty {
+  position: absolute;
+  inset: 0;
+  background: hsl(var(--hue, 260) 50% 34%);
+  background: radial-gradient(
+    120% 90% at 30% 10%,
+    oklch(0.5 0.14 var(--hue, 260)),
+    oklch(0.34 0.11 calc(var(--hue, 260) + 40))
+  );
+}
+/* on the coloured wallpapers a veil of the wallpaper keeps a dark photo from reading as a black slab */
+.tf-root .tf-block::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--block-veil);
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+.tf-root .tf-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  pointer-events: none;
+}
+.tf-root .tf-block-cap {
+  position: absolute;
+  z-index: 3;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: var(--r-inner);
+  min-height: 42px;
+  background: rgba(var(--sheet-rgb), var(--plate-a));
+  -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-block-name {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.tf-root .tf-block-sub {
+  display: block;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.2;
+}
+.tf-root .tf-block-pay {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tf-root .tf-block-brief {
+  display: none;
+}
+/* a narrow block (a week column) shows the short word */
+@container (max-width: 250px) {
+  .tf-root .tf-block-words {
+    display: none;
+  }
+  .tf-root .tf-block-brief {
+    display: inline;
+  }
+}
+.tf-root .tf-block.is-pending img,
+.tf-root .tf-block.is-pending .tf-block-empty {
+  opacity: 0.55;
+}
+.tf-root .tf-block.is-pending::after {
+  box-shadow: none;
+  border: 1.5px dashed rgba(var(--ink-rgb), 0.8);
+}
+.tf-root .tf-block.is-done img {
+  filter: saturate(0.75);
+}
+.tf-root .tf-free {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  height: var(--h, 80px);
+  padding: 0 14px;
+  border-radius: 22px;
+  text-align: left;
+  color: var(--ink);
+  border: 1.5px dashed rgba(var(--ink-rgb), 0.5);
+  background: rgba(var(--ink-rgb), 0.06);
+  font-size: 14.5px;
+}
+.tf-root .tf-free b {
+  font-weight: 600;
+}
+.tf-root .tf-free-trail {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- the tracker, the notification preview */
+.tf-root .tf-steps {
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.tf-root .tf-step {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 0 3px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-2);
+  position: relative;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.tf-root .tf-step::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: calc(50% + 14px);
+  width: calc(100% - 28px);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--hair);
+  transition: background var(--t-slow) var(--ease);
+}
+.tf-root .tf-step:first-child::before {
+  display: none;
+}
+.tf-root .tf-step i {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  margin-bottom: 5px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+  box-shadow: 0 0 0 1.5px var(--ink-3) inset;
+  color: var(--tf-on-accent);
+  font-style: normal;
+  transition:
+    background var(--t) var(--ease),
+    box-shadow var(--t) var(--ease);
+}
+.tf-root .tf-step small {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-step.is-done::before,
+.tf-root .tf-step.is-current::before {
+  background: var(--tf-accent);
+}
+.tf-root .tf-step.is-done i {
+  background: var(--tf-accent);
+  box-shadow: none;
+}
+.tf-root .tf-step.is-done {
+  color: var(--ink);
+}
+.tf-root .tf-step.is-current i {
+  background: var(--well);
+  box-shadow:
+    0 0 0 2px var(--tf-accent) inset,
+    0 0 0 4px rgba(var(--tf-accent-rgb), 0.28);
+}
+.tf-root .tf-step.is-current {
+  color: var(--ink);
+  font-weight: 600;
+}
+.tf-root .tf-step.is-fresh i {
+  animation: tf-step-pop 520ms var(--spring) both;
+}
+@keyframes tf-step-pop {
+  from {
+    transform: scale(0.5);
+    opacity: 0.4;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.tf-root .tf-steps.is-complete .tf-step::before,
+.tf-root .tf-steps.is-complete .tf-step i {
+  background: var(--paid);
+}
+.tf-root .tf-steps.is-complete .tf-step i {
+  color: var(--on-paid);
+}
+.tf-root .tf-notif {
+  display: flex;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 20px;
+  background: var(--tf-glass-strong);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  color: var(--ink);
+}
+.tf-root .tf-notif-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  flex: none;
+  background: var(--tf-solid);
+  color: var(--tf-on-solid);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 17px;
+}
+.tf-root .tf-notif-main {
+  flex: 1;
+  min-width: 0;
+}
+.tf-root .tf-notif-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.tf-root .tf-notif-head time {
+  font-weight: 400;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  flex: none;
+}
+.tf-root .tf-notif-body {
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-notif.is-in {
+  animation: tf-notif-in var(--t-slow) var(--spring) both;
+}
+@keyframes tf-notif-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------------------------------------------------------------- wallpaper picker: each choice is a tiny screen */
+.tf-root.tf-wallpick {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-wallpick-now {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tf-root .tf-wallpick-now b {
+  font-weight: 600;
+}
+.tf-root .tf-wallpick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 10px;
+}
+.tf-root .tf-wallpick-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  border-radius: 18px;
+}
+.tf-root .tf-wallpick-item[aria-checked="true"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+/* the frame draws the chosen ring in the app's own ink, not in the previewed wallpaper's */
+.tf-root .tf-wallpick-frame {
+  display: block;
+  width: 100%;
+  padding: 3px;
+  border-radius: 19px;
+  box-shadow: 0 0 0 2px transparent inset;
+  transition: box-shadow var(--t-fast);
+}
+.tf-root .tf-wallpick-item[aria-checked="true"] .tf-wallpick-frame {
+  box-shadow: 0 0 0 2px var(--ink) inset;
+}
+.tf-root .tf-wallpick-phone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 100%;
+  aspect-ratio: 9 / 14;
+  padding: 7px;
+  border-radius: 16px;
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  transition:
+    transform var(--t-fast) var(--ease),
+    box-shadow var(--t-fast);
+}
+.tf-root .tf-wallpick-phone .tf-wall {
+  z-index: -1;
+}
+.tf-root .tf-wallpick-item:active .tf-wallpick-phone {
+  transform: scale(0.96);
+}
+.tf-root .tf-wallpick-fig {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  font-size: 17px;
+  font-weight: 200;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.tf-root .tf-wallpick-card {
+  display: block;
+  height: 15px;
+  border-radius: 6px;
+  background: var(--tf-glass);
+  box-shadow: var(--shadow-card);
+}
+.tf-root .tf-wallpick-pill {
+  display: block;
+  height: 9px;
+  border-radius: 5px;
+  background: var(--tf-accent);
+}
+
+/* ---------------------------------------------------------------- kit-only surfaces per wallpaper
+   Sheets and toasts are solid enough to read over any screen; these few values differ on Dark and White. */
+html:root,
+[data-wall] {
+  --sheet-shadow: 0 -20px 60px rgba(0, 0, 0, 0.25);
+  --sheet-card: rgba(var(--ink-rgb), 0.1);
+  --toast-a: 0.9;
+  --toast-shadow: 0 0 0 1px var(--edge) inset, 0 12px 30px rgba(0, 0, 0, 0.3);
+  --thumb-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  /* the dimmest point of the light that passes over a slide bar's words: still 4.5:1 */
+  --shimmer-a: 0.55;
+}
+html:root[data-wall="graphite"],
+[data-wall="graphite"] {
+  --sheet-card: rgba(var(--ink-rgb), 0.07);
+  --toast-a: 0.96;
+}
+html:root[data-wall="white"],
+[data-wall="white"] {
+  --sheet-shadow:
+    0 0 0 1px rgba(var(--ink-rgb), 0.06),
+    0 -18px 50px -10px rgba(var(--ink-rgb), 0.22);
+  --sheet-card: #ffffff;
+  --toast-a: 1;
+  --toast-shadow:
+    0 0 0 1px rgba(var(--ink-rgb), 0.1),
+    0 14px 34px -8px rgba(var(--ink-rgb), 0.28);
+  --thumb-shadow: 0 2px 8px rgba(var(--ink-rgb), 0.22);
+  --shimmer-a: 0.74;
+}
+
+/* ---------------------------------------------------------------- screen and top bar */
+/* Fixed to the window, so the page behind never scrolls and a screen sliding in cannot widen it. */
+.tf-root.tf-screen {
+  position: fixed;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  /* one centred column, 440 px at most, with the gutter inside it */
+  padding: calc(var(--safe-top) + 6px)
+    max(var(--gutter), calc(50% - 220px + var(--gutter)))
+    calc(var(--safe-bottom) + 28px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+/* the practice banner takes the top 32 px */
+.tf-root.tf-screen:where(.practice-app *) {
+  top: 32px;
+}
+.tf-root.tf-screen::-webkit-scrollbar,
+.tf-root .tf-sheet-body::-webkit-scrollbar {
+  display: none;
+}
+.tf-root.tf-screen > * {
+  flex: none;
+}
+/* set by the screen as it arrives: "forward" slides in from the right, "back" from the left */
+.tf-root.tf-screen[data-enter] {
+  animation: tf-in var(--t-slow) var(--ease) both;
+}
+.tf-root.tf-screen[data-enter="back"] {
+  animation-name: tf-in-back;
+}
+/* room for the toast, so the last control of a screen is never under it */
+.tf-root.tf-screen:where(html.tf-has-toast *) {
+  padding-bottom: calc(var(--safe-bottom) + 28px + 64px);
+}
+@keyframes tf-in {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes tf-in-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.tf-root .tf-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--tap);
+  margin: 0 -6px;
+}
+.tf-root .tf-topbar-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 44px;
+}
+.tf-root .tf-topbar-side--end {
+  justify-content: flex-end;
+}
+.tf-root .tf-topbar-title {
+  flex: 1;
+  text-align: center;
+  font-family: var(--font);
+  font-size: 17px;
+  font-weight: 600;
+  padding: 0 6px;
+  min-width: 0;
+}
+.tf-root .tf-topbar--left .tf-topbar-title {
+  text-align: left;
+}
+
+/* ---------------------------------------------------------------- touch fill bar (the slider is the bar) */
+.tf-root .tf-fill {
+  position: relative;
+  height: 56px;
+  border-radius: var(--r-inner);
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--ink);
+}
+/* the ring sits outside the bar, which clips its own children */
+.tf-root .tf-fill:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--hair) inset,
+    0 0 0 5px var(--focus-halo);
+}
+.tf-root .tf-fill--slim {
+  height: 44px;
+}
+.tf-root .tf-fill-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tf-root .tf-fill-wrap .tf-fill {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tf-root .tf-fill-step {
+  flex: none;
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  transition:
+    transform var(--t-fast) var(--ease),
+    opacity var(--t-fast);
+}
+.tf-root .tf-fill-step:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.tf-root .tf-fill-step:disabled {
+  opacity: 0.35;
+}
+.tf-root .tf-fill-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tf-root .tf-fill-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--p, 0%);
+  background:
+    linear-gradient(90deg, rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0)),
+    var(--tf-accent);
+  border-radius: inherit;
+  min-width: 10px;
+  transition: width var(--t-fast) var(--ease);
+}
+.tf-root .tf-fill.is-dragging .tf-fill-bar {
+  transition: none;
+}
+.tf-root .tf-fill-bar::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  width: 4px;
+  height: 22px;
+  margin-top: -11px;
+  border-radius: 2px;
+  background: var(--tf-on-accent);
+  opacity: 0.45;
+}
+/* the words are drawn twice: once in ink, once in the ink that sits on the accent, cut at the fill */
+.tf-root .tf-fill-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  pointer-events: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tf-root .tf-fill-text > span:first-child {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tf-root .tf-fill-text--on {
+  color: var(--tf-on-accent);
+  clip-path: inset(0 calc(100% - var(--p, 0%)) 0 0);
+}
+.tf-root .tf-fill-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(var(--ink-rgb), 0.7);
+  pointer-events: none;
+  font-style: normal;
+}
+.tf-root .tf-fill-ticklabel {
+  position: absolute;
+  top: 3px;
+  margin-left: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* locked: one look everywhere. A grey fill, a lock beside the value, no outline */
+.tf-root .tf-fill[aria-disabled="true"] {
+  cursor: default;
+  box-shadow: none;
+}
+.tf-root .tf-fill[aria-disabled="true"] .tf-fill-bar {
+  background: rgba(var(--ink-rgb), 0.2);
+}
+.tf-root .tf-fill[aria-disabled="true"] .tf-fill-bar::after {
+  display: none;
+}
+.tf-root .tf-fill[aria-disabled="true"] .tf-fill-text--on {
+  color: var(--ink);
+}
+.tf-root .tf-fill--split .tf-fill-rest {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(var(--ink-rgb), 0.22) 0 3px,
+    transparent 3px 8px
+  );
+}
+
+/* ---------------------------------------------------------------- slide to confirm */
+.tf-root .tf-slide {
+  position: relative;
+  height: var(--tap-primary);
+  border-radius: 28px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+  color: var(--ink);
+}
+.tf-root .tf-slide-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--x, 0px) + 56px);
+  border-radius: 28px;
+  background: var(--tf-accent);
+}
+/* the label fades as the thumb travels and is cut at the thumb, so no word is ever sliced or seen through the fill */
+.tf-root .tf-slide-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 20px 0 64px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.15;
+  pointer-events: none;
+  opacity: clamp(0, calc(1 - var(--k, 0) * 3.4), 1);
+  clip-path: inset(0 0 0 calc(var(--x, 0px) + 58px));
+}
+.tf-root .tf-slide-label em {
+  font-style: normal;
+  opacity: 0.72;
+}
+.tf-root .tf-slide-label span {
+  color: var(--ink);
+}
+/* a slow light passes over the words. Where clipped text is not supported the words stay in plain ink */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .tf-root .tf-slide-label span {
+    background: linear-gradient(
+      100deg,
+      var(--ink) 0%,
+      var(--ink) 40%,
+      rgba(var(--ink-rgb), var(--shimmer-a)) 50%,
+      var(--ink) 60%,
+      var(--ink) 100%
+    );
+    background-size: 240% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: tf-shimmer 3.2s linear infinite;
+  }
+  .tf-root .tf-slide.is-short .tf-slide-label span,
+  .tf-root .tf-slide[aria-disabled="true"] .tf-slide-label span {
+    animation: none;
+    background: none;
+    color: var(--ink);
+  }
+}
+@keyframes tf-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+.tf-root .tf-slide-thumb {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: translate3d(var(--x, 0px), 0, 0);
+  cursor: grab;
+  touch-action: none;
+  box-shadow: var(--thumb-shadow);
+}
+/* the whole 56 px of the bar's height takes the finger */
+.tf-root .tf-slide-thumb::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.tf-root .tf-slide-thumb:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: -3px;
+  box-shadow:
+    var(--thumb-shadow),
+    0 0 0 6px var(--focus-halo);
+}
+.tf-root .tf-slide-thumb:disabled {
+  cursor: default;
+}
+.tf-root .tf-slide.is-dragging .tf-slide-thumb {
+  cursor: grabbing;
+}
+.tf-root .tf-slide:not(.is-dragging) .tf-slide-thumb,
+.tf-root .tf-slide:not(.is-dragging) .tf-slide-fill {
+  transition:
+    transform var(--t) var(--spring),
+    width var(--t) var(--spring),
+    opacity var(--t);
+}
+.tf-root .tf-slide.is-nudge .tf-slide-thumb {
+  animation: tf-nudge 520ms var(--ease);
+}
+.tf-root .tf-slide.is-nudge-again .tf-slide-thumb {
+  animation: tf-nudge-again 520ms var(--ease);
+}
+@keyframes tf-nudge {
+  40% {
+    transform: translate3d(26px, 0, 0);
+  }
+}
+@keyframes tf-nudge-again {
+  40% {
+    transform: translate3d(26px, 0, 0);
+  }
+}
+/* sending: the bar is full, the thumb rests at the far end and turns */
+.tf-root .tf-slide.is-busy .tf-slide-fill {
+  width: 100%;
+}
+.tf-root .tf-slide.is-busy .tf-slide-thumb {
+  box-shadow: none;
+  cursor: progress;
+}
+.tf-root .tf-slide-busy {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 60px 0 20px;
+  color: var(--tf-on-accent);
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+.tf-root .tf-spin {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid currentColor;
+  border-right-color: transparent;
+  animation: tf-spin 800ms linear infinite;
+}
+@keyframes tf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.tf-root .tf-slide.is-done .tf-slide-fill {
+  width: 100%;
+  opacity: 1;
+}
+.tf-root .tf-slide.is-done .tf-slide-thumb {
+  opacity: 0;
+}
+.tf-root .tf-slide-done {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--tf-on-accent);
+  font-weight: 600;
+  opacity: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+  padding: 0 16px;
+  text-align: center;
+}
+.tf-root .tf-slide.is-done .tf-slide-done {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--t) var(--ease),
+    transform var(--t) var(--spring);
+}
+.tf-root .tf-slide.is-done .tf-slide-done svg:not(.tf-icon) path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: tf-tick 380ms 80ms var(--ease) forwards;
+}
+@keyframes tf-tick {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.tf-root .tf-slide[aria-disabled="true"] {
+  opacity: 0.5;
+}
+.tf-root .tf-slide.is-shake {
+  animation: tf-shake 360ms var(--ease);
+}
+@keyframes tf-shake {
+  20% {
+    transform: translateX(-6px);
+  }
+  50% {
+    transform: translateX(5px);
+  }
+  80% {
+    transform: translateX(-3px);
+  }
+}
+.tf-root .tf-slide--danger .tf-slide-fill,
+.tf-root .tf-slide--danger .tf-slide-thumb {
+  background: var(--attention);
+  color: var(--on-attention);
+}
+.tf-root .tf-slide--danger .tf-slide-done,
+.tf-root .tf-slide--danger .tf-slide-busy {
+  color: var(--on-attention);
+}
+.tf-root .tf-slide-hint {
+  margin-top: 8px;
+  text-align: center;
+  font-size: var(--fs-cap);
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- sheet */
+.tf-root.tf-sheets {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: none;
+}
+.tf-root .tf-sheet-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.tf-root .tf-sheet-layer.is-closing {
+  pointer-events: none;
+}
+.tf-root .tf-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease);
+  touch-action: none;
+}
+.tf-root .tf-sheet-layer.is-open .tf-scrim {
+  opacity: 1;
+}
+.tf-root .tf-sheet {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  max-height: calc(100% - var(--safe-top) - 8px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 30px 30px 0 0;
+  color: var(--ink);
+  background: rgba(var(--sheet-rgb), var(--sheet-a));
+  -webkit-backdrop-filter: blur(30px) saturate(1.4);
+  backdrop-filter: blur(30px) saturate(1.4);
+  box-shadow:
+    0 0 0 1px var(--hair) inset,
+    0 1px 0 0 var(--edge) inset,
+    var(--sheet-shadow);
+  transform: translate3d(0, 105%, 0);
+  transition: transform var(--t-slow) var(--spring);
+  will-change: transform;
+}
+.tf-root .tf-sheet:focus,
+.tf-root .tf-sheet:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--hair) inset,
+    0 1px 0 0 var(--edge) inset,
+    var(--sheet-shadow);
+}
+.tf-root .tf-sheet--tall {
+  height: calc(100% - var(--safe-top) - 8px);
+}
+.tf-root .tf-sheet-layer.is-open .tf-sheet {
+  transform: translate3d(0, var(--drag, 0px), 0);
+}
+.tf-root .tf-sheet-layer.is-dragging .tf-sheet,
+.tf-root .tf-sheet-layer.is-dragging .tf-scrim {
+  transition: none;
+}
+.tf-root .tf-sheet-head {
+  flex: none;
+  position: relative;
+  padding: 22px 64px 8px var(--gutter);
+  min-height: 58px;
+  touch-action: none;
+  cursor: grab;
+}
+.tf-root .tf-sheet-head--bare {
+  min-height: 30px;
+  padding-bottom: 0;
+}
+.tf-root .tf-grabber {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 40px;
+  height: 5px;
+  margin-left: -20px;
+  border-radius: 3px;
+  background: rgba(var(--ink-rgb), 0.42);
+}
+.tf-root .tf-sheet-title {
+  font-family: var(--font);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-sheet-close {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  background: rgba(var(--ink-rgb), 0.12);
+}
+.tf-root .tf-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 8px var(--gutter) calc(var(--safe-bottom) + 20px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.tf-root .tf-sheet-body > * {
+  flex: none;
+}
+.tf-root .tf-sheet .tf-card {
+  background: var(--sheet-card);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.tf-root .tf-sheet-foot {
+  position: sticky;
+  bottom: calc((var(--safe-bottom) + 20px) * -1);
+  margin: auto calc(var(--gutter) * -1) calc((var(--safe-bottom) + 20px) * -1);
+  padding: 12px var(--gutter) calc(var(--safe-bottom) + 14px);
+  background: linear-gradient(
+    rgba(var(--sheet-rgb), 0),
+    rgba(var(--sheet-rgb), 0.94) 26%
+  );
+  z-index: 2;
+}
+
+/* ---------------------------------------------------------------- toast and undo pill */
+.tf-root.tf-toasts {
+  position: fixed;
+  z-index: 90;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--safe-bottom) + 14px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  padding: 0 16px;
+}
+.tf-root .tf-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(100%, 440px);
+  min-height: 56px;
+  padding: 8px 20px;
+  border-radius: 28px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  background: rgba(var(--sheet-rgb), var(--toast-a));
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+  box-shadow: var(--toast-shadow);
+  animation: tf-toast-in var(--t-slow) var(--spring) both;
+}
+/* a plain toast never blocks the control under it; only the Undo pill takes taps */
+.tf-root .tf-toast:not(.tf-toast--undo) {
+  pointer-events: none;
+}
+.tf-root .tf-toast.is-out {
+  position: absolute;
+  bottom: 0;
+  pointer-events: none;
+  animation: tf-toast-out var(--t) var(--ease) both;
+}
+/* 56 px in all: the 48 px Undo button and 4 px around it */
+.tf-root .tf-toast--undo {
+  padding: 4px 4px 4px 20px;
+  touch-action: none;
+}
+.tf-root .tf-toast-undo {
+  position: relative;
+  min-height: 48px;
+  min-width: 96px;
+  padding: 0 18px 0 40px;
+  border-radius: 24px;
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  font-weight: 700;
+  font-size: 15px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.tf-root .tf-toast-undo svg {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  margin-top: -9px;
+  transform: rotate(-90deg);
+}
+.tf-root .tf-toast-undo circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 44;
+  stroke-dashoffset: 0;
+  animation: tf-countdown var(--undo-ms, 8000ms) linear forwards;
+}
+.tf-root .tf-toast.is-held .tf-toast-undo circle {
+  animation-play-state: paused;
+}
+@keyframes tf-countdown {
+  to {
+    stroke-dashoffset: 44;
+  }
+}
+@keyframes tf-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes tf-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* ---------------------------------------------------------------- the proposal: one drawing of a quote */
+.tf-root .tf-prop {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tf-root .tf-prop-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.tf-root .tf-prop-title {
+  font-family: var(--font);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-prop-head .tf-cap {
+  margin-top: 2px;
+}
+.tf-root .tf-prop-total {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+  text-align: right;
+  white-space: nowrap;
+}
+.tf-root .tf-prop-total .tf-num {
+  font-size: 26px;
+  font-weight: 300;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+.tf-root .tf-prop-total small {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+.tf-root .tf-prop-dates {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-prop-dates li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  font-size: 15px;
+}
+/* sitting dots are plain: colour is kept for what is paid, waiting or taken */
+.tf-root .tf-prop-dates i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: 0 0 0 2px var(--ink-2) inset;
+}
+.tf-root .tf-prop-dates li:first-child i {
+  background: var(--ink-2);
+}
+.tf-root .tf-prop-dates li + li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -10px;
+  width: 2px;
+  height: 20px;
+  border-radius: 1px;
+  background: var(--hair);
+}
+.tf-root .tf-prop-dates b {
+  font-weight: 600;
+  min-width: 92px;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-prop-dates span {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-prop-more i {
+  box-shadow: 0 0 0 2px var(--edge) inset;
+}
+.tf-root .tf-prop-dates li.is-taken i {
+  background: var(--attention);
+  box-shadow: none;
+}
+.tf-root .tf-prop-dates li.is-taken span {
+  color: var(--ink);
+  font-weight: 600;
+}
+.tf-root .tf-prop-pay {
+  display: flex;
+  flex-direction: column;
+  padding-top: 2px;
+}
+.tf-root .tf-prop-pay-cap {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-prop-fig {
+  font-family: var(--font);
+  font-size: clamp(46px, 14.5vw, 56px);
+  font-weight: 200;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  margin: 2px 0 6px -2px;
+}
+.tf-root .tf-prop-fig.is-long {
+  font-size: clamp(34px, 11vw, 46px);
+}
+.tf-root .tf-prop-pay .tf-cap {
+  line-height: 1.4;
+}
+.tf-root .tf-prop-status {
+  padding-top: 2px;
+}
+
+/* ---------------------------------------------------------------- kit gallery (practice preview only) */
+.tf-root .tf-kit-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-kit-icons {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 12px 4px;
+  justify-items: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:root {
+    --t-fast: 1ms;
+    --t: 1ms;
+    --t-slow: 1ms;
+  }
+  .tf-wall .tf-glow {
+    animation: none;
+  }
+  .tf-root,
+  .tf-root *,
+  .tf-root *::before,
+  .tf-root *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

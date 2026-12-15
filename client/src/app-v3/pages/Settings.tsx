@@ -38,7 +38,7 @@ import {
   Section,
 } from "../design/primitives";
 import { AccountEditor, BusinessEditor } from "./SettingsEditors";
-import { WallpaperPicker } from "../design/WallpaperPicker";
+import { AppearanceCard, DepositCard } from "../flow/settings";
 import { trpc } from "@/lib/trpc";
 import { resolveDepositPercentage, resolvePaymentTier } from "@shared/fees";
 import { parseSchedule } from "../design/calendarDays";
@@ -57,6 +57,10 @@ export default function Settings() {
     user?.role === "merchant" ? "/account-settings" : "/settings";
   const back = () => go(settingsPath);
   const values = useSettingValues(artist && !section);
+  // "/settings?show=deposit" opens the list with that card in view, once the card is drawn
+  const show = new URLSearchParams(search).get("show");
+  const matches = (words: string) =>
+    words.toLowerCase().includes(filter.trim().toLowerCase());
   if (section === "profile") return <AccountEditor />;
   if (section === "notifications") return <Notifications />;
   if (section === "business" && artist) return <BusinessEditor />;
@@ -234,8 +238,13 @@ export default function Settings() {
           </Section>
         ) : null;
       })}
-      <Section title="Appearance">
-        <WallpaperPicker />
+      {artist && matches("Deposit percentage payment split") && (
+        <DepositCard scrollIntoViewWhenReady={show === "deposit"} />
+      )}
+      {matches("Appearance wallpaper theme dark white colour") && (
+        <AppearanceCard />
+      )}
+      <Section title="This device">
         <Row
           title="Reload latest version"
           detail={`Version ${APP_VERSION}`}

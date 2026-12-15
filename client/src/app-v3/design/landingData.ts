@@ -1,4 +1,5 @@
 /* Pure helpers for the client and supplier landing pages, kept apart so they can be tested without the API. */
+import { calculateTransactionFees, type PaymentTier } from "@shared/fees";
 
 const DAY = 86400000;
 const midnight = (t: number) => {
@@ -9,17 +10,27 @@ const midnight = (t: number) => {
 
 /** Whole calendar days from today until a date: 0 today, 1 tomorrow. */
 export function daysUntil(date: string | Date, now: number) {
-  return Math.max(0, Math.round((midnight(new Date(date).getTime()) - midnight(now)) / DAY));
+  return Math.max(
+    0,
+    Math.round((midnight(new Date(date).getTime()) - midnight(now)) / DAY)
+  );
 }
 
 /** The most recent finished sitting that may still be healing (within `window` days), and which day of
  *  healing it is. The artist's aftercare guide decides the real length once it loads. */
 export function healingDay<
-  T extends { status: string; endsAt: string; completedAt?: string | Date | null },
+  T extends {
+    status: string;
+    endsAt: string;
+    completedAt?: string | Date | null;
+  },
 >(past: T[], now: number, window = 30) {
   const done = past
     .filter(a => a.status === "completed")
-    .map(a => ({ sitting: a, at: new Date(a.completedAt || a.endsAt).getTime() }))
+    .map(a => ({
+      sitting: a,
+      at: new Date(a.completedAt || a.endsAt).getTime(),
+    }))
     .filter(x => Number.isFinite(x.at) && x.at <= now)
     .sort((a, b) => b.at - a.at)[0];
   if (!done) return null;
@@ -135,15 +146,36 @@ export function sittingMoney(row: SittingRow) {
   return { estimateCents, paidCents, remainingCents };
 }
 
-/** Money still to come from sittings booked over the next `days` days. */
-export function bookedAhead(sittings: SittingRow[], now: number, days = 56) {
-  const until = now + days * DAY;
+/**
+ * Booked ahead: the one rule for Home and Money. Money still to come from confirmed sittings that
+ * start in this week (from Monday) or the eight weeks after it, counting only what is left to pay on
+ * each, after the plan's fee on that payment (shared/fees). A finished sitting that still owes is
+ * money to collect, not money booked ahead, so it is left out.
+ */
+export function bookedAhead(
+  sittings: { status: string; start: number; remainingCents: number }[],
+  now: number,
+  tier: PaymentTier
+) {
+  const today = new Date(midnight(now));
+  const monday = new Date(today);
+  monday.setDate(monday.getDate() - ((today.getDay() + 6) % 7));
+  const until = new Date(monday);
+  until.setDate(until.getDate() + 63);
   return sittings
-    .filter(s => {
-      const t = new Date(s.startTime).getTime();
-      return t > now && t < until;
-    })
-    .reduce((sum, s) => sum + sittingMoney(s).remainingCents, 0);
+    .filter(
+      s =>
+        s.status === "confirmed" &&
+        s.remainingCents > 0 &&
+        s.start >= monday.getTime() &&
+        s.start < until.getTime()
+    )
+    .reduce(
+      (sum, s) =>
+        sum +
+        calculateTransactionFees(s.remainingCents, tier).artistPayoutCents,
+      0
+    );
 }
 
 /** Weeks for the money river, Monday to Sunday: what was earned in each past week (from the daily
@@ -319,25 +351,14 @@ export function share(part: number, whole: number) {
   return whole > 0 ? Math.max(0, Math.min(1, part / whole)) : 0;
 }
 
-/** Net earnings in the last `days` days, from the daily earnings. */
-export function earnedSince(
-  daily: { date: string; netCents: number }[],
-  now: number,
-  days = 56
-) {
-  const from = new Date(midnight(now) - days * DAY).toLocaleDateString("en-CA");
-  const today = new Date(now).toLocaleDateString("en-CA");
-  return daily
-    .filter(d => d.date >= from && d.date <= today)
-    .reduce((sum, d) => sum + (d.netCents || 0), 0);
-}
-
 /** Takings from paid and fulfilled orders placed between two times. */
 export function soldBetween(orders: Order[], from: number, to: number) {
   return orders
     .filter(o => {
       const t = o.createdAt ? new Date(o.createdAt).getTime() : NaN;
-      return (o.status === "paid" || o.status === "fulfilled") && t > from && t <= to;
+      return (
+        (o.status === "paid" || o.status === "fulfilled") && t > from && t <= to
+      );
     })
     .reduce((sum, o) => sum + (o.totalAmountCents || 0), 0);
 }
@@ -346,12 +367,8 @@ export function soldBetween(orders: Order[], from: number, to: number) {
 export function ordersSince(orders: Order[], now: number, days = 30) {
   return orders.filter(o => {
     const t = o.createdAt ? new Date(o.createdAt).getTime() : NaN;
-    return (o.status === "paid" || o.status === "fulfilled") && t > now - days * DAY;
+    return (
+      (o.status === "paid" || o.status === "fulfilled") && t > now - days * DAY
+    );
   }).length;
-}
-
-/** Requests still in progress: everything until the deposit is verified, or the request is lost or archived. */
-export function openRequests<T extends { status: string }>(leads: T[]) {
-  const closed = ["deposit_verified", "scheduled", "completed", "lost", "archived"];
-  return leads.filter(l => !closed.includes(l.status));
 }

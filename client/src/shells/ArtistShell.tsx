@@ -61,10 +61,11 @@ function ArrivalOverlay() {
   }
 
   const appointment = activeCheckIn.appointment;
-  // The sitting's own page asks the same question on its live card.
+  // The sitting's own page asks the same question on its live card, and so does Home on its Now card.
   if (
-    appointment.conversationId &&
-    path === `/projects/${appointment.conversationId}`
+    path === "/dashboard" ||
+    (appointment.conversationId &&
+      path === `/projects/${appointment.conversationId}`)
   )
     return null;
 

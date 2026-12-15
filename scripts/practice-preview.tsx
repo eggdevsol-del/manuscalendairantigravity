@@ -21,8 +21,19 @@ import "../client/src/app-v3/design/system.css";
 import "../client/src/app-v3/design/ivory.css";
 import "../client/src/app-v3/design/simple-ivory.css";
 import "../client/src/app-v3/design/ios-modern.css";
-import { applyWallpaper } from "../client/src/app-v3/design/wallpaper";
-applyWallpaper();
+import "../client/src/app-v3/flow/flow.css";
+import {
+  applyWallpaper,
+  isWallpaperId,
+} from "../client/src/app-v3/design/wallpaper";
+import { Wallpaper } from "../client/src/app-v3/flow/Wallpaper";
+import { FlowKitGallery } from "../client/src/app-v3/flow/FlowKitGallery";
+import { ToastHost } from "../client/src/app-v3/flow/Toast";
+// Preview-only switches in the address: "#kit" shows the Flow kit gallery in place of the tutorial, and
+// "wall=<id>" picks a wallpaper for this visit without saving it, as in "#kit&wall=white".
+const previewHash = new URLSearchParams(location.hash.slice(1));
+const previewWall = previewHash.get("wall");
+applyWallpaper(isWallpaperId(previewWall) ? previewWall : undefined);
 // The preview is offline: any server call a shared component makes (such as "who is signed in")
 // resolves to nothing, so screens render in their signed-out form.
 const offlineLink = () => () =>
@@ -123,7 +134,16 @@ function Preview() {
 createRoot(document.getElementById("root")!).render(
   <trpc.Provider client={trpcClient} queryClient={queryClient}>
     <QueryClientProvider client={queryClient}>
-      <Preview />
+      <Wallpaper />
+      {previewHash.has("kit") ? (
+        <FlowKitGallery />
+      ) : (
+        <>
+          {/* the app mounts this beside its routes; the preview has no App around it */}
+          <ToastHost />
+          <Preview />
+        </>
+      )}
     </QueryClientProvider>
   </trpc.Provider>
 );

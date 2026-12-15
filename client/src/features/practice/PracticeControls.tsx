@@ -1,6 +1,5 @@
 import { PracticeFlowGuide } from "./PracticeFlowGuide";
 import { ArtistRoutes } from "@/shells/ArtistRoutes";
-import Navigation from "@/app-v3/design/Navigation";
 import { BottomNavProvider } from "@/contexts/BottomNavContext";
 import { PRACTICE_TOURS } from "@shared/practiceTours";
 import { Component, type ReactNode } from "react";
@@ -223,7 +222,6 @@ export function PracticeControls({
                 <PracticeBoundary key={route}>
                   <ArtistRoutes />
                 </PracticeBoundary>
-                <Navigation />
                 <PracticeFlowGuide state={state} resolve={resolve} />
                 {notice && (
                   <div role="status" className="practice-notice">

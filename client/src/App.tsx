@@ -18,6 +18,8 @@ import { UpdateBanner } from "@/components/UpdateBanner";
 import { PaymentRequestBanner } from "@/components/PaymentRequestBanner";
 import { TooltipTourProvider } from "@/components/tooltip-tour";
 import { useVersionCheck } from "@/lib/useVersionCheck";
+import { FlowHost } from "@/app-v3/flow/FlowHost";
+import { ToastHost } from "@/app-v3/flow/Toast";
 import PublicArtistProfile from "@/app-v3/pages/PublicArtist";
 
 import {
@@ -323,11 +325,14 @@ function App() {
             <TooltipTourProvider>
               <TooltipProvider>
                 <Toaster />
+                <ToastHost />
                 <UpdateBanner />
                 <AuthOnlyBanners />
                 <ActionPanel />
                 <ErrorBoundary boundary="app-root">
-                  <Router />
+                  <FlowHost>
+                    <Router />
+                  </FlowHost>
                 </ErrorBoundary>
               </TooltipProvider>
             </TooltipTourProvider>

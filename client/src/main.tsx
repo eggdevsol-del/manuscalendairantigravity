@@ -21,7 +21,9 @@ import "./app-v3/design/system.css";
 import "./app-v3/design/ivory.css";
 import "./app-v3/design/simple-ivory.css";
 import "./app-v3/design/ios-modern.css";
+import "./app-v3/flow/flow.css";
 import { applyWallpaper } from "./app-v3/design/wallpaper";
+import { Wallpaper } from "./app-v3/flow/Wallpaper";
 import { registerServiceWorker } from "./lib/pwa";
 import { initializeAnalytics } from "./lib/analytics";
 import { initGlobalErrorListeners } from "./lib/errorReporter";
@@ -180,6 +182,7 @@ if (NATIVE_API_BASE_MISSING) {
     <GoogleAuthWrapper>
       <trpc.Provider client={trpcClient} queryClient={queryClient}>
         <QueryClientProvider client={queryClient}>
+          <Wallpaper />
           <WorkspaceSync />
           <OfflineNotice
             onReconnect={() =>

@@ -1,80 +1,121 @@
-/** iOS Modern wallpapers: the same design in several colourways. The choice is per device. */
+/**
+ * Wallpapers: the same design in eight colourways (six coloured, Dark and White). The choice is per device.
+ * The colours the app paints with are the [data-wall] token blocks at the top of ios-modern.css; the
+ * values here are a preview of each one for places that cannot read those tokens.
+ */
 export type WallpaperId =
   | "violet"
   | "ocean"
   | "sunset"
   | "forest"
-  | "graphite"
   | "rose"
-  | "dawn";
+  | "dawn"
+  | "graphite"
+  | "white";
 
 export interface Wallpaper {
   id: WallpaperId;
   name: string;
-  /** Preview gradient, matching the --wall token in ios-modern.css. */
+  /** Preview gradient, matching the --w1 to --w4 stops in ios-modern.css. */
   background: string;
   accent: string;
+  /** Text colour on this wallpaper. */
+  ink: string;
+  /** A card on this wallpaper, flattened to one colour. */
+  card: string;
+  /** Light wallpapers take dark ink and a light status bar. */
+  scheme: "dark" | "light";
 }
+
+const gradient = (a: string, b: string, c: string, d: string) =>
+  `linear-gradient(168deg,${a},${b} 34%,${c} 68%,${d})`;
 
 export const WALLPAPERS: Wallpaper[] = [
   {
     id: "violet",
     name: "Midnight",
-    background:
-      "linear-gradient(170deg,#1b1840,#2e2766 38%,#4b3592 72%,#7a4cad)",
+    background: gradient("#1b1840", "#2e2766", "#4b3592", "#7a4cad"),
     accent: "#ff6a5c",
+    ink: "#ffffff",
+    card: "#4a4078",
+    scheme: "dark",
   },
   {
     id: "ocean",
     name: "Ocean",
-    background:
-      "linear-gradient(170deg,#071a33,#0b3157 40%,#10577a 75%,#1b8a9a)",
-    accent: "#ffb340",
+    background: gradient("#10427c", "#0d4f88", "#0f6090", "#17799a"),
+    accent: "#ff9ed2",
+    ink: "#ffffff",
+    card: "#2a5677",
+    scheme: "dark",
   },
   {
     id: "sunset",
     name: "Sunset",
-    background:
-      "linear-gradient(170deg,#2a1033,#6b1f4f 40%,#c2455a 75%,#f08a5d)",
-    accent: "#ffd166",
+    background: gradient("#5c1a60", "#8a2458", "#ad3644", "#c2542b"),
+    accent: "#8fe3ff",
+    ink: "#ffffff",
+    card: "#76404b",
+    scheme: "dark",
   },
   {
     id: "forest",
     name: "Forest",
-    background:
-      "linear-gradient(170deg,#0c1f17,#173a2b 40%,#2b5e45 75%,#5c8f6a)",
-    accent: "#f2c14e",
-  },
-  {
-    id: "graphite",
-    name: "Graphite",
-    background:
-      "linear-gradient(170deg,#121417,#262a31 40%,#3e4550 75%,#66707e)",
-    accent: "#0a84ff",
+    background: gradient("#124c3c", "#17594a", "#1f6a52", "#2f7a55"),
+    accent: "#d9c2ff",
+    ink: "#ffffff",
+    card: "#2f5c4b",
+    scheme: "dark",
   },
   {
     id: "rose",
-    name: "Rosé",
-    background:
-      "linear-gradient(170deg,#2b0f1e,#5c1a3a 40%,#a03a63 75%,#e07a9a)",
-    accent: "#ffffff",
+    name: "Rose",
+    background: gradient("#6c1c56", "#8e2662", "#b0326e", "#c24a78"),
+    accent: "#c8f1ff",
+    ink: "#ffffff",
+    card: "#7b3f5f",
+    scheme: "dark",
   },
   {
     id: "dawn",
     name: "Dawn",
-    background:
-      "linear-gradient(170deg,#3b3a7a,#7a6cc2 40%,#d89bc4 75%,#ffc39a)",
-    accent: "#ff5e7e",
+    background: gradient("#5a3c8c", "#8a4a8c", "#b85a80", "#d47a68"),
+    accent: "#a9c8ff",
+    ink: "#ffffff",
+    card: "#77505f",
+    scheme: "dark",
+  },
+  {
+    id: "graphite",
+    name: "Dark",
+    background: gradient("#131417", "#16181c", "#1a1c21", "#1f2127"),
+    accent: "#8ab4ff",
+    ink: "#ffffff",
+    card: "#292b31",
+    scheme: "dark",
+  },
+  {
+    id: "white",
+    name: "White",
+    background: gradient("#fbfbfc", "#f8f8fa", "#f5f5f8", "#f2f3f6"),
+    accent: "#4a3aa7",
+    ink: "#16181d",
+    card: "#ffffff",
+    scheme: "light",
   },
 ];
 
 const KEY = "tattoi-wallpaper";
 const EVENT = "tattoi-wallpaper";
 
+export function isWallpaperId(value: unknown): value is WallpaperId {
+  return WALLPAPERS.some(w => w.id === value);
+}
+
 export function getWallpaper(): WallpaperId {
   try {
-    const v = localStorage.getItem(KEY) as WallpaperId | null;
-    if (v && WALLPAPERS.some(w => w.id === v)) return v;
+    const v = localStorage.getItem(KEY);
+    if (isWallpaperId(v)) return v;
   } catch {}
   return "violet";
 }

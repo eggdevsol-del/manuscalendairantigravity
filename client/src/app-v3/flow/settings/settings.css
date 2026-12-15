@@ -1,0 +1,421 @@
+/* Tattoi Flow: the settings cards (a control beside its live preview). Kit rules: everything sits
+   under .tf-root and every colour is a wallpaper token, so the cards read on all eight wallpapers. */
+
+.tf-root .tf-set-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: left;
+}
+/* a link into Settings brings the card up to the top of the screen, clear of the status bar */
+.tf-root .tf-set-card--deposit {
+  container-type: inline-size;
+  scroll-margin-top: calc(16px + env(safe-area-inset-top, 0px));
+}
+.tf-root .tf-set-dep-body,
+.tf-root .tf-set-dep-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+/* wide: what the client pays sits beside the bar that sets it */
+@container (min-width: 680px) {
+  .tf-root .tf-set-dep-body {
+    display: grid;
+    grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+    align-items: center;
+    gap: 28px;
+  }
+}
+.tf-root .tf-set-head {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.tf-root .tf-set-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tf-root .tf-set-head .tf-h,
+.tf-root .tf-set-head .tf-sub {
+  margin: 0;
+  color: var(--ink);
+}
+.tf-root .tf-set-head .tf-sub {
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- the quiet Saved tick */
+/* it floats over the head so the title and its line keep the full width */
+.tf-root .tf-set-saved {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.tf-root .tf-set-saved-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  opacity: 0;
+  transform: translateY(-4px) scale(0.96);
+  transition:
+    opacity var(--t) var(--ease),
+    transform var(--t) var(--ease);
+}
+.tf-root .tf-set-saved.is-on .tf-set-saved-pill {
+  opacity: 1;
+  transform: none;
+}
+.tf-root .tf-set-saved-pill svg {
+  color: var(--paid);
+}
+
+/* ---------------------------------------------------------------- deposit: what the client pays */
+.tf-root .tf-set-pay {
+  padding: 14px 14px 8px;
+  border-radius: 18px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-set-pay-fig {
+  margin-top: 2px;
+  font-size: 46px;
+  font-weight: 200;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.tf-root .tf-set-pay-rows {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-set-pay-rows .tf-kv {
+  padding: 5px 0;
+}
+.tf-root .tf-set-pay-rows .tf-kv--total {
+  padding-top: 9px;
+}
+
+/* ---------------------------------------------------------------- deposit: the bar that is the split */
+.tf-root .tf-set-dep-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.tf-root .tf-set-dep-leg {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-dep-leg span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tf-root .tf-set-dep-leg b {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-set-key {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.tf-root .tf-set-key--on {
+  background: var(--tf-accent);
+}
+.tf-root .tf-set-key--rest {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(var(--ink-rgb), 0.5) 0 2px,
+    rgba(var(--ink-rgb), 0.15) 2px 5px
+  );
+}
+.tf-root .tf-set-dep-wrap.is-locked .tf-set-key--on {
+  background: rgba(var(--ink-rgb), 0.3);
+}
+.tf-root .tf-set-dep {
+  height: 64px;
+}
+/* the deposit ends square, with a seam, so the two parts read as one bar cut in two */
+.tf-root .tf-set-dep .tf-fill-bar {
+  border-radius: var(--r-inner) 8px 8px var(--r-inner);
+  box-shadow: 3px 0 0 rgb(var(--sheet-rgb));
+}
+.tf-root .tf-set-dep .tf-fill-bar::after {
+  height: 26px;
+  margin-top: -13px;
+}
+.tf-root .tf-set-dep.is-locked .tf-fill-bar {
+  box-shadow: none;
+}
+.tf-root .tf-set-dep-lock {
+  position: absolute;
+  top: 50%;
+  left: var(--p);
+  margin: -8px 0 0 -30px;
+  color: var(--ink);
+  pointer-events: none;
+}
+.tf-root .tf-set-dep-tick {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 8px;
+  margin-left: -1px;
+  border-radius: 1px 1px 0 0;
+  background: rgba(var(--ink-rgb), 0.85);
+  pointer-events: none;
+}
+/* the low end of the range always sits on the accent */
+.tf-root .tf-set-dep-tick:first-of-type {
+  background: var(--tf-on-accent);
+  opacity: 0.7;
+}
+.tf-root .tf-set-dep-scale {
+  position: relative;
+  height: 16px;
+  margin-top: -4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-set-dep-scale span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+}
+.tf-root .tf-set-dep.is-shake {
+  animation: tf-set-shake 380ms var(--ease);
+}
+.tf-root .tf-set-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 36px;
+  border-radius: 12px;
+}
+.tf-root .tf-set-note.is-pointed {
+  animation: tf-set-flash 900ms var(--ease);
+}
+/* with motion reduced the note simply stays lit for a moment, with no fade */
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-set-note.is-pointed {
+    animation: none;
+    background: rgba(var(--ink-rgb), 0.12);
+    box-shadow: 0 0 0 8px rgba(var(--ink-rgb), 0.12);
+    transition: none;
+  }
+}
+@keyframes tf-set-shake {
+  0%,
+  100% {
+    transform: none;
+  }
+  25% {
+    transform: translateX(-5px);
+  }
+  60% {
+    transform: translateX(4px);
+  }
+  85% {
+    transform: translateX(-2px);
+  }
+}
+@keyframes tf-set-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 8px rgba(var(--ink-rgb), 0);
+    background: rgba(var(--ink-rgb), 0);
+  }
+  30% {
+    box-shadow: 0 0 0 8px rgba(var(--ink-rgb), 0.14);
+    background: rgba(var(--ink-rgb), 0.14);
+  }
+}
+
+/* ---------------------------------------------------------------- wallpaper: eight small Home screens */
+.tf-root .tf-set-walls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 6px;
+}
+@media (min-width: 760px) {
+  .tf-root .tf-set-walls {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+.tf-root .tf-set-wall {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: var(--tap);
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-wall[aria-checked="true"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+/* the ring and the tick are drawn in the app's own ink, outside the previewed wallpaper's scope */
+.tf-root .tf-set-wall-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 4px;
+  border-radius: 20px;
+  box-shadow: 0 0 0 2px transparent inset;
+  transition: box-shadow var(--t-fast) var(--ease);
+}
+.tf-root .tf-set-wall[aria-checked="true"] .tf-set-wall-frame {
+  box-shadow: 0 0 0 2px var(--ink) inset;
+}
+.tf-root .tf-set-wall-screen {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 10 / 15;
+  border-radius: 16px;
+  overflow: hidden;
+  isolation: isolate;
+  container-type: inline-size;
+  color: var(--ink);
+  transition: transform var(--t) var(--spring);
+}
+.tf-root .tf-set-wall:active .tf-set-wall-screen {
+  transform: scale(0.96);
+}
+.tf-root .tf-set-wall-screen .tf-wall {
+  z-index: -1;
+}
+/* the edge sits over the wallpaper, in the previewed wallpaper's own hairline */
+.tf-root .tf-set-wall-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  pointer-events: none;
+}
+/* sizes follow the width of the small screen, so it is the same picture at any size */
+.tf-root .tf-set-wall-time {
+  position: absolute;
+  top: 21%;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 21px;
+  font-size: 30cqw;
+  font-weight: 200;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.tf-root .tf-set-wall-glass {
+  position: absolute;
+  left: 9%;
+  right: 9%;
+  bottom: 26%;
+  height: 21%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  gap: 5cqw;
+  padding: 0 9%;
+  border-radius: 8px;
+  border-radius: 11cqw;
+  background: var(--tf-glass);
+  box-shadow: var(--shadow-card);
+}
+.tf-root .tf-set-wall-glass i,
+.tf-root .tf-set-wall-glass b {
+  display: block;
+  width: 46%;
+  height: 3px;
+  height: max(2px, 3.6cqw);
+  border-radius: 2px;
+  background: var(--ink);
+}
+.tf-root .tf-set-wall-glass b {
+  width: 80%;
+  background: var(--ink-3);
+}
+.tf-root .tf-set-wall-slide {
+  position: absolute;
+  left: 9%;
+  right: 9%;
+  bottom: 8%;
+  height: 11%;
+  border-radius: var(--r-pill);
+  background: var(--well);
+  box-shadow: 0 0 0 0.75px var(--edge) inset;
+  overflow: hidden;
+}
+.tf-root .tf-set-wall-slide i {
+  display: block;
+  width: 58%;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--tf-accent);
+}
+/* the tick sits on the corner of the ring, outside the small screen, so it never covers the time */
+.tf-root .tf-set-wall-tick {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 1;
+  width: 20px;
+  height: 20px;
+  box-shadow: 0 0 0 2px rgb(var(--sheet-rgb));
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tf-solid);
+  color: var(--tf-on-solid);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity var(--t) var(--ease),
+    transform var(--t) var(--spring);
+}
+.tf-root .tf-set-wall[aria-checked="true"] .tf-set-wall-tick {
+  opacity: 1;
+  transform: none;
+}
+.tf-root .tf-set-wall-name {
+  min-height: 18px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -1,0 +1,627 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { Link } from "wouter";
+import type { PaymentTier } from "@shared/fees";
+import { getAssetUrl } from "@/lib/assets";
+import { trpc } from "@/lib/trpc";
+import { SessionActions } from "../../pages/SessionActions";
+import {
+  Button,
+  Card,
+  Chip,
+  KV,
+  StatusDot,
+  StatusLine,
+  Steps,
+  type Tone,
+} from "../controls";
+import { cx } from "../cx";
+import { FillBar } from "../FillBar";
+import { Icon } from "../icons";
+import { formatAud, formatAudShort } from "../money";
+import { hueOf, initialsOf } from "../Ring";
+import { SlideBar, type SlideBarHandle } from "../SlideBar";
+import { toast, undoPill } from "../Toast";
+import { readableError, useConfirmed } from "../useConfirmed";
+import {
+  ARRIVAL_WINDOW,
+  adjustRange,
+  balanceMoney,
+  canArrive,
+  chairNumbers,
+  fmtDate,
+  fmtRange,
+  fmtTime,
+  nowPhase,
+  sittingHref,
+  type HomeSitting,
+} from "./homeData";
+import { nb, type Load } from "./HomeTop";
+
+/** What Home knows about a sitting beyond its calendar row. `undefined` means not known yet. */
+export interface SittingExtras {
+  /** Forms still to sign. */
+  unsignedForms?: number;
+  /** Forms on the sitting at all: none means there is nothing to say about forms. */
+  forms?: number;
+  /** The balance request that is out, or null when there is none. */
+  pendingRequest?: { amountCents: number } | null;
+  /** How the project behind the forms and the balance request has loaded. */
+  requestLoad?: Load;
+}
+
+/** The server finishes the sitting but sends no request when nothing was left to pay by then. */
+const nothingSent = (result: unknown) =>
+  (result as { requestId?: number | null } | null)?.requestId == null;
+
+export interface NowCardProps {
+  sitting: HomeSitting;
+  now: number;
+  tier: PaymentTier;
+  extras?: SittingExtras;
+  /** Load the calendar again after something changed. */
+  onChanged: () => Promise<unknown> | void;
+  /** Show a new total at once while the change is held; null puts the server's total back. */
+  onPreviewTotal: (sittingId: number, cents: number | null) => void;
+}
+
+/** Time in the chair, redrawn each second so the bar never looks stuck. */
+function ChairBar({ sitting }: { sitting: HomeSitting }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const n = chairNumbers(sitting, now);
+  return (
+    <div
+      className={cx("tf-now-prog", n.over && "is-over")}
+      role="progressbar"
+      aria-label="Time in the chair"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(n.progress * 100)}
+      aria-valuetext={`${n.inText}, ${n.leftText}`}
+    >
+      <div className="tf-now-prog-text">
+        <span>{nb(n.inText)}</span>
+        <span className="tf-now-prog-left">{nb(n.leftText)}</span>
+      </div>
+      <div className="tf-now-prog-track">
+        <div
+          className="tf-now-prog-bar"
+          style={{ width: `${n.progress * 100}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function Thumb({ sitting }: { sitting: HomeSitting }) {
+  const [failed, setFailed] = useState(false);
+  const src = sitting.imageUrl && !failed ? getAssetUrl(sitting.imageUrl) : "";
+  return (
+    <span
+      className="tf-now-thumb"
+      aria-hidden="true"
+      style={{ "--hue": hueOf(sitting.name) } as CSSProperties}
+    >
+      {src ? (
+        <img
+          src={src}
+          alt=""
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        initialsOf(sitting.name)
+      )}
+    </span>
+  );
+}
+
+type Panel = "adjust" | "cash" | null;
+
+/**
+ * The Now card: the sitting that matters this minute and its one next step. Arrived is sent at once
+ * and can be taken back. Finishing, recording cash and changing the total are held for the Undo
+ * window before anything is sent (useConfirmed), because the server cannot reverse them.
+ */
+export function NowCard({
+  sitting: s,
+  now,
+  tier,
+  extras,
+  onChanged,
+  onPreviewTotal,
+}: NowCardProps) {
+  const phase = nowPhase(s, now);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [noShow, setNoShow] = useState(false);
+  const finishBar = useRef<SlideBarHandle>(null);
+  const cashBar = useRef<SlideBarHandle>(null);
+  const requestBar = useRef<SlideBarHandle>(null);
+  const lastPhase = useRef(phase);
+  const fresh = lastPhase.current !== phase;
+  useEffect(() => {
+    lastPhase.current = phase;
+    setPanel(null);
+  }, [phase]);
+
+  const update = trpc.appointments.update.useMutation();
+  const request = trpc.dashboard.requestPayment.useMutation();
+  const cashPayment = trpc.dashboard.recordManualPayment.useMutation();
+  const due = s.remainingCents;
+  const money = balanceMoney(due, tier);
+  const changed = () => void onChanged();
+
+  /* Arrived: sent at once, and Undo really takes it back. */
+  const arrive = () =>
+    update.mutate(
+      {
+        id: s.id,
+        clientArrived: 1,
+        actualStartTime: new Date().toISOString(),
+        status: "confirmed",
+      },
+      {
+        onSuccess: () => {
+          changed();
+          undoPill(
+            `${s.first} is in the chair`,
+            () => {
+              update.mutate(
+                { id: s.id, clientArrived: 0 },
+                {
+                  onSuccess: changed,
+                  onError: error =>
+                    toast(readableError(error), { tone: "attention" }),
+                }
+              );
+            },
+            { undone: "Taking the arrival back" }
+          );
+        },
+        onError: error =>
+          toast(readableError(error), { tone: "attention", ms: 5000 }),
+      }
+    );
+
+  /* Finish: with a balance it finishes the sitting and sends the request in one step on the server. */
+  const finish = useConfirmed<{ dueCents: number; paysCents: number }>({
+    run: v =>
+      v.dueCents > 0
+        ? request.mutateAsync({
+            appointmentId: s.id,
+            amountCents: v.dueCents,
+            completeSession: true,
+          })
+        : update.mutateAsync({
+            id: s.id,
+            status: "completed",
+            actualEndTime: new Date().toISOString(),
+          }),
+    text: v =>
+      v.dueCents > 0
+        ? `Finishing, and asking ${s.first} for ${formatAudShort(v.dueCents)}`
+        : `Finishing ${s.first}’s sitting`,
+    doneText: (v, result) =>
+      v.dueCents <= 0
+        ? "Sitting finished"
+        : nothingSent(result)
+          ? "Sitting finished. Nothing was left to pay"
+          : `${formatAud(v.paysCents)} requested from ${s.first}`,
+    undoneText: "Not finished. Nothing was sent",
+    onUndo: () => finishBar.current?.reset(),
+    onError: () => finishBar.current?.reset(),
+    onDone: changed,
+  });
+
+  /* A finished sitting with no request out: send one. */
+  const ask = useConfirmed<{ dueCents: number; paysCents: number }>({
+    run: v =>
+      request.mutateAsync({
+        appointmentId: s.id,
+        amountCents: v.dueCents,
+        completeSession: true,
+      }),
+    text: v => `Asking ${s.first} for ${formatAudShort(v.dueCents)}`,
+    doneText: (v, result) =>
+      nothingSent(result)
+        ? "Nothing was left to pay"
+        : `${formatAud(v.paysCents)} requested from ${s.first}`,
+    undoneText: "Nothing was sent",
+    onUndo: () => requestBar.current?.reset(),
+    onError: () => requestBar.current?.reset(),
+    onDone: changed,
+  });
+
+  const cash = useConfirmed<number>({
+    run: cents =>
+      cashPayment.mutateAsync({
+        appointmentId: s.id,
+        amountCents: cents,
+        paymentMethod: "cash",
+      }),
+    text: cents => `Recording ${formatAudShort(cents)} in cash`,
+    doneText: cents => `${formatAudShort(cents)} cash recorded`,
+    undoneText: "Cash not recorded",
+    onUndo: () => cashBar.current?.reset(),
+    onError: () => cashBar.current?.reset(),
+    onDone: () => {
+      setPanel(null);
+      changed();
+    },
+  });
+
+  /* A newer change sends the held one at once; only the newest may put the server's total back. */
+  const latestAdjust = useRef(0);
+  const adjust = useConfirmed<{ cents: number; turn: number }>({
+    // the server keeps prices in dollars and works the cents out again itself
+    run: v => update.mutateAsync({ id: s.id, price: v.cents / 100 }),
+    optimistic: v => {
+      onPreviewTotal(s.id, v.cents);
+      return () => {
+        if (latestAdjust.current === v.turn) onPreviewTotal(s.id, null);
+      };
+    },
+    text: v => `Changing the total to ${formatAudShort(v.cents)}`,
+    doneText: v => `Total is now ${formatAudShort(v.cents)}`,
+    undoneText: "Total left as it was",
+    onDone: async (_result, v) => {
+      await onChanged();
+      if (latestAdjust.current === v.turn) onPreviewTotal(s.id, null);
+    },
+  });
+  const changeTotal = (cents: number) =>
+    adjust.confirm({ cents, turn: ++latestAdjust.current });
+
+  const busy = finish.pending || ask.pending || cash.pending;
+  const toggle = (id: Exclude<Panel, null>) =>
+    setPanel(open => (open === id ? null : id));
+  /* Escape closes an open Adjust or cash panel before it closes anything else */
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !panel) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setPanel(null);
+  };
+
+  let over = "";
+  let tone: Tone | "accent" | undefined;
+  let body: ReactNode = null;
+
+  const panelChip = (id: Exclude<Panel, null>, label: string) => (
+    <Chip
+      on={panel === id}
+      icon={id === "adjust" ? "edit" : "cash"}
+      disabled={busy}
+      onClick={() => toggle(id)}
+    >
+      {label}
+    </Chip>
+  );
+
+  const cashPanel =
+    panel === "cash" && due > 0 ? (
+      <div className="tf-now-panel">
+        <p className="tf-sub">
+          {s.first} pays you {formatAud(due)} by hand. Nothing is charged
+          through the app, and the balance is marked as paid.
+        </p>
+        <SlideBar
+          ref={cashBar}
+          label={`Slide to record ${formatAudShort(due)} in cash`}
+          held={cash.state === "held"}
+          doneLabel={
+            cash.state === "held" ? "Recording in a moment" : "Recorded"
+          }
+          disabled={finish.pending || ask.pending}
+          onConfirm={() => cash.confirm(due)}
+        />
+      </div>
+    ) : null;
+
+  if (phase === "today" || phase === "due" || phase === "missed") {
+    const late = phase !== "today";
+    over = late
+      ? phase === "missed"
+        ? "Missed"
+        : "Due now"
+      : `Next up, ${fmtTime(s.start)}`;
+    tone = late ? "attention" : undefined;
+    const forms =
+      extras?.forms == null
+        ? null
+        : !extras.forms
+          ? null
+          : extras.unsignedForms
+            ? "Forms not signed yet"
+            : "Forms signed";
+    const moneyWords = due
+      ? `${formatAudShort(due)} to collect`
+      : "Paid in full";
+    body = (
+      <>
+        <p className="tf-now-title">
+          {nb(
+            late
+              ? `${s.first} was due ${phase === "missed" ? `on ${fmtDate(s.start)} ` : ""}at ${fmtTime(s.start)}`
+              : forms
+                ? `${forms}. ${moneyWords}`
+                : moneyWords
+          )}
+        </p>
+        {canArrive(s, now) ? (
+          <Button
+            kind="primary"
+            big
+            icon="check"
+            disabled={update.isPending}
+            onClick={arrive}
+          >
+            {update.isPending
+              ? "Saving"
+              : late
+                ? `${s.first} has arrived`
+                : "Arrived"}
+          </Button>
+        ) : (
+          <p className="tf-cap">
+            {nb(`Arrived opens at ${fmtTime(s.start - ARRIVAL_WINDOW)}`)}
+          </p>
+        )}
+        {late ? (
+          <div className="tf-now-chips">
+            <Button
+              small
+              onClick={() => setNoShow(true)}
+              aria-label={`Mark ${s.first} as a no-show`}
+            >
+              No-show
+            </Button>
+            <span className="tf-cap">
+              {s.paidCents
+                ? `${formatAudShort(s.paidCents)} has been paid`
+                : "Nothing has been paid"}
+            </span>
+          </div>
+        ) : null}
+      </>
+    );
+  } else if (phase === "chair") {
+    over = "In the chair";
+    tone = "accent";
+    const range = adjustRange(s);
+    body = (
+      <>
+        <ChairBar sitting={s} />
+        {/* with the cash panel open there is one slide on the card, not two that look alike */}
+        {now < s.start ? (
+          // the server finishes a sitting only once its booked start has passed
+          <p className="tf-cap">{nb(`Finish opens at ${fmtTime(s.start)}`)}</p>
+        ) : panel === "cash" && due > 0 ? (
+          <button
+            type="button"
+            className="tf-now-instead"
+            onClick={() => setPanel(null)}
+          >
+            <Icon name="link" size={18} />
+            <span>Request by link instead</span>
+            <Icon name="forward" size={16} />
+          </button>
+        ) : (
+          <SlideBar
+            ref={finishBar}
+            label={
+              due > 0
+                ? `Slide to finish, request ${formatAudShort(due)}`
+                : "Slide to finish"
+            }
+            held={finish.state === "held"}
+            doneLabel={
+              finish.state === "held"
+                ? due > 0
+                  ? "Requesting in a moment"
+                  : "Finishing in a moment"
+                : due > 0
+                  ? "Requested"
+                  : "Finished"
+            }
+            disabled={cash.pending || adjust.pending}
+            onConfirm={() =>
+              finish.confirm({
+                dueCents: due,
+                paysCents: money.clientPaysCents,
+              })
+            }
+          />
+        )}
+        <div className="tf-now-chips tf-now-chips--pair">
+          {panelChip("adjust", "Adjust")}
+          {due > 0 ? (
+            panelChip("cash", "Paid in cash")
+          ) : (
+            <StatusLine tone="paid">
+              {s.cash ? "Paid in cash" : "Paid in full"}
+            </StatusLine>
+          )}
+        </div>
+        {panel === "adjust" ? (
+          <div className="tf-now-panel">
+            <KV label="Total now" value={formatAud(s.estimateCents)} />
+            <FillBar
+              label="Total"
+              steps
+              value={range.value}
+              min={range.min}
+              max={range.max}
+              step={range.step}
+              format={formatAudShort}
+              disabled={busy}
+              onChange={cents => {
+                if (cents !== s.estimateCents) changeTotal(cents);
+              }}
+            />
+            <div>
+              <KV label="To collect" value={formatAud(due)} />
+              <KV
+                label={`${s.first} pays, with the booking fee`}
+                value={formatAud(money.clientPaysCents)}
+              />
+            </div>
+          </div>
+        ) : (
+          cashPanel
+        )}
+      </>
+    );
+  } else if (phase === "owing") {
+    const sent = extras?.pendingRequest;
+    // undefined: the request has not been looked up yet, so the card does not offer to send one
+    const known = sent !== undefined;
+    const lookup: "none" | Load = !s.conversationId
+      ? "none"
+      : known
+        ? "ready"
+        : (extras?.requestLoad ?? "loading");
+    tone = "waiting";
+    over = sent ? "Balance requested" : "Balance to collect";
+    body = (
+      <>
+        {sent ? (
+          <Steps
+            labels={["Sent", "Paid"]}
+            current={1}
+            subs={[formatAudShort(sent.amountCents), "Waiting"]}
+            label="Balance request: sent, not paid yet"
+          />
+        ) : null}
+        <p className="tf-sub">
+          {nb(
+            `${s.first} pays ${formatAud(money.clientPaysCents)} with the booking fee. You receive ${formatAud(money.artistGetsCents)}.`
+          )}
+        </p>
+        {lookup === "error" ? (
+          <div className="tf-now-chips" role="alert">
+            <span className="tf-cap">Could not check the balance request.</span>
+            <Button small onClick={changed}>
+              Try again
+            </Button>
+          </div>
+        ) : lookup === "none" ? (
+          <p className="tf-cap">
+            This sitting has no conversation, so Home cannot check for a balance
+            request. Cash can still be recorded here.
+          </p>
+        ) : null}
+        {known && !sent && panel !== "cash" ? (
+          <SlideBar
+            ref={requestBar}
+            label={`Slide to request ${formatAudShort(due)}`}
+            held={ask.state === "held"}
+            doneLabel={
+              ask.state === "held" ? "Requesting in a moment" : "Requested"
+            }
+            disabled={cash.pending}
+            onConfirm={() =>
+              ask.confirm({ dueCents: due, paysCents: money.clientPaysCents })
+            }
+          />
+        ) : null}
+        <div className="tf-now-chips">{panelChip("cash", "Paid in cash")}</div>
+        {cashPanel}
+      </>
+    );
+  } else if (phase === "paid") {
+    over = "Paid";
+    tone = "paid";
+    body = (
+      <p className="tf-sub">
+        {s.cash
+          ? `${formatAudShort(s.estimateCents)} paid in full, the balance in cash.`
+          : `${formatAudShort(s.estimateCents)} paid in full.`}
+      </p>
+    );
+  } else {
+    over = phase === "ahead" ? "Coming up" : "Closed";
+    body = (
+      <p className="tf-sub">
+        {phase === "ahead"
+          ? "Arrived and Finish show here on the day."
+          : "Nothing more to do here."}
+      </p>
+    );
+  }
+
+  return (
+    <Card
+      className={cx("tf-now", `tf-now--${phase}`, fresh && "is-fresh")}
+      role="region"
+      aria-label={`Now: ${s.first}, ${over}`}
+      onKeyDown={onKeyDown}
+    >
+      <Link
+        href={sittingHref(s)}
+        className="tf-now-head"
+        aria-label={`Open ${s.first}’s sitting, to move or cancel it`}
+      >
+        <Thumb sitting={s} />
+        <span className="tf-grow">
+          <span className="tf-now-name tf-clip">{s.name}</span>
+          <span className="tf-cap tf-clip">
+            {s.total > 1 ? `Sitting ${s.index} of ${s.total}` : s.service},{" "}
+            {fmtRange(s.start, s.end)}
+          </span>
+        </span>
+        <Icon name="forward" size={18} />
+      </Link>
+      <div className="tf-now-over">
+        <StatusDot tone={tone} />
+        <span className="tf-over">{over}</span>
+      </div>
+      {body}
+      {noShow ? (
+        <SessionActions
+          session={{
+            id: s.id,
+            startsAt: new Date(s.start).toISOString(),
+            endsAt: new Date(s.end).toISOString(),
+            timeZone:
+              s.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+            status: s.status,
+            remainingCents: s.remainingCents,
+            sessionPlanId: s.sessionPlanId,
+          }}
+          initialMode="no-show"
+          onChange={changed}
+          onClose={() => setNoShow(false)}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
+/** A finished, paid sitting as one line, once someone else is due. */
+export function PaidLine({ sitting: s }: { sitting: HomeSitting }) {
+  const text = s.cash
+    ? `${s.first} is paid in full, the balance in cash`
+    : `${s.first} is paid in full`;
+  return (
+    <Card
+      href={sittingHref(s)}
+      className="tf-now-paidline"
+      aria-label={`${text}. Open ${s.first}’s sitting`}
+    >
+      <StatusDot tone="paid" />
+      <span className="tf-grow">{text}</span>
+      <Icon name="forward" size={16} />
+    </Card>
+  );
+}

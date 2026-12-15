@@ -1,0 +1,501 @@
+import { describe, expect, it } from "vitest";
+import { calculateTransactionFees } from "@shared/fees";
+import {
+  adjustRange,
+  balanceMoney,
+  bookedRing,
+  canArrive,
+  chairNumbers,
+  chairRing,
+  fmtAgo,
+  fmtDayTime,
+  fmtDuration,
+  miniDays,
+  needsYou,
+  nowCards,
+  nowPhase,
+  pickNow,
+  readCalendar,
+  receivedThisWeek,
+  requestCards,
+  sittingHref,
+  toCollect,
+  toSitting,
+  whoNext,
+  type HomeSitting,
+} from "./homeData";
+import * as scheduling from "../scheduling";
+
+// The samples are written on the device's clock, so the artist's zone is the device's here.
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+// Tuesday 15 December 2026
+const at = (h: number, m = 0, d = 15) => new Date(2026, 11, d, h, m).getTime();
+const iso = (h: number, m = 0, d = 15) => new Date(at(h, m, d)).toISOString();
+const row = (o: Record<string, unknown> = {}) => ({
+  id: 1,
+  conversationId: 11,
+  clientId: "hana",
+  clientName: "Hana Sato",
+  serviceName: "Half sleeve",
+  sessionIndex: 2,
+  sessionTotal: 4,
+  startTime: iso(10),
+  endTime: iso(14),
+  status: "confirmed",
+  clientArrived: 0,
+  totalExpectedAmountCents: 80000,
+  totalPaidAmountCents: 20000,
+  remainingBalanceCents: 60000,
+  ...o,
+});
+const hana = (o: Record<string, unknown> = {}) => toSitting(row(o));
+const kenji = (o: Record<string, unknown> = {}) =>
+  toSitting(
+    row({
+      id: 2,
+      conversationId: 12,
+      clientId: "kenji",
+      clientName: "Kenji Mori",
+      serviceName: "Flash piece",
+      sessionIndex: 1,
+      sessionTotal: 1,
+      startTime: iso(15),
+      endTime: iso(17),
+      totalExpectedAmountCents: 40000,
+      totalPaidAmountCents: 10000,
+      remainingBalanceCents: 30000,
+      ...o,
+    })
+  );
+const week = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].map(
+  day => ({ day, enabled: true, start: "09:00", end: "17:00" })
+);
+
+describe("reading the calendar", () => {
+  it("reads a row's times and money the way the server does, and keeps blocked time apart", () => {
+    const { sittings, busy } = readCalendar([
+      row({ id: 2, startTime: iso(15), endTime: iso(17) }),
+      row(),
+      { id: -4, title: "Busy", startTime: iso(12), endTime: iso(13) },
+    ]);
+    expect(sittings.map(s => s.id)).toEqual([1, 2]);
+    expect(sittings[0]).toMatchObject({
+      first: "Hana",
+      service: "Half sleeve",
+      minutes: 240,
+      remainingCents: 60000,
+      arrived: false,
+    });
+    expect(busy).toEqual([{ start: at(12), end: at(13) }]);
+  });
+
+  it("opens the sitting's own page, or the calendar for a sitting with no conversation", () => {
+    expect(sittingHref(hana())).toBe("/projects/11?session=1");
+    expect(sittingHref(hana({ conversationId: null }))).toBe(
+      "/calendar?date=2026-12-15T12:00&appointment=1"
+    );
+  });
+});
+
+describe("the big figure", () => {
+  const list = [hana(), kenji()];
+  it("counts down inside ninety minutes and names the day's balance", () => {
+    expect(whoNext(list, at(8, 40))).toMatchObject({
+      kind: "soon",
+      figure: "1 h 20 m",
+      caption: "until Hana, 10:00 am to 2:00 pm. A$900 to collect today",
+    });
+  });
+  it("names who is next when they are further off", () => {
+    expect(whoNext(list, at(7))).toMatchObject({
+      kind: "later",
+      figure: "Hana at 10:00",
+    });
+  });
+  it("says who is due once their time has come", () => {
+    expect(whoNext(list, at(10, 5))).toMatchObject({
+      kind: "due",
+      figure: "Hana is due",
+      caption: "Booked for 10:00 am. A$900 to collect today",
+    });
+  });
+  it("shows the time left once someone is in the chair, and when it is up", () => {
+    const chair = [hana({ clientArrived: 1 }), kenji()];
+    expect(whoNext(chair, at(11, 30))).toMatchObject({
+      kind: "chair",
+      figure: "2 h 30 m left",
+      caption: "Hana, sitting 2 of 4. A$600 to collect",
+    });
+    expect(whoNext(chair, at(14, 10)).figure).toBe("Time is up");
+  });
+  it("looks past today when the day is done or empty", () => {
+    const tomorrow = hana({
+      startTime: iso(10, 0, 16),
+      endTime: iso(14, 0, 16),
+    });
+    expect(whoNext([tomorrow], at(9))).toMatchObject({
+      kind: "free",
+      figure: "Free until tomorrow",
+      caption: "Next is Hana, Tomorrow 10:00 am. Nothing to collect today",
+    });
+    expect(whoNext([], at(9))).toMatchObject({
+      figure: "Nothing booked",
+      caption: "Nothing to collect today",
+    });
+  });
+});
+
+describe("rings", () => {
+  it("measures the booked chair time against today's working hours, and what is done inside it", () => {
+    const before = chairRing([hana(), kenji()], week, at(8), ZONE);
+    expect(before).toMatchObject({
+      bookedMinutes: 360,
+      wholeMinutes: 480,
+      progress: 0.75,
+      done: 0,
+      label: "6 of 8 h",
+    });
+    const during = chairRing(
+      [hana({ clientArrived: 1 }), kenji()],
+      week,
+      at(11, 30),
+      ZONE
+    );
+    expect(during.doneMinutes).toBe(90);
+    expect(during.done).toBeCloseTo(90 / 480);
+    const after = chairRing(
+      [hana({ status: "completed", clientArrived: 1 }), kenji()],
+      week,
+      at(14, 30),
+      ZONE
+    );
+    expect(after.doneMinutes).toBe(240);
+  });
+  it("uses the booked time as the whole on a day off, and says so when nothing is booked", () => {
+    expect(chairRing([hana()], [], at(8), ZONE)).toMatchObject({
+      progress: 1,
+      label: "4 of 4 h",
+    });
+    expect(chairRing([], [], at(8), ZONE).label).toBe("Day off");
+    expect(chairRing([], week, at(8), ZONE).label).toBe("Nothing booked");
+  });
+  it("fills the booked ring by how much of the next eight weeks' working time is taken", () => {
+    const ring = bookedRing([hana(), kenji()], week, "pro", at(8), ZONE);
+    // 40 working days of 8 hours; 6 hours booked
+    expect(ring.progress).toBeCloseTo(360 / (40 * 480));
+    expect(ring).toMatchObject({ cents: 90000, label: "A$900" });
+    expect(bookedRing([hana()], week, "free", at(8), ZONE).cents).toBe(
+      calculateTransactionFees(60000, "free").artistPayoutCents
+    );
+  });
+});
+
+describe("the Now card", () => {
+  it("knows each phase of a sitting's day", () => {
+    expect(nowPhase(hana(), at(8))).toBe("today");
+    expect(nowPhase(hana(), at(10, 1))).toBe("due");
+    expect(nowPhase(hana({ clientArrived: 1 }), at(10, 1))).toBe("chair");
+    expect(nowPhase(hana({ status: "completed" }), at(15))).toBe("owing");
+    expect(
+      nowPhase(hana({ status: "completed", remainingBalanceCents: 0 }), at(15))
+    ).toBe("paid");
+    expect(nowPhase(hana(), at(9, 0, 16))).toBe("missed");
+    expect(nowPhase(hana(), at(9, 0, 14))).toBe("ahead");
+  });
+
+  it("picks the chair first, then a finished sitting that owes, then whoever is next", () => {
+    expect(pickNow([hana(), kenji()], at(8))?.id).toBe(1);
+    expect(pickNow([hana(), kenji({ clientArrived: 1 })], at(15, 5))?.id).toBe(
+      2
+    );
+    expect(
+      pickNow([hana({ status: "completed" }), kenji()], at(14, 30))?.id
+    ).toBe(1);
+    expect(pickNow([], at(8))).toBeNull();
+  });
+
+  it("shows whoever is next beside a finished sitting, and shrinks a paid one to a line", () => {
+    const owing = nowCards(
+      [hana({ status: "completed" }), kenji()],
+      at(14, 30)
+    );
+    expect(owing.cards.map(s => s.id)).toEqual([1, 2]);
+    expect(owing.paidLine).toBeNull();
+    const paid = nowCards(
+      [
+        hana({
+          status: "completed",
+          remainingBalanceCents: 0,
+          actualEndTime: iso(14),
+        }),
+        kenji(),
+      ],
+      at(14, 10)
+    );
+    expect(paid.paidLine?.id).toBe(1);
+    expect(paid.cards.map(s => s.id)).toEqual([2]);
+    expect(nowCards([hana()], at(8)).cards.map(s => s.id)).toEqual([1]);
+  });
+
+  it("gives the next client a card while the chair overruns into their arrival window", () => {
+    const chair = hana({ clientArrived: 1 });
+    // Kenji is due at 3:00 pm: no card for him until 2:45 pm
+    expect(nowCards([chair, kenji()], at(14, 30)).cards.map(s => s.id)).toEqual(
+      [1]
+    );
+    const overrun = nowCards([chair, kenji()], at(14, 50));
+    expect(overrun.cards.map(s => s.id)).toEqual([1, 2]);
+    expect(overrun.paidLine).toBeNull();
+    expect(nowCards([chair, kenji()], at(15, 20)).cards.map(s => s.id)).toEqual(
+      [1, 2]
+    );
+  });
+
+  it("opens the arrival 15 minutes before the start", () => {
+    expect(canArrive(hana(), at(9, 44))).toBe(false);
+    expect(canArrive(hana(), at(9, 45))).toBe(true);
+    expect(canArrive(hana({ clientArrived: 1 }), at(10))).toBe(false);
+  });
+
+  it("reads the chair's progress from the booked time and the arrival", () => {
+    const s = hana({ clientArrived: 1, actualStartTime: iso(10, 2) });
+    expect(chairNumbers(s, at(11, 30))).toMatchObject({
+      progress: 0.375,
+      inText: "1 h 28 m in the chair",
+      leftText: "Ends 2:00 pm",
+      over: false,
+    });
+    expect(chairNumbers(s, at(14, 20))).toMatchObject({
+      leftText: "20 m over",
+      over: true,
+    });
+  });
+
+  it("takes a balance's fees from the shared rules", () => {
+    const fees = calculateTransactionFees(60000, "free");
+    expect(balanceMoney(60000, "free")).toEqual({
+      clientPaysCents: fees.clientTotalCents,
+      artistGetsCents: fees.artistPayoutCents,
+    });
+    expect(balanceMoney(60000, "free")).toEqual({
+      clientPaysCents: 62040,
+      artistGetsCents: 58800,
+    });
+    expect(balanceMoney(0, "pro")).toEqual({
+      clientPaysCents: 0,
+      artistGetsCents: 0,
+    });
+  });
+
+  it("never lets the total be adjusted below what has been paid", () => {
+    expect(adjustRange(hana())).toEqual({
+      step: 5000,
+      min: 20000,
+      max: 200000,
+      value: 80000,
+    });
+    expect(adjustRange(hana({ totalPaidAmountCents: 22000 })).min).toBe(25000);
+  });
+});
+
+describe("needs you", () => {
+  const none = new Map<number, number>();
+  it("lists a client half an hour late, for a day", () => {
+    expect(needsYou([hana()], none, at(10, 20))).toEqual([]);
+    const late = needsYou([hana()], none, at(10, 31));
+    expect(late).toHaveLength(1);
+    expect(late[0]).toMatchObject({
+      kind: "late",
+      title: "Hana has not arrived",
+      detail: "Booked for 10:00 am",
+    });
+    expect(needsYou([hana({ clientArrived: 1 })], none, at(11))).toEqual([]);
+    expect(needsYou([hana()], none, at(11, 0, 16))).toEqual([]);
+  });
+  it("lists a finished sitting still owing twenty hours on", () => {
+    const done = hana({ status: "completed", actualEndTime: iso(14) });
+    expect(needsYou([done], none, at(20))).toEqual([]);
+    expect(needsYou([done], none, at(11, 0, 16))[0]).toMatchObject({
+      kind: "unpaid",
+      title: "Hana still owes A$600.00",
+      detail: "Half sleeve, Yesterday",
+      short: "Hana owes A$600",
+    });
+  });
+  it("lists unsigned forms only for sittings that were checked, inside 48 hours", () => {
+    const list = [hana(), kenji()];
+    expect(needsYou(list, new Map([[2, 1]]), at(8))).toMatchObject([
+      {
+        kind: "forms",
+        title: "Kenji has not signed the forms",
+        detail: "Flash piece, Today 3:00 pm",
+        short: "Kenji’s forms",
+      },
+    ]);
+    expect(needsYou(list, new Map([[2, 0]]), at(8))).toEqual([]);
+    expect(needsYou(list, new Map([[2, 1]]), at(8, 0, 12))).toEqual([]);
+  });
+  it("adds up what finished sittings still owe", () => {
+    const owed = toCollect([
+      hana({ status: "completed" }),
+      kenji({ status: "completed" }),
+      kenji({ id: 3 }),
+    ]);
+    expect(owed).toMatchObject({ cents: 90000, from: "from 2 clients" });
+    expect(toCollect([hana({ status: "completed" })]).from).toBe("from Hana");
+  });
+});
+
+describe("the calendar miniature", () => {
+  it("lays out three days on shared hours with the open stretches of two hours or more", () => {
+    const { days, lo, hi } = miniDays(
+      [hana(), kenji()],
+      [],
+      week,
+      at(8, 40),
+      ZONE
+    );
+    expect([lo, hi]).toEqual([540, 1020]);
+    expect(days.map(d => d.key)).toEqual([
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17",
+    ]);
+    // today: 9:00 to 10:00 is passing and short, 2:00 to 3:00 is short; nothing of two hours
+    expect(days[0]).toMatchObject({
+      isToday: true,
+      open: true,
+      cents: 120000,
+      free: [],
+      freeMinutes: 120,
+      words: "2 sittings, A$1,200, 2 h free",
+    });
+    expect(days[1]).toMatchObject({
+      free: [{ startMin: 540, minutes: 480 }],
+      words: "nothing booked, 8 h free",
+    });
+  });
+  it("names a closed day and takes blocked time out of what is free", () => {
+    const friday = at(8, 0, 18);
+    const { days } = miniDays(
+      [],
+      [{ start: at(12, 0, 18), end: at(13, 0, 18) }],
+      week,
+      friday,
+      ZONE
+    );
+    expect(days[0].free).toEqual([
+      { startMin: 540, minutes: 180 },
+      { startMin: 780, minutes: 240 },
+    ]);
+    expect(days[1]).toMatchObject({
+      open: false,
+      closed: "Day off",
+      words: "day off",
+    });
+  });
+});
+
+describe("Home's hours on the artist's clock", () => {
+  it("reads the day, its hours and its free time in the artist's zone, not the device's", () => {
+    const zone = "Pacific/Auckland";
+    // 8:00 am on Tuesday 15 December in Auckland, whatever the device's zone
+    const now = scheduling.instantAt("2026-12-15", 480, zone);
+    const { days, lo } = miniDays([], [], week, now, zone);
+    expect(days[0]).toMatchObject({ key: "2026-12-15", open: true });
+    expect(days[0].day).toBe(scheduling.instantAt("2026-12-15", 0, zone));
+    expect(days[0].free).toEqual([{ startMin: 540, minutes: 480 }]);
+    expect(lo).toBe(540);
+    expect(chairRing([], week, now, zone).wholeMinutes).toBe(480);
+  });
+  it("keeps breaks out of free time and working time, as the server books them", () => {
+    const withLunch = week.map(d => ({
+      ...d,
+      breaks: [{ start: "12:00", end: "13:00" }],
+    }));
+    const { days } = miniDays([], [], withLunch, at(8, 0, 16), ZONE);
+    expect(days[0].free).toEqual([
+      { startMin: 540, minutes: 180 },
+      { startMin: 780, minutes: 240 },
+    ]);
+    expect(days[0].freeMinutes).toBe(420);
+    expect(chairRing([hana()], withLunch, at(8), ZONE)).toMatchObject({
+      wholeMinutes: 420,
+      label: "4 of 7 h",
+    });
+  });
+  it("starts today's free time at the next start mark Calendar would offer", () => {
+    // 9:40 on a free Wednesday: the first time offered is 10:00
+    const { days } = miniDays([], [], week, at(9, 40, 16), ZONE);
+    expect(days[0].free).toEqual([{ startMin: 600, minutes: 420 }]);
+  });
+});
+
+describe("requests and money", () => {
+  it("turns new requests into postcards, newest first, in the client's own words", () => {
+    const now = at(9);
+    const cards = requestCards(
+      [
+        {
+          id: 1,
+          status: "new",
+          clientName: "Sofia Bianchi",
+          estimatedSize: "tiny",
+          preferredTimeframe: "as-soon-as-possible",
+          referenceImages: ["/a.jpg"],
+          createdAt: new Date(now - 12 * 3600000).toISOString(),
+        },
+        {
+          id: 2,
+          status: "new",
+          clientName: "Rory Vale",
+          clientFirstName: "Rory",
+          estimatedSize: "medium",
+          preferredTimeframe: "within a month",
+          referenceImages: [],
+          projectDescription: "A peony",
+          createdAt: new Date(now - 2 * 3600000).toISOString(),
+        },
+        { id: 3, status: "contacted", clientName: "Gone" },
+      ],
+      now
+    );
+    expect(cards.map(c => c.id)).toEqual([2, 1]);
+    expect(cards[0]).toMatchObject({
+      first: "Rory",
+      sub: "Medium, within a month",
+      ago: "2 h ago",
+      photo: null,
+      idea: "A peony",
+    });
+    expect(cards[1]).toMatchObject({
+      first: "Sofia",
+      sub: "Tiny, as soon as possible",
+      photo: "/a.jpg",
+    });
+  });
+  it("adds up what was received since Monday", () => {
+    expect(
+      receivedThisWeek(
+        [
+          { date: "2026-12-13", netCents: 900 },
+          { date: "2026-12-14", netCents: 100 },
+          { date: "2026-12-15", netCents: 50 },
+        ],
+        at(9)
+      )
+    ).toBe(150);
+  });
+  it("writes durations, days and ages in plain words", () => {
+    expect(fmtDuration(80)).toBe("1 h 20 m");
+    expect(fmtDuration(240)).toBe("4 h");
+    expect(fmtDayTime(at(15), at(9))).toBe("Today 3:00 pm");
+    expect(fmtDayTime(at(15, 0, 18), at(9))).toBe("Fri 18 Dec, 3:00 pm");
+    expect(fmtAgo(at(8, 59, 15) + 30000, at(9))).toBe("Just now");
+    expect(fmtAgo(at(9, 0, 12), at(9))).toBe("3 d ago");
+  });
+});
+
+// the type is part of the kit's surface: a sitting can be built by hand in other tests
+const _shape: HomeSitting = hana();
+void _shape;

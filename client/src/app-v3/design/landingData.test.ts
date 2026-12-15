@@ -4,8 +4,6 @@ import {
   clientProjects,
   daysUntil,
   discoverArtists,
-  earnedSince,
-  openRequests,
   ordersSince,
   share,
   soldBetween,
@@ -45,7 +43,12 @@ describe("landing data", () => {
       { id: 1, status: "paid", totalAmountCents: 5000, createdAt: day(3) },
       { id: 2, status: "fulfilled", totalAmountCents: 7000, createdAt: day(1) },
       { id: 3, status: "cancelled", totalAmountCents: 9000, createdAt: day(2) },
-      { id: 4, status: "fulfilled", totalAmountCents: 1000, createdAt: new Date(2026, 8, 1).toISOString() },
+      {
+        id: 4,
+        status: "fulfilled",
+        totalAmountCents: 1000,
+        createdAt: new Date(2026, 8, 1).toISOString(),
+      },
     ];
     const belt = orderBelt(orders);
     expect(belt.toPack.map(o => o.id)).toEqual([1]);
@@ -57,7 +60,14 @@ describe("landing data", () => {
     const low = lowStock(
       [
         { id: 1, title: "Needles", inventoryCount: 3, variants: [] },
-        { id: 2, title: "Ink", variants: [{ name: "Black", inventoryCount: 2 }, { name: "Red", inventoryCount: 40 }] },
+        {
+          id: 2,
+          title: "Ink",
+          variants: [
+            { name: "Black", inventoryCount: 2 },
+            { name: "Red", inventoryCount: 40 },
+          ],
+        },
         { id: 3, title: "Gloves", inventoryCount: 50 },
       ],
       5
@@ -67,24 +77,55 @@ describe("landing data", () => {
   });
 
   it("reads a sitting's money the way the server does", () => {
-    expect(sittingMoney({ startTime: day(5), totalExpectedAmountCents: 200000, totalPaidAmountCents: 50000 })).toEqual({
+    expect(
+      sittingMoney({
+        startTime: day(5),
+        totalExpectedAmountCents: 200000,
+        totalPaidAmountCents: 50000,
+      })
+    ).toEqual({
       estimateCents: 200000,
       paidCents: 50000,
       remainingCents: 150000,
     });
     // Older rows keep dollars; a recorded balance wins over a derived one.
-    expect(sittingMoney({ startTime: day(5), price: 800, depositPaid: 1, depositAmount: 200 })).toMatchObject({ paidCents: 20000, remainingCents: 60000 });
-    expect(sittingMoney({ startTime: day(5), price: 800, remainingBalanceCents: 0 }).remainingCents).toBe(0);
+    expect(
+      sittingMoney({
+        startTime: day(5),
+        price: 800,
+        depositPaid: 1,
+        depositAmount: 200,
+      })
+    ).toMatchObject({ paidCents: 20000, remainingCents: 60000 });
+    expect(
+      sittingMoney({ startTime: day(5), price: 800, remainingBalanceCents: 0 })
+        .remainingCents
+    ).toBe(0);
   });
 
-  it("totals money still to come over the next eight weeks, and lays out the river's weeks", () => {
+  it("lays out the river's weeks", () => {
     const rows = [
-      { startTime: day(6), totalExpectedAmountCents: 100000, totalPaidAmountCents: 25000 },
-      { startTime: new Date(2026, 11, 20, 10).toISOString(), totalExpectedAmountCents: 50000, totalPaidAmountCents: 0 },
-      { startTime: new Date(2027, 1, 20, 10).toISOString(), totalExpectedAmountCents: 99999, totalPaidAmountCents: 0 },
-      { startTime: day(3), totalExpectedAmountCents: 70000, totalPaidAmountCents: 0 },
+      {
+        startTime: day(6),
+        totalExpectedAmountCents: 100000,
+        totalPaidAmountCents: 25000,
+      },
+      {
+        startTime: new Date(2026, 11, 20, 10).toISOString(),
+        totalExpectedAmountCents: 50000,
+        totalPaidAmountCents: 0,
+      },
+      {
+        startTime: new Date(2027, 1, 20, 10).toISOString(),
+        totalExpectedAmountCents: 99999,
+        totalPaidAmountCents: 0,
+      },
+      {
+        startTime: day(3),
+        totalExpectedAmountCents: 70000,
+        totalPaidAmountCents: 0,
+      },
     ];
-    expect(bookedAhead(rows, now)).toBe(75000 + 50000);
     const weeks = moneyWeeks(
       [
         { date: "2026-11-02", netCents: 4000 },
@@ -111,7 +152,9 @@ describe("landing data", () => {
       ],
       now
     );
-    expect(next.map(s => `${s.clientId}:${new Date(s.startTime).getDate()}`)).toEqual(["a:6", "b:20"]);
+    expect(
+      next.map(s => `${s.clientId}:${new Date(s.startTime).getDate()}`)
+    ).toEqual(["a:6", "b:20"]);
     expect(isExternalEvent({ id: -4 })).toBe(true);
     expect(isExternalEvent({ id: "google-1" })).toBe(true);
     expect(isExternalEvent({ id: 12 })).toBe(false);
@@ -158,7 +201,12 @@ describe("client projects", () => {
       href: "/projects/12?session=3",
     });
     // A sitting without a proposal stands alone, named by its service.
-    expect(single).toMatchObject({ key: "sitting:9", name: "Day session", done: 0, total: 1 });
+    expect(single).toMatchObject({
+      key: "sitting:9",
+      name: "Day session",
+      done: 0,
+      total: 1,
+    });
   });
 
   it("counts a sitting once when it comes from both tabs", () => {
@@ -178,7 +226,11 @@ describe("client projects", () => {
 });
 
 describe("discover artists", () => {
-  const card = (id: number, artistId: string, extra: Record<string, unknown> = {}) => ({
+  const card = (
+    id: number,
+    artistId: string,
+    extra: Record<string, unknown> = {}
+  ) => ({
     id,
     artistId,
     artistName: artistId === "a" ? "Ana Ink" : "Bo Lines",
@@ -221,35 +273,42 @@ describe("ring scales", () => {
     expect(share(2, 0)).toBe(0);
   });
 
-  it("adds up the last eight weeks of earnings", () => {
-    const daily = [
-      { date: "2026-09-08", netCents: 900 }, // before the window
-      { date: "2026-09-09", netCents: 100 },
-      { date: "2026-11-04", netCents: 50 },
-    ];
-    expect(earnedSince(daily, now)).toBe(150);
-  });
-
   it("counts takings and orders inside a window", () => {
     const orders = [
       { id: 1, status: "paid", totalAmountCents: 1000, createdAt: day(3) },
-      { id: 2, status: "fulfilled", totalAmountCents: 500, createdAt: new Date(2026, 9, 1).toISOString() },
+      {
+        id: 2,
+        status: "fulfilled",
+        totalAmountCents: 500,
+        createdAt: new Date(2026, 9, 1).toISOString(),
+      },
       { id: 3, status: "cancelled", totalAmountCents: 700, createdAt: day(2) },
     ];
-    expect(soldBetween(orders, now - 60 * 86400000, now - 30 * 86400000)).toBe(500);
+    expect(soldBetween(orders, now - 60 * 86400000, now - 30 * 86400000)).toBe(
+      500
+    );
     expect(ordersSince(orders, now)).toBe(1);
   });
 });
 
-describe("open requests", () => {
-  it("keeps requests until the deposit is verified, lost or archived", () => {
-    const leads = [
-      "new", "viewed", "contacted", "qualifying", "proposal_sent", "proposal_accepted",
-      "deposit_requested", "deposit_pending", "deposit_verified", "scheduled", "completed", "lost", "archived",
-    ].map(status => ({ status }));
-    expect(openRequests(leads).map(l => l.status)).toEqual([
-      "new", "viewed", "contacted", "qualifying", "proposal_sent", "proposal_accepted",
-      "deposit_requested", "deposit_pending",
-    ]);
+describe("booked ahead", () => {
+  // now is Wednesday 4 November 2026: the week began Monday 2 November and the window ends Monday 4 January.
+  const at = (y: number, m: number, d: number) =>
+    new Date(y, m, d, 10).getTime();
+  const sittings = [
+    { status: "confirmed", start: at(2026, 10, 6), remainingCents: 75000 },
+    { status: "confirmed", start: at(2026, 10, 2), remainingCents: 20000 }, // Monday of this week
+    { status: "confirmed", start: at(2026, 10, 1), remainingCents: 99900 }, // last week
+    { status: "confirmed", start: at(2027, 0, 3), remainingCents: 50000 }, // the last Sunday inside
+    { status: "confirmed", start: at(2027, 0, 4), remainingCents: 88800 }, // the Monday after
+    { status: "confirmed", start: at(2026, 10, 9), remainingCents: 0 }, // nothing left to pay
+    { status: "completed", start: at(2026, 10, 3), remainingCents: 30000 }, // owing, not booked ahead
+  ];
+  it("counts what is left on confirmed sittings from Monday for nine weeks", () => {
+    expect(bookedAhead(sittings, now, "pro")).toBe(75000 + 20000 + 50000);
+  });
+  it("takes the plan's fee off each payment on Free", () => {
+    // 2% of each balance, rounded per payment as the server does
+    expect(bookedAhead(sittings, now, "free")).toBe(73500 + 19600 + 49000);
   });
 });

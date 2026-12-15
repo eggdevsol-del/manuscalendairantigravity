@@ -1,176 +1,373 @@
-/* iOS Modern: the app lives on a lock-screen wallpaper, and every surface is a frosted iOS notification.
+/* iOS Modern: the app lives on a wallpaper, and every surface is a frosted card.
    Loaded after the Ivory layers and overrides their tokens, so existing pages adopt it without changes.
-   Wallpapers set the gradient, a solid base and deep tone (for bars and text on white) and one accent. */
-html:root {
-  --wall: linear-gradient(
-    170deg,
-    #1b1840 0%,
-    #2e2766 38%,
-    #4b3592 72%,
-    #7a4cad 100%
+
+   Wallpaper tokens (shared with the Flow kit in ../flow/flow.css). Three layers, in this order:
+   1. commons for the dark-ink-on-colour family, plus everything derived from a wallpaper's own colours;
+   2. one block per wallpaper with its colours (w1-w4 gradient stops top to bottom, glow1/glow2 the two
+      drifting lights, the accent and the ink that sits on it, glass-rgb the tint of frosted cards, wall-scrim
+      a veil over the whole wallpaper, glass-scrim the veil under glass, sheet-rgb the body of sheets);
+   3. White, which swaps the commons for dark ink on light surfaces.
+   Every block also matches a bare [data-wall] element, so a preview can show another wallpaper inside the app.
+   Contrast: --ink and --ink-2 are at least 4.5:1 on every wallpaper and on glass; --ink-3 is for large or
+   non-essential text only; text on the accent uses --tf-on-accent. */
+html:root,
+[data-wall] {
+  --ink-rgb: 255, 255, 255;
+  --ink-rgbs: 255 255 255;
+  --ink: #ffffff;
+  --ink-2: rgba(var(--ink-rgb), 0.86);
+  --ink-3: rgba(var(--ink-rgb), 0.62);
+  --hair: rgba(var(--ink-rgb), 0.16);
+  --edge: rgba(var(--ink-rgb), 0.26);
+
+  /* colour is information only, always with words */
+  --paid: #7fe3aa;
+  --waiting: #ffd071;
+  --attention: #ff9186;
+  --on-paid: #0c2a1a;
+  --on-waiting: #3a2a06;
+  --on-attention: #3a0b06;
+  --tf-destructive: #ff6b6b;
+
+  /* the solid button: the inverse of the wallpaper */
+  --tf-solid: #ffffff;
+  --tf-solid-rgb: 255, 255, 255;
+  --tf-on-solid: #14122b;
+  /* ink on photos and avatar orbs, which are dark enough on every wallpaper */
+  --on-photo: #ffffff;
+
+  --glass-a: 0.18;
+  --glass-strong-a: 0.24;
+  --blur: 28px;
+  --well: rgba(0, 0, 0, 0.34);
+  --track: rgba(0, 0, 0, 0.34);
+  --switch-off: rgba(0, 0, 0, 0.34);
+  --inset-a: 0.1;
+  --plate-a: 0.78;
+  --sheet-a: 0.8;
+  --scrim: rgba(8, 6, 24, 0.46);
+  --focus-halo: rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 0 0 1px var(--hair) inset, 0 1px 0 0 var(--edge) inset;
+  --shadow-float: 0 12px 28px rgba(0, 0, 0, 0.22);
+  --block-veil: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--w3) 46%, transparent),
+    color-mix(in srgb, var(--w2) 30%, transparent)
   );
-  --wall-base: #1b1840;
-  --wall-base-rgb: 27, 24, 64;
-  --wall-deep: #2e2766;
-  --wall-acc: #ff6a5c;
-  --wall-acc-soft: #ffb4b0;
-  --glass: rgb(255 255 255 / 14%);
-  --glass-strong: rgb(255 255 255 / 22%);
+  --tf-scheme: dark;
+
+  /* derived: the same formulas on every wallpaper */
+  --tf-glass:
+    linear-gradient(
+      rgba(var(--glass-rgb), var(--glass-a)),
+      rgba(var(--glass-rgb), var(--glass-a))
+    ),
+    linear-gradient(
+      rgba(0, 0, 0, var(--glass-scrim)),
+      rgba(0, 0, 0, var(--glass-scrim))
+    );
+  --tf-glass-strong:
+    linear-gradient(
+      rgba(var(--glass-rgb), var(--glass-strong-a)),
+      rgba(var(--glass-rgb), var(--glass-strong-a))
+    ),
+    linear-gradient(
+      rgba(0, 0, 0, var(--glass-scrim)),
+      rgba(0, 0, 0, var(--glass-scrim))
+    );
+  --on-accent: var(--tf-on-accent);
+  --accent-rgb: var(--tf-accent-rgb);
+  --tf-wall: linear-gradient(
+    168deg,
+    var(--w1) 0%,
+    var(--w2) 34%,
+    var(--w3) 68%,
+    var(--w4) 100%
+  );
+
+  /* the older iOS Modern names, driven from the above so pages not yet moved to the kit follow */
+  --wall:
+    linear-gradient(
+      rgba(0, 0, 0, var(--wall-scrim)),
+      rgba(0, 0, 0, var(--wall-scrim))
+    ),
+    var(--tf-wall);
+  --wall-base: var(--w1);
+  --wall-base-rgb: var(--sheet-rgb);
+  --wall-deep: rgb(var(--sheet-rgb));
+  --wall-acc: var(--tf-accent);
+  --wall-acc-soft: color-mix(in srgb, var(--tf-accent) 55%, var(--ink));
+  /* the far end of an accent gradient (art placeholders, the bank card): white ink sits on it */
+  --wall-acc-deep: rgb(var(--sheet-rgb));
+  --glass: var(--glass-flat);
+  --glass-strong: var(--glass-strong-flat);
   --glass-blur: blur(24px) saturate(1.4);
   --iosm-rounded:
     ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
 }
-html:root[data-wall="ocean"] {
-  --wall: linear-gradient(
-    170deg,
-    #071a33 0%,
-    #0b3157 40%,
-    #10577a 75%,
-    #1b8a9a 100%
-  );
-  --wall-base: #071a33;
-  --wall-base-rgb: 7, 26, 51;
-  --wall-deep: #0b3157;
-  --wall-acc: #ffb340;
-  --wall-acc-soft: #ffd99a;
+
+/* Midnight (id "violet", so a saved choice survives) */
+html:root,
+[data-wall="violet"] {
+  --w1: #1b1840;
+  --w2: #2e2766;
+  --w3: #4b3592;
+  --w4: #7a4cad;
+  --glow1: #ff7eb6;
+  --glow2: #6aa8ff;
+  --glow-a: 0.3;
+  --tf-accent: #ff6a5c;
+  --tf-on-accent: #3a0b06;
+  --tf-accent-rgb: 255, 106, 92;
+  --glass-rgb: 205, 190, 255;
+  --wall-scrim: 0.18;
+  --glass-scrim: 0.3;
+  --sheet-rgb: 38, 31, 88;
+  --glass-flat: rgba(87, 80, 108, 0.426);
+  --glass-strong-flat: rgba(105, 97, 131, 0.468);
 }
-html:root[data-wall="sunset"] {
-  --wall: linear-gradient(
-    170deg,
-    #2a1033 0%,
-    #6b1f4f 40%,
-    #c2455a 75%,
-    #f08a5d 100%
-  );
-  --wall-base: #2a1033;
-  --wall-base-rgb: 42, 16, 51;
-  --wall-deep: #6b1f4f;
-  --wall-acc: #ffd166;
-  --wall-acc-soft: #ffe7a8;
+html:root[data-wall="ocean"],
+[data-wall="ocean"] {
+  --w1: #10427c;
+  --w2: #0d4f88;
+  --w3: #0f6090;
+  --w4: #17799a;
+  --glow1: #35e0d0;
+  --glow2: #5b8cff;
+  --glow-a: 0.26;
+  --tf-accent: #ff9ed2;
+  --tf-on-accent: #40082a;
+  --tf-accent-rgb: 255, 158, 210;
+  --glass-rgb: 175, 220, 255;
+  --wall-scrim: 0.26;
+  --glass-scrim: 0.36;
+  --sheet-rgb: 9, 44, 78;
+  --glass-flat: rgba(66, 83, 97, 0.475);
+  --glass-strong-flat: rgba(82, 103, 119, 0.514);
 }
-html:root[data-wall="forest"] {
-  --wall: linear-gradient(
-    170deg,
-    #0c1f17 0%,
-    #173a2b 40%,
-    #2b5e45 75%,
-    #5c8f6a 100%
-  );
-  --wall-base: #0c1f17;
-  --wall-base-rgb: 12, 31, 23;
-  --wall-deep: #173a2b;
-  --wall-acc: #f2c14e;
-  --wall-acc-soft: #f7dd99;
+html:root[data-wall="sunset"],
+[data-wall="sunset"] {
+  --w1: #5c1a60;
+  --w2: #8a2458;
+  --w3: #ad3644;
+  --w4: #c2542b;
+  --glow1: #ff9a5a;
+  --glow2: #ff5a8a;
+  --glow-a: 0.26;
+  --tf-accent: #8fe3ff;
+  --tf-on-accent: #06283a;
+  --tf-accent-rgb: 143, 227, 255;
+  --glass-rgb: 255, 200, 190;
+  --wall-scrim: 0.26;
+  --glass-scrim: 0.36;
+  --sheet-rgb: 74, 20, 56;
+  --glass-flat: rgba(97, 76, 72, 0.475);
+  --glass-strong-flat: rgba(119, 93, 89, 0.514);
 }
-html:root[data-wall="graphite"] {
-  --wall: linear-gradient(
-    170deg,
-    #121417 0%,
-    #262a31 40%,
-    #3e4550 75%,
-    #66707e 100%
-  );
-  --wall-base: #121417;
-  --wall-base-rgb: 18, 20, 23;
-  --wall-deep: #262a31;
-  --wall-acc: #0a84ff;
-  --wall-acc-soft: #8ec5ff;
+html:root[data-wall="forest"],
+[data-wall="forest"] {
+  --w1: #124c3c;
+  --w2: #17594a;
+  --w3: #1f6a52;
+  --w4: #2f7a55;
+  --glow1: #b6f08a;
+  --glow2: #3fd0b0;
+  --glow-a: 0.22;
+  --tf-accent: #d9c2ff;
+  --tf-on-accent: #2a1650;
+  --tf-accent-rgb: 217, 194, 255;
+  --glass-rgb: 190, 240, 210;
+  --wall-scrim: 0.26;
+  --glass-scrim: 0.38;
+  --sheet-rgb: 14, 52, 42;
+  --glass-flat: rgba(70, 88, 77, 0.492);
+  --glass-strong-flat: rgba(86, 109, 95, 0.529);
 }
-html:root[data-wall="rose"] {
-  --wall: linear-gradient(
-    170deg,
-    #2b0f1e 0%,
-    #5c1a3a 40%,
-    #a03a63 75%,
-    #e07a9a 100%
-  );
-  --wall-base: #2b0f1e;
-  --wall-base-rgb: 43, 15, 30;
-  --wall-deep: #5c1a3a;
-  --wall-acc: #ffffff;
-  --wall-acc-soft: #ffd1de;
+html:root[data-wall="rose"],
+[data-wall="rose"] {
+  --w1: #6c1c56;
+  --w2: #8e2662;
+  --w3: #b0326e;
+  --w4: #c24a78;
+  --glow1: #ffb3c8;
+  --glow2: #b28dff;
+  --glow-a: 0.24;
+  --tf-accent: #c8f1ff;
+  --tf-on-accent: #06283a;
+  --tf-accent-rgb: 200, 241, 255;
+  --glass-rgb: 255, 195, 225;
+  --wall-scrim: 0.26;
+  --glass-scrim: 0.36;
+  --sheet-rgb: 84, 22, 62;
+  --glass-flat: rgba(97, 74, 85, 0.475);
+  --glass-strong-flat: rgba(119, 91, 105, 0.514);
 }
-html:root[data-wall="dawn"] {
-  --wall: linear-gradient(
-    170deg,
-    #3b3a7a 0%,
-    #7a6cc2 40%,
-    #d89bc4 75%,
-    #ffc39a 100%
-  );
-  --wall-base: #2c2a5e;
-  --wall-base-rgb: 44, 42, 94;
-  --wall-deep: #3b3a7a;
-  --wall-acc: #ff5e7e;
-  --wall-acc-soft: #ffc0cc;
+html:root[data-wall="dawn"],
+[data-wall="dawn"] {
+  --w1: #5a3c8c;
+  --w2: #8a4a8c;
+  --w3: #b85a80;
+  --w4: #d47a68;
+  --glow1: #ffc38a;
+  --glow2: #8fb4ff;
+  --glow-a: 0.24;
+  --tf-accent: #a9c8ff;
+  --tf-on-accent: #0c1f44;
+  --tf-accent-rgb: 169, 200, 255;
+  --glass-rgb: 255, 205, 215;
+  --wall-scrim: 0.36;
+  --glass-scrim: 0.4;
+  --sheet-rgb: 70, 44, 104;
+  --glass-flat: rgba(90, 73, 76, 0.508);
+  --glass-strong-flat: rgba(112, 90, 95, 0.544);
+}
+/* Dark (id "graphite"): calm charcoal, never pure black. Depth comes from cards a step lighter than the
+   wall and two very faint lights. */
+html:root[data-wall="graphite"],
+[data-wall="graphite"] {
+  --w1: #131417;
+  --w2: #16181c;
+  --w3: #1a1c21;
+  --w4: #1f2127;
+  --glow1: #6f8fd0;
+  --glow2: #9a7fc4;
+  --glow-a: 0.13;
+  --tf-accent: #8ab4ff;
+  --tf-on-accent: #06183a;
+  --tf-accent-rgb: 138, 180, 255;
+  --glass-rgb: 214, 222, 240;
+  --glass-a: 0.085;
+  --glass-strong-a: 0.14;
+  --wall-scrim: 0;
+  --glass-scrim: 0;
+  --sheet-rgb: 30, 32, 38;
+  --sheet-a: 0.9;
+  --well: rgba(0, 0, 0, 0.3);
+  --track: rgba(255, 255, 255, 0.09);
+  --switch-off: rgba(255, 255, 255, 0.12);
+  --inset-a: 0.06;
+  --scrim: rgba(0, 0, 0, 0.5);
+  --shadow-card:
+    0 0 0 1px rgba(255, 255, 255, 0.07) inset,
+    0 1px 0 0 rgba(255, 255, 255, 0.1) inset, 0 10px 30px rgba(0, 0, 0, 0.22);
+  --block-veil: none;
+  --glass-flat: rgba(214, 222, 240, 0.085);
+  --glass-strong-flat: rgba(214, 222, 240, 0.14);
+}
+/* White: a clean light theme. Dark ink, cards are soft white surfaces with a hairline edge and a gentle
+   shadow in place of frost, and the accent is kept for the few things that are chosen or confirmed. */
+html:root[data-wall="white"],
+[data-wall="white"] {
+  --w1: #fbfbfc;
+  --w2: #f8f8fa;
+  --w3: #f5f5f8;
+  --w4: #f2f3f6;
+  --glow1: #dfe7ff;
+  --glow2: #ffe9df;
+  --glow-a: 0.55;
+  --tf-accent: #4a3aa7;
+  --tf-on-accent: #ffffff;
+  --tf-accent-rgb: 74, 58, 167;
+  --glass-rgb: 255, 255, 255;
+  --glass-a: 1;
+  --glass-strong-a: 1;
+  --wall-scrim: 0;
+  --glass-scrim: 0;
+  --sheet-rgb: 255, 255, 255;
+  --sheet-a: 0.97;
+  --blur: 0px;
+
+  --ink-rgb: 22, 24, 29;
+  --ink-rgbs: 22 24 29;
+  --ink: #16181d;
+  --ink-2: rgba(var(--ink-rgb), 0.74);
+  --ink-3: rgba(var(--ink-rgb), 0.64);
+  --hair: rgba(var(--ink-rgb), 0.1);
+  --edge: rgba(var(--ink-rgb), 0.16);
+  --paid: #116b3c;
+  --waiting: #7a5200;
+  --attention: #b42a22;
+  --on-paid: #ffffff;
+  --on-waiting: #ffffff;
+  --on-attention: #ffffff;
+  --tf-destructive: #b42a22;
+  --tf-solid: #16181d;
+  --tf-solid-rgb: 22, 24, 29;
+  --tf-on-solid: #ffffff;
+  --well: rgba(var(--ink-rgb), 0.055);
+  --track: rgba(var(--ink-rgb), 0.09);
+  --switch-off: rgba(var(--ink-rgb), 0.16);
+  --inset-a: 0.04;
+  --plate-a: 0.88;
+  --scrim: rgba(22, 24, 29, 0.32);
+  --focus-halo: rgba(var(--tf-accent-rgb), 0.28);
+  --shadow-card:
+    0 0 0 1px rgba(var(--ink-rgb), 0.07), 0 1px 2px rgba(var(--ink-rgb), 0.04),
+    0 10px 28px -8px rgba(var(--ink-rgb), 0.1);
+  --shadow-float: 0 10px 26px -6px rgba(var(--ink-rgb), 0.18);
+  --block-veil: none;
+  --tf-scheme: light;
+  --wall-acc-deep: #2c2178;
+  --glass-flat: #ffffff;
+  --glass-strong-flat: #ffffff;
 }
 
-/* Tokens: every Ivory and shadcn token resolves to the lock-screen look, in light and dark alike. */
+/* Tokens: every Ivory and shadcn token resolves to the wallpaper look, in light and dark alike. */
 html:root,
 html:root.dark,
 html:root.noir {
   --v3-paper: transparent;
-  --v3-ink: #ffffff;
+  --v3-ink: var(--ink);
   --v3-surface: var(--glass);
-  --v3-line: rgb(255 255 255 / 12%);
-  --v3-muted: rgb(255 255 255 / 68%);
-  --v3-soft: rgb(255 255 255 / 10%);
-  --v3-gold: #ffffff;
-  --v3-gold-ink: #ffffff;
-  --v3-gold-soft: rgb(255 255 255 / 16%);
-  --v3-green: #8ff0b5;
+  --v3-line: rgba(var(--ink-rgb), 0.12);
+  --v3-muted: var(--ink-2);
+  --v3-soft: rgba(var(--ink-rgb), 0.1);
+  --v3-gold: var(--ink);
+  --v3-gold-ink: var(--ink);
+  --v3-gold-soft: rgba(var(--ink-rgb), 0.16);
+  --v3-green: var(--paid);
   --v3-green-soft: rgb(52 199 89 / 24%);
-  --v3-red: #ffb4b0;
+  --v3-red: var(--attention);
   --v3-red-soft: rgb(255 106 92 / 24%);
-  --ivory-warning: #ffd99a;
+  --ivory-warning: var(--waiting);
   --ivory-warning-bg: rgb(255 179 64 / 22%);
   --ivory-shadow: none;
   --ivory-display: var(--iosm-rounded);
   --background: transparent;
-  --foreground: #ffffff;
+  --foreground: var(--ink);
   --card: var(--glass);
-  --card-foreground: #ffffff;
+  --card-foreground: var(--ink);
   --popover: var(--wall-deep);
-  --popover-foreground: #ffffff;
-  --muted: rgb(255 255 255 / 10%);
-  --muted-foreground: rgb(255 255 255 / 68%);
-  --secondary: rgb(255 255 255 / 16%);
-  --secondary-foreground: #ffffff;
-  --accent: rgb(255 255 255 / 16%);
-  --accent-foreground: #ffffff;
-  --border: rgb(255 255 255 / 12%);
-  --input: rgb(255 255 255 / 12%);
-  --primary: #ffffff;
+  --popover-foreground: var(--ink);
+  --muted: rgba(var(--ink-rgb), 0.1);
+  --muted-foreground: var(--ink-2);
+  --secondary: rgba(var(--ink-rgb), 0.16);
+  --secondary-foreground: var(--ink);
+  --accent: rgba(var(--ink-rgb), 0.16);
+  --accent-foreground: var(--ink);
+  --border: rgba(var(--ink-rgb), 0.12);
+  --input: rgba(var(--ink-rgb), 0.12);
+  --primary: var(--tf-solid);
   --primary-foreground: var(--wall-deep);
-  --primary-rgb: 255, 255, 255;
+  --primary-rgb: var(--tf-solid-rgb);
   --ring: var(--wall-acc);
-  --destructive: #ff6b6b;
+  --destructive: var(--tf-destructive);
   --v3-radius: 24px;
   --v3-summary-radius: 22px;
-  color-scheme: dark;
+  color-scheme: var(--tf-scheme);
 }
 
+/* The body paints the still gradient for the first frame; <Wallpaper /> (flow/Wallpaper.tsx) then sits
+   over it with the two drifting lights. */
 html:root,
 html:root body {
   background: var(--wall-base);
-  color: #ffffff;
+  color: var(--ink);
 }
 html:root body {
   background-image: var(--wall);
   background-attachment: fixed;
   min-height: 100dvh;
-}
-html:root body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background: radial-gradient(
-    90% 40% at 85% 0%,
-    rgb(255 255 255 / 14%),
-    transparent 70%
-  );
 }
 #root {
   position: relative;
@@ -217,7 +414,7 @@ body .feed-card:not(.feed-card-focus),
   backdrop-filter: var(--glass-blur);
   border-color: transparent !important;
   box-shadow: none !important;
-  color: #ffffff;
+  color: var(--v3-ink);
 }
 .v3-section > .v3-row {
   border-radius: 22px;
@@ -237,8 +434,8 @@ body .feed-card:not(.feed-card-focus),
   background: rgb(var(--wall-base-rgb) / 72%) !important;
   -webkit-backdrop-filter: blur(28px) saturate(1.4);
   backdrop-filter: blur(28px) saturate(1.4);
-  border-color: rgb(255 255 255 / 10%) !important;
-  color: #ffffff;
+  border-color: rgb(var(--ink-rgbs) / 10%) !important;
+  color: var(--v3-ink);
 }
 [data-slot="sheet-content"],
 [data-slot="drawer-content"] {
@@ -254,28 +451,28 @@ body .feed-card:not(.feed-card-focus),
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 textarea,
 select {
-  background-color: rgb(255 255 255 / 12%);
-  color: #ffffff;
+  background-color: rgb(var(--ink-rgbs) / 12%);
+  color: var(--v3-ink);
   border-color: transparent;
 }
 ::placeholder {
-  color: rgb(255 255 255 / 55%);
+  color: rgb(var(--ink-rgbs) / 55%);
 }
 
 /* Buttons: primary is white with the wallpaper's deep tone, secondary is glass. */
 .v3-action:not(.v3-action-secondary):not([data-tone="quiet"]) {
-  background: #ffffff;
+  background: var(--primary);
   color: var(--wall-deep);
 }
 .v3-action-secondary,
 .v3-icon-button,
 .v3-tabs {
   background: var(--glass);
-  color: #ffffff;
+  color: var(--v3-ink);
 }
 .v3-tabs button[aria-selected="true"],
 .v3-home-tabs a[aria-current="page"] {
-  background: #ffffff !important;
+  background: var(--primary) !important;
   color: var(--wall-deep) !important;
 }
 
@@ -301,7 +498,7 @@ select {
 }
 .iosm-walls-now small {
   font-size: 13px;
-  color: rgb(255 255 255 / 70%);
+  color: rgb(var(--ink-rgbs) / 70%);
 }
 .iosm-walls-now b {
   font: 700 30px var(--iosm-rounded);
@@ -315,7 +512,7 @@ select {
   display: grid;
   gap: 8px;
   justify-items: center;
-  color: #ffffff;
+  color: var(--v3-ink);
   font-size: 13px;
   font-weight: 600;
 }
@@ -332,7 +529,7 @@ select {
   outline-offset: 3px;
 }
 .iosm-wall[aria-checked="true"] .iosm-wall-phone {
-  outline-color: #ffffff;
+  outline-color: var(--v3-ink);
 }
 .iosm-wall-phone b {
   font: 700 24px var(--iosm-rounded);
@@ -346,7 +543,7 @@ select {
   height: 13px;
   margin-top: 5px;
   border-radius: 6px;
-  background: rgb(255 255 255 / 20%);
+  background: rgb(var(--ink-rgbs) / 20%);
   display: flex;
   align-items: center;
   padding-left: 4px;
@@ -368,14 +565,14 @@ select {
   max-width: 560px;
   margin: 0 auto;
   padding: calc(var(--app-safe-top, 0px) + 56px) 14px 48px;
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-avatar {
   position: absolute;
   top: calc(var(--app-safe-top, 0px) + 10px);
   right: 16px;
   border-radius: 50%;
-  box-shadow: 0 0 0 2px rgb(255 255 255 / 35%);
+  box-shadow: 0 0 0 2px rgb(var(--ink-rgbs) / 35%);
 }
 .iosm-lock {
   text-align: center;
@@ -401,7 +598,7 @@ select {
   display: grid;
   justify-items: center;
   gap: 6px;
-  color: #fff;
+  color: var(--v3-ink);
   text-decoration: none;
 }
 .iosm-widget small {
@@ -426,10 +623,10 @@ select {
   stroke-width: 5;
 }
 .iosm-ring .bg {
-  stroke: rgb(255 255 255 / 22%);
+  stroke: rgb(var(--ink-rgbs) / 22%);
 }
 .iosm-ring .fg {
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-linecap: round;
 }
 .iosm-ring b {
@@ -445,7 +642,7 @@ select {
   background: rgb(var(--wall-base-rgb) / 45%);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
   text-align: left;
   text-decoration: none;
   overflow: hidden;
@@ -486,13 +683,13 @@ select {
   bottom: 6px;
   height: 3px;
   border-radius: 2px;
-  background: rgb(255 255 255 / 25%);
+  background: rgb(var(--ink-rgbs) / 25%);
 }
 .iosm-live-progress s {
   display: block;
   height: 100%;
   border-radius: 2px;
-  background: #fff;
+  background: var(--primary);
 }
 .iosm-group {
   margin-top: 24px;
@@ -502,7 +699,7 @@ select {
   align-items: center;
   gap: 8px;
   padding: 0 6px 8px;
-  color: #fff;
+  color: var(--v3-ink);
   text-decoration: none;
 }
 .iosm-group-head i {
@@ -526,7 +723,7 @@ select {
   align-items: center;
   gap: 2px;
   font-size: 13px;
-  color: rgb(255 255 255 / 60%);
+  color: rgb(var(--ink-rgbs) / 60%);
 }
 .iosm-group-body {
   display: grid;
@@ -552,7 +749,7 @@ select {
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: rgb(255 255 255 / 85%);
+  color: rgb(var(--ink-rgbs) / 85%);
   font-size: 13px;
   font-weight: 600;
 }
@@ -573,7 +770,7 @@ select {
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
   text-align: left;
   text-decoration: none;
   font: inherit;
@@ -623,7 +820,7 @@ select {
   background: var(--glass-strong);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
   text-decoration: none;
 }
 .iosm-today-head {
@@ -644,20 +841,20 @@ select {
   position: relative;
   height: 48px;
   border-radius: 12px;
-  background: rgb(255 255 255 / 8%);
+  background: rgb(var(--ink-rgbs) / 8%);
 }
 .iosm-block {
   position: absolute;
   top: 0;
   height: 100%;
   border-radius: 10px;
-  background: rgb(255 255 255 / 70%);
+  background: rgb(var(--ink-rgbs) / 70%);
 }
 .iosm-block.done {
   opacity: 0.35;
 }
 .iosm-block.live {
-  background: #fff;
+  background: var(--primary);
   box-shadow: 0 0 0 2px var(--wall-acc);
 }
 .iosm-now {
@@ -695,7 +892,7 @@ select {
   grid-template-columns: 96px 1fr;
   border-radius: 20px;
   overflow: hidden;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   text-decoration: none;
   box-shadow: 0 10px 24px -12px rgb(0 0 0 / 40%);
@@ -711,7 +908,7 @@ select {
   display: grid;
   place-items: center;
   background: var(--wall);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-post > span:last-child {
   display: grid;
@@ -725,7 +922,8 @@ select {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--wall-acc);
+  /* the accent, pulled towards the card's own ink so it reads on the solid card on every wallpaper */
+  color: color-mix(in srgb, var(--wall-acc) 55%, var(--primary-foreground));
 }
 .iosm-post q {
   font-size: 14px;
@@ -751,7 +949,7 @@ select {
   border: 0;
   border-radius: 14px;
   background: var(--glass);
-  color: #fff;
+  color: var(--v3-ink);
   font: inherit;
 }
 .iosm-cal-month {
@@ -767,7 +965,7 @@ select {
   -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
   font: 600 13px var(--iosm-rounded);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-cal-list {
   display: grid;
@@ -782,10 +980,10 @@ select {
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-day.empty {
-  background: rgb(255 255 255 / 8%);
+  background: rgb(var(--ink-rgbs) / 8%);
 }
 .iosm-day-month {
   margin: 4px 0 0;
@@ -842,10 +1040,10 @@ select {
   stroke-width: 4;
 }
 .iosm-day-ring .bg {
-  stroke: rgb(255 255 255 / 22%);
+  stroke: rgb(var(--ink-rgbs) / 22%);
 }
 .iosm-day-ring .fg {
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-linecap: round;
 }
 .iosm-fill {
@@ -855,10 +1053,10 @@ select {
   gap: 8px;
   min-height: 44px;
   padding: 10px 16px;
-  border: 1.5px dashed rgb(255 255 255 / 45%);
+  border: 1.5px dashed rgb(var(--ink-rgbs) / 45%);
   border-radius: 16px;
-  background: rgb(255 255 255 / 6%);
-  color: #fff;
+  background: rgb(var(--ink-rgbs) / 6%);
+  color: var(--v3-ink);
   font: 600 15px var(--iosm-rounded);
 }
 .iosm-fill svg {
@@ -885,7 +1083,7 @@ select {
   left: 40px;
   right: 0;
   top: 50%;
-  border-top: 1px solid rgb(255 255 255 / 25%);
+  border-top: 1px solid rgb(var(--ink-rgbs) / 25%);
 }
 .iosm-sc {
   position: absolute;
@@ -899,10 +1097,11 @@ select {
   border-radius: 16px;
   background: linear-gradient(
     135deg,
-    rgb(255 255 255 / 30%),
-    rgb(255 255 255 / 14%)
+    rgb(var(--ink-rgbs) / 30%),
+    rgb(var(--ink-rgbs) / 14%)
   );
-  color: #fff;
+  /* the words sit on the art below, which is dark on every wallpaper, White included */
+  color: var(--on-photo);
   text-align: left;
   font: inherit;
   overflow: hidden;
@@ -911,8 +1110,8 @@ select {
   box-shadow: inset 0 0 0 2px var(--wall-acc);
 }
 .iosm-sc.pending {
-  background: rgb(255 255 255 / 12%);
-  outline: 1.5px dashed rgb(255 255 255 / 45%);
+  background: rgb(var(--ink-rgbs) / 12%);
+  outline: 1.5px dashed rgb(var(--ink-rgbs) / 45%);
   outline-offset: -1.5px;
 }
 /* The art fills the whole card, as in the prototype: the project photo, or the wallpaper's colours with
@@ -925,7 +1124,12 @@ select {
   place-items: center end;
   padding-right: 18px;
   border-radius: inherit;
-  background: linear-gradient(120deg, var(--wall-acc), var(--wall-deep));
+  /* the accent is pale on the coloured wallpapers, so it is deepened enough for white words (4.5:1) */
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--wall-acc) 50%, #0a0e1c),
+    var(--wall-acc-deep)
+  );
   font: 800 56px var(--iosm-rounded);
   letter-spacing: -1px;
   color: rgb(255 255 255 / 30%);
@@ -948,7 +1152,7 @@ select {
   pointer-events: none;
 }
 .iosm-sc.pending .iosm-sc-art {
-  opacity: 0.45;
+  opacity: 0.72;
 }
 .iosm-sc-copy {
   position: relative;
@@ -1001,6 +1205,7 @@ select {
 }
 .iosm-sc-copy s.due {
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
 }
 .iosm-nowl {
   position: absolute;
@@ -1020,13 +1225,18 @@ select {
   border-radius: 50%;
   background: var(--wall-acc);
 }
+/* a small accent pill on the line, so it reads over a sitting and over the day alike */
 .iosm-nowl span {
   position: absolute;
   right: 0;
-  top: -18px;
+  top: -9px;
+  padding: 0 6px;
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--wall-acc-soft);
+  line-height: 16px;
+  background: var(--wall-acc);
+  color: var(--tf-on-accent);
 }
 .iosm-cal-today {
   position: fixed;
@@ -1040,7 +1250,7 @@ select {
   background: var(--glass-strong);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
   font: 600 15px var(--iosm-rounded);
   box-shadow: 0 8px 24px rgb(0 0 0 / 25%);
 }
@@ -1049,7 +1259,7 @@ select {
 .iosm-fillsheet {
   display: grid;
   gap: 16px;
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-fill-stage {
   display: grid;
@@ -1080,7 +1290,7 @@ select {
   width: 100%;
   margin-top: 16px;
   padding: 16px;
-  border: 1.5px dashed rgb(255 255 255 / 55%);
+  border: 1.5px dashed rgb(var(--ink-rgbs) / 55%);
   border-radius: 16px;
   font-size: 14px;
 }
@@ -1118,7 +1328,7 @@ img.iosm-note-icon {
   padding: 12px 14px;
   border-radius: 20px;
   background: var(--glass-strong);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-held.on {
   box-shadow: inset 0 0 0 2px var(--wall-acc);
@@ -1156,7 +1366,7 @@ img.iosm-note-icon {
   padding: 8px 16px;
   border: 0;
   border-radius: 999px;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   font: 600 14px var(--iosm-rounded);
 }
@@ -1172,8 +1382,8 @@ img.iosm-note-icon {
   height: 32px;
   border: 0;
   border-radius: 50%;
-  background: rgb(255 255 255 / 14%);
-  color: #fff;
+  background: rgb(var(--ink-rgbs) / 14%);
+  color: var(--v3-ink);
 }
 
 /* ── Live displays ────────────────────────────────────────
@@ -1185,9 +1395,9 @@ img.iosm-note-icon {
   padding: 20px 16px;
   border-radius: 24px;
   background: var(--wall);
-  color: #fff;
+  color: var(--v3-ink);
   overflow: hidden;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
+  box-shadow: inset 0 0 0 1px rgb(var(--ink-rgbs) / 12%);
 }
 .iosm-stage-num {
   display: grid;
@@ -1217,7 +1427,7 @@ img.iosm-note-icon {
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -1225,7 +1435,7 @@ img.iosm-note-icon {
   transition: transform 0.15s;
 }
 .iosm-slider:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--v3-ink);
   outline-offset: 2px;
 }
 .iosm-slider.on {
@@ -1235,17 +1445,21 @@ img.iosm-note-icon {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--fill);
-  background: rgb(255 255 255 / 30%);
+  background: rgb(var(--ink-rgbs) / 30%);
   transition: width 0.08s;
 }
 .iosm-slider.money > i {
-  background: linear-gradient(90deg, rgb(255 255 255 / 22%), var(--wall-acc));
+  background: linear-gradient(
+    90deg,
+    rgb(var(--ink-rgbs) / 22%),
+    var(--wall-acc)
+  );
 }
 .iosm-slider.time > i {
   background: linear-gradient(
     90deg,
-    rgb(255 255 255 / 18%),
-    rgb(255 255 255 / 45%)
+    rgb(var(--ink-rgbs) / 18%),
+    rgb(var(--ink-rgbs) / 45%)
   );
 }
 .iosm-slider > span {
@@ -1333,11 +1547,11 @@ img.iosm-note-icon {
   opacity: 0.6;
 }
 .iosm-lp-note.empty {
-  background: rgb(255 255 255 / 8%);
-  border: 1.5px dashed rgb(255 255 255 / 35%);
+  background: rgb(var(--ink-rgbs) / 8%);
+  border: 1.5px dashed rgb(var(--ink-rgbs) / 35%);
 }
 .iosm-lp-note.empty > i {
-  background: rgb(255 255 255 / 18%);
+  background: rgb(var(--ink-rgbs) / 18%);
 }
 @keyframes iosm-drop {
   from {
@@ -1374,7 +1588,7 @@ img.iosm-note-icon {
   max-width: 34px;
   height: 120px;
   border-radius: 10px;
-  background: rgb(255 255 255 / 10%);
+  background: rgb(var(--ink-rgbs) / 10%);
   overflow: hidden;
 }
 .iosm-weekbar-col i,
@@ -1383,7 +1597,7 @@ img.iosm-note-icon {
   left: 0;
   right: 0;
   border-radius: 6px;
-  background: #fff;
+  background: var(--primary);
   transition:
     top 0.25s,
     height 0.25s;
@@ -1394,7 +1608,7 @@ img.iosm-note-icon {
 }
 .iosm-weekbar-col i.personal,
 .iosm-week-key i.personal {
-  background: rgb(255 255 255 / 40%);
+  background: rgb(var(--ink-rgbs) / 40%);
 }
 .iosm-weekbar-col s {
   position: absolute;
@@ -1434,10 +1648,11 @@ img.iosm-note-icon {
   gap: 2px;
   padding: 10px 14px;
   border-radius: 16px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-deep));
+  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
   box-shadow: 0 8px 20px rgb(0 0 0 / 20%);
   transition: height 0.2s;
   overflow: hidden;
+  color: var(--on-photo);
 }
 .iosm-svc-card i {
   font-style: normal;
@@ -1456,7 +1671,7 @@ img.iosm-note-icon {
   display: grid;
   padding: 10px 12px;
   border-radius: 14px;
-  background: rgb(255 255 255 / 12%);
+  background: rgb(var(--ink-rgbs) / 12%);
 }
 .iosm-svc-facts small {
   font-size: 12px;
@@ -1482,7 +1697,7 @@ img.iosm-note-icon {
   padding: 12px 12px 16px;
   border-radius: 30px;
   border: 6px solid rgb(0 0 0 / 35%);
-  background: rgb(255 255 255 / 92%);
+  background: rgb(var(--ink-rgbs) / 92%);
   color: var(--wall-base);
   box-shadow: 0 16px 36px rgb(0 0 0 / 30%);
 }
@@ -1520,7 +1735,7 @@ img.iosm-note-icon {
   padding: 10px;
   border-radius: 999px;
   background: var(--wall-deep);
-  color: #fff;
+  color: var(--v3-ink);
   text-align: center;
   font-weight: 600;
   font-size: 13px;
@@ -1553,7 +1768,7 @@ img.iosm-note-icon {
   max-width: 64px;
   height: 120px;
   border-radius: 12px;
-  background: rgb(255 255 255 / 10%);
+  background: rgb(var(--ink-rgbs) / 10%);
   overflow: hidden;
 }
 .iosm-plan-bars i {
@@ -1562,11 +1777,11 @@ img.iosm-note-icon {
   right: 0;
   bottom: 0;
   border-radius: 12px;
-  background: rgb(255 255 255 / 45%);
+  background: rgb(var(--ink-rgbs) / 45%);
   transition: height 0.2s;
 }
 .iosm-plan-bars .best i {
-  background: #fff;
+  background: var(--primary);
 }
 .iosm-plan-bars b {
   font-size: 14px;
@@ -1595,8 +1810,9 @@ img.iosm-note-icon {
   display: grid;
   place-items: center;
   border-radius: 16px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-deep));
+  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
   font: 700 22px var(--iosm-rounded);
+  color: var(--on-photo);
 }
 .iosm-np.live .iosm-np-art {
   box-shadow: 0 0 0 3px var(--wall-acc-soft);
@@ -1627,14 +1843,14 @@ img.iosm-note-icon {
 .iosm-np-bar {
   height: 6px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 22%);
+  background: rgb(var(--ink-rgbs) / 22%);
   overflow: hidden;
 }
 .iosm-np-bar i {
   display: block;
   height: 100%;
   border-radius: 3px;
-  background: #fff;
+  background: var(--primary);
 }
 .iosm-np-times {
   display: flex;
@@ -1661,7 +1877,7 @@ img.iosm-note-icon {
 .iosm-postcard-blank {
   display: grid;
   place-items: center;
-  background: rgb(255 255 255 / 14%);
+  background: rgb(var(--ink-rgbs) / 14%);
 }
 .iosm-postcard-copy {
   display: grid;
@@ -1713,7 +1929,7 @@ img.iosm-note-icon {
 .iosm-rib-road {
   position: relative;
   min-height: 72px;
-  border-top: 2px dashed rgb(255 255 255 / 40%);
+  border-top: 2px dashed rgb(var(--ink-rgbs) / 40%);
   margin-top: 8px;
 }
 .iosm-rib-road i {
@@ -1721,7 +1937,7 @@ img.iosm-note-icon {
   top: -5px;
   height: 8px;
   border-radius: 4px;
-  background: rgb(255 255 255 / 75%);
+  background: rgb(var(--ink-rgbs) / 75%);
 }
 .iosm-rib-road i.on {
   background: var(--wall-acc);
@@ -1732,11 +1948,11 @@ img.iosm-note-icon {
   top: 14px;
   display: grid;
   padding: 6px 10px;
-  border: 1.5px solid rgb(255 255 255 / 60%);
+  border: 1.5px solid rgb(var(--ink-rgbs) / 60%);
   border-radius: 10px;
   transform: rotate(-4deg);
   text-decoration: none;
-  background: rgb(255 255 255 / 10%);
+  background: rgb(var(--ink-rgbs) / 10%);
 }
 .iosm-rib-road s.on {
   border-color: var(--wall-acc-soft);
@@ -1765,6 +1981,7 @@ img.iosm-note-icon {
   .iosm-weekbar-col i {
     animation: none;
     transition: none;
+    color: var(--on-photo);
   }
 }
 /* In an editor sheet the display stays pinned in view while you type and slide below it. */
@@ -1773,14 +1990,14 @@ form > .iosm-stage {
   top: 0;
   z-index: 2;
   box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 12%),
+    inset 0 0 0 1px rgb(var(--ink-rgbs) / 12%),
     0 10px 24px rgb(0 0 0 / 28%);
 }
 .iosm-phone .v3-avatar {
   width: 48px;
   height: 48px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-deep));
-  color: #fff;
+  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  color: var(--on-photo);
 }
 
 /* ── Client and supplier landings ─────────────────────── */
@@ -1788,7 +2005,7 @@ form > .iosm-stage {
   margin: 8px 0 24px;
   text-align: center;
   font-size: 12px;
-  color: rgb(255 255 255 / 65%);
+  color: rgb(var(--ink-rgbs) / 65%);
 }
 /* The supplier's order belt: boxes move from "To pack" to "On the way". */
 .iosm-belt {
@@ -1800,7 +2017,7 @@ form > .iosm-stage {
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-lane {
   display: grid;
@@ -1809,7 +2026,7 @@ form > .iosm-stage {
   min-height: 96px;
   padding: 8px;
   border-radius: 14px;
-  background: rgb(255 255 255 / 8%);
+  background: rgb(var(--ink-rgbs) / 8%);
 }
 .iosm-lane small {
   font-size: 12px;
@@ -1830,10 +2047,10 @@ form > .iosm-stage {
   border-radius: 10px;
   background: linear-gradient(
     160deg,
-    rgb(255 255 255 / 30%),
-    rgb(255 255 255 / 16%)
+    rgb(var(--ink-rgbs) / 30%),
+    rgb(var(--ink-rgbs) / 16%)
   );
-  color: #fff;
+  color: var(--v3-ink);
   text-decoration: none;
   font-size: 13px;
 }
@@ -1853,6 +2070,12 @@ html:root .v3-scroll {
 html:root .practice-app .v3-scroll {
   padding-bottom: var(--simple-scroll-clearance);
 }
+/* The guide card floats over the page, so it is a solid sheet: --v3-paper is see-through here. */
+html:root .practice-flow-guide {
+  background: rgb(var(--sheet-rgb));
+  border-color: var(--hair);
+  box-shadow: var(--shadow-float);
+}
 
 /* Payouts: the bank card and the next payout dates. */
 .iosm-bankcard {
@@ -1865,12 +2088,17 @@ html:root .practice-app .v3-scroll {
   justify-self: center;
   align-content: space-between;
   border-radius: 20px;
-  background: linear-gradient(135deg, var(--wall-acc), var(--wall-deep) 70%);
+  background: linear-gradient(
+    135deg,
+    var(--wall-acc),
+    var(--wall-acc-deep) 70%
+  );
   box-shadow: 0 14px 30px rgb(0 0 0 / 30%);
+  color: var(--on-photo);
 }
 .iosm-bankcard.off {
-  background: rgb(255 255 255 / 10%);
-  border: 1.5px dashed rgb(255 255 255 / 45%);
+  background: rgb(var(--ink-rgbs) / 10%);
+  border: 1.5px dashed rgb(var(--ink-rgbs) / 45%);
   box-shadow: none;
 }
 .iosm-bankcard small {
@@ -1911,7 +2139,7 @@ html:root .practice-app .v3-scroll {
   justify-items: center;
   padding: 8px 4px;
   border-radius: 12px;
-  background: rgb(255 255 255 / 12%);
+  background: rgb(var(--ink-rgbs) / 12%);
   font-style: normal;
   font-size: 12px;
 }
@@ -1930,7 +2158,7 @@ html:root .practice-app .v3-scroll {
 .iosm-split-bar {
   height: 14px;
   border-radius: 7px;
-  background: rgb(255 255 255 / 22%);
+  background: rgb(var(--ink-rgbs) / 22%);
   overflow: hidden;
 }
 .iosm-split-bar i {
@@ -1944,6 +2172,7 @@ html:root .practice-app .v3-scroll {
 .iosm-sc-art,
 .iosm-note-icon {
   overflow: hidden;
+  color: var(--on-photo);
 }
 .iosm-live-mark img,
 .iosm-sc-art img,
@@ -1959,7 +2188,7 @@ html:root .practice-app .v3-scroll {
 
 /* Inbox filters: the chosen chip is solid white with dark text on the wallpaper. */
 html:root .simple-inbox-filters > button[aria-pressed="true"] {
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
 }
 /* The pinned next-sitting card in the inbox is a glass notification, not the old green tint. */
@@ -1968,7 +2197,7 @@ html:root .simple-pin {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: inset 0 0 0 2px var(--wall-acc);
-  color: #fff;
+  color: var(--v3-ink);
 }
 /* Working hours: start "to" end on one line, the day type on its own line, so times are never cut off. */
 html:root .v3-hours-fields {
@@ -2030,6 +2259,7 @@ html:root .v3-avatar img {
    on a dark fade from the left so it stays readable on any image. */
 .iosm-sc.photo {
   background: var(--wall-deep);
+  color: var(--on-photo);
 }
 .iosm-sc.photo .iosm-sc-art,
 .iosm-sc.photo.short .iosm-sc-art {
@@ -2052,14 +2282,14 @@ html:root .v3-avatar img {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: rgb(255 255 255 / 70%);
+  color: rgb(var(--ink-rgbs) / 70%);
 }
 .iosm-minical {
   display: grid;
   gap: 12px;
 }
 .iosm-minical .iosm-day {
-  background: rgb(255 255 255 / 10%);
+  background: rgb(var(--ink-rgbs) / 10%);
 }
 .iosm-minical-end {
   height: 1px;
@@ -2069,7 +2299,7 @@ html:root .v3-avatar img {
   place-items: center;
   min-height: 48px;
   border-radius: 16px;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   font: 600 15px var(--iosm-rounded);
   text-decoration: none;
@@ -2092,7 +2322,7 @@ html:root .v3-avatar img {
 .iosm-river .earned,
 .iosm-river .booked {
   fill: none;
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-width: 2;
   stroke-linejoin: round;
 }
@@ -2105,15 +2335,15 @@ html:root .v3-avatar img {
   stroke-width: 1.5;
 }
 .iosm-river .scrub {
-  stroke: rgb(255 255 255 / 70%);
+  stroke: rgb(var(--ink-rgbs) / 70%);
 }
 .iosm-river .dot {
   fill: var(--wall-acc);
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-width: 2;
 }
 .iosm-river text {
-  fill: rgb(255 255 255 / 75%);
+  fill: rgb(var(--ink-rgbs) / 75%);
   font-size: 10px;
 }
 /* People: rings around clients that fill as their next sitting gets closer. */
@@ -2131,7 +2361,7 @@ html:root .v3-avatar img {
   gap: 2px;
   flex: none;
   min-width: 64px;
-  color: #fff;
+  color: var(--v3-ink);
   text-decoration: none;
 }
 .iosm-person b {
@@ -2156,7 +2386,7 @@ html:root .v3-avatar img {
   stroke-width: 3;
 }
 .iosm-orb .bg {
-  stroke: rgb(255 255 255 / 22%);
+  stroke: rgb(var(--ink-rgbs) / 22%);
 }
 .iosm-orb .fg {
   stroke: var(--wall-acc);
@@ -2167,8 +2397,9 @@ html:root .v3-avatar img {
   place-items: center;
   overflow: hidden;
   border-radius: 50%;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-deep));
+  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
   font: 700 17px var(--iosm-rounded);
+  color: var(--on-photo);
 }
 .iosm-orb-face img {
   width: 100%;
@@ -2194,7 +2425,7 @@ html:root .v3-avatar img {
   background: var(--glass);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-facts b {
   font: 700 18px var(--iosm-rounded);
@@ -2215,11 +2446,11 @@ html:root .v3-avatar img {
   border: 0;
   border-radius: 999px;
   background: var(--glass);
-  color: #fff;
+  color: var(--v3-ink);
   font: 600 13px var(--iosm-rounded);
 }
 .iosm-chips > button[aria-pressed="true"] {
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
 }
 .iosm-ledger-face {
@@ -2229,8 +2460,8 @@ html:root .v3-avatar img {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-deep));
-  color: #fff;
+  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  color: var(--on-photo);
   font: 700 13px var(--iosm-rounded);
 }
 .iosm-ledger-out {
@@ -2261,7 +2492,7 @@ html:root .v3-avatar img {
 .iosm-constellation {
   display: grid;
   gap: 16px;
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-constellation h3 {
   margin: 0 4px 6px;
@@ -2269,13 +2500,13 @@ html:root .v3-avatar img {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: rgb(255 255 255 / 75%);
+  color: rgb(var(--ink-rgbs) / 75%);
 }
 .iosm-constellation h3 span {
   margin-left: 4px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgb(255 255 255 / 16%);
+  background: rgb(var(--ink-rgbs) / 16%);
   font-size: 11px;
 }
 .iosm-stars {
@@ -2299,12 +2530,12 @@ html:root .v3-avatar img {
   border: 0;
   border-radius: 16px;
   background: none;
-  color: #fff;
+  color: var(--v3-ink);
   font: inherit;
   text-align: center;
 }
 .iosm-star[aria-current="true"] {
-  background: rgb(255 255 255 / 14%);
+  background: rgb(var(--ink-rgbs) / 14%);
 }
 .iosm-star b {
   font-size: 13px;
@@ -2320,7 +2551,7 @@ html:root .v3-avatar img {
 .iosm-caption {
   margin: 0 4px;
   font-size: 12px;
-  color: rgb(255 255 255 / 65%);
+  color: rgb(var(--ink-rgbs) / 65%);
 }
 
 /* ── Project: hero, sitting dots and healing ───────────── */
@@ -2328,7 +2559,7 @@ html:root .v3-avatar img {
   display: grid;
   gap: 12px;
   margin-bottom: 12px;
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-hero-art {
   position: relative;
@@ -2337,8 +2568,9 @@ html:root .v3-avatar img {
   height: 190px;
   overflow: hidden;
   border-radius: 24px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-deep));
+  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
   font: 700 44px var(--iosm-rounded);
+  color: var(--on-photo);
 }
 .iosm-hero-art > img {
   position: absolute;
@@ -2396,7 +2628,7 @@ html:root .v3-avatar img {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  border: 2px solid rgb(255 255 255 / 55%);
+  border: 2px solid rgb(var(--ink-rgbs) / 55%);
   font: 700 14px var(--iosm-rounded);
 }
 .iosm-sprog small {
@@ -2405,8 +2637,8 @@ html:root .v3-avatar img {
   white-space: nowrap;
 }
 .iosm-sprog .completed b {
-  background: #fff;
-  border-color: #fff;
+  background: var(--primary);
+  border-color: var(--v3-ink);
   color: var(--wall-deep);
 }
 .iosm-sprog .confirmed b {
@@ -2463,10 +2695,10 @@ html:root .v3-avatar img {
   stroke-width: 4;
 }
 .iosm-hero-heal .bg {
-  stroke: rgb(255 255 255 / 22%);
+  stroke: rgb(var(--ink-rgbs) / 22%);
 }
 .iosm-hero-heal .fg {
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-linecap: round;
 }
 
@@ -2482,7 +2714,7 @@ html:root .v3-avatar img {
   width: min(300px, 100%);
   padding: 18px 16px 14px;
   border-radius: 20px;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   text-align: center;
   box-shadow: 0 14px 30px rgb(0 0 0 / 28%);
@@ -2522,11 +2754,11 @@ button.iosm-weekbar {
   border: 0;
   border-radius: 12px;
   background: none;
-  color: #fff;
+  color: var(--v3-ink);
   font: inherit;
 }
 button.iosm-weekbar[aria-pressed="true"] {
-  background: rgb(255 255 255 / 16%);
+  background: rgb(var(--ink-rgbs) / 16%);
 }
 button.iosm-weekbar[aria-pressed="true"] small {
   font-weight: 700;
@@ -2548,12 +2780,12 @@ button.iosm-weekbar[aria-pressed="true"] small {
 }
 .iosm-dial .track {
   fill: none;
-  stroke: rgb(255 255 255 / 16%);
+  stroke: rgb(var(--ink-rgbs) / 16%);
   stroke-width: 14;
 }
 .iosm-dial .open {
   fill: none;
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-width: 14;
   stroke-linecap: round;
 }
@@ -2563,24 +2795,24 @@ button.iosm-weekbar[aria-pressed="true"] small {
   stroke-width: 14;
 }
 .iosm-dial .mk {
-  stroke: rgb(255 255 255 / 30%);
+  stroke: rgb(var(--ink-rgbs) / 30%);
   stroke-width: 1.5;
 }
 .iosm-dial .mk.big {
-  stroke: rgb(255 255 255 / 60%);
+  stroke: rgb(var(--ink-rgbs) / 60%);
   stroke-width: 2;
 }
 .iosm-dial text {
-  fill: rgb(255 255 255 / 75%);
+  fill: rgb(var(--ink-rgbs) / 75%);
   font-size: 11px;
 }
 .iosm-dial .ctr {
-  fill: #fff;
+  fill: var(--v3-ink);
   font: 700 30px var(--iosm-rounded);
 }
 .iosm-dial .ctr2,
 .iosm-dial .off {
-  fill: rgb(255 255 255 / 85%);
+  fill: rgb(var(--ink-rgbs) / 85%);
   font-size: 13px;
 }
 .iosm-dial .off {
@@ -2592,11 +2824,11 @@ button.iosm-weekbar[aria-pressed="true"] small {
 }
 .iosm-dial .hd circle {
   fill: var(--wall-acc);
-  stroke: #fff;
+  stroke: var(--v3-ink);
   stroke-width: 2.5;
 }
 .iosm-dial .hd text {
-  fill: #fff;
+  fill: var(--v3-ink);
   font-size: 15px;
   pointer-events: none;
 }
@@ -2686,14 +2918,14 @@ button.iosm-weekbar[aria-pressed="true"] small {
   height: 40px;
   border-radius: 14px;
   overflow: hidden;
-  background: rgb(255 255 255 / 10%);
+  background: rgb(var(--ink-rgbs) / 10%);
 }
 .iosm-sbar i {
   display: grid;
   place-items: center;
   min-width: max-content;
   padding: 0 10px;
-  background: rgb(255 255 255 / 18%);
+  background: rgb(var(--ink-rgbs) / 18%);
   font-style: normal;
 }
 .iosm-sbar i.ok {
@@ -2741,7 +2973,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   stroke-width: 6;
 }
 .iosm-sring .bg {
-  stroke: rgb(255 255 255 / 22%);
+  stroke: rgb(var(--ink-rgbs) / 22%);
 }
 .iosm-sring .fg {
   stroke: var(--wall-acc);
@@ -2755,7 +2987,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   position: relative;
   width: 44px;
   height: 58px;
-  border: 2px solid rgb(255 255 255 / 75%);
+  border: 2px solid rgb(var(--ink-rgbs) / 75%);
   border-radius: 10px 10px 14px 14px;
   background: color-mix(in srgb, hsl(var(--h) 60% 55%) 18%, transparent);
   overflow: hidden;
@@ -2787,7 +3019,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   right: 12px;
   height: 3px;
   border-radius: 2px;
-  background: rgb(255 255 255 / 20%);
+  background: rgb(var(--ink-rgbs) / 20%);
 }
 .iosm-strack li {
   position: relative;
@@ -2798,7 +3030,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
 .iosm-strack i {
   width: 24px;
   height: 24px;
-  border: 3px solid rgb(255 255 255 / 35%);
+  border: 3px solid rgb(var(--ink-rgbs) / 35%);
   border-radius: 50%;
   background: var(--wall-deep);
 }
@@ -2866,7 +3098,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   width: 34px;
   height: 64px;
   border-radius: 8px 8px 12px 12px;
-  background: rgb(255 255 255 / 25%);
+  background: rgb(var(--ink-rgbs) / 25%);
   overflow: hidden;
 }
 .iosm-bottle i {
@@ -2931,8 +3163,8 @@ button.iosm-weekbar[aria-pressed="true"] small {
   min-height: 140px;
   padding: 16px 84px 16px 16px;
   border-radius: 20px;
-  background: linear-gradient(135deg, var(--wall-acc), var(--wall-deep));
-  color: #fff;
+  background: linear-gradient(135deg, var(--wall-acc), var(--wall-acc-deep));
+  color: var(--on-photo);
   box-shadow: 0 14px 30px -14px rgb(0 0 0 / 50%);
 }
 .iosm-pass > span {
@@ -2979,7 +3211,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   padding-bottom: 10px;
   background: linear-gradient(
     transparent calc(100% - 4px),
-    rgb(255 255 255 / 30%) 0
+    rgb(var(--ink-rgbs) / 30%) 0
   );
 }
 .iosm-prod {
@@ -2991,14 +3223,14 @@ button.iosm-weekbar[aria-pressed="true"] small {
   border: 0;
   border-radius: 14px;
   background: none;
-  color: #fff;
+  color: var(--v3-ink);
   text-align: center;
 }
 .iosm-prod[aria-pressed="true"] {
-  background: rgb(255 255 255 / 14%);
+  background: rgb(var(--ink-rgbs) / 14%);
 }
 .iosm-prod[aria-pressed="true"] .iosm-jar {
-  box-shadow: 0 0 0 3px #fff;
+  box-shadow: 0 0 0 3px var(--v3-ink);
 }
 .iosm-prod b {
   font-size: 12px;
@@ -3058,7 +3290,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   font: 800 14px/1 var(--iosm-rounded);
   overflow: hidden;
@@ -3082,8 +3314,8 @@ button.iosm-weekbar[aria-pressed="true"] small {
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
-  color: #fff;
+  box-shadow: inset 0 0 0 1px rgb(var(--ink-rgbs) / 14%);
+  color: var(--v3-ink);
 }
 .iosm-ss-week-head {
   display: flex;
@@ -3138,7 +3370,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   width: min(100%, 30px);
   height: max(6px, var(--cap));
   border-radius: 8px;
-  background: rgb(255 255 255 / 16%);
+  background: rgb(var(--ink-rgbs) / 16%);
   overflow: hidden;
 }
 .iosm-ss-bar i::after {
@@ -3146,11 +3378,11 @@ button.iosm-weekbar[aria-pressed="true"] small {
   position: absolute;
   inset: auto 0 0;
   height: var(--fill);
-  background: #fff;
+  background: var(--primary);
 }
 .iosm-ss-days .off .iosm-ss-bar i {
   background: transparent;
-  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 25%);
+  box-shadow: inset 0 0 0 1.5px rgb(var(--ink-rgbs) / 25%);
 }
 .iosm-ss-days b {
   font-size: 11px;
@@ -3170,7 +3402,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   gap: 12px;
   margin: 0;
   padding-top: 16px;
-  border-top: 1px solid rgb(255 255 255 / 16%);
+  border-top: 1px solid rgb(var(--ink-rgbs) / 16%);
 }
 .iosm-ss-suggest p,
 .iosm-ss-done {
@@ -3217,7 +3449,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   width: 64px;
   height: 64px;
   border-radius: 18px;
-  background: rgb(255 255 255 / 16%);
+  background: rgb(var(--ink-rgbs) / 16%);
 }
 .iosm-ss-tile > .iosm-ss-photo {
   border-radius: inherit;
@@ -3235,7 +3467,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   height: 26px;
   padding: 0 7px;
   border-radius: 13px;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   font: 700 13px/26px var(--iosm-rounded);
   font-style: normal;
@@ -3313,7 +3545,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
   text-align: left;
   overflow: hidden;
   transition: transform 0.15s;
@@ -3322,7 +3554,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   transform: scale(0.97);
 }
 .iosm-ss-card:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--v3-ink);
   outline-offset: 2px;
 }
 .iosm-ss-card-art {
@@ -3330,7 +3562,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   place-items: center;
   width: 100%;
   aspect-ratio: 1;
-  background: rgb(255 255 255 / 8%);
+  background: rgb(var(--ink-rgbs) / 8%);
 }
 .iosm-ss-card > b {
   display: -webkit-box;
@@ -3439,9 +3671,9 @@ button.iosm-weekbar[aria-pressed="true"] small {
   -webkit-backdrop-filter: blur(28px) saturate(1.4);
   backdrop-filter: blur(28px) saturate(1.4);
   box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 14%),
+    inset 0 0 0 1px rgb(var(--ink-rgbs) / 14%),
     0 20px 44px -14px rgb(0 0 0 / 60%);
-  color: #fff;
+  color: var(--v3-ink);
   text-align: left;
 }
 .iosm-ss-thumbs {
@@ -3455,7 +3687,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   height: 44px;
   margin-right: -14px;
   border-radius: 14px;
-  background: rgb(255 255 255 / 20%);
+  background: rgb(var(--ink-rgbs) / 20%);
   box-shadow: 0 0 0 2px rgb(var(--wall-base-rgb));
   overflow: hidden;
 }
@@ -3493,7 +3725,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   height: 46px;
   padding: 0 14px 0 16px;
   border-radius: 23px;
-  background: #fff;
+  background: var(--primary);
   color: var(--wall-deep);
   font: 700 15px/1 var(--iosm-rounded);
 }
@@ -3514,7 +3746,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  color: #fff;
+  color: var(--v3-ink);
 }
 .iosm-ss-lines .iosm-ss-tile {
   width: 56px;
@@ -3546,7 +3778,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   gap: 2px;
   padding: 2px;
   border-radius: 999px;
-  background: rgb(255 255 255 / 12%);
+  background: rgb(var(--ink-rgbs) / 12%);
 }
 .iosm-ss-stepper button {
   display: grid;
@@ -3555,15 +3787,15 @@ button.iosm-weekbar[aria-pressed="true"] small {
   height: 40px;
   border: 0;
   border-radius: 50%;
-  background: rgb(255 255 255 / 16%);
-  color: #fff;
+  background: rgb(var(--ink-rgbs) / 16%);
+  color: var(--v3-ink);
   font: 600 20px/1 var(--iosm-rounded);
 }
 .iosm-ss-stepper button:disabled {
   opacity: 0.35;
 }
 .iosm-ss-stepper button:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--v3-ink);
   outline-offset: 1px;
 }
 .iosm-ss-stepper b {
@@ -3578,7 +3810,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
 .iosm-ss-goal > span {
   height: 6px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 20%);
+  background: rgb(var(--ink-rgbs) / 20%);
   overflow: hidden;
 }
 .iosm-ss-goal i {
@@ -3678,7 +3910,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
 }
 .iosm-ss-swipe:focus-visible {
   border-radius: 18px;
-  box-shadow: inset 0 0 0 2px #fff;
+  box-shadow: inset 0 0 0 2px var(--v3-ink);
 }
 .iosm-ss-slides {
   display: flex;
@@ -3736,7 +3968,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   background: none;
 }
 .iosm-ss-dots button:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--v3-ink);
   border-radius: 12px;
 }
 .iosm-ss-dots i {
@@ -3744,14 +3976,14 @@ button.iosm-weekbar[aria-pressed="true"] small {
   width: 7px;
   height: 7px;
   border-radius: 4px;
-  background: rgb(255 255 255 / 35%);
+  background: rgb(var(--ink-rgbs) / 35%);
   transition:
     width 0.25s,
     background 0.25s;
 }
 .iosm-ss-dots [aria-current="true"] i {
   width: 18px;
-  background: #fff;
+  background: var(--primary);
 }
 @media (prefers-reduced-motion: reduce) {
   .iosm-ss-slides,
@@ -3779,7 +4011,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  color: #ffffff;
+  color: var(--v3-ink);
 }
 .import-deposit-rule {
   display: grid;
@@ -3788,7 +4020,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
 .import-deposit-preview small,
 .import-toggle small {
   font-size: 13px;
-  color: rgb(255 255 255 / 68%);
+  color: rgb(var(--ink-rgbs) / 68%);
 }
 .import-deposit-preview {
   display: grid;
@@ -3805,7 +4037,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   height: 44px;
   border-radius: 14px;
   overflow: hidden;
-  background: rgb(255 255 255 / 12%);
+  background: rgb(var(--ink-rgbs) / 12%);
 }
 .import-deposit-bar i {
   display: grid;
@@ -3818,7 +4050,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   display: grid;
   place-items: center;
   font-weight: 700;
-  color: rgb(255 255 255 / 75%);
+  color: rgb(var(--ink-rgbs) / 75%);
 }
 .import-deposit-slider {
   display: grid;
@@ -3893,7 +4125,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   background: var(--glass-strong);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  color: #ffffff;
+  color: var(--v3-ink);
   text-align: left;
 }
 /* Focus arrives from a held-back submit, often after a tap, so :focus-visible alone would not show. */
@@ -3918,7 +4150,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   margin: 0;
   font-size: 14px;
   line-height: 1.4;
-  color: rgb(255 255 255 / 78%);
+  color: rgb(var(--ink-rgbs) / 78%);
 }
 .iosm-hours-confirm ul {
   display: grid;
@@ -3934,7 +4166,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
   gap: 12px;
   padding: 12px 14px;
   border-radius: 16px;
-  background: rgb(255 255 255 / 10%);
+  background: rgb(var(--ink-rgbs) / 10%);
 }
 .iosm-hours-confirm li > div {
   display: grid;
@@ -3959,14 +4191,14 @@ button.iosm-weekbar[aria-pressed="true"] small {
   padding: 0 16px;
   border: 0;
   border-radius: 999px;
-  background: #ffffff;
+  background: var(--primary);
   color: var(--wall-deep);
   font: 600 14px/1 var(--iosm-rounded);
   cursor: pointer;
 }
 .iosm-hours-confirm li button[aria-pressed="true"] {
   background: rgb(52 199 89 / 28%);
-  color: #ffffff;
+  color: var(--v3-ink);
 }
 .iosm-hours-confirm li button svg {
   width: 16px;

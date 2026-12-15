@@ -101,22 +101,20 @@ describe("isolated artist screen controls", () => {
     }
   );
 
-  it("opens full-size real pages with the real bottom navigation and progresses only through actual actions", async () => {
+  it("opens full-size real pages with no tab bar and progresses only through actual actions", async () => {
     const fetch = vi.fn(() =>
       Promise.reject(new Error("Unexpected live request"))
     );
     vi.stubGlobal("fetch", fetch);
     render(<Harness />);
     await waitFor(() =>
-      expect(
-        screen.getByRole("navigation", { name: "Main navigation" })
-      ).toBeTruthy()
-    );
-    expect(screen.queryByLabelText("Explore artist screen")).toBeNull();
-    expect(screen.queryByText("Practise with app controls")).toBeNull();
-    await waitFor(() =>
       expect(document.querySelector('a[href="/chat/1"]')).toBeTruthy()
     );
+    expect(
+      screen.queryByRole("navigation", { name: "Main navigation" })
+    ).toBeNull();
+    expect(screen.queryByLabelText("Explore artist screen")).toBeNull();
+    expect(screen.queryByText("Practise with app controls")).toBeNull();
     fireEvent.click(document.querySelector('a[href="/chat/1"]')!);
     await waitFor(() =>
       expect(screen.getByText("Write your reply")).toBeTruthy()
@@ -189,11 +187,10 @@ describe("isolated artist screen controls", () => {
     await waitFor(() =>
       expect(screen.getByText("See the confirmed booking")).toBeTruthy()
     );
+    // the walkthrough has moved to the calendar page itself: there is no tab to mark as current
     expect(
-      screen
-        .getByRole("link", { name: "Calendar" })
-        .getAttribute("aria-current")
-    ).toBe("page");
+      document.querySelector('[data-tour-surface="Calendar"]')
+    ).toBeTruthy();
     expect(document.body.textContent).not.toContain(
       "Practice screen could not load"
     );

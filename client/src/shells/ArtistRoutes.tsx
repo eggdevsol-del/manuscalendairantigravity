@@ -34,9 +34,19 @@ import {
   ErrorReports as ErrorDashboard,
 } from "@/app-v3/pages/Operations";
 import NotFound from "@/pages/NotFound";
+import { FlowHost } from "@/app-v3/flow/FlowHost";
 
 /** Shared by live and practice workspaces: one set of artist page components. */
 export function ArtistRoutes() {
+  // the practice walkthrough has its own router, so the kit's host is mounted here as well as in App
+  return (
+    <FlowHost>
+      <ArtistSwitch />
+    </FlowHost>
+  );
+}
+
+function ArtistSwitch() {
   return (
     <Switch>
       <Route path="/studio" component={Studio} />

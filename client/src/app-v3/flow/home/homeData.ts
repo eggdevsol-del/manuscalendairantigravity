@@ -1,0 +1,785 @@
+/* Pure rules for the artist's Home: who is next, the three rings, the Now card's phase, what needs the
+   artist, and the three-day calendar miniature. Everything is worked out from the rows the server
+   already sends; money comes from the shared fee rules. Kept apart so it can be tested without the API. */
+import {
+  calculateTransactionFees,
+  resolvePaymentTier,
+  type PaymentTier,
+} from "@shared/fees";
+import { instant } from "@/features/workspace/bookingPresentation";
+import { addDays, startOfDay } from "../../design/calendarDays";
+import {
+  bookedAhead,
+  isExternalEvent,
+  sittingMoney,
+} from "../../design/landingData";
+import { projectTitle } from "../../design/lockHome";
+import { formatAud, formatAudShort } from "../money";
+import * as scheduling from "../scheduling";
+
+const MIN = 60000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+/* ---------------------------------------------------------------- words for time */
+const ms = (value: string | Date) => instant(value).getTime();
+
+/** "10:00 am". */
+export function fmtTime(t: number): string {
+  return new Date(t)
+    .toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })
+    .replace(/[\u202f\u00a0]/g, " ")
+    .toLowerCase();
+}
+/** "1 h 20 m", "4 h", "20 m". */
+export function fmtDuration(minutes: number): string {
+  const whole = Math.max(0, Math.round(minutes));
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
+  return h && m ? `${h} h ${m} m` : h ? `${h} h` : `${m} m`;
+}
+/** "10:00 am to 2:00 pm". */
+export const fmtRange = (start: number, end: number) =>
+  `${fmtTime(start)} to ${fmtTime(end)}`;
+/** "Fri 11 Dec". */
+export function fmtDate(t: number): string {
+  const d = new Date(t);
+  return `${d.toLocaleDateString("en-AU", { weekday: "short" })} ${d.getDate()} ${d.toLocaleDateString("en-AU", { month: "short" })}`.replace(
+    /\./g,
+    ""
+  );
+}
+/** Whole calendar days from now to t: 0 today, 1 tomorrow, -1 yesterday. */
+export const dayDiff = (t: number, now: number) =>
+  Math.round((startOfDay(t) - startOfDay(now)) / DAY);
+/** "Today", "Tomorrow", "Yesterday", else "Fri 11 Dec". */
+export function fmtDay(t: number, now: number): string {
+  const n = dayDiff(t, now);
+  return n === 0
+    ? "Today"
+    : n === 1
+      ? "Tomorrow"
+      : n === -1
+        ? "Yesterday"
+        : fmtDate(t);
+}
+/** "Today 3:00 pm", "Fri 11 Dec, 3:00 pm". */
+export function fmtDayTime(t: number, now: number): string {
+  const day = fmtDay(t, now);
+  return /^\w+day$|^Tomorrow$/.test(day)
+    ? `${day} ${fmtTime(t)}`
+    : `${day}, ${fmtTime(t)}`;
+}
+/** "Just now", "12 m ago", "2 h ago", "3 d ago", then a date. */
+export function fmtAgo(t: number, now: number): string {
+  const mins = Math.floor((now - t) / MIN);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins} m ago`;
+  if (mins < 24 * 60) return `${Math.floor(mins / 60)} h ago`;
+  const days = Math.floor(mins / (24 * 60));
+  return days < 7 ? `${days} d ago` : fmtDate(t);
+}
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const firstName = (name?: string | null) =>
+  (name ?? "").trim().split(/\s+/)[0] || "Client";
+/** A stored time as milliseconds, or null when it is missing or not a date. */
+export function timeOf(value: unknown): number | null {
+  if (typeof value !== "string" && !(value instanceof Date)) return null;
+  const t = ms(value);
+  return Number.isFinite(t) ? t : null;
+}
+
+/* ---------------------------------------------------------------- one sitting */
+export interface HomeSitting {
+  id: number;
+  conversationId: number | null;
+  clientId: string | null;
+  name: string;
+  first: string;
+  service: string;
+  index: number;
+  total: number;
+  start: number;
+  end: number;
+  minutes: number;
+  status: string;
+  arrived: boolean;
+  arrivedAt: number | null;
+  finishedAt: number | null;
+  estimateCents: number;
+  paidCents: number;
+  remainingCents: number;
+  /** The balance was taken by hand. */
+  cash: boolean;
+  imageUrl: string | null;
+  sessionPlanId: number | null;
+  timeZone: string | null;
+}
+
+/** Blocked time from a connected calendar: it takes room in the day but is nobody's sitting. */
+export interface BusyTime {
+  start: number;
+  end: number;
+}
+
+type Row = Record<string, any>;
+
+/** A calendar row as Home reads it. Money is read the way the server reads it (sittingMoney). */
+export function toSitting(row: Row): HomeSitting {
+  const start = ms(row.startTime);
+  const end = row.endTime ? ms(row.endTime) : start + 2 * HOUR;
+  const money = sittingMoney(row as Parameters<typeof sittingMoney>[0]);
+  const name = String(row.clientName || row.client?.name || "Client");
+  return {
+    id: row.id,
+    conversationId: row.conversationId || null,
+    clientId: row.clientId ?? null,
+    name,
+    first: firstName(name),
+    service:
+      projectTitle(row.projectName, row.serviceName, row.title) ?? "Sitting",
+    index: Math.max(1, Number(row.sessionIndex) || 1),
+    total: Math.max(1, Number(row.sessionTotal) || 1),
+    start,
+    end,
+    minutes: Math.max(1, Math.round((end - start) / MIN)),
+    status: String(row.status ?? ""),
+    arrived: !!row.clientArrived,
+    arrivedAt: timeOf(row.actualStartTime),
+    finishedAt: timeOf(row.actualEndTime),
+    ...money,
+    cash: row.paymentMethod === "cash",
+    imageUrl: row.imageUrl || null,
+    sessionPlanId: row.sessionPlanId ?? null,
+    timeZone: row.timeZone ?? null,
+  };
+}
+
+/** Splits the calendar's rows into sittings and blocked time, each in time order. */
+export function readCalendar(rows: Row[]): {
+  sittings: HomeSitting[];
+  busy: BusyTime[];
+} {
+  const sittings: HomeSitting[] = [];
+  const busy: BusyTime[] = [];
+  for (const row of rows) {
+    if (!row || !row.startTime) continue;
+    if (isExternalEvent(row as { id: unknown })) {
+      const start = ms(row.startTime);
+      const end = row.endTime ? ms(row.endTime) : start + HOUR;
+      if (Number.isFinite(start) && end > start) busy.push({ start, end });
+    } else if (Number.isFinite(ms(row.startTime)))
+      sittings.push(toSitting(row));
+  }
+  sittings.sort((a, b) => a.start - b.start);
+  busy.sort((a, b) => a.start - b.start);
+  return { sittings, busy };
+}
+
+const live = (s: HomeSitting) =>
+  s.status === "confirmed" || s.status === "completed";
+/** Today's sittings that are going ahead or done. */
+export const todays = (sittings: HomeSitting[], now: number) =>
+  sittings.filter(s => live(s) && dayDiff(s.start, now) === 0);
+/** Who is in the chair right now: arrived and not finished. */
+export const inChair = (sittings: HomeSitting[], now: number) =>
+  todays(sittings, now).find(s => s.status === "confirmed" && s.arrived) ??
+  null;
+export const sittingLine = (s: HomeSitting) =>
+  s.total > 1 ? `sitting ${s.index} of ${s.total}` : s.service;
+/** The sitting's own page, where it can be moved or cancelled. */
+export const sittingHref = (s: HomeSitting) =>
+  s.conversationId
+    ? `/projects/${s.conversationId}?session=${s.id}`
+    : `/calendar?date=${new Date(s.start).toLocaleDateString("en-CA")}T12:00&appointment=${s.id}`;
+
+/* ---------------------------------------------------------------- the big figure */
+export interface WhoNext {
+  kind: "chair" | "due" | "soon" | "later" | "free";
+  sitting: HomeSitting | null;
+  figure: string;
+  caption: string;
+}
+
+/** The one figure on Home: time left in the chair, the countdown to the next sitting, or when the day frees up. */
+export function whoNext(sittings: HomeSitting[], now: number): WhoNext {
+  const today = todays(sittings, now);
+  const collect = today.reduce((sum, s) => sum + s.remainingCents, 0);
+  const cap = collect
+    ? `${formatAudShort(collect)} to collect today`
+    : today.length
+      ? "Nothing left to collect today"
+      : "Nothing to collect today";
+  const chair = inChair(sittings, now);
+  if (chair) {
+    const left = Math.round((chair.end - now) / MIN);
+    return {
+      kind: "chair",
+      sitting: chair,
+      figure: left > 0 ? `${fmtDuration(left)} left` : "Time is up",
+      caption: `${chair.first}, ${sittingLine(chair)}. ${
+        chair.remainingCents
+          ? `${formatAudShort(chair.remainingCents)} to collect`
+          : "Paid in full"
+      }`,
+    };
+  }
+  const next = today.find(s => s.status === "confirmed" && !s.arrived);
+  if (next) {
+    const mins = Math.ceil((next.start - now) / MIN);
+    if (mins <= 0)
+      return {
+        kind: "due",
+        sitting: next,
+        figure: `${next.first} is due`,
+        caption: `Booked for ${fmtTime(next.start)}. ${cap}`,
+      };
+    if (mins <= 90)
+      return {
+        kind: "soon",
+        sitting: next,
+        figure: fmtDuration(mins),
+        caption: `until ${next.first}, ${fmtRange(next.start, next.end)}. ${cap}`,
+      };
+    return {
+      kind: "later",
+      sitting: next,
+      figure: `${next.first} at ${fmtTime(next.start).replace(/ (am|pm)$/, "")}`,
+      caption: `${next.service}, ${fmtRange(next.start, next.end)}. ${cap}`,
+    };
+  }
+  const later = sittings.find(s => s.status === "confirmed" && s.start > now);
+  if (!later)
+    return {
+      kind: "free",
+      sitting: null,
+      figure: "Nothing booked",
+      caption: cap,
+    };
+  const n = dayDiff(later.start, now);
+  const until =
+    n === 0
+      ? fmtTime(later.start)
+      : n === 1
+        ? "tomorrow"
+        : n < 7
+          ? new Date(later.start).toLocaleDateString("en-AU", {
+              weekday: "long",
+            })
+          : fmtDate(later.start);
+  return {
+    kind: "free",
+    sitting: later,
+    figure: `Free until ${until}`,
+    caption: `Next is ${later.first}, ${fmtDayTime(later.start, now)}. ${cap}`,
+  };
+}
+
+/* ---------------------------------------------------------------- rings */
+/** Bookable minutes of the artist's day that `at` falls on, read on their clock as the server reads hours. */
+const workMinutesOn = (schedule: unknown, timeZone: string, at: number) =>
+  scheduling.workMinutes(schedule, timeZone, scheduling.dayKeyOf(at, timeZone));
+const oneDecimal = (minutes: number) =>
+  String(Math.round(minutes / 6) / 10).replace(/\.0$/, "");
+
+export interface ChairRing {
+  bookedMinutes: number;
+  doneMinutes: number;
+  /** What the ring is measured against: today's working hours, or the booked time when that is longer. */
+  wholeMinutes: number;
+  progress: number;
+  done: number;
+  label: string;
+  spoken: string;
+}
+
+/**
+ * Chair today. The ring is the day's booked chair time against the artist's own working hours for
+ * today (opening hours less breaks); the thin inner arc is how much of it is already done (finished
+ * sittings, plus the time so far of whoever is in the chair). On a day off, or a day booked past its
+ * hours, the booked time is the whole.
+ */
+export function chairRing(
+  sittings: HomeSitting[],
+  schedule: unknown,
+  now: number,
+  timeZone: string
+): ChairRing {
+  let booked = 0;
+  let done = 0;
+  for (const s of todays(sittings, now)) {
+    booked += s.minutes;
+    if (s.status === "completed") done += s.minutes;
+    else if (s.arrived)
+      done += Math.max(0, Math.min(s.minutes, (now - s.start) / MIN));
+  }
+  const work = workMinutesOn(schedule, timeZone, now);
+  const whole = Math.max(work, booked);
+  const offDay = work === 0;
+  const label = !booked
+    ? offDay
+      ? "Day off"
+      : "Nothing booked"
+    : `${oneDecimal(booked)} of ${oneDecimal(whole)} h`;
+  return {
+    bookedMinutes: booked,
+    doneMinutes: Math.round(done),
+    wholeMinutes: whole,
+    progress: whole ? booked / whole : 0,
+    done: whole ? done / whole : 0,
+    label,
+    spoken: !booked
+      ? label
+      : `${fmtDuration(booked)} booked of ${fmtDuration(whole)}${
+          offDay || booked > work ? "" : " working"
+        }, ${fmtDuration(done)} done`,
+  };
+}
+
+export interface BookedRing {
+  cents: number;
+  progress: number;
+  label: string;
+}
+
+/**
+ * Booked ahead. The amount is bookedAhead() (one rule, in landingData). The ring is how full the next
+ * eight weeks are: booked minutes against working minutes over the 56 days from today.
+ */
+export function bookedRing(
+  sittings: HomeSitting[],
+  schedule: unknown,
+  tier: PaymentTier,
+  now: number,
+  timeZone: string
+): BookedRing {
+  const cents = bookedAhead(sittings, now, tier);
+  const key0 = scheduling.dayKeyOf(now, timeZone);
+  let work = 0;
+  for (let i = 0; i < 56; i++)
+    work += scheduling.workMinutes(
+      schedule,
+      timeZone,
+      scheduling.addDays(key0, i)
+    );
+  const until = scheduling.instantAt(scheduling.addDays(key0, 56), 0, timeZone);
+  const booked = sittings
+    .filter(s => s.status === "confirmed" && s.start >= now && s.start < until)
+    .reduce((sum, s) => sum + s.minutes, 0);
+  return {
+    cents,
+    progress: work ? Math.min(1, booked / work) : 0,
+    label: formatAudShort(cents),
+  };
+}
+
+export const tierOf = (subscriptionTier?: string | null) =>
+  resolvePaymentTier(subscriptionTier);
+
+/* ---------------------------------------------------------------- the Now card */
+export type NowPhase =
+  | "today"
+  | "due"
+  | "chair"
+  | "owing"
+  | "paid"
+  | "missed"
+  | "ahead"
+  | "closed";
+
+/** Where a sitting is in its day. Cancelled and unpaid sittings are not sent to Home, so "closed" is only a guard. */
+export function nowPhase(s: HomeSitting, now: number): NowPhase {
+  if (s.status === "completed") return s.remainingCents > 0 ? "owing" : "paid";
+  if (s.status !== "confirmed") return "closed";
+  if (s.arrived) return "chair";
+  const today = dayDiff(s.start, now) === 0;
+  if (now >= s.start) return today ? "due" : "missed";
+  return today ? "today" : "ahead";
+}
+
+/**
+ * Who the Now card is about: whoever is in the chair, else today's finished sitting that still owes,
+ * else one finished in the last half hour, else the next one today, else today's last.
+ */
+export function pickNow(
+  sittings: HomeSitting[],
+  now: number
+): HomeSitting | null {
+  const chair = inChair(sittings, now);
+  if (chair) return chair;
+  const list = todays(sittings, now);
+  const next = list.find(s => s.status === "confirmed");
+  const done = list.filter(s => s.status === "completed");
+  const owing = done.filter(s => s.remainingCents > 0).pop();
+  if (owing) return owing;
+  const last = done[done.length - 1];
+  if (last && now - (last.finishedAt ?? last.end) < 30 * MIN) return last;
+  return next ?? last ?? null;
+}
+
+export interface NowCards {
+  /** A finished, paid sitting shrinks to this one line once someone else is due. */
+  paidLine: HomeSitting | null;
+  cards: HomeSitting[];
+}
+
+/** Arrived is offered from 15 minutes before the start, as on the sitting's own page (sittingNextStep). */
+export const ARRIVAL_WINDOW = 15 * MIN;
+/** Whether the client can be marked as arrived yet. */
+export const canArrive = (s: HomeSitting, now: number) =>
+  s.status === "confirmed" && !s.arrived && now >= s.start - ARRIVAL_WINDOW;
+
+/**
+ * The card for now, and whoever is next today, so Arrived is never a screen away. While someone is in
+ * the chair the next client gets a card too once their arrival window opens, so an overrunning sitting
+ * never hides the next arrival.
+ */
+export function nowCards(sittings: HomeSitting[], now: number): NowCards {
+  const s = pickNow(sittings, now);
+  if (!s) return { paidLine: null, cards: [] };
+  const next =
+    todays(sittings, now).find(
+      x => x.status === "confirmed" && !x.arrived && x.id !== s.id
+    ) ?? null;
+  if (s.status === "completed" && next)
+    return s.remainingCents > 0
+      ? { paidLine: null, cards: [s, next] }
+      : { paidLine: s, cards: [next] };
+  if (s.status === "confirmed" && s.arrived && next && canArrive(next, now))
+    return { paidLine: null, cards: [s, next] };
+  return { paidLine: null, cards: [s] };
+}
+
+/** Time in the chair, for the progress bar. */
+export function chairNumbers(s: HomeSitting, now: number) {
+  const total = Math.max(1, s.end - s.start);
+  const left = Math.round((s.end - now) / MIN);
+  const since =
+    s.arrivedAt != null && s.arrivedAt <= now ? s.arrivedAt : s.start;
+  const inMinutes = Math.max(0, Math.round((now - since) / MIN));
+  return {
+    progress: Math.max(0.02, Math.min(1, (now - s.start) / total)),
+    inText: `${fmtDuration(inMinutes)} in the chair`,
+    leftText:
+      left > 0
+        ? `Ends ${fmtTime(s.end)}`
+        : left > -1
+          ? "Time is up"
+          : `${fmtDuration(-left)} over`,
+    over: left <= 0,
+  };
+}
+
+/** What a balance costs the client and brings the artist, by the rules the server charges with. */
+export function balanceMoney(remainingCents: number, tier: PaymentTier) {
+  if (remainingCents <= 0) return { clientPaysCents: 0, artistGetsCents: 0 };
+  const fees = calculateTransactionFees(remainingCents, tier);
+  return {
+    clientPaysCents: fees.clientTotalCents,
+    artistGetsCents: fees.artistPayoutCents,
+  };
+}
+
+/** The limits of the Adjust bar, in cents: never below what has been paid, in steps of A$50. */
+export function adjustRange(s: HomeSitting) {
+  const step = 5000;
+  const min = Math.ceil(Math.max(s.paidCents, step) / step) * step;
+  const max = Math.max(
+    200000,
+    Math.ceil((s.estimateCents * 1.5) / 50000) * 50000,
+    min + step
+  );
+  return {
+    step,
+    min,
+    max,
+    value: Math.min(max, Math.max(min, s.estimateCents)),
+  };
+}
+
+/* ---------------------------------------------------------------- needs you */
+export type NeedKind = "late" | "unpaid" | "forms";
+export interface Need {
+  id: string;
+  kind: NeedKind;
+  tone: "attention" | "waiting";
+  sitting: HomeSitting;
+  title: string;
+  detail: string;
+  /** A few words for the group's summary line. */
+  short: string;
+}
+
+/**
+ * Only what the app could not settle itself, from what Home can see: a client 30 minutes late and not
+ * marked as arrived (for a day), a finished sitting still owing 20 hours on, and forms unsigned within
+ * 48 hours of the sitting. `unsigned` holds the count of unsigned forms for each sitting that has been
+ * checked; a sitting that is not in it is not guessed at.
+ */
+export function needsYou(
+  sittings: HomeSitting[],
+  unsigned: ReadonlyMap<number, number>,
+  now: number
+): Need[] {
+  const out: Need[] = [];
+  for (const s of sittings) {
+    const own = `${s.first}${/s$/i.test(s.first) ? "’" : "’s"}`;
+    if (
+      s.status === "confirmed" &&
+      !s.arrived &&
+      now > s.start + 30 * MIN &&
+      now < s.start + DAY
+    )
+      out.push({
+        id: `late-${s.id}`,
+        kind: "late",
+        tone: "attention",
+        sitting: s,
+        title: `${s.first} has not arrived`,
+        detail: `Booked for ${
+          dayDiff(s.start, now) === 0
+            ? fmtTime(s.start)
+            : fmtDayTime(s.start, now).toLowerCase()
+        }`,
+        short: `${s.first} has not arrived`,
+      });
+    if (
+      s.status === "confirmed" &&
+      (unsigned.get(s.id) ?? 0) > 0 &&
+      s.end > now &&
+      s.start - now < 48 * HOUR
+    )
+      out.push({
+        id: `forms-${s.id}`,
+        kind: "forms",
+        tone: "waiting",
+        sitting: s,
+        title: `${s.first} has not signed the forms`,
+        detail: `${s.service}, ${fmtDayTime(s.start, now)}`,
+        short: `${own} forms`,
+      });
+    if (
+      s.status === "completed" &&
+      s.remainingCents > 0 &&
+      now - (s.finishedAt ?? s.end) > 20 * HOUR
+    )
+      out.push({
+        id: `unpaid-${s.id}`,
+        kind: "unpaid",
+        tone: "attention",
+        sitting: s,
+        title: `${s.first} still owes ${formatAud(s.remainingCents)}`,
+        detail: `${s.service}, ${fmtDay(s.start, now)}`,
+        short: `${s.first} owes ${formatAudShort(s.remainingCents)}`,
+      });
+  }
+  const order: NeedKind[] = ["late", "unpaid", "forms"];
+  return out.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+}
+
+/** Finished sittings with something still to pay. */
+export function toCollect(sittings: HomeSitting[]) {
+  const list = sittings.filter(
+    s => s.status === "completed" && s.remainingCents > 0
+  );
+  return {
+    list,
+    cents: list.reduce((sum, s) => sum + s.remainingCents, 0),
+    from:
+      list.length === 1
+        ? `from ${list[0].first}`
+        : `from ${plural(new Set(list.map(s => s.clientId ?? s.name)).size, "client")}`,
+  };
+}
+
+/* ---------------------------------------------------------------- the calendar miniature */
+/** 20 px an hour: half the scale of the real calendar. */
+export const MINI_PX_PER_MINUTE = 20 / 60;
+
+export interface MiniDay {
+  day: number;
+  /** "2026-12-15", for the calendar's address. */
+  key: string;
+  isToday: boolean;
+  open: boolean;
+  /** What a closed day is. */
+  closed: "Design day" | "Personal day" | "Day off" | null;
+  sittings: HomeSitting[];
+  busy: BusyTime[];
+  /** Open stretches of at least two hours inside working hours, in minutes from midnight. */
+  free: { startMin: number; minutes: number }[];
+  freeMinutes: number;
+  cents: number;
+  /** For screen readers: "2 sittings, A$1,200, 2 h free". */
+  words: string;
+}
+
+const minuteOf = (t: number, day: number) => Math.round((t - day) / MIN);
+
+/**
+ * Today and the two days after, with the hours the three share so their columns line up. Days, hours
+ * and free time are read on the artist's clock by the scheduling rules, so the free stretches shown are
+ * the ones Calendar and Quote would offer: split by breaks, and today from the next start mark.
+ */
+export function miniDays(
+  sittings: HomeSitting[],
+  busy: BusyTime[],
+  schedule: unknown,
+  now: number,
+  timeZone: string
+): { days: MiniDay[]; lo: number; hi: number } {
+  const key0 = scheduling.dayKeyOf(now, timeZone);
+  let lo: number | null = null;
+  let hi: number | null = null;
+  const stretch = (a: number, b: number) => {
+    lo = lo == null ? a : Math.min(lo, a);
+    hi = hi == null ? b : Math.max(hi, b);
+  };
+  const ctx: scheduling.ScheduleContext = {
+    workSchedule: schedule,
+    timeZone,
+    now,
+    busy: [
+      ...sittings.filter(live).map(s => ({
+        id: s.id,
+        appointmentId: s.id,
+        start: s.start,
+        end: s.end,
+      })),
+      ...busy,
+    ],
+  };
+  const days = [0, 1, 2].map(i => {
+    const key = scheduling.addDays(key0, i);
+    const day = scheduling.instantAt(key, 0, timeZone);
+    const next = scheduling.instantAt(scheduling.addDays(key, 1), 0, timeZone);
+    const hours = scheduling.dayHours(schedule, timeZone, key);
+    const mine = sittings.filter(
+      s => live(s) && s.start >= day && s.start < next
+    );
+    const blocked = busy.filter(b => b.start < next && b.end > day);
+    if (hours.opensAt != null && hours.closesAt != null)
+      stretch(hours.opensAt, hours.closesAt);
+    for (const s of mine)
+      stretch(minuteOf(s.start, day), Math.min(1440, minuteOf(s.end, day)));
+    const blocks = scheduling.freeBlocks(ctx, key);
+    const freeMinutes = blocks.reduce((sum, b) => sum + b.minutes, 0);
+    const free: MiniDay["free"] = blocks
+      .filter(b => b.minutes >= 120)
+      .map(b => ({ startMin: minuteOf(b.start, day), minutes: b.minutes }));
+    const cents = mine.reduce((sum, s) => sum + s.estimateCents, 0);
+    const closed = hours.open
+      ? null
+      : hours.kind === "design"
+        ? "Design day"
+        : hours.kind === "personal"
+          ? "Personal day"
+          : "Day off";
+    const words = [
+      mine.length
+        ? `${plural(mine.length, "sitting")}${cents ? `, ${formatAudShort(cents)}` : ""}`
+        : (closed?.toLowerCase() ?? "nothing booked"),
+      hours.open && freeMinutes ? `${fmtDuration(freeMinutes)} free` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return {
+      day,
+      key,
+      isToday: i === 0,
+      open: hours.open,
+      closed: closed as MiniDay["closed"],
+      sittings: mine,
+      busy: blocked,
+      free,
+      freeMinutes,
+      cents,
+      words,
+    };
+  });
+  const from = lo ?? 600;
+  const to = hi ?? 1080;
+  return {
+    days,
+    lo: Math.floor(from / 60) * 60,
+    hi: Math.max(Math.ceil(to / 60) * 60, Math.floor(from / 60) * 60 + 120),
+  };
+}
+
+/* ---------------------------------------------------------------- requests */
+export interface RequestCard {
+  id: number;
+  name: string;
+  first: string;
+  photo: string | null;
+  /** "Medium, within a month": the size and when, as the client gave them. */
+  sub: string;
+  idea: string;
+  ago: string;
+  label: string;
+}
+
+const tidy = (value: unknown) => {
+  const text = String(value ?? "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+};
+const firstPhoto = (value: unknown): string | null => {
+  const item = Array.isArray(value) ? value[0] : null;
+  if (typeof item === "string") return item;
+  if (item && typeof item === "object" && "url" in item)
+    return String((item as { url: unknown }).url);
+  return null;
+};
+
+/** New requests as postcards, newest first. */
+export function requestCards(leads: Row[], now: number): RequestCard[] {
+  return leads
+    .filter(l => l && l.status === "new")
+    .map(l => {
+      const name = String(l.clientName || l.clientFirstName || "New client");
+      const first = l.clientFirstName
+        ? String(l.clientFirstName)
+        : firstName(name);
+      const size = tidy(l.estimatedSize);
+      const when = tidy(l.preferredTimeframe).toLowerCase();
+      const sub =
+        [size, when].filter(Boolean).join(", ") ||
+        tidy(l.placement) ||
+        tidy(l.projectType) ||
+        "Tattoo request";
+      const at = timeOf(l.createdAt);
+      const ago = at == null ? "" : fmtAgo(at, now);
+      return {
+        id: Number(l.id),
+        name,
+        first,
+        photo: firstPhoto(l.referenceImages),
+        sub,
+        idea: String(l.projectDescription || "").trim(),
+        ago,
+        at: at ?? 0,
+        label: `Request from ${name}, ${sub.charAt(0).toLowerCase()}${sub.slice(1)}${ago ? `, ${ago.toLowerCase()}` : ""}. Open the request`,
+      };
+    })
+    .sort((a, b) => b.at - a.at)
+    .map(({ at: _at, ...card }) => card);
+}
+
+/* ---------------------------------------------------------------- money this week */
+/** Net received since Monday, from the daily earnings (dates are in the artist's own time zone). */
+export function receivedThisWeek(
+  daily: { date: string; netCents: number }[],
+  now: number
+) {
+  const today = new Date(startOfDay(now));
+  const monday = addDays(today.getTime(), -((today.getDay() + 6) % 7));
+  const from = new Date(monday).toLocaleDateString("en-CA");
+  const to = today.toLocaleDateString("en-CA");
+  return daily
+    .filter(d => d.date >= from && d.date <= to)
+    .reduce((sum, d) => sum + (d.netCents || 0), 0);
+}
+
+export { plural };
