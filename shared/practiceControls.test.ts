@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { seedPractice, startPractice, previousPractice } from "./practice";
+import {
+  PRACTICE_CHAPTERS,
+  advancePractice,
+  seedPractice,
+  startPractice,
+  previousPractice,
+  type PracticeState,
+} from "./practice";
 import {
   mutatePracticeControl,
   queryPracticeControl,
@@ -190,5 +197,118 @@ describe("production controls connected to private practice state", () => {
       queryPracticeControl(s, "artistSettings.getStripeConnectStatus", {})
         .connected
     ).toBe(false);
+  });
+});
+describe("practice arrival reads as the server reports it", () => {
+  const sitting = (s: ReturnType<typeof seedPractice>) =>
+    queryPracticeControl(s, "appointments.getArtistCalendar", {}).find(
+      (a: any) => a.id === 1
+    );
+  it("reports clientArrived and the arrival time after Arrived, and takes them back on Undo", () => {
+    const s = startPractice(seedPractice(), "session");
+    expect(sitting(s)).toMatchObject({ status: "confirmed", clientArrived: 0 });
+    const at = "2026-12-17T08:55:00.000Z";
+    const arrived = mutatePracticeControl(s, "appointments.update", {
+      id: 1,
+      clientArrived: 1,
+      actualStartTime: at,
+      status: "confirmed",
+    }).state;
+    expect(arrived.booking.status).toBe("arrived");
+    // the server keeps status confirmed and sets clientArrived and actualStartTime
+    expect(sitting(arrived)).toMatchObject({
+      status: "confirmed",
+      clientArrived: 1,
+      actualStartTime: at,
+    });
+    // the server's project summary and client workspace do not select the arrival columns
+    const summary = queryPracticeControl(arrived, "projects.summary", {});
+    expect(summary.sessions[0]).toMatchObject({ status: "confirmed" });
+    for (const key of ["clientArrived", "actualStartTime", "actualEndTime"]) {
+      expect(summary.sessions[0]).not.toHaveProperty(key);
+      expect(
+        queryPracticeControl(arrived, "projects.clientWorkspace", {})
+          .sessions[0]
+      ).not.toHaveProperty(key);
+    }
+    const undone = mutatePracticeControl(arrived, "appointments.update", {
+      id: 1,
+      clientArrived: 0,
+    }).state;
+    expect(undone.booking.status).toBe("confirmed");
+    // Undo sets clientArrived = 0; the server leaves actualStartTime as it was
+    expect(sitting(undone)).toMatchObject({
+      status: "confirmed",
+      clientArrived: 0,
+      actualStartTime: at,
+    });
+    const again = mutatePracticeControl(undone, "appointments.update", {
+      id: 1,
+      clientArrived: 1,
+      actualStartTime: "2026-12-17T09:05:00.000Z",
+    }).state;
+    expect(sitting(again)).toMatchObject({
+      clientArrived: 1,
+      actualStartTime: "2026-12-17T09:05:00.000Z",
+    });
+  });
+  it("keeps the arrival through the session chapter's balance request and balance", () => {
+    const values = (state: PracticeState) => {
+      const c = PRACTICE_CHAPTERS.find(c => c.id === state.chapterId)!;
+      return Object.fromEntries(
+        (c.steps[state.cursor].fields ?? []).map(f => [
+          f.key,
+          (f.key === "confirm" ? "true" : f.initial) || "test",
+        ])
+      );
+    };
+    const chapter = PRACTICE_CHAPTERS.find(c => c.id === "session")!;
+    let s = startPractice(seedPractice(), "session");
+    const seen: Record<string, any> = {};
+    while (s.cursor < chapter.steps.length) {
+      const id = chapter.steps[s.cursor].id;
+      s = advancePractice(s, id, values(s));
+      seen[id] = { status: s.booking.status, row: sitting(s) };
+    }
+    expect(seen.arrival.row).toMatchObject({ clientArrived: 1 });
+    expect(seen.finish.status).toBe("awaiting final payment");
+    // the server keeps clientArrived = 1 once the balance is requested
+    expect(seen.finish.row).toMatchObject({
+      clientArrived: 1,
+      actualStartTime: seen.arrival.row.actualStartTime,
+    });
+    expect(seen.balance.row).toMatchObject({
+      status: "completed",
+      clientArrived: 1,
+    });
+  });
+  it("reads a sitting in progress as arrived", () => {
+    const s = startPractice(seedPractice(), "session");
+    s.booking.status = "in progress";
+    expect(sitting(s)).toMatchObject({ status: "confirmed", clientArrived: 1 });
+    s.booking.status = "in_progress";
+    expect(sitting(s)).toMatchObject({ status: "confirmed", clientArrived: 1 });
+  });
+  it("finishing with the balance request completes the sitting and keeps the arrival", () => {
+    const s = startPractice(seedPractice(), "session");
+    const arrived = mutatePracticeControl(s, "appointments.update", {
+      id: 1,
+      clientArrived: 1,
+      actualStartTime: new Date().toISOString(),
+    }).state;
+    const finished = mutatePracticeControl(
+      arrived,
+      "dashboard.requestPayment",
+      {
+        appointmentId: 1,
+        amountCents: sitting(arrived).remainingCents,
+        completeSession: true,
+      }
+    ).state;
+    expect(finished.booking.status).toBe("awaiting final payment");
+    const row = sitting(finished);
+    expect(row).toMatchObject({ status: "completed", clientArrived: 1 });
+    expect(row.actualEndTime).toEqual(expect.any(String));
+    expect(row.pendingRequest).toMatchObject({ id: 1 });
   });
 });

@@ -1,0 +1,474 @@
+import { describe, expect, it } from "vitest";
+import * as scheduling from "../scheduling";
+import {
+  buildDay,
+  chunkBase,
+  chunkOf,
+  chunksOfDay,
+  horizonOf,
+  monthCaption,
+  monthInRange,
+  pickDay,
+  readOffers,
+  readRows,
+  shortRange,
+  thinSlots,
+  type DayInput,
+} from "./riverDays";
+
+// The artist works in Perth; the tests run on whatever clock the machine has, so every time is made
+// on the artist's clock and nothing depends on the device's zone.
+const ZONE = "Australia/Perth";
+const at = (day: string, h: number, m = 0) =>
+  scheduling.instantAt(day, h * 60 + m, ZONE);
+const iso = (day: string, h: number, m = 0) =>
+  new Date(at(day, h, m)).toISOString();
+const WED = "2026-12-16";
+const THU = "2026-12-17";
+const schedule = {
+  wednesday: { enabled: true, type: "work", start: "10:00", end: "18:00" },
+  thursday: {
+    enabled: true,
+    type: "work",
+    start: "10:00",
+    end: "18:00",
+    breaks: [{ start: "13:00", end: "13:30" }],
+  },
+  friday: { enabled: true, type: "design", start: "10:00", end: "18:00" },
+};
+const services = [{ duration: 240, price: 800 }]; // A$200 an hour
+
+const sitting = (o: Record<string, unknown>) =>
+  readRows([
+    {
+      id: 1,
+      clientName: "Hana Sato",
+      status: "confirmed",
+      totalExpectedAmountCents: 80000,
+      totalPaidAmountCents: 20000,
+      ...o,
+    },
+  ]).sittings;
+
+const input = (over: Partial<DayInput>): DayInput => ({
+  key: THU,
+  zone: ZONE,
+  now: at(WED, 8, 40),
+  workSchedule: schedule,
+  services,
+  sittings: [],
+  busy: [],
+  offers: [],
+  own: true,
+  horizon: "2027-03-01",
+  ...over,
+});
+
+describe("reading the calendar's rows", () => {
+  it("keeps one copy of each booking and of each connected-calendar event", () => {
+    const rows = [
+      {
+        id: 1,
+        clientName: "Hana",
+        startTime: iso(WED, 10),
+        endTime: iso(WED, 14),
+        status: "confirmed",
+      },
+      {
+        id: 1,
+        clientName: "Hana",
+        startTime: iso(WED, 10),
+        endTime: iso(WED, 14),
+        status: "confirmed",
+      },
+      // an external event comes with a new made-up id on every fetch
+      {
+        id: -4,
+        title: "Dentist",
+        startTime: iso(WED, 15),
+        endTime: iso(WED, 16),
+        status: "confirmed",
+      },
+      {
+        id: -9,
+        title: "Dentist",
+        startTime: iso(WED, 15),
+        endTime: iso(WED, 16),
+        status: "confirmed",
+      },
+      {
+        id: 2,
+        clientName: "Gone",
+        startTime: iso(WED, 16),
+        status: "cancelled",
+      },
+    ];
+    const read = readRows(rows);
+    expect(read.sittings.map(s => s.id)).toEqual([1]);
+    expect(read.busy).toHaveLength(1);
+    expect(read.sittings[0]).toMatchObject({ first: "Hana", minutes: 240 });
+  });
+
+  it("reads the money state of a sitting from the server's figures", () => {
+    expect(sitting({ startTime: iso(WED, 10) })[0].pay).toBe("deposit_paid");
+    expect(
+      sitting({
+        startTime: iso(WED, 10),
+        totalPaidAmountCents: 80000,
+        remainingBalanceCents: 0,
+      })[0].pay
+    ).toBe("fully_paid");
+    expect(
+      sitting({
+        startTime: iso(WED, 10),
+        totalPaidAmountCents: 0,
+        depositPaid: 0,
+      })[0].pay
+    ).toBe("pending_deposit");
+  });
+});
+
+describe("waitlist offers", () => {
+  const now = at(WED, 9);
+  it("groups live offers by start, and drops lapsed ones and paid ones", () => {
+    const offers = readOffers(
+      [
+        {
+          id: 1,
+          conversationId: 1,
+          name: "Olivia Park",
+          status: "offered",
+          startsAt: iso(THU, 14),
+          durationMinutes: 120,
+          expiresAt: iso(THU, 12),
+          expired: false,
+        },
+        {
+          id: 2,
+          conversationId: 2,
+          name: "Ben Hughes",
+          status: "offered",
+          startsAt: iso(THU, 14),
+          durationMinutes: 120,
+          expiresAt: iso(THU, 10),
+          expired: false,
+        },
+        {
+          id: 3,
+          conversationId: 3,
+          name: "Late",
+          status: "offered",
+          startsAt: iso(THU, 16),
+          durationMinutes: 60,
+          expiresAt: iso(WED, 8),
+          expired: true,
+        },
+        {
+          id: 4,
+          conversationId: 4,
+          name: "Paid",
+          status: "accepted",
+          planStatus: "accepted",
+          startsAt: iso(THU, 10),
+          durationMinutes: 60,
+        },
+        { id: 5, conversationId: 5, name: "Waiting", status: "waiting" },
+      ],
+      now
+    );
+    expect(offers).toHaveLength(1);
+    expect(offers[0].people.map(p => p.first)).toEqual(["Olivia", "Ben"]);
+    expect(offers[0].expiresAt).toBe(at(THU, 10));
+  });
+
+  it("keeps an accepted offer while its deposit is unpaid", () => {
+    const [o] = readOffers(
+      [
+        {
+          id: 4,
+          conversationId: 4,
+          name: "Theo",
+          status: "accepted",
+          planStatus: "pending",
+          startsAt: iso(THU, 10),
+          durationMinutes: 60,
+        },
+      ],
+      now
+    );
+    expect(o.people[0]).toMatchObject({ first: "Theo", accepted: true });
+    expect(o.expiresAt).toBeNull();
+  });
+});
+
+describe("a day of the river", () => {
+  it("puts sittings, free time, short gaps and the break in time order, on the artist's clock", () => {
+    const day = buildDay(
+      input({
+        sittings: sitting({ startTime: iso(THU, 10), endTime: iso(THU, 12) }),
+      })
+    );
+    expect(day.segments.map(g => [g.kind, g.s, g.e])).toEqual([
+      ["sit", 600, 720],
+      ["gap", 720, 780],
+      ["break", 780, 810],
+      ["free", 810, 1080],
+    ]);
+    const gap = day.segments[1];
+    expect(gap.kind === "gap" && gap.fill && gap.worthCents).toBe(20000);
+    expect(day.cents).toBe(80000);
+    expect(day.freeMinutes).toBe(330);
+    expect(day.blocks.map(b => b.minutes)).toEqual([60, 270]);
+    expect(day.bookedMinutes).toBe(120);
+    expect(day.workMinutes).toBe(450);
+  });
+
+  it("draws an empty working day as one free block with its worth", () => {
+    const day = buildDay(input({}));
+    expect(day.segments).toEqual([
+      expect.objectContaining({
+        kind: "free",
+        whole: true,
+        minutes: 450,
+        worthCents: 150000,
+        start: at(THU, 10),
+      }),
+    ]);
+  });
+
+  it("keeps an offered time from showing as free", () => {
+    const offers = readOffers(
+      [
+        {
+          id: 1,
+          conversationId: 1,
+          name: "Olivia",
+          status: "offered",
+          startsAt: iso(THU, 14),
+          durationMinutes: 120,
+          expiresAt: iso(THU, 12),
+          expired: false,
+        },
+      ],
+      at(WED, 9)
+    );
+    const day = buildDay(input({ offers }));
+    expect(day.segments.map(g => g.kind)).toEqual([
+      "free",
+      "break",
+      "gap",
+      "offer",
+      "free",
+    ]);
+    expect(day.freeMinutes).toBe(330);
+  });
+
+  it("makes thin rows of closed, past, full and far days", () => {
+    expect(buildDay(input({ key: "2026-12-18" })).thin).toEqual({
+      why: "Design day",
+    });
+    expect(buildDay(input({ key: "2026-12-19" })).thin).toEqual({
+      why: "Day off",
+    });
+    expect(buildDay(input({ key: "2026-12-09" })).thin).toEqual({
+      why: "Nothing booked",
+    });
+    const far = buildDay(input({ horizon: THU }));
+    expect(far.thin).toEqual({
+      why: "Open, 7 h 30 m",
+      open: { minutes: 450, start: at(THU, 10) },
+    });
+    const busy = readRows([
+      {
+        id: -1,
+        title: "Away",
+        startTime: iso(THU, 9),
+        endTime: iso(THU, 19),
+        status: "confirmed",
+      },
+    ]).busy;
+    // a day filled by blocked time is drawn, so the artist sees why it is not free
+    expect(buildDay(input({ busy })).segments.map(g => g.kind)).toEqual([
+      "busy",
+    ]);
+    // on another artist's calendar there is no free time to show
+    expect(buildDay(input({ own: false })).thin).toEqual({
+      why: "Nothing booked",
+    });
+  });
+
+  it("shows today in full, from the next start mark", () => {
+    const today = buildDay(input({ key: WED, now: at(WED, 11, 10) }));
+    expect(today.thin).toBeNull();
+    expect(today.segments[0]).toMatchObject({
+      kind: "free",
+      whole: true,
+      start: at(WED, 11, 30),
+    });
+  });
+
+  it("sets the horizon ten weeks out, or the week after the last booking", () => {
+    expect(horizonOf(WED, [], ZONE)).toBe("2027-02-22");
+    const late = sitting({ startTime: iso("2027-04-07", 10) });
+    expect(horizonOf(WED, late, ZONE)).toBe("2027-04-12");
+  });
+
+  it("captions the month from what has loaded", () => {
+    const list = sitting({ startTime: iso(THU, 10), endTime: iso(THU, 12) });
+    expect(monthCaption("2026-12", list, ZONE, WED, true)).toBe(
+      "2026, A$800 across 1 sitting"
+    );
+    expect(monthCaption("2026-12", list, ZONE, WED, false)).toBe("2026");
+    expect(monthCaption("2027-01", list, ZONE, WED, true)).toBe(
+      "2027, nothing booked yet"
+    );
+    expect(monthCaption("2026-11", list, ZONE, WED, true)).toBe(
+      "2026, nothing booked"
+    );
+  });
+
+  it("counts a month only when the days drawn cover all of it", () => {
+    expect(monthInRange("2026-11", "2026-10-14", "2027-01-06")).toBe(true);
+    expect(monthInRange("2026-11", "2026-11-25", "2027-01-06")).toBe(false);
+    expect(monthInRange("2027-02", "2026-12-01", "2027-02-27")).toBe(false);
+    expect(monthInRange("2027-02", "2026-12-01", "2027-02-28")).toBe(true);
+  });
+
+  it("says am or pm once when both ends share it", () => {
+    expect(shortRange(at(THU, 15), at(THU, 17), ZONE)).toBe("3:00 to 5:00 pm");
+    expect(shortRange(at(THU, 10), at(THU, 14), ZONE)).toBe(
+      "10:00 am to 2:00 pm"
+    );
+  });
+});
+
+describe("pick mode", () => {
+  const base = {
+    zone: ZONE,
+    now: at(WED, 8, 40),
+    workSchedule: schedule,
+    busy: [],
+    offers: [],
+  };
+  const times = (d: ReturnType<typeof pickDay>) =>
+    d.items
+      .flatMap(it => (it.kind === "slots" ? it.slots : []))
+      .map(t => scheduling.timeLabel(t, ZONE));
+
+  it("offers only starts inside working hours, clear of the break and of bookings", () => {
+    const sittings = sitting({
+      startTime: iso(THU, 15),
+      endTime: iso(THU, 17),
+    });
+    const day = pickDay({ ...base, key: THU, minutes: 120, sittings });
+    // two hours before the break; after it, 1:30 pm would run into the 3:00 pm sitting
+    expect(times(day)).toEqual(["10:00 am", "10:30 am", "11:00 am"]);
+    expect(day.items.map(it => it.kind)).toEqual(["slots", "sit"]);
+    for (const it of day.items)
+      if (it.kind === "slots")
+        for (const t of it.slots)
+          expect(
+            scheduling.slotFits({ ...base, timeZone: ZONE, busy: [] }, t, 120)
+          ).toBe(true);
+  });
+
+  it("does not let the sitting being moved block itself, and does not offer where it already is", () => {
+    const sittings = sitting({
+      id: 7,
+      startTime: iso(THU, 10),
+      endTime: iso(THU, 12),
+    });
+    const day = pickDay({
+      ...base,
+      key: THU,
+      minutes: 120,
+      sittings,
+      excludeAppointmentId: 7,
+    });
+    expect(times(day)).not.toContain("10:00 am");
+    expect(times(day)).toContain("10:30 am");
+    expect(day.items.find(it => it.kind === "sit")).toMatchObject({
+      moving: true,
+    });
+  });
+
+  it("keeps an hour's notice today, and says why other days have no times", () => {
+    expect(
+      times(pickDay({ ...base, key: WED, minutes: 120, sittings: [] }))[0]
+    ).toBe("10:00 am");
+    const later = pickDay({
+      ...base,
+      now: at(WED, 13, 10),
+      key: WED,
+      minutes: 120,
+      sittings: [],
+    });
+    expect(times(later)[0]).toBe("2:30 pm");
+    expect(
+      pickDay({ ...base, key: "2026-12-18", minutes: 120, sittings: [] }).thin
+    ).toBe("Design day");
+    expect(
+      pickDay({ ...base, key: THU, minutes: 600, sittings: [] }).thin
+    ).toBe("Nothing free");
+    const full = sitting({ startTime: iso(THU, 10), endTime: iso(THU, 17) });
+    expect(
+      pickDay({ ...base, key: THU, minutes: 120, sittings: full }).thin
+    ).toBe("No room for 2 h");
+  });
+
+  it("keeps the moving sitting in view on its own day, even with no other room there", () => {
+    const sittings = [
+      ...sitting({ id: 7, startTime: iso(THU, 10), endTime: iso(THU, 13) }),
+      ...sitting({ id: 8, startTime: iso(THU, 14), endTime: iso(THU, 17) }),
+    ];
+    const day = pickDay({
+      ...base,
+      key: THU,
+      minutes: 180,
+      sittings,
+      excludeAppointmentId: 7,
+    });
+    expect(day.thin).toBeNull();
+    expect(day.count).toBe(0);
+    expect(day.items.find(it => it.kind === "sit" && it.moving)).toBeTruthy();
+    expect(day.note).toBe("No other room for 3 h this day");
+    // without a sitting being moved, the same day is one thin row
+    expect(pickDay({ ...base, key: THU, minutes: 180, sittings }).thin).toBe(
+      "No room for 3 h"
+    );
+  });
+
+  it("keeps a long run of starts to a glance", () => {
+    const day = pickDay({ ...base, key: WED, minutes: 60, sittings: [] });
+    const slots = day.items[0].kind === "slots" ? day.items[0].slots : [];
+    expect(slots.length).toBeGreaterThan(8);
+    expect(
+      thinSlots(slots, ZONE).map(t => scheduling.timeLabel(t, ZONE))
+    ).toEqual([
+      "10:00 am",
+      "11:00 am",
+      "12:00 pm",
+      "1:00 pm",
+      "2:00 pm",
+      "3:00 pm",
+      "4:00 pm",
+      "5:00 pm",
+    ]);
+  });
+});
+
+describe("loading in chunks", () => {
+  it("covers every hour of a day in some chunk, wherever the artist is", () => {
+    const b = chunkBase(WED);
+    for (const zone of [
+      "Pacific/Kiritimati",
+      "Australia/Perth",
+      "Pacific/Pago_Pago",
+    ]) {
+      const start = scheduling.instantAt(WED, 0, zone);
+      expect(chunkOf(b, start)).toBe(0);
+      expect(chunksOfDay(b, WED, zone)).toEqual([0]);
+    }
+    expect(chunksOfDay(b, "2027-01-11", "Pacific/Pago_Pago")).toEqual([0, 1]);
+  });
+});

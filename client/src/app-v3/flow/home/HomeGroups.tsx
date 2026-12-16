@@ -205,10 +205,13 @@ export function Groups({
 export function NeedsBody({
   needs,
   checkedProjects,
+  onOpen,
 }: {
   needs: Need[];
   /** Set when only this many projects' forms were checked. */
   checkedProjects?: number;
+  /** Open the sitting in the Sitting sheet in place of following its link. */
+  onOpen?: (sitting: HomeSitting) => void;
 }) {
   if (!needs.length && checkedProjects != null)
     return (
@@ -236,7 +239,9 @@ export function NeedsBody({
           </div>
           <Button
             small
-            href={sittingHref(need.sitting)}
+            {...(onOpen
+              ? { onClick: () => onOpen(need.sitting) }
+              : { href: sittingHref(need.sitting) })}
             aria-label={`Open: ${need.title}`}
           >
             Open

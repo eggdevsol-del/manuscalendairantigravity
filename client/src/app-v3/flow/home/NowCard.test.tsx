@@ -485,3 +485,53 @@ describe("Now card, after the sitting", () => {
     ).toBe("/projects/11?session=1");
   });
 });
+
+describe("Now card inside the Sitting sheet", () => {
+  it("leaves the header to the sheet, and hands no-show and opening to it", () => {
+    const onNoShow = vi.fn();
+    const onOpen = vi.fn();
+    const location = memoryLocation({ path: "/dashboard" });
+    const { rerender } = render(
+      <Router hook={location.hook}>
+        <div className="tf-root">
+          <NowCard
+            sitting={hana()}
+            now={at(10, 20)}
+            tier="free"
+            header={false}
+            onNoShow={onNoShow}
+            onChanged={onChanged}
+            onPreviewTotal={onPreviewTotal}
+          />
+        </div>
+      </Router>
+    );
+    expect(
+      screen.queryByRole("link", { name: /Open Hana’s sitting/ })
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Mark Hana as a no-show" })
+    );
+    expect(onNoShow).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Existing sitting actions/)).toBeNull();
+
+    rerender(
+      <Router hook={location.hook}>
+        <div className="tf-root">
+          <NowCard
+            sitting={hana()}
+            now={at(10, 20)}
+            tier="free"
+            onOpen={onOpen}
+            onChanged={onChanged}
+            onPreviewTotal={onPreviewTotal}
+          />
+        </div>
+      </Router>
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Open Hana’s sitting/ })
+    );
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,0 +1,521 @@
+/* Tattoi Flow: the Quote sheet. Everything here is prefixed tf-quote- and sits under .tf-root, with its
+   colours from the wallpaper tokens, so all eight wallpapers work. */
+
+.tf-root .tf-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.tf-root .tf-quote > * {
+  flex: none;
+}
+.tf-root .tf-sheet--quote .tf-sheet-body {
+  padding-top: 20px;
+  -webkit-mask-image: linear-gradient(transparent 0, #000 20px);
+  mask-image: linear-gradient(transparent 0, #000 20px);
+}
+.tf-root .tf-sheet--quote .tf-sheet-head {
+  padding-bottom: 0;
+  min-height: 52px;
+}
+/* a lighter scrim in the wallpaper's own hue, so the strip above the sheet never reads as black */
+.tf-root .tf-sheet-layer:has(> .tf-sheet--quote) .tf-scrim {
+  background: rgba(var(--sheet-rgb), 0.5);
+}
+
+/* inside another screen's sheet: the sheet colour behind it, so the tokens read as they do in ours */
+.tf-root.tf-quote--inline,
+.tf-root .tf-quote--inline {
+  padding: 20px var(--gutter);
+  border-radius: 28px;
+  background: rgb(var(--sheet-rgb));
+  color: var(--ink);
+  overflow: hidden;
+}
+
+/* ---- the request on top */
+.tf-root .tf-quote-req {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-quote-req > .tf-over,
+.tf-root .tf-quote-sec > .tf-over {
+  margin: 0;
+}
+.tf-root .tf-quote-req > p {
+  margin: 0;
+}
+.tf-root .tf-quote-photos {
+  gap: 8px;
+}
+.tf-root .tf-quote-photos .tf-photo {
+  width: 112px;
+}
+.tf-root .tf-quote-photos.is-one .tf-photo {
+  width: 100%;
+}
+.tf-root .tf-quote-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tf-root .tf-quote-who-name {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-quote-idea {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-quote-facts {
+  gap: 6px;
+}
+.tf-root .tf-quote-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.tf-root .tf-quote-note p {
+  margin: 0;
+  line-height: 1.4;
+}
+.tf-root .tf-quote-note .tf-status-line {
+  font-weight: 600;
+  align-items: flex-start;
+  line-height: 1.35;
+}
+.tf-root .tf-quote-note .tf-dot,
+.tf-root .tf-quote-why .tf-dot,
+.tf-root .tf-quote-hand-line .tf-dot {
+  margin-top: 6px;
+  flex: none;
+}
+.tf-root .tf-quote-contact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* a quiet underlined word, with a 44 px target around it */
+.tf-root .tf-quote-link {
+  position: relative;
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 4px;
+}
+.tf-root .tf-quote-link::before {
+  content: "";
+  position: absolute;
+  inset: -8px -10px;
+}
+.tf-root .tf-quote-change {
+  align-self: center;
+  flex: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* ---- the day saved for this client */
+.tf-root .tf-quote-saved {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 16px;
+  border-radius: 18px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  font-size: 15px;
+  font-weight: 500;
+}
+.tf-root .tf-quote-saved.is-on {
+  box-shadow: 0 0 0 1.5px var(--ink) inset;
+}
+.tf-root .tf-quote-saved .tf-quote-link {
+  align-self: center;
+}
+
+/* ---- who is it for (opened from a free slot) */
+.tf-root .tf-quote-cards {
+  gap: 10px;
+}
+.tf-root .tf-quote-people {
+  gap: 6px;
+}
+.tf-root .tf-quote-person {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 64px;
+  min-height: 76px;
+  padding: 4px 0;
+  border-radius: 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.tf-root .tf-quote-person .tf-clip {
+  max-width: 100%;
+}
+.tf-root .tf-quote-person:active {
+  transform: scale(0.96);
+}
+
+/* ---- sections */
+.tf-root .tf-quote-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-quote-sec > p {
+  margin: 0;
+  line-height: 1.4;
+}
+.tf-root .tf-quote-bleed.tf-chips--scroll {
+  margin: -4px calc(var(--gutter) * -1);
+  padding: 4px var(--gutter);
+}
+.tf-root .tf-quote-bleed .tf-chip {
+  flex: none;
+  white-space: nowrap;
+}
+.tf-root .tf-quote-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tf-root .tf-quote-slots .tf-chip {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+.tf-root .tf-quote-slots .tf-chip > span,
+.tf-root .tf-quote-slots .tf-chip > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.tf-root .tf-quote-other-chip {
+  align-self: flex-start;
+  min-height: 44px;
+  gap: 8px;
+  padding: 0 14px;
+}
+.tf-root .tf-quote-other-turn {
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root .tf-quote-other-chip.is-open {
+  box-shadow: 0 0 0 1.5px var(--ink) inset;
+}
+.tf-root .tf-quote-other-chip.is-open .tf-quote-other-turn {
+  transform: rotate(180deg);
+}
+.tf-root .tf-quote-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tf-root .tf-quote-row-title {
+  font-size: 17px;
+  font-weight: 600;
+}
+.tf-root .tf-quote-row .tf-cap {
+  line-height: 1.4;
+  margin-top: 2px;
+}
+.tf-root .tf-quote-stepper {
+  flex: none;
+}
+.tf-root .tf-quote-offer-line {
+  margin: 0;
+  line-height: 1.4;
+}
+
+/* ---- every sitting's date, each one changeable */
+.tf-root .tf-quote-dates {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-quote-dates li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px 0;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-quote-dates li:first-child {
+  border-top: 0;
+}
+.tf-root .tf-quote-dates .tf-grow {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tf-root .tf-quote-dates b {
+  font-weight: 600;
+}
+.tf-root .tf-quote-dates-n {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-quote-dates li.is-taken .tf-quote-dates-n {
+  box-shadow: 0 0 0 1.5px var(--attention) inset;
+}
+.tf-root .tf-quote-dates .tf-btn {
+  flex: none;
+  min-height: 44px;
+}
+
+/* ---- Other day: a strip of days, the free ones carry a dot */
+.tf-root .tf-quote-other {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-quote-days {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 -12px;
+  padding: 3px 12px;
+}
+.tf-root .tf-quote-days::-webkit-scrollbar {
+  display: none;
+}
+.tf-root .tf-quote-day-cell {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.tf-root .tf-quote-day {
+  flex: none;
+  width: 46px;
+  height: 66px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  color: var(--ink);
+  transition:
+    transform var(--t-fast) var(--ease),
+    background var(--t-fast);
+}
+.tf-root .tf-quote-day:active {
+  transform: scale(0.95);
+}
+.tf-root .tf-quote-day small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.tf-root .tf-quote-day b {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-quote-day i {
+  width: 6px;
+  height: 6px;
+  margin-top: 3px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.tf-root .tf-quote-day em {
+  height: 9px;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 9px;
+  color: var(--ink-2);
+}
+.tf-root .tf-quote-day.is-full {
+  background: none;
+}
+.tf-root .tf-quote-day.is-closed {
+  background: none;
+  box-shadow: none;
+}
+.tf-root .tf-quote-day.is-closed b,
+.tf-root .tf-quote-day.is-closed small {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.tf-root .tf-quote-day.is-closed i {
+  background: none;
+}
+.tf-root .tf-quote-day[aria-pressed="true"] {
+  background: var(--tf-accent);
+  box-shadow: none;
+}
+.tf-root .tf-quote-day[aria-pressed="true"] b,
+.tf-root .tf-quote-day[aria-pressed="true"] small,
+.tf-root .tf-quote-day[aria-pressed="true"] em {
+  color: var(--tf-on-accent);
+}
+.tf-root .tf-quote-day[aria-pressed="true"] i {
+  background: var(--tf-on-accent);
+}
+.tf-root .tf-quote-day.is-closed[aria-pressed="true"] i {
+  background: none;
+}
+.tf-root .tf-quote-month {
+  flex: none;
+  align-self: center;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  padding: 0 1px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.tf-root .tf-quote-other-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tf-root .tf-quote-other-head b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.tf-root .tf-quote-hand-line .tf-status-line {
+  align-items: flex-start;
+  line-height: 1.35;
+}
+.tf-root .tf-quote-hand-use {
+  align-self: flex-start;
+  min-height: 44px;
+}
+
+/* ---- price, deposit and what the artist receives */
+.tf-root .tf-quote-usual {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.tf-root .tf-quote-usual .tf-cap {
+  line-height: 1.4;
+}
+.tf-root .tf-quote-usual .tf-btn {
+  flex: none;
+  min-height: 44px;
+}
+.tf-root .tf-quote-receive {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+}
+.tf-root .tf-quote-receive-line {
+  font-size: 17px;
+}
+.tf-root .tf-quote-receive-line b {
+  font-weight: 600;
+}
+.tf-root .tf-quote-receive .tf-cap {
+  line-height: 1.4;
+}
+
+/* ---- the send bar, on solid sheet colour so nothing reads through it */
+.tf-root .tf-quote-foot {
+  padding-top: 22px;
+  background: linear-gradient(
+    rgba(var(--sheet-rgb), 0),
+    rgba(var(--sheet-rgb), 0.96) 16px,
+    rgb(var(--sheet-rgb)) 26px
+  );
+}
+.tf-root .tf-quote-foot--inline {
+  padding-top: 4px;
+  background: none;
+}
+.tf-root .tf-quote-why {
+  display: flex;
+  justify-content: center;
+  text-align: center;
+  margin-bottom: 10px;
+}
+.tf-root .tf-quote-why .tf-status-line {
+  font-weight: 500;
+  align-items: flex-start;
+  text-align: left;
+  line-height: 1.35;
+}
+.tf-root .tf-quote-foot-pay {
+  display: flex;
+  justify-content: center;
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  font-size: 15px;
+  color: var(--ink);
+  text-align: center;
+  transition:
+    max-height var(--t) var(--ease),
+    opacity var(--t) var(--ease),
+    margin var(--t) var(--ease);
+}
+.tf-root .tf-quote-foot-pay.is-on {
+  max-height: 48px;
+  opacity: 1;
+  margin-bottom: 10px;
+}
+.tf-root .tf-quote-foot-pay b {
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-quote-day,
+  .tf-root .tf-quote-person,
+  .tf-root .tf-quote-foot-pay,
+  .tf-root .tf-quote-other-turn {
+    transition: none;
+  }
+  .tf-root .tf-quote-day:active,
+  .tf-root .tf-quote-person:active {
+    transform: none;
+  }
+}

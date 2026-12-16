@@ -1,22 +1,13 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { format } from "date-fns";
-import {
-  Clock,
   CalendarDays,
-  MapPin,
   CheckCircle2,
-  X,
+  Clock,
+  MapPin,
   MessageCircle,
-  Sparkles,
+  X,
 } from "lucide-react";
-import { useLocation, useSearch } from "wouter";
+import { useSearch } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
@@ -30,116 +21,102 @@ import {
   ActionLink,
   Feedback,
   Row,
-  Screen,
   Section,
   Status,
 } from "../design/primitives";
-import {
-  addDays,
-  canFill,
-  dayColumn,
-  duration,
-  freeMinutes,
-  hoursFor,
-  parseSchedule,
-  startOfDay,
-} from "../design/calendarDays";
-import { BookingComposer } from "./BookingComposer";
-import { ProjectArt } from "../design/LockParts";
 import { projectTitle } from "../design/lockHome";
-import { FillDay } from "./FillDay";
+import { useNow } from "../design/LockParts";
 import { SessionActions } from "./SessionActions";
+import {
+  Button,
+  FlowScreen,
+  Icon,
+  IconButton,
+  scheduling,
+  useBack,
+} from "../flow";
+import { cx } from "../flow/cx";
+import {
+  DayView,
+  TodayButton,
+  useRiverScroll,
+} from "../flow/calendar/CalendarRiver";
+import { FillSheet } from "../flow/calendar/FillSheet";
+import { openQuote } from "../flow/quote";
+import { openSitting } from "../flow/sitting";
+import { useLeadHost } from "../flow/sitting/sittingStore";
+import {
+  buildDay,
+  chunkBase,
+  chunkOf,
+  chunksOfDay,
+  dayStart,
+  horizonOf,
+  monthCaption,
+  monthInRange,
+  monthName,
+  monthOf,
+  type DayModel,
+  type RiverSitting,
+} from "../flow/calendar/riverDays";
+import {
+  useArtistHours,
+  useCalendarChunks,
+  useWaitlist,
+} from "../flow/calendar/useRiverData";
+import "../flow/calendar/calendar.css";
 
-const CHUNK = 28;
-const DAY_KEY = "yyyy-MM-dd";
+const FIRST = { from: -21, to: 63 };
+const MORE = 28;
+const LIMIT = 730;
 
-/** The Screen's scrolling body, or the page when rendered outside one. */
-function scroller(el: HTMLElement | null) {
-  return (el?.closest<HTMLElement>(".v3-scroll") ||
-    document.scrollingElement ||
-    document.documentElement) as HTMLElement;
+/** The day a ?date= link asks for. A wall-clock value ("2026-12-16" or "2026-12-16T12:00") is that
+ *  calendar day; a full instant ("2026-12-16T00:00:00.000Z") is the day it falls on for the artist. */
+function linkedDay(raw: string | null, zone: string, now: number): string {
+  if (raw && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?$/.test(raw))
+    return raw.slice(0, 10);
+  const t = raw ? Date.parse(raw) : NaN;
+  return scheduling.dayKeyOf(Number.isFinite(t) ? t : now, zone);
 }
 
-/** An endless river of days: scroll down for the future, up for the past, and more days load as you go.
- *  Each day is a full card with its sittings sized by length, and any future day with two free hours
- *  offers "Fill this day" (or "Fill the gap" around existing bookings). */
+/**
+ * The Calendar: an endless river of days. Each working day shows its sittings as photos sized to
+ * their length, the free time between them with what it could earn, and its breaks where they fall;
+ * closed, past-empty, full and far-off days are one thin row. Scroll down for the future and up for
+ * the past; more days load as you go, and the view never jumps while they do.
+ *
+ * Links: ?date= opens on that day, ?appointment= opens that booking once it has loaded, ?fill=1 opens
+ * Fill this day for the opening day.
+ */
 export default function Calendar() {
   const { user } = useAuth();
   const search = useSearch();
-  const [, go] = useLocation();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 60000);
-    return () => window.clearInterval(id);
-  }, []);
-  const anchor = useMemo(() => {
-    const raw = new URLSearchParams(search).get("date");
-    const d = raw ? new Date(raw) : new Date();
-    return startOfDay(Number.isNaN(d.getTime()) ? new Date() : d);
-    // The anchor is where the calendar opens; later URL changes don't move it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const [range, setRange] = useState({ from: -7, to: 35 });
-  const [artist, setArtist] = useState("");
-  const [selected, setSelected] = useState<any>(null);
-  // ?fill=1 (from the landing page) opens Fill this day for the anchor day.
-  const [fillDay, setFillDay] = useState<number | null>(() =>
-    new URLSearchParams(search).get("fill") ? anchor : null
-  );
-  const [bookingDay, setBookingDay] = useState<Date | null>(null);
-  const [month, setMonth] = useState(() => format(anchor, "MMMM yyyy"));
-  const [todayVisible, setTodayVisible] = useState(true);
+  const back = useBack("/dashboard");
+  const now = useNow();
+  const hours = useArtistHours();
+  const zone = hours.zone;
+  const todayKey = scheduling.dayKeyOf(now, zone);
+  const params = useRef(new URLSearchParams(search));
 
-  // Bookings load in four-week chunks, so earlier chunks stay cached as the river grows.
+  // The opening day is fixed once the artist's zone is known; later address changes don't move it.
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (openKey || !hours.ready) return;
+    setOpenKey(linkedDay(params.current.get("date"), zone, Date.now()));
+  }, [openKey, hours.ready, zone]);
+  const anchorKey = openKey ?? linkedDay(params.current.get("date"), zone, now);
+  const base = useMemo(() => chunkBase(anchorKey), [anchorKey]);
+  const [range, setRange] = useState(FIRST);
+
+  // a studio artist sees their own calendar first; the studio's other artists are one choice away
   const artistLike = user?.role === "artist" || user?.role === "admin";
   const studio = trpc.studios.getCurrentStudio.useQuery(undefined, {
     enabled: artistLike,
   });
   const members = trpc.studios.getStudioMembers.useQuery(
-    { studioId: studio.data?.id! },
+    { studioId: studio.data?.id ?? "" },
     { enabled: !!studio.data?.id }
   );
-  const settings = trpc.artistSettings.get.useQuery(undefined, {
-    enabled: !!user,
-  });
-  const chunks = useMemo(() => {
-    const out: number[] = [];
-    for (
-      let i = Math.floor(range.from / CHUNK);
-      i * CHUNK < range.to;
-      i++
-    )
-      out.push(addDays(anchor, i * CHUNK));
-    return out;
-  }, [anchor, range]);
-  const mine = trpc.useQueries(t =>
-    chunks.map(start =>
-      t.appointments.getArtistCalendar(
-        {
-          artistId: user?.id!,
-          startDate: new Date(start),
-          endDate: new Date(addDays(start, CHUNK)),
-        },
-        { enabled: artistLike && !!user?.id }
-      )
-    )
-  );
-  const shared = trpc.useQueries(t =>
-    chunks.map(start =>
-      t.appointments.getStudioCalendar(
-        {
-          studioId: studio.data?.id!,
-          startDate: new Date(start),
-          endDate: new Date(addDays(start, CHUNK)),
-        },
-        { enabled: !!studio.data?.id }
-      )
-    )
-  );
-  const queries = [...mine, ...shared];
-  const refetch = useCallback(() => {
-    queries.forEach(q => void q.refetch());
-  }, [queries]);
   const artists = useMemo(() => {
     const seen = new Map<string, string>();
     for (const m of members.data ?? [])
@@ -147,469 +124,418 @@ export default function Calendar() {
         seen.set(m.user.id, m.user.name || "Artist");
     return [...seen];
   }, [members.data]);
+  const studioMode = artists.length > 1;
+  const [artist, setArtist] = useState<string | null>(null);
+  const viewing = studioMode ? (artist ?? user?.id ?? "") : (user?.id ?? "");
+  // free time, rings and Fill are the signed-in artist's own: shown only on their own calendar
+  const own = !studioMode || viewing === user?.id;
 
-  // Group bookings by local day, without duplicates where the studio and personal calendars overlap.
-  const byDay = useMemo(() => {
-    const all = new Map<number | string, any>();
-    for (const q of queries)
-      for (const a of (q.data as any[] | undefined) ?? []) all.set(a.id, a);
-    const groups: Record<string, any[]> = {};
-    for (const a of all.values()) {
-      if (a.status === "cancelled" || (artist && a.artistId !== artist))
-        continue;
-      const key = format(new Date(a.startTime), DAY_KEY);
-      (groups[key] ||= []).push(a);
-    }
-    return groups;
-    // queries is a new array every render; its data is what matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queries.map(q => q.dataUpdatedAt).join(), artist]);
-  const schedule = useMemo(
-    () => parseSchedule(settings.data?.workSchedule),
-    [settings.data?.workSchedule]
-  );
-  const services = useMemo(() => {
-    const s = parseSchedule(settings.data?.services);
-    return s as { name: string; duration: number; price: number }[];
-  }, [settings.data?.services]);
-
-  const days = useMemo(
+  const keys = useMemo(
     () =>
       Array.from({ length: range.to - range.from }, (_, i) =>
-        addDays(anchor, range.from + i)
+        scheduling.addDays(anchorKey, range.from + i)
       ),
-    [anchor, range]
+    [anchorKey, range]
   );
-
-  // ── Endless scrolling ─────────────────────────────────────
-  const listRef = useRef<HTMLDivElement>(null);
-  const ready = useRef(false);
-  const touched = useRef(false);
-  const before = useRef<number | null>(null);
-  const growing = useRef(false);
-  const today = startOfDay(now);
-
-  const jumpTo = useCallback((day: number) => {
-    const el = listRef.current?.querySelector<HTMLElement>(
-      `[data-day="${format(day, DAY_KEY)}"]`
+  const chunks = useMemo(() => {
+    const a = chunkOf(base, dayStart(keys[0], zone));
+    const b = chunkOf(
+      base,
+      dayStart(scheduling.addDays(keys[keys.length - 1], 1), zone)
     );
-    if (!el) return false;
-    const sc = scroller(listRef.current);
-    const top =
-      el.getBoundingClientRect().top -
-      (sc === document.scrollingElement ? 0 : sc.getBoundingClientRect().top) +
-      sc.scrollTop -
-      72;
-    sc.scrollTop = top;
-    return true;
-  }, []);
-
-  // Open on the anchor day, and keep it in place while bookings above it load, until the artist scrolls.
-  useLayoutEffect(() => {
-    if (!touched.current) jumpTo(anchor);
+    return Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  }, [base, keys, zone]);
+  const data = useCalendarChunks(base, chunks, {
+    studioId: studioMode ? studio.data?.id : null,
   });
-  useEffect(() => {
-    const id = window.setTimeout(() => (ready.current = true), 600);
-    const mark = () => (touched.current = true);
-    window.addEventListener("wheel", mark, { passive: true });
-    window.addEventListener("touchstart", mark, { passive: true });
-    return () => {
-      window.clearTimeout(id);
-      window.removeEventListener("wheel", mark);
-      window.removeEventListener("touchstart", mark);
-    };
-  }, []);
+  const waitlist = useWaitlist(now);
 
-  // Days added above push the page down; scroll by the same amount so nothing visibly moves.
-  useLayoutEffect(() => {
-    if (before.current === null) return;
-    const sc = scroller(listRef.current);
-    sc.scrollTop += sc.scrollHeight - before.current;
-    before.current = null;
-  }, [range.from]);
-  useEffect(() => {
-    growing.current = false;
-  }, [range.to]);
-
-  // The month label follows the scroll, and a Today button appears once today is out of view.
-  useEffect(() => {
-    const sc = scroller(listRef.current);
-    const target: HTMLElement | Window =
-      sc === document.scrollingElement ? window : sc;
-    const update = () => {
-      const list = listRef.current;
-      if (!list) return;
-      const top =
-        sc === document.scrollingElement ? 0 : sc.getBoundingClientRect().top;
-      const height =
-        sc === document.scrollingElement ? window.innerHeight : sc.clientHeight;
-      const cur = [...list.querySelectorAll<HTMLElement>("[data-day]")].find(
-        d => d.getBoundingClientRect().bottom > top + 120
-      );
-      if (cur)
-        setMonth(format(new Date(`${cur.dataset.day}T12:00`), "MMMM yyyy"));
-      const t = list.querySelector<HTMLElement>(
-        `[data-day="${format(today, DAY_KEY)}"]`
-      );
-      if (t) {
-        const r = t.getBoundingClientRect();
-        setTodayVisible(r.bottom > top && r.top < top + height);
-      } else setTodayVisible(false);
-      // Near either end, add more days: four weeks below, two above once the artist has scrolled.
-      // Only with real layout (taller than the view), and no further than two years either way.
-      if (sc.scrollHeight <= height) return;
-      if (
-        ready.current &&
-        touched.current &&
-        before.current === null &&
-        sc.scrollTop < 600 &&
-        range.from > -730
-      ) {
-        before.current = sc.scrollHeight;
-        setRange(r => ({ ...r, from: r.from - 14 }));
-      }
-      if (
-        !growing.current &&
-        range.to < 730 &&
-        sc.scrollHeight - sc.scrollTop - height < 1200
-      ) {
-        growing.current = true;
-        setRange(r => ({ ...r, to: r.to + CHUNK }));
-      }
-    };
-    update();
-    target.addEventListener("scroll", update, { passive: true });
-    return () => target.removeEventListener("scroll", update);
-  }, [today, range]);
-
-  // Deep links from elsewhere (?appointment=) open that booking once it has loaded.
-  const wanted = useRef(Number(new URLSearchParams(search).get("appointment")));
-  useEffect(() => {
-    if (!wanted.current) return;
-    for (const list of Object.values(byDay)) {
-      const hit = list.find(a => a.id === wanted.current);
-      if (hit) {
-        setSelected(hit);
-        wanted.current = 0;
-        return;
-      }
+  const shown = useMemo(
+    () =>
+      data.sittings.filter(s =>
+        studioMode && viewing ? !s.artistId || s.artistId === viewing : true
+      ),
+    [data.sittings, studioMode, viewing]
+  );
+  const mine = useMemo(
+    () => data.sittings.filter(s => !s.artistId || s.artistId === user?.id),
+    [data.sittings, user?.id]
+  );
+  const byDay = useMemo(() => {
+    const map = new Map<string, RiverSitting[]>();
+    for (const s of shown) {
+      const k = scheduling.dayKeyOf(s.start, zone);
+      map.set(k, [...(map.get(k) ?? []), s]);
     }
-  }, [byDay]);
+    return map;
+  }, [shown, zone]);
+  const horizon = useMemo(
+    () => horizonOf(todayKey, mine, zone),
+    [todayKey, mine, zone]
+  );
+  const waitlistReady = !!waitlist.query.data || !!waitlist.query.error;
+  const minute = Math.floor(now / 60000);
 
-  const error = queries.find(q => q.error)?.error;
-  const loading = queries.some(q => q.isLoading);
-  const openingTime = (day: number) => {
-    const h = hoursFor(schedule, day);
-    const d = new Date(day);
-    if (h.open) d.setHours(Math.floor(h.start / 60), h.start % 60, 0, 0);
-    return d;
+  /** A day as drawn, or null while what it needs is still loading. */
+  const dayModel = useCallback(
+    (key: string): DayModel | null => {
+      if (!hours.ready) return null;
+      if (own && !waitlistReady) return null;
+      if (chunksOfDay(base, key, zone).some(i => !data.readyChunks.has(i)))
+        return null;
+      const from = dayStart(key, zone);
+      const to = dayStart(scheduling.addDays(key, 1), zone);
+      return buildDay({
+        key,
+        zone,
+        now: minute * 60000,
+        workSchedule: hours.workSchedule,
+        services: hours.services,
+        sittings: byDay.get(key) ?? [],
+        busy: own ? data.busy.filter(b => b.start < to && b.end > from) : [],
+        offers: own
+          ? waitlist.offers.filter(o => o.start >= from && o.start < to)
+          : [],
+        own,
+        horizon,
+      });
+    },
+    [
+      hours.ready,
+      hours.workSchedule,
+      hours.services,
+      own,
+      waitlistReady,
+      base,
+      zone,
+      data.readyChunks,
+      data.busy,
+      byDay,
+      waitlist.offers,
+      horizon,
+      minute,
+    ]
+  );
+  const days = useMemo(
+    () => keys.map(key => ({ key, model: dayModel(key) })),
+    [keys, dayModel]
+  );
+  const placeholder = (key: string): DayModel => ({
+    key,
+    isToday: key === todayKey,
+    past: key < todayKey,
+    isMonday: new Date(`${key}T12:00:00Z`).getUTCDay() === 1,
+    firstOfMonth: key.endsWith("-01"),
+    kind: "off",
+    open: false,
+    thin: null,
+    segments: [],
+    bookedMinutes: 0,
+    workMinutes: 0,
+    cents: 0,
+    freeMinutes: 0,
+    worthCents: 0,
+    blocks: [],
+  });
+
+  // ── Scrolling ─────────────────────────────────────────────
+  const listRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLElement>(null);
+  const full = useRef(0);
+  const [compact, setCompact] = useState(false);
+  const [month, setMonth] = useState(() => monthOf(anchorKey));
+  const headHeight = useCallback(() => {
+    const bar = barRef.current?.offsetHeight ?? 0;
+    return compact ? bar : Math.max(bar, full.current);
+  }, [compact]);
+  const fullHeight = useCallback(() => {
+    if (!compact || !full.current)
+      full.current = Math.max(
+        full.current,
+        innerRef.current?.offsetHeight ?? 0
+      );
+    return full.current;
+  }, [compact]);
+  const growing = useRef({ up: false, down: false });
+  useEffect(() => {
+    growing.current = { up: false, down: false };
+  }, [range]);
+  const river = useRiverScroll({
+    scroller: () => listRef.current?.closest<HTMLElement>(".tf-screen") ?? null,
+    list: listRef,
+    headHeight,
+    fullHeight,
+    openOn: anchorKey,
+    todayKey,
+    onMonth: setMonth,
+    onCompact: setCompact,
+    onNearTop: () => {
+      if (growing.current.up || range.from <= -LIMIT) return;
+      growing.current.up = true;
+      setRange(r => ({ ...r, from: r.from - MORE }));
+    },
+    onNearBottom: () => {
+      if (growing.current.down || range.to >= LIMIT) return;
+      growing.current.down = true;
+      setRange(r => ({ ...r, to: r.to + MORE }));
+    },
+  });
+  const pendingToday = useRef(false);
+  useEffect(() => {
+    if (pendingToday.current && river.goTo(todayKey, false))
+      pendingToday.current = false;
+  });
+  const toToday = () => {
+    if (river.goTo(todayKey, true)) return;
+    pendingToday.current = true;
+    // today is outside the days drawn: draw out to it, then rest on it
+    const offset = Math.round(
+      (Date.parse(`${todayKey}T12:00:00Z`) -
+        Date.parse(`${anchorKey}T12:00:00Z`)) /
+        86400000
+    );
+    setRange(r => ({
+      from: Math.min(r.from, offset - 14),
+      to: Math.max(r.to, offset + 28),
+    }));
   };
 
+  // ── Sheets ────────────────────────────────────────────────
+  const [inspect, setInspect] = useState<any>(null);
+  const [fill, setFill] = useState<{
+    key: string;
+    start: number | null;
+  } | null>(() =>
+    params.current.get("fill") ? { key: "", start: null } : null
+  );
+  const fillKey = fill ? fill.key || anchorKey : null;
+
+  // the Sitting sheet is drawn by the artist routes' SittingSheetHost; events from a connected
+  // calendar, or a page with no host, keep the booking inspector
+  const sittingHost = useLeadHost();
+  const onSitting = useCallback(
+    (s: RiverSitting) => {
+      if (s.id > 0 && sittingHost != null) {
+        openSitting({
+          appointmentId: s.id,
+          conversationId: s.conversationId,
+          row: s.row,
+          // a cancelled sitting's time is filled here, without leaving the calendar
+          onFill: (start, key) => setFill({ key, start }),
+        });
+        return;
+      }
+      setInspect(s.row);
+    },
+    [sittingHost]
+  );
+  const onFill = useCallback((key: string, start: number) => {
+    setFill({ key, start });
+  }, []);
+
+  // ?appointment= opens that booking once it has loaded
+  const wanted = useRef(Number(params.current.get("appointment")) || 0);
+  useEffect(() => {
+    if (!wanted.current || sittingHost == null) return;
+    const hit = data.sittings.find(s => s.id === wanted.current);
+    if (!hit) return;
+    wanted.current = 0;
+    onSitting(hit);
+  }, [data.sittings, onSitting, sittingHost]);
+
+  const mineByDay = useMemo(() => {
+    if (!fillKey) return [];
+    return mine.filter(s => scheduling.dayKeyOf(s.start, zone) === fillKey);
+  }, [mine, fillKey, zone]);
+  const fillDay = useMemo(() => {
+    if (!fillKey) return null;
+    if (!hours.ready || !waitlistReady) return null;
+    if (chunksOfDay(base, fillKey, zone).some(i => !data.readyChunks.has(i)))
+      return null;
+    const from = dayStart(fillKey, zone);
+    const to = dayStart(scheduling.addDays(fillKey, 1), zone);
+    return buildDay({
+      key: fillKey,
+      zone,
+      now: minute * 60000,
+      workSchedule: hours.workSchedule,
+      services: hours.services,
+      sittings: mineByDay,
+      busy: data.busy.filter(b => b.start < to && b.end > from),
+      offers: waitlist.offers.filter(o => o.start >= from && o.start < to),
+      own: true,
+      horizon,
+    });
+  }, [
+    fillKey,
+    hours.ready,
+    hours.workSchedule,
+    hours.services,
+    waitlistReady,
+    base,
+    zone,
+    data.readyChunks,
+    data.busy,
+    mineByDay,
+    waitlist.offers,
+    horizon,
+    minute,
+  ]);
+  const fillOffers = useMemo(() => {
+    if (!fillKey) return [];
+    return waitlist.offers.filter(
+      o => scheduling.dayKeyOf(o.start, zone) === fillKey
+    );
+  }, [waitlist.offers, fillKey, zone]);
+
+  // a month's figure counts only when every day of it is drawn and loaded, never a part of it
+  const loaded = (m: string) =>
+    monthInRange(m, keys[0], keys[keys.length - 1]) &&
+    days.filter(d => monthOf(d.key) === m).every(d => d.model);
+  const caption = monthCaption(month, shown, zone, todayKey, loaded(month));
+  const error = data.error || hours.query.error || (own && waitlist.error);
+  const tourDay = days.find(
+    d =>
+      d.key >= todayKey &&
+      d.model?.segments.some(
+        g => g.kind === "free" || (g.kind === "gap" && g.fill)
+      )
+  )?.key;
+
   return (
-    <Screen title="Calendar" className="iosm-calendar" wide>
-      {artists.length > 1 && (
-        <label className="iosm-cal-filter">
-          <span className="sr-only">Calendar artist</span>
-          <select
-            aria-label="Calendar artist"
-            value={artist}
-            onChange={e => setArtist(e.target.value)}
-          >
-            <option value="">All artists</option>
-            {artists.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      <p className="iosm-cal-month" aria-live="polite">
-        {month}
-      </p>
-      <Feedback loading={false} error={error} onRetry={refetch} />
-      <div className="iosm-cal-list" ref={listRef} aria-busy={loading}>
-        {days.map(day => (
-          <DayCard
-            key={day}
-            day={day}
-            now={now}
-            sittings={byDay[format(day, DAY_KEY)] ?? []}
-            schedule={schedule}
-            onOpen={setSelected}
-            onFill={setFillDay}
+    <FlowScreen name="calendar" tourTitle="Calendar" restoreScroll={false}>
+      <header
+        className={cx(
+          "tf-cal-head tf-cal-head--screen",
+          compact && "is-compact"
+        )}
+        ref={barRef}
+      >
+        <div className="tf-cal-head-in" ref={innerRef}>
+          <div className="tf-cal-head-bar">
+            <IconButton icon="back" label="Back" glass onClick={back} />
+            <span className="tf-cal-head-small" aria-hidden="true">
+              {monthName(month)}
+            </span>
+            {studioMode ? (
+              <label className="tf-cal-filter">
+                <span className="tf-sr">Whose calendar</span>
+                <select
+                  value={viewing}
+                  onChange={e => setArtist(e.target.value)}
+                >
+                  {artists.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {id === user?.id ? "You" : name}
+                    </option>
+                  ))}
+                  <option value="">Everyone</option>
+                </select>
+                <span aria-hidden="true" className="tf-cal-filter-chev">
+                  <Icon name="down" size={16} />
+                </span>
+              </label>
+            ) : null}
+          </div>
+          <div className="tf-cal-head-big">
+            <h1 className="tf-figure tf-cal-head-month" aria-live="polite">
+              {monthName(month)}
+            </h1>
+            <p className="tf-figure-cap tf-cal-head-cap">{caption}</p>
+          </div>
+          {/* in the header, so it stays in sight however far the river scrolls */}
+          {error ? (
+            <div className="tf-cal-trouble" role="alert">
+              <p>
+                {hours.query.error
+                  ? "Your working hours did not load, so free time is not shown."
+                  : data.error
+                    ? "Some of your bookings did not load."
+                    : "Your waitlist did not load, so times already offered may show as free."}
+              </p>
+              <Button
+                small
+                onClick={() => {
+                  if (hours.query.error) void hours.query.refetch();
+                  if (data.error) data.refetch();
+                  if (waitlist.error) void waitlist.query.refetch();
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </header>
+      <div className="tf-cal-river" ref={listRef} aria-busy={data.loading}>
+        {days.map(({ key, model }) => (
+          <DayView
+            key={key}
+            day={model ?? placeholder(key)}
+            loading={!model}
+            zone={zone}
+            now={key === todayKey ? now : 0}
+            own={own}
+            onSitting={onSitting}
+            onFill={onFill}
+            tourTarget={key === tourDay}
           />
         ))}
       </div>
-      {!todayVisible && (
-        <button
-          type="button"
-          className="iosm-cal-today"
-          onClick={() => {
-            if (!jumpTo(today)) {
-              setRange({ from: -7, to: 35 });
-              touched.current = false;
-            }
+      <TodayButton where={river.todayAt} onClick={toToday} />
+
+      {fillKey ? (
+        <FillSheet
+          open={!!fill}
+          onClose={() => setFill(null)}
+          day={fillDay}
+          dayKey={fillKey}
+          start={fill?.start}
+          zone={zone}
+          now={now}
+          services={hours.services}
+          tier={hours.tier}
+          depositPct={hours.depositPct}
+          offers={fillOffers}
+          waitlist={waitlist.rows}
+          waitlistError={waitlist.error}
+          onRetryWaitlist={() => waitlist.query.refetch()}
+          sittings={mine}
+          onBook={start => {
+            setFill(null);
+            openQuote({ day: fillKey, start });
           }}
-        >
-          Today
-        </button>
-      )}
+          onOffered={() => waitlist.query.refetch()}
+          onConflict={() => data.refetch()}
+        />
+      ) : null}
       <SheetShell
-        isOpen={!!selected}
-        onClose={() => setSelected(null)}
+        isOpen={!!inspect}
+        onClose={() => setInspect(null)}
         title="Booking"
       >
-        {selected && (
+        {inspect ? (
           <BookingInspector
-            appointment={selected}
-            onChange={refetch}
-            onClose={() => setSelected(null)}
+            appointment={inspect}
+            onChange={data.refetch}
+            onClose={() => setInspect(null)}
           />
-        )}
+        ) : null}
       </SheetShell>
-      <SheetShell
-        isOpen={fillDay !== null}
-        onClose={() => setFillDay(null)}
-        title={
-          fillDay !== null && (byDay[format(fillDay, DAY_KEY)] ?? []).length
-            ? "Fill the gap"
-            : "Fill this day"
-        }
-      >
-        {fillDay !== null && (
-          <FillDay
-            day={fillDay}
-            sittings={byDay[format(fillDay, DAY_KEY)] ?? []}
-            schedule={schedule}
-            services={services}
-            onBook={() => {
-              setBookingDay(openingTime(fillDay));
-              setFillDay(null);
-            }}
-          />
-        )}
-      </SheetShell>
-      <SheetShell
-        isOpen={!!bookingDay}
-        onClose={() => setBookingDay(null)}
-        title="New booking"
-      >
-        {bookingDay && (
-          <BookingComposer
-            initialDate={bookingDay}
-            onSuccess={id => {
-              setBookingDay(null);
-              refetch();
-              go(`/chat/${id}`);
-            }}
-          />
-        )}
-      </SheetShell>
-    </Screen>
+    </FlowScreen>
   );
 }
 
-export function DayCard({
-  day,
-  now,
-  sittings,
-  schedule,
-  onOpen,
-  onFill,
-}: {
-  day: number;
-  now: number;
-  sittings: any[];
-  schedule: any[];
-  onOpen: (a: any) => void;
-  onFill: (day: number) => void;
-}) {
-  const date = new Date(day);
-  const isToday = day === startOfDay(now);
-  const hours =
-    sittings.reduce(
-      (sum, a) =>
-        sum +
-        (new Date(a.endTime ?? a.startTime).getTime() -
-          new Date(a.startTime).getTime()),
-      0
-    ) / 3600000;
-  const free = freeMinutes(schedule, day, sittings);
-  const dayHours = hoursFor(schedule, day);
-  const open = dayHours.open;
-  const column = sittings.length ? dayColumn(sittings, day, now) : null;
-  const r = 13;
-  const c = 2 * Math.PI * r;
-  const f = Math.min(1, hours / 8);
-  return (
-    <section
-      className={`iosm-day${sittings.length ? "" : " empty"}`}
-      data-day={format(day, DAY_KEY)}
-      aria-label={format(date, "EEEE d MMMM")}
-    >
-      {date.getDate() === 1 && (
-        <h3 className="iosm-day-month">{format(date, "MMMM yyyy")}</h3>
-      )}
-      <div className={`iosm-day-head${isToday ? " today" : ""}`}>
-        <span className="iosm-day-num">
-          <small>{format(date, "EEE")}</small>
-          <b>{date.getDate()}</b>
-        </span>
-        <span className="iosm-day-title">
-          <b>{isToday ? "Today" : format(date, "MMMM")}</b>
-          <em>
-            {sittings.length
-              ? `${sittings.length} sitting${sittings.length === 1 ? "" : "s"} · ${duration(Math.round(hours * 60))} in the chair`
-              : open
-                ? "Free"
-                : dayHours.kind === "design"
-                  ? "Design day"
-                  : dayHours.kind === "personal"
-                    ? "Personal day"
-                    : "Day off"}
-          </em>
-        </span>
-        <svg
-          className="iosm-day-ring"
-          viewBox="0 0 34 34"
-          aria-hidden="true"
-        >
-          <circle cx="17" cy="17" r={r} className="bg" />
-          {f > 0.01 && (
-            <circle
-              cx="17"
-              cy="17"
-              r={r}
-              className="fg"
-              strokeDasharray={`${c * f} ${c}`}
-              transform="rotate(-90 17 17)"
-            />
-          )}
-        </svg>
-      </div>
-      {canFill(free, day, now) && (
-        <button
-          type="button"
-          className="iosm-fill"
-          data-calendar-booking-entry
-          onClick={() => onFill(day)}
-        >
-          <Sparkles aria-hidden="true" />
-          {sittings.length
-            ? `Fill the gap · ${duration(free)} free`
-            : "Fill this day"}
-        </button>
-      )}
-      {column && (
-        <div className="iosm-dcol" style={{ height: column.height }}>
-          {column.ticks.map(t => (
-            <span key={t.top} className="iosm-tick" style={{ top: t.top }}>
-              {t.label}
-            </span>
-          ))}
-          {column.cards.map(({ sitting: a, top, height, short, live }) => (
-            <SittingCard
-              key={a.id}
-              appointment={a}
-              style={{ top, height }}
-              short={short}
-              live={live}
-              onOpen={() => onOpen(a)}
-            />
-          ))}
-          {column.nowLine !== null && isToday && (
-            <div className="iosm-nowl" style={{ top: column.nowLine }}>
-              <span>Now</span>
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function SittingCard({
-  appointment: a,
-  style,
-  short,
-  live,
-  onOpen,
-}: {
-  appointment: any;
-  style: { top: number; height: number };
-  short: boolean;
-  live: boolean;
-  onOpen: () => void;
-}) {
-  const name = a.clientName || a.client?.name || a.title || "Booking";
-  const external = typeof a.id !== "number" || a.id < 0 || a.isExternal;
-  const index = a.sessionIndex || a.sessionNumber;
-  const total = a.sessionTotal || a.totalSessions;
-  const time = `${format(new Date(a.startTime), "h:mmaaa")}–${format(
-    new Date(a.endTime ?? a.startTime),
-    "h:mmaaa"
-  )}`;
-  const expected = a.totalExpectedAmountCents || 0;
-  const paid = a.totalPaidAmountCents || 0;
-  const ready: [string, boolean][] = external
-    ? []
-    : [
-        expected > 0 && paid >= expected
-          ? ["Paid", true]
-          : a.depositPaid || paid > 0
-            ? ["Deposit", true]
-            : ["No deposit", false],
-      ];
-  return (
-    <button
-      type="button"
-      className={`iosm-sc${a.imageUrl ? " photo" : ""}${live ? " live" : ""}${short ? " short" : ""}${a.status === "pending" ? " pending" : ""}`}
-      style={style}
-      onClick={onOpen}
-    >
-      <span className="iosm-sc-art" aria-hidden="true">
-        <ProjectArt src={a.imageUrl} name={name} />
-      </span>
-      <span className="iosm-sc-copy">
-        {!short && (
-          <i>
-            {time}
-            {live ? " · now" : a.status === "pending" ? " · awaiting deposit" : ""}
-          </i>
-        )}
-        <b>{name}</b>
-        <em>
-          {short ? `${time}${live ? " · now" : ""} · ` : ""}
-          {external
-            ? "External calendar"
-            : projectTitle(a.projectName, a.serviceName, a.title) ?? "Sitting"}
-          {index && total > 1 ? `, ${index} of ${total}` : ""}
-        </em>
-        {!short && ready.length > 0 && (
-          <u>
-            {ready.map(([t, ok]) => (
-              <s key={t} className={ok ? "ok" : "due"}>
-                {ok ? "✓" : "!"} {t}
-              </s>
-            ))}
-          </u>
-        )}
-      </span>
-    </button>
-  );
-}
-
+/** A connected calendar's event, or a sitting opened before the Sitting sheet's host is in place. */
 function BookingInspector({
   appointment: a,
   onClose,
   onChange,
-  showCloseButton = true,
 }: {
   appointment: any;
   onChange: () => unknown;
   onClose: () => void;
-  showCloseButton?: boolean;
 }) {
   const summary = trpc.projects.summary.useQuery(
     { conversationId: a.conversationId || 0 },
@@ -629,20 +555,20 @@ function BookingInspector({
         <h2 className="v3-detail-title">
           {a.client?.name || a.clientName || a.title}
         </h2>
-        {showCloseButton && (
-          <button
-            type="button"
-            className="v3-icon-button"
-            onClick={onClose}
-            aria-label="Close booking details"
-          >
-            <X />
-          </button>
-        )}
+        <button
+          type="button"
+          className="v3-icon-button"
+          onClick={onClose}
+          aria-label="Close booking details"
+        >
+          <X />
+        </button>
       </div>
       <p className="v3-muted">
         {projectTitle(a.projectName, a.title) ?? "Sitting"}
-        {a.sessionIndex ? ` · Sitting ${a.sessionIndex}${a.sessionTotal ? ` of ${a.sessionTotal}` : ""}` : ""}
+        {a.sessionIndex
+          ? ` · Sitting ${a.sessionIndex}${a.sessionTotal ? ` of ${a.sessionTotal}` : ""}`
+          : ""}
       </p>
       <div>
         <Status tone={a.status === "confirmed" ? "success" : "neutral"}>
@@ -688,7 +614,7 @@ function BookingInspector({
           </Section>
         </>
       )}
-      {a.conversationId && (
+      {a.conversationId ? (
         <>
           <ActionLink href={`/chat/${a.conversationId}`}>
             <MessageCircle />
@@ -701,7 +627,7 @@ function BookingInspector({
             Open booking
           </ActionLink>
         </>
-      )}
+      ) : null}
       {!external && !a.conversationId && (
         <SessionActions
           session={{

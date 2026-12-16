@@ -105,6 +105,44 @@ export const CONTROL_MUTATIONS = [
   "designBrief.generate",
   "designBrief.regenerate",
 ] as const;
+/** Booking states with the client in the chair: the server reads these as confirmed and arrived. */
+const ARRIVED_STATES = ["arrived", "in progress", "in_progress"];
+/**
+ * What the server keeps for an arrival and a finish (appointments.clientArrived and actualStartTime;
+ * a finish sets status completed and actualEndTime). Arrival stays recorded after the balance request
+ * and the finish, as it does on the server; Undo clears clientArrived but, like the server, leaves the
+ * start time. Practice tracks one sitting at a time: the one marked, else the first.
+ */
+function arrivalOf(s: PracticeState, id: number, startsAt: string) {
+  const box = s.sandbox ?? {};
+  const status = s.booking.status;
+  const arrival = box.arrival as
+    | { id: number; at: string; undone?: boolean }
+    | undefined;
+  const finished = box.finished as { id: number; at: string } | undefined;
+  const inChair = ARRIVED_STATES.includes(status);
+  const recorded = !!arrival && !arrival.undone;
+  const arrived = inChair
+    ? (recorded ? arrival!.id : 1) === id
+    : recorded && arrival!.id === id && status !== "cancelled";
+  const done =
+    !!finished &&
+    finished.id === id &&
+    ["awaiting final payment", "completed"].includes(status);
+  return {
+    arrived,
+    done,
+    clientArrived: arrived ? 1 : 0,
+    actualStartTime:
+      arrival?.id === id ? arrival.at : arrived ? startsAt : null,
+    actualEndTime: done ? finished!.at : null,
+  };
+}
+/** Arrival and finish times: the server's calendar rows carry them, its project summary does not. */
+const withoutArrival = (sessions: ReturnType<typeof practiceSessions>) =>
+  sessions.map(
+    ({ clientArrived, actualStartTime, actualEndTime, ...row }) => row
+  );
 export function practiceSessions(s: PracticeState) {
   const count = s.booking.dates.length;
   const items = s.sandbox?.plans?.[0]?.items ?? [];
@@ -116,63 +154,74 @@ export function practiceSessions(s: PracticeState) {
     items.length === count &&
     items.reduce((sum: number, item: any) => sum + item.depositCents, 0) ===
       s.booking.deposit;
-  return s.booking.dates.map((date, i) => ({
-    id: i + 1,
-    artistId: PRACTICE_ARTIST,
-    clientId: PRACTICE_CLIENT,
-    conversationId: 1,
-    sessionPlanId: 1,
-    sessionIndex: i + 1,
-    sessionTotal: count,
-    projectName: s.sandbox?.projectName ?? "Botanical forearm",
-    title: s.sandbox?.projectName ?? "Full-day tattoo",
-    startsAt:
-      s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`,
-    endsAt:
-      s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ?? `${date}T17:00:00+10:00`,
-    startTime:
-      s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`,
-    endTime:
-      s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ?? `${date}T17:00:00+10:00`,
-    timeZone: s.sandbox?.timeZone ?? "Australia/Brisbane",
-    status: [
-      "arrived",
-      "in progress",
-      "awaiting final payment",
-      "change awaiting client approval",
-    ].includes(s.booking.status)
-      ? "confirmed"
-      : s.booking.status === "completed"
+  return s.booking.dates.map((date, i) => {
+    const startsAt =
+      s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`;
+    const arrival = arrivalOf(s, i + 1, startsAt);
+    return {
+      id: i + 1,
+      artistId: PRACTICE_ARTIST,
+      clientId: PRACTICE_CLIENT,
+      conversationId: 1,
+      sessionPlanId: 1,
+      sessionIndex: i + 1,
+      sessionTotal: count,
+      projectName: s.sandbox?.projectName ?? "Botanical forearm",
+      title: s.sandbox?.projectName ?? "Full-day tattoo",
+      startsAt:
+        s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`,
+      endsAt:
+        s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ?? `${date}T17:00:00+10:00`,
+      startTime:
+        s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`,
+      endTime:
+        s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ?? `${date}T17:00:00+10:00`,
+      timeZone: s.sandbox?.timeZone ?? "Australia/Brisbane",
+      status: arrival.done
         ? "completed"
-        : s.booking.status === "cancelled" || s.booking.status === "declined"
-          ? "cancelled"
-          : "confirmed",
-    estimateCents: preservePrices
-      ? items[i].estimateCents
-      : splitCents(s.booking.price, count, i),
-    expectedCents: preservePrices
-      ? items[i].estimateCents
-      : splitCents(s.booking.price, count, i),
-    paidCents: splitCents(s.booking.paid, count, i),
-    remainingCents:
-      (preservePrices
+        : [
+              ...ARRIVED_STATES,
+              "awaiting final payment",
+              "change awaiting client approval",
+            ].includes(s.booking.status)
+          ? "confirmed"
+          : s.booking.status === "completed"
+            ? "completed"
+            : s.booking.status === "cancelled" ||
+                s.booking.status === "declined"
+              ? "cancelled"
+              : "confirmed",
+      estimateCents: preservePrices
         ? items[i].estimateCents
-        : splitCents(s.booking.price, count, i)) -
-      splitCents(s.booking.paid, count, i),
-    depositCents: preserveDeposits
-      ? items[i].depositCents
-      : splitCents(s.booking.deposit, count, i),
-    durationMinutes: s.sandbox?.plans?.[0]?.items?.[i]?.durationMinutes ?? 480,
-    formsStatus: s.booking.forms,
-    pendingRequest:
-      s.booking.status === "awaiting final payment"
-        ? {
-            id: 1,
-            amountCents: s.booking.price - s.booking.paid,
-            expiresAt: null,
-          }
-        : null,
-  }));
+        : splitCents(s.booking.price, count, i),
+      expectedCents: preservePrices
+        ? items[i].estimateCents
+        : splitCents(s.booking.price, count, i),
+      paidCents: splitCents(s.booking.paid, count, i),
+      remainingCents:
+        (preservePrices
+          ? items[i].estimateCents
+          : splitCents(s.booking.price, count, i)) -
+        splitCents(s.booking.paid, count, i),
+      depositCents: preserveDeposits
+        ? items[i].depositCents
+        : splitCents(s.booking.deposit, count, i),
+      durationMinutes:
+        s.sandbox?.plans?.[0]?.items?.[i]?.durationMinutes ?? 480,
+      formsStatus: s.booking.forms,
+      pendingRequest:
+        s.booking.status === "awaiting final payment"
+          ? {
+              id: 1,
+              amountCents: s.booking.price - s.booking.paid,
+              expiresAt: null,
+            }
+          : null,
+      clientArrived: arrival.clientArrived,
+      actualStartTime: arrival.actualStartTime,
+      actualEndTime: arrival.actualEndTime,
+    };
+  });
 }
 const conversation = (s: PracticeState) => ({
   id: 1,
@@ -340,7 +389,7 @@ export function queryPracticeControl(
           s.booking.status
         )
           ? []
-          : practiceSessions(s),
+          : withoutArrival(practiceSessions(s)),
         plans: box.plans ?? [],
         payments: s.booking.paid
           ? [
@@ -386,7 +435,7 @@ export function queryPracticeControl(
       return {
         client: PRACTICE_CLIENTS[0],
         conversationId: 1,
-        sessions: practiceSessions(s),
+        sessions: withoutArrival(practiceSessions(s)),
         notes: box.notes ?? [],
         forms: [],
       };
@@ -792,16 +841,43 @@ export function mutatePracticeControl(
     case "forms.updateTemplates":
       b.templates = { ...b.templates, ...raw };
       break;
-    case "appointments.update":
+    case "appointments.update": {
+      const id = Number(raw.id) || 1;
       if (raw.status) s.booking.status = raw.status;
-      if (raw.clientArrived) s.booking.status = "arrived";
+      if (raw.clientArrived) {
+        // the server stores clientArrived = 1 and the arrival time; status stays confirmed
+        s.booking.status = "arrived";
+        b.arrival = {
+          id,
+          at: raw.actualStartTime ?? new Date().toISOString(),
+        };
+      } else if (
+        raw.clientArrived !== undefined &&
+        raw.clientArrived !== null
+      ) {
+        // Undo of Arrived: the server sets clientArrived = 0 and leaves actualStartTime
+        if (b.arrival?.id === id) b.arrival = { ...b.arrival, undone: true };
+        else if (!b.arrival)
+          b.arrival = { id, at: new Date().toISOString(), undone: true };
+        if (ARRIVED_STATES.includes(s.booking.status))
+          s.booking.status = "confirmed";
+      }
+      if (raw.status === "completed" || raw.actualEndTime)
+        b.finished = { id, at: raw.actualEndTime ?? new Date().toISOString() };
       break;
+    }
     case "appointments.cancelSession":
     case "appointments.cancelProjectSessions":
       s.booking.status = "cancelled";
       break;
     case "dashboard.requestPayment":
       s.booking.status = "awaiting final payment";
+      // finishing with the request: the server sets status completed and actualEndTime
+      if (raw.completeSession)
+        b.finished = {
+          id: Number(raw.appointmentId) || 1,
+          at: new Date().toISOString(),
+        };
       data = { id: 1, success: true };
       break;
     case "appointments.reschedule": {

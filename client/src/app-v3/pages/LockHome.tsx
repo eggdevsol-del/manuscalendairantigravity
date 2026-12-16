@@ -58,6 +58,8 @@ import {
   type HomeSitting,
 } from "../flow/home/homeData";
 import { NowCard, PaidLine, type SittingExtras } from "../flow/home/NowCard";
+import { openQuote } from "../flow/quote";
+import { openSitting } from "../flow/sitting";
 import "../flow/home/home.css";
 
 const BACK_DAYS = 30; // far enough back to see a finished sitting that still owes
@@ -137,6 +139,23 @@ export default function LockHome() {
   const read = useMemo(
     () => readCalendar((calendar.data ?? []) as Record<string, any>[]),
     [calendar.data]
+  );
+  // the Sitting sheet starts from the row already loaded, so it opens without waiting
+  const rowById = useMemo(() => {
+    const map = new Map<number, Record<string, any>>();
+    for (const row of (calendar.data ?? []) as Record<string, any>[])
+      if (row && typeof row.id === "number") map.set(row.id, row);
+    return map;
+  }, [calendar.data]);
+  const openOne = useCallback(
+    (s: HomeSitting) =>
+      openSitting({
+        appointmentId: s.id,
+        conversationId: s.conversationId,
+        startsAt: s.start,
+        row: rowById.get(s.id) ?? null,
+      }),
+    [rowById]
   );
   const sittings = useMemo(
     () =>
@@ -403,7 +422,12 @@ export default function LockHome() {
       {calendarLoad === "loading" ? (
         <span className="tf-home-wait tf-home-wait--card" aria-hidden="true" />
       ) : null}
-      {cards.paidLine ? <PaidLine sitting={cards.paidLine} /> : null}
+      {cards.paidLine ? (
+        <PaidLine
+          sitting={cards.paidLine}
+          onOpen={() => cards.paidLine && openOne(cards.paidLine)}
+        />
+      ) : null}
       {cards.cards.map(s => (
         <NowCard
           key={s.id}
@@ -413,6 +437,7 @@ export default function LockHome() {
           extras={extras.get(s.id)}
           onChanged={refresh}
           onPreviewTotal={previewTotal}
+          onOpen={() => openOne(s)}
         />
       ))}
 
@@ -430,7 +455,7 @@ export default function LockHome() {
                   sub={r.sub}
                   tag="New"
                   tagRight={r.ago || undefined}
-                  href={`/lead/${r.id}`}
+                  onClick={() => openQuote({ leadId: r.id })}
                   label={r.label}
                 />
               </div>
@@ -472,6 +497,7 @@ export default function LockHome() {
           <NeedsBody
             needs={needs}
             checkedProjects={formsPartial ? CHECK_LIMIT : undefined}
+            onOpen={openOne}
           />
         </Group>
         <Group

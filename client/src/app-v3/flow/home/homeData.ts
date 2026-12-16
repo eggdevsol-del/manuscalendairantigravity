@@ -760,7 +760,7 @@ export function requestCards(leads: Row[], now: number): RequestCard[] {
         idea: String(l.projectDescription || "").trim(),
         ago,
         at: at ?? 0,
-        label: `Request from ${name}, ${sub.charAt(0).toLowerCase()}${sub.slice(1)}${ago ? `, ${ago.toLowerCase()}` : ""}. Open the request`,
+        label: `Request from ${name}, ${sub.charAt(0).toLowerCase()}${sub.slice(1)}${ago ? `, ${ago.toLowerCase()}` : ""}. Quote them`,
       };
     })
     .sort((a, b) => b.at - a.at)

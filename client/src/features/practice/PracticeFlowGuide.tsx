@@ -190,6 +190,21 @@ export function PracticeFlowGuide({
       document.removeEventListener("scroll", place, true);
     };
   }, [target, hidden]);
+  // Using the guide is not a tap outside the sheet it describes: a Radix sheet stays open
+  useEffect(() => {
+    const keep = (event: Event) => {
+      if ((event.target as Element | null)?.closest?.("[data-practice-guide]"))
+        event.preventDefault();
+    };
+    const names = [
+      "dismissableLayer.pointerDownOutside",
+      "dismissableLayer.focusOutside",
+    ];
+    for (const name of names) document.addEventListener(name, keep, true);
+    return () => {
+      for (const name of names) document.removeEventListener(name, keep, true);
+    };
+  }, []);
   useEffect(() => {
     const show = () => setHidden(false);
     document.addEventListener("practice-open-control-guide", show);

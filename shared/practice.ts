@@ -1316,6 +1316,22 @@ export interface PracticeState {
   audience: string[];
   offers: { client: string; status: string; expiresAt: string }[];
 }
+/**
+ * The client is in the chair: record the arrival as the server does (appointments.clientArrived and
+ * actualStartTime), so it stays recorded through the balance request and the finish. Practice
+ * tracks one sitting at a time; an arrival already recorded is kept.
+ */
+function markArrived(next: PracticeState) {
+  next.sandbox ??= {};
+  const arrival = next.sandbox.arrival as
+    | { id: number; at: string; undone?: boolean }
+    | undefined;
+  if (arrival && !arrival.undone) return;
+  next.sandbox.arrival = {
+    id: arrival?.id ?? 1,
+    at: arrival?.at ?? new Date().toISOString(),
+  };
+}
 export function seedPractice(
   today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Australia/Brisbane",
@@ -1858,9 +1874,11 @@ export function advancePractice(
       if (b.forms !== "signed")
         throw new Error("Complete the mock forms first.");
       b.status = "arrived";
+      markArrived(next);
       break;
     case "start":
       b.status = "in progress";
+      markArrived(next);
       break;
     case "procedure":
       b.procedure = values.procedure;

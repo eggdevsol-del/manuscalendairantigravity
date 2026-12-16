@@ -8,7 +8,11 @@ const m = vi.hoisted(() => ({
   answers: {} as Record<string, { data?: unknown; error?: unknown }>,
   refetch: {} as Record<string, ReturnType<typeof vi.fn>>,
   inputs: {} as Record<string, unknown>,
+  openQuote: vi.fn(),
+  openSitting: vi.fn(),
 }));
+vi.mock("../flow/quote", () => ({ openQuote: m.openQuote }));
+vi.mock("../flow/sitting", () => ({ openSitting: m.openSitting }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "me", name: "Jess Hartley" } }),
 }));
@@ -239,6 +243,8 @@ beforeEach(() => {
   vi.setSystemTime(at(8, 40));
   m.answers = full();
   m.refetch = {};
+  m.openQuote.mockReset();
+  m.openSitting.mockReset();
   sessionStorage.clear();
 });
 afterEach(() => vi.useRealTimers());
@@ -285,16 +291,28 @@ describe("artist Home", () => {
       screen.getByRole("region", { name: "Now: Hana, Next up, 10:00 am" })
     ).toBeTruthy();
     expect(screen.getByText(/Forms signed\. A\$600/)).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open Hana’s sitting, to move or cancel it",
+      })
+    );
+    expect(m.openSitting).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appointmentId: expect.any(Number),
+        row: expect.objectContaining({
+          clientName: expect.stringMatching(/Hana/),
+        }),
+      })
+    );
 
     const requests = screen.getByRole("region", { name: "Requests" });
     expect(within(requests).getByText("1 new")).toBeTruthy();
-    expect(
-      within(requests)
-        .getByRole("link", {
-          name: "Request from Rory Vale, medium, within a month, 2 h ago. Open the request",
-        })
-        .getAttribute("href")
-    ).toBe("/lead/21");
+    fireEvent.click(
+      within(requests).getByRole("button", {
+        name: "Request from Rory Vale, medium, within a month, 2 h ago. Quote them",
+      })
+    );
+    expect(m.openQuote).toHaveBeenCalledWith({ leadId: 21 });
     expect(screen.queryByText(/lapsed/i)).toBeNull();
   });
 
@@ -363,14 +381,15 @@ describe("artist Home", () => {
     const needs = body("needs");
     expect(needs.getByText("Ava still owes A$112.50")).toBeTruthy();
     expect(needs.getByText("Kenji has not signed the forms")).toBeTruthy();
-    expect(
-      needs
-        .getByRole("link", {
-          name: "Open: Ava still owes A$112.50",
-          hidden: true,
-        })
-        .getAttribute("href")
-    ).toBe("/projects/15?session=5");
+    fireEvent.click(
+      needs.getByRole("button", {
+        name: "Open: Ava still owes A$112.50",
+        hidden: true,
+      })
+    );
+    expect(m.openSitting).toHaveBeenCalledWith(
+      expect.objectContaining({ appointmentId: 5, conversationId: 15 })
+    );
     expect(needs.queryByText(/Send again|Nudge/)).toBeNull();
 
     const calendar = body("calendar");

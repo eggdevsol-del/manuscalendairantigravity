@@ -1,0 +1,655 @@
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { calculateTransactionFees, type PaymentTier } from "@shared/fees";
+import { trpc } from "@/lib/trpc";
+import { getAssetUrl } from "@/lib/assets";
+import { Button, Card, Toggle } from "../controls";
+import { cx } from "../cx";
+import { Icon } from "../icons";
+import { formatAud, formatAudShort } from "../money";
+import { AvatarOrb } from "../Ring";
+import { FlowSheet, SheetFoot } from "../Sheet";
+import { SlideBar, type SlideBarHandle } from "../SlideBar";
+import * as scheduling from "../scheduling";
+import { readableError, useConfirmed } from "../useConfirmed";
+import { sittingActions } from "./sessionRules";
+import {
+  depositPayment,
+  fillHref,
+  firstOf,
+  laterSittings,
+  whatLine,
+  whenLine,
+  type SittingView,
+} from "./sittingData";
+import type { SittingData } from "./useSitting";
+
+export type MoreMode = "noshow" | "cancel" | "refund";
+
+export interface MoreSheetProps {
+  open: boolean;
+  /** The choice to start on, when the screen that opened it asked for one (No-show on the Now card). */
+  mode?: MoreMode;
+  data: SittingData;
+  onClose: () => void;
+  /** "Move it instead". */
+  onMove: () => void;
+  /** "Fill this time" after a cancel, on the opener's own screen. Without it, a link to the calendar. */
+  onFill?: () => void;
+}
+
+/*
+ * Ledger payments whose refund is on its way or was accepted in this visit. The slide never fires
+ * twice, and this stops a second send after the sheet is closed and opened again before the payment
+ * history catches up. The server's idempotency key and expectedAmountCents check are what make any
+ * second send harmless; this keeps the artist from seeing a refusal for it.
+ */
+const refundsSent = new Set<number>();
+/** For tests: forget the refunds sent. */
+export function resetRefundGuard(): void {
+  refundsSent.clear();
+}
+
+/** What the artist keeps of money already paid, after the artist fee of their plan, as payouts work it out. */
+export function keptCents(paidCents: number, tier: PaymentTier): number {
+  return paidCents > 0
+    ? calculateTransactionFees(paidCents, tier).artistPayoutCents
+    : 0;
+}
+
+/** Cancel, no-show and refund for one sitting. */
+export function MoreSheet({
+  open,
+  mode,
+  data,
+  onClose,
+  onMove,
+  onFill,
+}: MoreSheetProps) {
+  const v = data.view;
+  const live =
+    v && (v.home.status === "confirmed" || v.home.status === "pending");
+  return (
+    <FlowSheet
+      open={open && !!v}
+      onClose={onClose}
+      title={live ? "Cancel or change" : "Refund"}
+      className="tf-sheet--sit-more"
+    >
+      {open && v ? (
+        <MoreBody
+          v={v}
+          data={data}
+          initial={mode}
+          onClose={onClose}
+          onMove={onMove}
+          onFill={onFill}
+        />
+      ) : null}
+    </FlowSheet>
+  );
+}
+
+type Done =
+  | { kind: "cancel"; count: number; keptCents: number; freed: boolean }
+  | { kind: "noshow"; keptCents: number }
+  | {
+      kind: "refund";
+      success: boolean;
+      status: string | null;
+      amountCents: number;
+      currency: string;
+    };
+
+interface Held {
+  kind: "cancel" | "noshow";
+  ids: number[];
+}
+
+function amountWords(cents: number, currency: string) {
+  return currency.toLowerCase() === "aud"
+    ? formatAud(cents)
+    : `${formatAud(cents).replace("A$", "")} ${currency.toUpperCase()}`;
+}
+
+function MoreBody({
+  v,
+  data,
+  initial,
+  onClose,
+  onMove,
+  onFill,
+}: {
+  v: SittingView;
+  data: SittingData;
+  initial?: MoreMode;
+  onClose: () => void;
+  onMove: () => void;
+  onFill?: () => void;
+}) {
+  const s = v.home;
+  const first = firstOf(v);
+  const now = data.now;
+  const actions = sittingActions({
+    startsAt: new Date(s.start).toISOString(),
+    status: s.status,
+    remainingCents: s.remainingCents,
+    pendingRequest: v.pendingRequest,
+  });
+  // a client in the chair is neither a no-show nor a cancel, as the Now card has it
+  const canNoShow = actions.includes("no-show") && !s.arrived;
+  const canCancel = actions.includes("cancel") && !s.arrived;
+  const canMove = s.status === "confirmed" && !s.arrived;
+  const ledger = depositPayment(v, data.summary);
+  const later = laterSittings(v, data.summary, now);
+  const paid = s.paidCents;
+  const kept = keptCents(paid, data.tier);
+  const live = s.status === "confirmed" || s.status === "pending";
+
+  const offered: MoreMode[] = [
+    ...(canNoShow ? (["noshow"] as const) : []),
+    ...(canCancel ? (["cancel"] as const) : []),
+    ...(ledger ? (["refund"] as const) : []),
+  ];
+  const [mode, setMode] = useState<MoreMode | null>(
+    initial && offered.includes(initial)
+      ? initial
+      : offered.length === 1
+        ? offered[0]
+        : null
+  );
+  const [all, setAll] = useState(false);
+  const [done, setDone] = useState<Done | null>(null);
+  const bar = useRef<SlideBarHandle>(null);
+
+  const preview = trpc.payouts.refundPreview.useQuery(
+    { ledgerId: ledger?.id ?? 0 },
+    {
+      enabled: !!ledger && mode === "refund" && !done,
+      retry: false,
+      staleTime: 0,
+    }
+  );
+  const refund = trpc.payouts.refundTransaction.useMutation();
+  const cancel = trpc.appointments.cancelSession.useMutation();
+  const update = trpc.appointments.update.useMutation();
+  const utils = trpc.useUtils();
+
+  const ids = all ? [v.id, ...later.map(x => x.id)] : [v.id];
+  const held = useConfirmed<Held>({
+    run: async x => {
+      if (x.kind === "noshow")
+        return update.mutateAsync({ id: v.id, status: "no-show" });
+      // one at a time, so a refusal part-way says exactly how far it got
+      let count = 0;
+      for (const id of x.ids) {
+        try {
+          await cancel.mutateAsync({ appointmentId: id });
+          count++;
+        } catch (error) {
+          if (!count) throw error;
+          void data.refresh();
+          throw new Error(
+            `Cancelled ${count} of ${x.ids.length} sittings. ${readableError(error)}`
+          );
+        }
+      }
+      return count;
+    },
+    text: x =>
+      x.kind === "noshow"
+        ? `Marking ${first} as a no-show`
+        : x.ids.length > 1
+          ? `Cancelling ${x.ids.length} sittings`
+          : `Cancelling ${first}’s sitting`,
+    doneText: x =>
+      x.kind === "noshow"
+        ? "Marked as a no-show"
+        : x.ids.length > 1
+          ? `${x.ids.length} sittings cancelled`
+          : "Sitting cancelled",
+    undoneText: x =>
+      x.kind === "noshow"
+        ? "Not marked. Nothing was sent"
+        : "Not cancelled. Nothing was sent",
+    onUndo: () => bar.current?.reset(),
+    onError: () => bar.current?.reset(),
+    onDone: (_r, x) => {
+      setDone(
+        x.kind === "noshow"
+          ? { kind: "noshow", keptCents: kept }
+          : {
+              kind: "cancel",
+              count: x.ids.length,
+              keptCents: kept,
+              freed: s.end > Date.now(),
+            }
+      );
+      void data.refresh();
+    },
+  });
+
+  const sendRefund = async () => {
+    const amount = preview.data?.amountCents ?? 0;
+    if (!ledger || amount <= 0 || refund.isPending)
+      return { ok: false, quiet: true };
+    if (refundsSent.has(ledger.id))
+      return {
+        ok: false,
+        error:
+          "This refund has already been sent. Payments change when Stripe confirms it.",
+      };
+    refundsSent.add(ledger.id);
+    try {
+      const r = await refund.mutateAsync({
+        ledgerId: ledger.id,
+        expectedAmountCents: amount,
+      });
+      setDone({
+        kind: "refund",
+        success: !!r.success,
+        status: r.status ?? null,
+        amountCents: r.amountCents,
+        currency: r.currency,
+      });
+      // the payment history and the booking change when Stripe's confirmation arrives
+      [0, 600, 1500].forEach(delay =>
+        setTimeout(() => {
+          void utils.payouts.invalidate();
+          void utils.projects.invalidate();
+          void utils.appointments.invalidate();
+        }, delay)
+      );
+      return { ok: true };
+    } catch (error) {
+      refundsSent.delete(ledger.id);
+      void preview.refetch();
+      return { ok: false, error: readableError(error) };
+    }
+  };
+
+  if (done)
+    return (
+      <Result
+        v={v}
+        done={done}
+        data={data}
+        onClose={onClose}
+        onFill={onFill}
+        onCancelToo={() => {
+          setDone(null);
+          setMode(canCancel ? "cancel" : null);
+        }}
+        canCancel={canCancel && s.status !== "cancelled"}
+        ledger={!!ledger}
+        onRefund={() => {
+          setDone(null);
+          setMode("refund");
+        }}
+      />
+    );
+
+  if (!offered.length)
+    return (
+      <Card className="tf-sit-notice" role="status">
+        <p className="tf-h">
+          {s.status === "completed"
+            ? "This sitting is finished"
+            : "Nothing to change here"}
+        </p>
+        <p className="tf-sub">
+          {s.status === "completed"
+            ? "There is nothing to cancel."
+            : "It is no longer booked, and no deposit is linked to it."}
+        </p>
+        <Button block onClick={onClose}>
+          Close
+        </Button>
+      </Card>
+    );
+
+  const pv = preview.data;
+  const refundAmount = pv?.amountCents ?? 0;
+  const refundCurrency = pv?.currency ?? "aud";
+  const what = ids.length > 1 ? `${ids.length} sittings` : "this sitting";
+  const choices: {
+    id: MoreMode;
+    title: ReactNode;
+    sub: ReactNode;
+    disabled?: boolean;
+  }[] = [];
+  if (canNoShow)
+    choices.push({
+      id: "noshow",
+      title: "No-show",
+      sub: `${paid ? `You keep ${formatAud(kept)} of the ${formatAudShort(paid)} paid.` : "Nothing has been paid."} ${first} is not sent a message.`,
+    });
+  if (canCancel)
+    choices.push({
+      id: "cancel",
+      title: paid
+        ? `Cancel, keep the ${formatAudShort(paid)} deposit`
+        : `Cancel ${what}`,
+      sub: paid
+        ? `You keep ${formatAud(kept)} after fees.${ledger ? " To give it back, choose Refund as well." : ""}`
+        : "Nothing has been paid, so there is nothing to refund.",
+    });
+  if (ledger)
+    choices.push({
+      id: "refund",
+      title:
+        mode === "refund" && pv && refundAmount > 0
+          ? `Refund ${amountWords(refundAmount, refundCurrency)}`
+          : "Refund the deposit",
+      sub:
+        mode !== "refund"
+          ? live
+            ? "See the amount first. A refund does not cancel the sitting."
+            : "See the amount first, then slide to send it."
+          : preview.isLoading
+            ? "Checking what can be refunded"
+            : preview.error
+              ? preview.error.message
+              : pv && refundAmount > 0
+                ? `${first} gets ${amountWords(refundAmount, refundCurrency)} back from the original payment, booking fee included${pv.sessionCount > 1 ? `, with the deposits of all ${pv.sessionCount} sittings paid together` : ""}.${live ? ` It does not cancel ${pv.sessionCount > 1 ? "any sitting" : "the sitting"}.` : ""}`
+                : "This payment has already been refunded.",
+    });
+
+  const label =
+    mode === "noshow"
+      ? "Slide to mark as a no-show"
+      : mode === "cancel"
+        ? ids.length > 1
+          ? `Slide to cancel ${ids.length} sittings`
+          : paid
+            ? `Slide to cancel, keep ${formatAudShort(paid)}`
+            : `Slide to cancel ${what}`
+        : mode === "refund"
+          ? refundAmount > 0
+            ? `Slide to refund ${amountWords(refundAmount, refundCurrency)}`
+            : "Nothing to refund"
+          : paid
+            ? "Choose what happens to the deposit"
+            : "Choose what happens";
+  const hint =
+    mode === "noshow"
+      ? "You can take it back for a few seconds after."
+      : mode === "cancel"
+        ? v.conversationId
+          ? `${first} sees a message in your thread.`
+          : undefined
+        : mode === "refund"
+          ? "Sent once to Stripe. A refund cannot be taken back."
+          : undefined;
+
+  return (
+    <>
+      <div className="tf-sit-more-head">
+        <AvatarOrb
+          name={s.name}
+          src={v.clientAvatar ? getAssetUrl(v.clientAvatar) : null}
+          size={44}
+        />
+        <div className="tf-grow">
+          <p className="tf-sit-panel-title">{s.name}</p>
+          <p className="tf-cap">{whatLine(v)}</p>
+          <p className="tf-cap">{whenLine(v, now)}</p>
+        </div>
+      </div>
+      <div className="tf-sit-choices">
+        <Choices
+          choices={choices}
+          value={mode}
+          disabled={held.pending || refund.isPending}
+          onChange={m => {
+            setMode(m);
+            if (m !== "cancel") setAll(false);
+          }}
+        />
+        {canMove ? (
+          <button
+            type="button"
+            className="tf-sit-choice tf-sit-choice--go"
+            disabled={held.pending}
+            onClick={() => {
+              onClose();
+              onMove();
+            }}
+          >
+            <span className="tf-sit-choice-main">
+              <span className="tf-sit-choice-title">Move it instead</span>
+              <span className="tf-sit-choice-sub">
+                Pick another free time. Payments stay as they are.
+              </span>
+            </span>
+            <Icon name="forward" size={18} />
+          </button>
+        ) : null}
+      </div>
+      {mode === "refund" && preview.error ? (
+        <Button small onClick={() => void preview.refetch()}>
+          Check again
+        </Button>
+      ) : null}
+      {mode === "cancel" && later.length ? (
+        <Card tight>
+          <div className="tf-line tf-line--between">
+            <span className="tf-grow" id="tf-sit-all">
+              <span className="tf-sit-panel-title">All remaining sittings</span>
+              <span className="tf-cap tf-sit-block">
+                Also cancels the{" "}
+                {later.length === 1
+                  ? "next sitting"
+                  : `${later.length} later sittings`}{" "}
+                of this project, from{" "}
+                {scheduling.dayLabel(later[0].startsAt, v.timeZone, now)}.
+                Finished sittings stay as they are.
+              </span>
+            </span>
+            <Toggle
+              checked={all}
+              labelledBy="tf-sit-all"
+              disabled={held.pending}
+              onChange={setAll}
+            />
+          </div>
+        </Card>
+      ) : null}
+      <SheetFoot>
+        <SlideBar
+          ref={bar}
+          key={mode ?? "none"}
+          danger
+          label={label}
+          held={held.state === "held"}
+          busyLabel={mode === "refund" ? "Sending the refund" : undefined}
+          doneLabel={
+            held.state === "held"
+              ? mode === "noshow"
+                ? "Marking in a moment"
+                : "Cancelling in a moment"
+              : mode === "refund"
+                ? "Sent to Stripe"
+                : "Done"
+          }
+          disabled={
+            !mode ||
+            (mode === "refund" && (refundAmount <= 0 || preview.isFetching))
+          }
+          hint={hint}
+          onConfirm={() => {
+            if (mode === "refund") return sendRefund();
+            if (mode === "noshow")
+              return held.confirm({ kind: "noshow", ids: [v.id] });
+            if (mode === "cancel") return held.confirm({ kind: "cancel", ids });
+            return { ok: false, quiet: true };
+          }}
+        />
+      </SheetFoot>
+    </>
+  );
+}
+
+/** A radio group drawn as cards. Arrow keys move the choice; the choice in force is the one Tab stop. */
+function Choices({
+  choices,
+  value,
+  disabled,
+  onChange,
+}: {
+  choices: {
+    id: MoreMode;
+    title: ReactNode;
+    sub: ReactNode;
+    disabled?: boolean;
+  }[];
+  value: MoreMode | null;
+  disabled?: boolean;
+  onChange: (mode: MoreMode) => void;
+}) {
+  const refs = useRef(new Map<MoreMode, HTMLButtonElement>());
+  const onKeyDown = (e: KeyboardEvent) => {
+    const step =
+      e.key === "ArrowDown" || e.key === "ArrowRight"
+        ? 1
+        : e.key === "ArrowUp" || e.key === "ArrowLeft"
+          ? -1
+          : 0;
+    if (!step || choices.length < 2) return;
+    e.preventDefault();
+    const at = Math.max(
+      0,
+      choices.findIndex(c => c.id === value)
+    );
+    const next =
+      choices[
+        (at + (value == null ? 0 : step) + choices.length) % choices.length
+      ];
+    onChange(next.id);
+    refs.current.get(next.id)?.focus();
+  };
+  return (
+    <div
+      className="tf-sit-choices"
+      role="radiogroup"
+      aria-label="What should happen"
+      onKeyDown={onKeyDown}
+    >
+      {choices.map((c, i) => {
+        const on = value === c.id;
+        return (
+          <button
+            type="button"
+            role="radio"
+            key={c.id}
+            ref={el => {
+              if (el) refs.current.set(c.id, el);
+              else refs.current.delete(c.id);
+            }}
+            aria-checked={on}
+            tabIndex={on || (value == null && i === 0) ? 0 : -1}
+            disabled={disabled || c.disabled}
+            className={cx(
+              "tf-sit-choice",
+              c.id === "refund" && "tf-sit-choice--refund"
+            )}
+            onClick={() => onChange(c.id)}
+          >
+            <span className="tf-sit-choice-main">
+              <span className="tf-sit-choice-title">{c.title}</span>
+              <span className="tf-sit-choice-sub">{c.sub}</span>
+            </span>
+            <i className="tf-sit-choice-mark" aria-hidden="true">
+              {on ? <Icon name="check" size={14} /> : null}
+            </i>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Result({
+  v,
+  done,
+  data,
+  onClose,
+  onFill,
+  onCancelToo,
+  onRefund,
+  canCancel,
+  ledger,
+}: {
+  v: SittingView;
+  done: Done;
+  data: SittingData;
+  onClose: () => void;
+  onFill?: () => void;
+  onCancelToo: () => void;
+  onRefund: () => void;
+  canCancel: boolean;
+  ledger: boolean;
+}) {
+  const first = firstOf(v);
+  const now = data.now;
+  let title: string;
+  let sub: string | null = null;
+  if (done.kind === "noshow") {
+    title = "Marked as a no-show.";
+    sub = `${done.keptCents ? `You keep ${formatAud(done.keptCents)} after fees. ` : ""}Nothing was sent to ${first}.`;
+  } else if (done.kind === "cancel") {
+    title =
+      done.count > 1
+        ? `${done.count} sittings cancelled.`
+        : "Sitting cancelled.";
+    sub =
+      `${done.count > 1 ? "Deposits paid on them stay with you. " : done.keptCents ? `You keep ${formatAud(done.keptCents)} of the deposit after fees. ` : ""}${v.conversationId ? `${first} sees a message in your thread.` : ""}`.trim();
+  } else {
+    title = done.success
+      ? `Stripe accepted the refund of ${amountWords(done.amountCents, done.currency)}.`
+      : `The refund of ${amountWords(done.amountCents, done.currency)} is ${done.status ?? "pending"} at Stripe.`;
+    sub =
+      "Payments and this booking change when Stripe confirms it. The client’s bank decides when the money arrives." +
+      (canCancel ? " The sitting is still booked." : "");
+  }
+  return (
+    <>
+      <div className="tf-sit-result" role="status">
+        <span className="tf-sit-result-tick" aria-hidden="true">
+          <Icon name="check" size={30} />
+        </span>
+        <p className="tf-sit-result-text">{title}</p>
+        {sub ? <p className="tf-sub">{sub}</p> : null}
+      </div>
+      {done.kind === "cancel" && done.freed ? (
+        <Card>
+          <div className="tf-stack">
+            <p className="tf-over">Free again</p>
+            <p className="tf-now-title">{whenLine(v, now)}</p>
+            {onFill ? (
+              <Button kind="primary" big icon="calendar" onClick={onFill}>
+                Fill this time
+              </Button>
+            ) : (
+              <Button kind="primary" big icon="calendar" href={fillHref(v)}>
+                Fill this time
+              </Button>
+            )}
+          </div>
+        </Card>
+      ) : null}
+      {done.kind === "refund" && canCancel ? (
+        <Button block onClick={onCancelToo}>
+          Cancel the sitting as well
+        </Button>
+      ) : null}
+      {done.kind === "cancel" && ledger && done.keptCents ? (
+        <Button block onClick={onRefund}>
+          Refund the deposit
+        </Button>
+      ) : null}
+      <Button block kind="quiet" onClick={onClose}>
+        Close
+      </Button>
+    </>
+  );
+}

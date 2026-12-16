@@ -69,6 +69,12 @@ export interface NowCardProps {
   onChanged: () => Promise<unknown> | void;
   /** Show a new total at once while the change is held; null puts the server's total back. */
   onPreviewTotal: (sittingId: number, cents: number | null) => void;
+  /** Draw the photo, name and time at the top. Off inside the Sitting sheet, which shows them itself. */
+  header?: boolean;
+  /** Open the sitting in place of following its link (the Sitting sheet). */
+  onOpen?: () => void;
+  /** Ask about a no-show in place of the confirmation this card opens itself. */
+  onNoShow?: () => void;
 }
 
 /** Time in the chair, redrawn each second so the bar never looks stuck. */
@@ -126,6 +132,33 @@ function Thumb({ sitting }: { sitting: HomeSitting }) {
   );
 }
 
+/** The way into the sitting: its own sheet when one is given, else its page. */
+function HeadLink({
+  sitting: s,
+  onOpen,
+  children,
+}: {
+  sitting: HomeSitting;
+  onOpen?: () => void;
+  children: ReactNode;
+}) {
+  const label = `Open ${s.first}’s sitting, to move or cancel it`;
+  return onOpen ? (
+    <button
+      type="button"
+      className="tf-now-head"
+      aria-label={label}
+      onClick={onOpen}
+    >
+      {children}
+    </button>
+  ) : (
+    <Link href={sittingHref(s)} className="tf-now-head" aria-label={label}>
+      {children}
+    </Link>
+  );
+}
+
 type Panel = "adjust" | "cash" | null;
 
 /**
@@ -140,6 +173,9 @@ export function NowCard({
   extras,
   onChanged,
   onPreviewTotal,
+  header = true,
+  onOpen,
+  onNoShow,
 }: NowCardProps) {
   const phase = nowPhase(s, now);
   const [panel, setPanel] = useState<Panel>(null);
@@ -381,7 +417,7 @@ export function NowCard({
           <div className="tf-now-chips">
             <Button
               small
-              onClick={() => setNoShow(true)}
+              onClick={() => (onNoShow ? onNoShow() : setNoShow(true))}
               aria-label={`Mark ${s.first} as a no-show`}
             >
               No-show
@@ -567,21 +603,19 @@ export function NowCard({
       aria-label={`Now: ${s.first}, ${over}`}
       onKeyDown={onKeyDown}
     >
-      <Link
-        href={sittingHref(s)}
-        className="tf-now-head"
-        aria-label={`Open ${s.first}’s sitting, to move or cancel it`}
-      >
-        <Thumb sitting={s} />
-        <span className="tf-grow">
-          <span className="tf-now-name tf-clip">{s.name}</span>
-          <span className="tf-cap tf-clip">
-            {s.total > 1 ? `Sitting ${s.index} of ${s.total}` : s.service},{" "}
-            {fmtRange(s.start, s.end)}
+      {header ? (
+        <HeadLink sitting={s} onOpen={onOpen}>
+          <Thumb sitting={s} />
+          <span className="tf-grow">
+            <span className="tf-now-name tf-clip">{s.name}</span>
+            <span className="tf-cap tf-clip">
+              {s.total > 1 ? `Sitting ${s.index} of ${s.total}` : s.service},{" "}
+              {fmtRange(s.start, s.end)}
+            </span>
           </span>
-        </span>
-        <Icon name="forward" size={18} />
-      </Link>
+          <Icon name="forward" size={18} />
+        </HeadLink>
+      ) : null}
       <div className="tf-now-over">
         <StatusDot tone={tone} />
         <span className="tf-over">{over}</span>
@@ -609,13 +643,20 @@ export function NowCard({
 }
 
 /** A finished, paid sitting as one line, once someone else is due. */
-export function PaidLine({ sitting: s }: { sitting: HomeSitting }) {
+export function PaidLine({
+  sitting: s,
+  onOpen,
+}: {
+  sitting: HomeSitting;
+  /** Open the sitting in the Sitting sheet in place of following its link. */
+  onOpen?: () => void;
+}) {
   const text = s.cash
     ? `${s.first} is paid in full, the balance in cash`
     : `${s.first} is paid in full`;
   return (
     <Card
-      href={sittingHref(s)}
+      {...(onOpen ? { onClick: onOpen } : { href: sittingHref(s) })}
       className="tf-now-paidline"
       aria-label={`${text}. Open ${s.first}’s sitting`}
     >

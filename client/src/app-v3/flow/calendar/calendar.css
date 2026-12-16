@@ -1,0 +1,788 @@
+/* Tattoi Flow: the Calendar river (tf-cal-), its pick mode, and the Fill this day sheet (tf-fill-).
+   Colours are tokens only, so all eight wallpapers stay readable. */
+
+/* ---------------------------------------------------------------- the screen and its sticky month */
+.tf-root.tf-screen.tf-screen--calendar {
+  padding-top: 0;
+  gap: 0;
+  overflow-anchor: none;
+}
+.tf-root .tf-cal-pick {
+  position: relative;
+  overflow-anchor: none;
+}
+.tf-root .tf-cal-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 0 var(--gutter) 18px;
+  pointer-events: none;
+}
+.tf-root .tf-cal-head > * {
+  position: relative;
+  pointer-events: auto;
+}
+.tf-root .tf-cal-head-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--tap);
+  margin: 0 -6px 6px;
+}
+/* the screen's header is a 56 px bar in the flow, with the big month laid over the river while the
+   view rests on today; folding it never moves the days underneath */
+.tf-root .tf-cal-head--screen {
+  height: calc(var(--safe-top) + 56px);
+  padding: 0;
+}
+.tf-root .tf-cal-head-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(var(--safe-top) + 6px) var(--gutter) 16px;
+}
+.tf-root .tf-cal-head-in::before,
+.tf-root .tf-cal-head--sheet::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -14px;
+  pointer-events: none;
+  background: rgba(var(--sheet-rgb), 0.96);
+  -webkit-backdrop-filter: blur(30px) saturate(1.3);
+  backdrop-filter: blur(30px) saturate(1.3);
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 14px), transparent);
+}
+/* the header is solid down to its soft edge, so nothing scrolling under it competes with Back,
+   the month or its caption */
+.tf-root .tf-cal-head-in::before {
+  background: rgb(var(--sheet-rgb));
+}
+.tf-root .tf-cal-head-in > * {
+  position: relative;
+  pointer-events: auto;
+}
+.tf-root .tf-cal-head-big {
+  overflow: hidden;
+  max-height: 190px;
+  transition:
+    max-height var(--t) var(--ease),
+    opacity var(--t-fast) var(--ease);
+}
+.tf-root .tf-cal-head-small {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity var(--t-fast) var(--ease),
+    transform var(--t) var(--ease);
+}
+.tf-root .tf-cal-head--screen.is-compact .tf-cal-head-big {
+  max-height: 0;
+  opacity: 0;
+}
+.tf-root .tf-cal-head--screen.is-compact .tf-cal-head-small {
+  opacity: 1;
+  transform: none;
+}
+.tf-root .tf-cal-head--screen.is-compact .tf-cal-head-in {
+  padding-bottom: 0;
+}
+.tf-root .tf-figure.tf-cal-head-month {
+  font-size: 54px;
+  line-height: 1.04;
+}
+.tf-root .tf-figure-cap.tf-cal-head-cap {
+  margin-top: 4px;
+  font-size: 15px;
+}
+/* the sheet body has 8 px of padding above the scroll; the header covers it so no row shows through */
+.tf-root .tf-cal-head--sheet {
+  top: -8px;
+  margin: 0;
+  padding: 10px 0 16px;
+}
+.tf-root .tf-cal-pick-sheet .tf-sheet-body {
+  scroll-padding-top: 150px;
+}
+.tf-root .tf-cal-head--sheet::before {
+  inset: 0 calc(var(--gutter) * -1) -12px;
+  background: linear-gradient(
+    rgb(var(--sheet-rgb)) calc(100% - 12px),
+    rgba(var(--sheet-rgb), 0)
+  );
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.tf-root .tf-cal-head--sheet .tf-figure.tf-cal-head-month {
+  font-size: 34px;
+}
+
+/* whose calendar, in a studio */
+.tf-root .tf-cal-filter {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}
+.tf-root .tf-cal-filter select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: var(--tap);
+  padding: 0 34px 0 16px;
+  border: 0;
+  border-radius: var(--r-pill);
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--glass);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  cursor: pointer;
+}
+.tf-root .tf-cal-filter select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-cal-filter option {
+  color: initial;
+}
+.tf-root .tf-cal-filter-chev {
+  position: absolute;
+  right: 12px;
+  display: inline-flex;
+  pointer-events: none;
+  color: var(--ink-2);
+}
+
+.tf-root .tf-cal-trouble {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px 0;
+  color: var(--ink);
+  font-size: var(--fs-sub);
+}
+.tf-root .tf-cal-note {
+  margin: 4px 0 8px;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- days */
+.tf-root .tf-cal-river {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 60px;
+}
+.tf-root .tf-cal-day {
+  padding-top: 20px;
+}
+.tf-root .tf-cal-day.is-monday {
+  margin-top: 14px;
+  padding-top: 22px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-cal-day.is-thin {
+  padding-top: 8px;
+}
+.tf-root .tf-cal-day.is-thin.is-monday {
+  padding-top: 14px;
+}
+.tf-root .tf-cal-month {
+  margin: 14px 0 6px;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-title);
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.tf-root .tf-cal-month span {
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-day-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  margin-bottom: 8px;
+}
+.tf-root .tf-cal-ring-none {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3.5px rgba(var(--ink-rgb), 0.2) inset;
+}
+.tf-root .tf-cal-ring {
+  flex: none;
+}
+.tf-root .tf-cal-ring .tf-ring-track {
+  stroke: rgba(var(--ink-rgb), 0.2);
+}
+.tf-root .tf-cal-day-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.2;
+}
+.tf-root .tf-cal-day-name {
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-day-name b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.tf-root .tf-cal-day-sum {
+  flex: none;
+  font-size: 14.5px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-cal-day-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tf-root .tf-cal-day.is-past .tf-block {
+  box-shadow: none;
+}
+.tf-root .tf-cal-thin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  padding-left: 36px;
+  font-size: 14.5px;
+}
+.tf-root .tf-cal-thin .tf-cal-day-name b {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-thin-why {
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+/* past the booking horizon an open day is one quiet row that still opens Fill */
+.tf-root .tf-cal-thin--open {
+  position: relative;
+  width: 100%;
+  min-height: var(--tap);
+  text-align: left;
+  border-radius: 12px;
+  transition: background-color var(--t-fast);
+}
+.tf-root .tf-cal-thin--open:active {
+  background: rgba(var(--ink-rgb), 0.08);
+}
+.tf-root .tf-cal-thin--open .tf-cal-thin-why {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* a day whose bookings are still on their way */
+.tf-root .tf-cal-wait {
+  display: block;
+  width: 72px;
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(var(--ink-rgb), 0.12);
+  animation: tf-cal-wait 1.4s ease-in-out infinite alternate;
+}
+.tf-root .tf-cal-wait--figure {
+  width: 60%;
+  height: 56px;
+  border-radius: 16px;
+}
+@keyframes tf-cal-wait {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* photo blocks in the river: short ones keep the photo showing, tall ones say their status in words */
+.tf-root .tf-cal-day .tf-block.tf-cal-block--short .tf-block-cap {
+  right: auto;
+  max-width: 62%;
+  top: 6px;
+  min-height: 0;
+  padding-right: 12px;
+}
+.tf-root .tf-cal-day .tf-block-sub {
+  white-space: nowrap;
+}
+.tf-root .tf-block.is-brief .tf-block-words {
+  display: none;
+}
+.tf-root .tf-block.is-brief .tf-block-brief {
+  display: inline;
+}
+.tf-root .tf-cal-piece {
+  display: block;
+}
+.tf-root .tf-cal-quiet {
+  margin: 0;
+  padding: 6px 0 2px 36px;
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+
+/* free time, offers, gaps, blocked time and the break */
+.tf-root .tf-cal-free {
+  transition:
+    transform var(--t-fast) var(--ease),
+    background-color var(--t-fast);
+}
+.tf-root .tf-cal-free:active {
+  transform: scale(0.985);
+}
+.tf-root .tf-cal-free-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tf-root .tf-cal-free-main {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-cal-free-sub {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-free .tf-chip {
+  flex: none;
+}
+.tf-root .tf-free.tf-cal-offer {
+  background: rgba(var(--ink-rgb), 0.07);
+  border: 1.5px dashed rgba(var(--ink-rgb), 0.8);
+}
+.tf-root .tf-cal-offer .tf-chip {
+  background: rgba(var(--ink-rgb), 0.14);
+}
+.tf-root .tf-cal-gap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1px dashed rgba(var(--ink-rgb), 0.3);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-gap--fill {
+  position: relative;
+  width: 100%;
+  min-height: var(--tap);
+  gap: 6px;
+  border-color: rgba(var(--ink-rgb), 0.42);
+  font-size: 13.5px;
+  transition:
+    transform var(--t-fast) var(--ease),
+    background-color var(--t-fast);
+}
+.tf-root .tf-cal-gap--fill b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.tf-root .tf-cal-gap--fill:active {
+  transform: scale(0.985);
+  background: rgba(var(--ink-rgb), 0.08);
+}
+.tf-root .tf-cal-busy {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: var(--tap);
+  height: var(--h, 64px);
+  padding: 0 14px;
+  border-radius: 18px;
+  background: rgba(var(--ink-rgb), 0.1);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  font-size: 14px;
+  overflow: hidden;
+}
+.tf-root .tf-cal-busy b {
+  font-weight: 600;
+}
+.tf-root .tf-cal-busy span {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-break {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.tf-root .tf-cal-break::before,
+.tf-root .tf-cal-break::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--hair);
+}
+
+/* the now-line */
+.tf-root .tf-cal-now {
+  position: absolute;
+  left: -10px;
+  right: -10px;
+  top: 0;
+  height: 0;
+  z-index: 4;
+  pointer-events: none;
+  border-top: 2px solid var(--tf-accent);
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.35));
+  transition: transform var(--t-slow) var(--ease);
+}
+.tf-root .tf-cal-now i {
+  position: absolute;
+  left: -1px;
+  top: -6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--tf-accent);
+}
+.tf-root .tf-cal-now span {
+  position: absolute;
+  right: 0;
+  top: -11px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 20px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- the Today pill */
+.tf-root .tf-cal-float {
+  position: sticky;
+  bottom: calc(var(--safe-bottom) + 16px);
+  z-index: 7;
+  height: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.tf-root .tf-cal-today {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--tap);
+  padding: 0 18px 0 14px;
+  border-radius: var(--r-pill);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(var(--sheet-rgb), 0.82);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  backdrop-filter: blur(22px) saturate(1.3);
+  box-shadow:
+    0 0 0 1px var(--edge) inset,
+    var(--shadow-float);
+  opacity: 0;
+  transform: translateY(16px) scale(0.94);
+  transition:
+    opacity var(--t) var(--ease),
+    transform var(--t) var(--ease);
+}
+.tf-root .tf-cal-float.is-on .tf-cal-today {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.tf-root .tf-cal-today svg {
+  transition: transform var(--t) var(--ease);
+}
+.tf-root .tf-cal-float.is-below .tf-cal-today svg {
+  transform: rotate(180deg);
+}
+.tf-root .tf-cal-float.is-on .tf-cal-today:active {
+  transform: scale(0.95);
+}
+/* an Undo pill or toast takes the same spot: the Today pill steps up out of its way */
+html.tf-has-toast .tf-root .tf-cal-float.is-on .tf-cal-today {
+  transform: translateY(-68px);
+}
+
+/* ---------------------------------------------------------------- pick mode */
+.tf-root .tf-cal-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 20px;
+  background: rgba(var(--tf-accent-rgb), 0.12);
+  box-shadow:
+    0 0 0 1px rgba(var(--tf-accent-rgb), 0.5) inset,
+    0 0 26px rgba(var(--tf-accent-rgb), 0.22);
+  animation: tf-cal-glow 2.6s ease-in-out infinite alternate;
+}
+@keyframes tf-cal-glow {
+  from {
+    box-shadow:
+      0 0 0 1px rgba(var(--tf-accent-rgb), 0.4) inset,
+      0 0 14px rgba(var(--tf-accent-rgb), 0.12);
+  }
+  to {
+    box-shadow:
+      0 0 0 1px rgba(var(--tf-accent-rgb), 0.7) inset,
+      0 0 30px rgba(var(--tf-accent-rgb), 0.32);
+  }
+}
+.tf-root .tf-cal-slot {
+  min-height: var(--tap);
+  padding: 0 15px;
+  border-radius: 22px;
+  color: var(--ink);
+  background: var(--well);
+  box-shadow: 0 0 0 1.5px var(--tf-accent) inset;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition:
+    transform var(--t-fast) var(--ease),
+    background-color var(--t-fast),
+    color var(--t-fast);
+}
+.tf-root .tf-cal-slot:active {
+  transform: scale(0.95);
+}
+.tf-root .tf-cal-slot--more {
+  font-weight: 500;
+  box-shadow: 0 0 0 1.5px rgba(var(--tf-accent-rgb), 0.5) inset;
+}
+.tf-root .tf-cal-slot.is-picked {
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+}
+/* sittings stay as quiet landmarks while picking: the photo steps back, the words stay readable */
+.tf-root .tf-cal-landmark img,
+.tf-root .tf-cal-landmark .tf-block-empty {
+  opacity: 0.4;
+  filter: saturate(0.55);
+}
+.tf-root .tf-block.tf-cal-landmark {
+  box-shadow: none;
+}
+.tf-root .tf-cal-landmark.is-moving img,
+.tf-root .tf-cal-landmark.is-moving .tf-block-empty {
+  opacity: 0.7;
+}
+.tf-root .tf-block.tf-cal-landmark.is-moving::after {
+  box-shadow: none;
+  border: 1.5px dashed rgba(var(--ink-rgb), 0.8);
+}
+
+/* ---------------------------------------------------------------- Fill this day */
+.tf-root .tf-fill-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tf-root .tf-figure-wrap.tf-fill-figure {
+  margin: 2px 0 4px;
+}
+.tf-root .tf-fill-unit {
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: 0;
+  color: var(--ink-2);
+}
+.tf-root button.tf-card.tf-fill-way {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: var(--tap-primary);
+  padding: 0 var(--pad);
+  text-align: left;
+  font-size: 15.5px;
+  font-weight: 500;
+}
+.tf-root .tf-fill-way > svg {
+  color: var(--ink-2);
+}
+.tf-root .tf-fill-none {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+.tf-root .tf-fill-none svg {
+  flex: none;
+}
+.tf-root .tf-fill-range {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -6px 0 0;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+.tf-root .tf-fill-which {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tf-root .tf-card.tf-fill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tf-root .tf-fill-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.tf-root .tf-fill-head .tf-h {
+  margin: 0;
+}
+.tf-root .tf-fill-head-sub {
+  margin: 3px 0 0;
+}
+.tf-root .tf-fill-head .tf-status-line {
+  flex: none;
+  margin-top: 3px;
+}
+.tf-root .tf-fill-note {
+  margin: 0;
+}
+.tf-root .tf-fill-open {
+  animation: tf-fill-in var(--t-slow) var(--spring) both;
+}
+@keyframes tf-fill-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.tf-root .tf-fill-people {
+  display: flex;
+  flex-direction: column;
+  margin: -4px 0;
+}
+.tf-root .tf-fill-person {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 4px;
+  text-align: left;
+  border-radius: 14px;
+}
+.tf-root .tf-fill-person + .tf-fill-person {
+  border-top: 1px solid var(--hair);
+  border-radius: 0;
+}
+.tf-root .tf-fill-person:disabled {
+  cursor: default;
+}
+/* someone who cannot take this time: the face is dimmed, the words stay readable */
+.tf-root .tf-fill-person.is-out .tf-avatar {
+  opacity: 0.5;
+}
+.tf-root .tf-fill-person-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tf-root .tf-fill-person-name {
+  font-size: 16px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-fill-person-sub {
+  font-size: 13.5px;
+  line-height: 1.3;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-fill-radio {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--edge) inset;
+  transition: box-shadow var(--t-fast) var(--ease);
+}
+.tf-root .tf-fill-person.is-on .tf-fill-radio {
+  box-shadow:
+    0 0 0 8px var(--tf-accent) inset,
+    0 0 0 13px var(--tf-on-accent) inset;
+}
+.tf-root .tf-fill-lines {
+  margin: -6px 0;
+}
+.tf-root .tf-hscroll.tf-fill-postcards {
+  margin: 0 calc(var(--pad) * -1);
+  padding: 2px var(--pad);
+  scroll-padding: 0 var(--pad);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-cal-slots,
+  .tf-root .tf-cal-wait,
+  .tf-root .tf-fill-open {
+    animation: none;
+  }
+  .tf-root .tf-cal-now,
+  .tf-root .tf-cal-head-big,
+  .tf-root .tf-cal-head-small,
+  .tf-root .tf-cal-today {
+    transition: none;
+  }
+}
+
+/* a load failure is said in the header, where it stays in sight */
+.tf-root .tf-cal-head .tf-cal-note[role="alert"] {
+  margin: 10px 0 0;
+  color: var(--ink);
+}
+.tf-root .tf-cal-head .tf-cal-trouble {
+  margin: 10px 0 0;
+}
+.tf-root .tf-cal-trouble > .tf-btn {
+  flex: none;
+  white-space: nowrap;
+}

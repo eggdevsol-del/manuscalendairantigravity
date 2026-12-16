@@ -7,6 +7,7 @@ import {
   screen,
   fireEvent,
   waitFor,
+  within,
   act,
   cleanup,
 } from "@testing-library/react";
@@ -25,6 +26,8 @@ vi.mock("@stripe/connect-js/pure", () => ({
 import { PracticeControls } from "./PracticeControls";
 import { PRACTICE_TOURS } from "@shared/practiceTours";
 import { PRACTICE_SCREENS } from "./PracticeScreens";
+import { closeQuote } from "@/app-v3/flow/quote";
+import { closeSitting } from "@/app-v3/flow/sitting";
 function Harness({
   chapter = "enquiry",
   initialRoute,
@@ -77,6 +80,9 @@ beforeEach(() => {
   }));
 });
 afterEach(() => {
+  // the Quote and Sitting sheets are app-wide: one left open must not carry into the next test
+  closeQuote();
+  closeSitting();
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -143,19 +149,17 @@ describe("isolated artist screen controls", () => {
       .find(el => el.closest("button"));
     fireEvent.click(service!.closest("button")!);
     await waitFor(() =>
-      expect(screen.getByText("Choose a future sitting date")).toBeTruthy()
+      expect(screen.getByText("Choose a free time")).toBeTruthy()
     );
-    const date = new Date();
-    date.setDate(date.getDate() + 1);
-    while ([0, 6].includes(date.getDay())) date.setDate(date.getDate() + 1);
-    fireEvent.change(screen.getByLabelText("Date"), {
-      target: { value: date.toLocaleDateString("en-CA") },
-    });
-    fireEvent.change(screen.getByLabelText("Time"), {
-      target: { value: "09:00" },
-    });
+    // the Quote sheet suggests free times; today already has a full-day sitting booked
+    const times = await waitFor(() =>
+      within(
+        screen.getByRole("group", { name: "Suggested times" })
+      ).getAllByRole("button")
+    );
+    fireEvent.click(times[0]);
     await waitFor(() =>
-      expect(screen.getByText("Review the sitting details")).toBeTruthy()
+      expect(screen.getByText("Check what Alex will see")).toBeTruthy()
     );
     await waitFor(() =>
       expect(
@@ -165,11 +169,23 @@ describe("isolated artist screen controls", () => {
       ).toBe(false)
     );
     fireEvent.click(screen.getByRole("button", { name: "I’ve reviewed this" }));
-    fireEvent.click(screen.getByRole("button", { name: "Review proposal" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Send proposal" })).toBeTruthy()
+      expect(screen.getByText("Send the quote")).toBeTruthy()
     );
-    fireEvent.click(screen.getByRole("button", { name: "Send proposal" }));
+    // the slide's keyboard path; sending is held for Undo before it goes
+    fireEvent.keyDown(
+      screen.getByRole("button", {
+        name: /^Slide to send.*Press Enter to confirm$/,
+      }),
+      { key: "Enter" }
+    );
+    await waitFor(
+      () =>
+        expect(
+          screen.getByText("Alex accepts and pays the deposit")
+        ).toBeTruthy(),
+      { timeout: 20000 }
+    );
     await act(async () => {
       await new Promise(r => setTimeout(r, 100));
     });

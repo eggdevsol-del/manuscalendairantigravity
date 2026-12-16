@@ -35,13 +35,18 @@ import {
 } from "@/app-v3/pages/Operations";
 import NotFound from "@/pages/NotFound";
 import { FlowHost } from "@/app-v3/flow/FlowHost";
+import { ArtistQuoteHost } from "@/app-v3/flow/quote";
+import { SittingSheetHost } from "@/app-v3/flow/sitting";
 
 /** Shared by live and practice workspaces: one set of artist page components. */
 export function ArtistRoutes() {
-  // the practice walkthrough has its own router, so the kit's host is mounted here as well as in App
+  // the practice walkthrough has its own router, so the kit's host is mounted here as well as in App;
+  // the Sitting and Quote sheets are mounted once here, for every artist page
   return (
     <FlowHost>
+      <SittingSheetHost />
       <ArtistSwitch />
+      <ArtistQuoteHost />
     </FlowHost>
   );
 }

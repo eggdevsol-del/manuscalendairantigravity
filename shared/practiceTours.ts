@@ -37,66 +37,58 @@ const openTools = action(
   "^Conversation tools$",
   "Open the tools to book Alex in or create a promotion."
 );
+/** A suggested free time in the Quote sheet: "Tomorrow9:00 am" or "Mon 21 Dec9:00 am". */
+const FREE_TIME =
+  "^(Today|Tomorrow|(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \\d{1,2} [a-z]{3})\\d{1,2}:\\d{2} [ap]m$";
 const wizard = (project = false): PracticeTourStep[] => [
   openTools,
   action(
     "Book from this conversation",
     "^Book in$",
-    "Keep the proposal linked to Alex’s design discussion."
+    "Tap Book in. A quote for Alex opens, linked to this design discussion."
   ),
   action(
     "Choose your saved service",
     project ? "^Sleeve project" : "^Full-day tattoo",
-    "Tap the service. Its duration, sitting count and price populate the wizard."
+    project
+      ? "Tap Sleeve project under Service. Its length, number of sittings and price fill in the quote."
+      : "Tap Full-day tattoo under Service. Its length and price fill in the quote."
   ),
   ...(project
     ? [
         action(
-          "Choose the sitting frequency",
+          "Change how often Alex comes in",
+          "^Change rhythm$",
+          "Under Sittings, tap Change rhythm to choose how far apart the sittings are."
+        ),
+        action(
+          "Choose weekly sittings",
           "^Weekly$",
-          "Choose weekly sittings for this sleeve."
-        ),
-        action(
-          "Find available dates",
-          "^Find available dates$",
-          "Available dates respect your working hours and existing bookings."
+          "Tap Weekly. The quote finds a free time a week apart for every sitting, inside your working hours and around your bookings."
         ),
       ]
-    : []),
-  ...(!project
-    ? [
+    : [
         action(
-          "Choose a future sitting date",
-          "^Date$",
-          "Choose a future weekday. Today already has a full-day sitting booked."
+          "Choose a free time",
+          FREE_TIME,
+          "Under When, tap one of the suggested free times. They fit your working hours and skip today, which is already booked. Other day lets you pick any day."
         ),
-        action(
-          "Set the full-day start time",
-          "^Time$",
-          "Set 09:00 in the time field so the eight-hour sitting fits your working day."
-        ),
-      ]
-    : []),
+      ]),
   review(
-    "Review the sitting details",
-    "Session price",
-    "Inspect the dates, duration, price and deposit. You can edit the fields before continuing."
+    "Check what Alex will see",
+    "^What .+ will see$",
+    "The preview shows the dates, price and deposit Alex will get. Drag the Price and Deposit bars to change them for this quote."
   ),
   action(
-    "Review the complete proposal",
-    "^Review proposal$",
-    "Use the wizard’s review action; invalid dates or amounts must be corrected here."
-  ),
-  action(
-    "Send the proposal",
-    "^Send proposal$",
-    "Send the proposal so Alex can review the details and pay the deposit.",
+    "Send the quote",
+    "^Slide to send",
+    "Slide the bar at the bottom all the way across to send the quote to Alex. The dates are not held until Alex pays the deposit.",
     "sessionPlans.create"
   ),
   simulate(
     "Alex accepts and pays the deposit",
     "deposit",
-    "Alex accepts the proposal and pays the deposit to confirm the booking."
+    "Alex accepts the quote and pays the deposit to confirm the booking."
   ),
   review(
     "See the confirmed booking",
@@ -114,27 +106,22 @@ const offerBooking: PracticeTourStep[] = [
   action(
     "Book using the offer",
     "^Book with this offer$",
-    "Use the pinned offer card. Its pricing and eligibility carry into the wizard."
+    "Tap Book with this offer on the pinned offer card. A quote opens with the offer already applied."
   ),
   action(
     "Choose an eligible service",
     "^Full-day tattoo",
-    "Use your saved service and the promotion-aware date search."
+    "Tap Full-day tattoo under Service. The suggested times only include dates the offer covers."
   ),
   review(
-    "Check the discounted proposal",
-    "Session price",
-    "Inspect the dates, offer adjustment and deposit before submitting."
-  ),
-  action(
-    "Review the offer booking",
-    "^Review proposal$",
-    "Review the dates, pricing and deposit before sending."
+    "Check the discounted quote",
+    "^What .+ will see$",
+    "The preview shows the dates, the offer taken off the price, and the deposit Alex pays."
   ),
   action(
     "Send the offer booking",
-    "^Send proposal$",
-    "The offer remains unconfirmed until the client deposit succeeds.",
+    "^Slide to send",
+    "Slide the bar all the way across to send it. The offer is only used once Alex pays the deposit.",
     "sessionPlans.create"
   ),
   simulate(
@@ -291,8 +278,8 @@ export const PRACTICE_TOURS: Record<
     steps: [
       review(
         "Prepare for the full-day sitting",
-        "Ready for the session|Payment received|Payment outstanding",
-        "Open the sitting details and review Alex’s project, shared references and payment history."
+        "^Alex Taylor$",
+        "The sitting shows Alex’s design, the time, whether the deposit and forms are done, and how much is paid and still to come."
       ),
       simulate(
         "Alex completes the forms",
@@ -300,15 +287,16 @@ export const PRACTICE_TOURS: Record<
         "Alex’s signed forms are available in the client record."
       ),
       action(
-        "Finish the sitting",
-        "^Finish session$|^Request remaining balance$",
-        "Open the finish-session form."
+        "Mark Alex as arrived",
+        "^Arrived$|has arrived$",
+        "When Alex is in the chair, tap Arrived. It shows on the sitting shortly before the start time.",
+        "appointments.update"
       ),
       action(
-        "Request the remaining balance",
-        "Finish & request payment|Request payment",
-        "Check the amount, then submit the form.",
-        "appointments.update|dashboard.requestPayment|messages.requestBalance"
+        "Finish and request the balance",
+        "^Slide to finish",
+        "Slide Finish all the way across. It finishes the sitting and sends Alex a request for what is left to pay.",
+        "dashboard.requestPayment|appointments.update"
       ),
       simulate(
         "Alex pays the final balance",
@@ -326,19 +314,19 @@ export const PRACTICE_TOURS: Record<
     route: "/projects/1?session=1",
     steps: [
       action(
-        "Reschedule this sitting",
-        "^Reschedule$",
-        "Open the reschedule form."
-      ),
-      review(
-        "Choose a new available time",
-        "New date",
-        "Edit the date and time inputs. Existing payments stay linked to the sitting."
+        "Move this sitting",
+        "^Move .*sitting$",
+        "Tap Move on the sitting to see your next free times."
       ),
       action(
-        "Save the new time",
-        "Save new time|Review new time|Send.*approval",
-        "The validation must succeed before the tutorial advances.",
+        "Choose a new free time",
+        "^\\d{1,2}:\\d{2} [ap]m$",
+        "Tap one of the free times. Other day opens your calendar, and Type a time lets you pick a time outside your hours."
+      ),
+      action(
+        "Move the sitting",
+        "^Slide to move",
+        "Slide the bar all the way across. Alex is told in your thread, and payments stay linked to the sitting.",
         "appointments.reschedule"
       ),
       review(
@@ -354,18 +342,18 @@ export const PRACTICE_TOURS: Record<
     steps: [
       action(
         "Move a promotional sitting",
-        "^Reschedule$",
-        "Open the date-change form."
+        "^Move .*sitting$",
+        "Tap Move on the sitting to see your free times."
       ),
-      review(
-        "Review the promotion terms",
-        "New date|Keep.*promotion",
-        "Choose an out-of-month date. Decide whether to keep the discount or ask Alex to approve revised terms."
+      action(
+        "Pick a day outside the promotion",
+        "^Other day$",
+        "Tap Other day and choose a day next month, outside the dates the promotion covers."
       ),
       action(
         "Send the change for approval",
-        "Send.*approval|Save new time|Review new time",
-        "Submit the form and inspect any validation errors.",
+        "^Slide to (move|send)",
+        "Slide to move. Because the new day is outside the promotion, the sheet then shows the new price. Turn on Keep the promotion to move it now at the promotion price, or slide again to send Alex the new price to approve.",
         "appointments.reschedule"
       ),
       simulate(

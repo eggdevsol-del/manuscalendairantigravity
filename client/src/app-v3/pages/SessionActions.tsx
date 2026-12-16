@@ -11,6 +11,10 @@ import {
   useOutsideHours,
 } from "../components/OutsideHoursConfirm";
 import { outsideHoursKey } from "@shared/businessHours";
+import {
+  availableSessionActions,
+  type SessionActionMode,
+} from "../flow/sitting/sessionRules";
 interface Session {
   id: number;
   startsAt: string;
@@ -25,30 +29,10 @@ interface Session {
     expiresAt: string | null;
   } | null;
 }
-export type SessionActionMode = "finish" | "reschedule" | "cancel" | "no-show";
-/** Shared action availability for page shortcuts and the review sheet. */
-export function availableSessionActions(
-  s: Session,
-  now = new Date()
-): SessionActionMode[] {
-  if (
-    ["cancelled", "no-show"].includes(s.status) ||
-    (s.status === "completed" && s.remainingCents <= 0)
-  )
-    return [];
-  const canFinish =
-    s.status === "completed" ||
-    (s.status === "confirmed" && instant(s.startsAt) <= now);
-  const actions: SessionActionMode[] = [];
-  if (canFinish && (s.status !== "completed" || !s.pendingRequest))
-    actions.push("finish");
-  if (s.status !== "completed") {
-    actions.push("reschedule");
-    if (canFinish) actions.push("no-show");
-    actions.push("cancel");
-  }
-  return actions;
-}
+export {
+  availableSessionActions,
+  type SessionActionMode,
+} from "../flow/sitting/sessionRules";
 export function SessionActions({
   session: s,
   onChange,

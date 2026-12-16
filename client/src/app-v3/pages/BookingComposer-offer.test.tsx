@@ -1,50 +1,38 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-const m = vi.hoisted(() => ({ search: vi.fn(), services: [] as any[] }));
-vi.mock("../data/useSavedDays", () => ({
-  useSavedDays: () => ({ days: {}, get: () => null, save: async () => {}, forget: async () => {} }),
-}));
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Router } from "wouter";
+import { memoryLocation } from "wouter/memory-location";
+import { ToastHost, resetToasts } from "../flow/Toast";
+import { resetHeld } from "../flow/useConfirmed";
+import type { QuoteMocks } from "../flow/quote/quoteTestKit";
+
+const m = vi.hoisted(() => ({}) as QuoteMocks);
+vi.mock("@/lib/trpc", async () =>
+  (await import("../flow/quote/quoteTestKit")).trpcModule(m)
+);
+vi.mock("../data/useSavedDays", async () =>
+  (await import("../flow/quote/quoteTestKit")).savedDaysModule(m)
+);
 vi.mock("@/_core/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { id: "artist" } }),
+  useAuth: () => ({ user: { id: "artist-1" } }),
 }));
-vi.mock("@/lib/trpc", () => ({
-  trpc: {
-    artistSettings: {
-      get: {
-        useQuery: () => ({
-          data: {
-            services: JSON.stringify(m.services),
-            subscriptionTier: "free",
-          },
-        }),
-      },
-    },
-    conversations: {
-      getClients: { useQuery: () => ({ data: [] }) },
-      getById: {
-        useQuery: () => ({
-          data: { clientId: "client", otherUser: { name: "Client" } },
-        }),
-      },
-      getOrCreate: { useMutation: () => ({}) },
-    },
-    sessionPlans: { create: { useMutation: () => ({}) } },
-    useUtils: () => ({ booking: { checkAvailability: { fetch: m.search } } }),
-  },
-}));
+vi.mock("../flow/calendar/CalendarPick", () => ({ CalendarPick: () => null }));
+
+import { NOW, ZONE, at, freshMocks } from "../flow/quote/quoteTestKit";
 import { BookingComposer } from "./BookingComposer";
+
 const offer = {
   id: 7,
   rules: {
-    name: "February offer",
+    name: "April offer",
     description: "",
     kind: "discount" as const,
     valueType: "percentage" as const,
     value: 15,
     currency: "AUD" as const,
-    eligibility: "new" as const,
+    eligibility: "any" as const,
     expiresAt: null,
-    sittingMonths: ["2027-02"],
+    sittingMonths: ["2026-04"],
     sittingFrom: null,
     sittingUntil: null,
     backgroundImageUrl: "",
@@ -55,66 +43,83 @@ const offer = {
   status: "discussing",
   planId: null,
 };
-beforeEach(() => {
-  vi.clearAllMocks();
-  m.services = [];
-});
-describe("offer-driven service selection", () => {
-  it("finds a single sitting automatically and goes straight to review", async () => {
-    m.services = [
-      { name: "Small tattoo", duration: 60, price: 100, sittings: 1 },
-    ];
-    m.search.mockResolvedValue({ dates: [new Date("2027-02-01T09:00:00Z")] });
-    render(
+function mount() {
+  const location = memoryLocation({ path: "/chat/9" });
+  render(
+    <Router hook={location.hook} searchHook={location.searchHook}>
+      <ToastHost />
       <BookingComposer
-        conversationId={1}
-        offer={offer}
-        initialDate={new Date("2027-02-01T09:00:00Z")}
+        conversationId={9}
+        offer={offer as never}
         onSuccess={() => {}}
       />
-    );
-    fireEvent.click(screen.getByText("Small tattoo"));
-    await screen.findByText("4 · Review & send");
-    expect(m.search).toHaveBeenCalledTimes(1);
-    expect(m.search.mock.calls[0][0]).toMatchObject({
-      offerId: 7,
-      sittings: 1,
-      frequency: "single",
-      serviceDuration: 60,
-      artistId: "artist",
-    });
-    expect(screen.getByText("Promotion discount")).toBeTruthy();
+    </Router>
+  );
+}
+const settle = async () => {
+  await act(async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve();
   });
-  it("checks all frequencies, hides unworkable ones and finds dates on selection", async () => {
-    m.services = [{ name: "Sleeve", duration: 60, price: 100, sittings: 6 }];
-    m.search.mockImplementation(async (input: any) => {
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  freshMocks(m);
+});
+afterEach(() => {
+  act(() => {
+    resetHeld();
+    resetToasts();
+  });
+  vi.useRealTimers();
+});
+
+describe("a quote booked with an offer", () => {
+  it("offers only free times inside the offer's months, priced with the offer", () => {
+    mount();
+    expect(screen.getByText("April offer · 15% off")).toBeTruthy();
+    const times = screen.getByRole("group", { name: "Suggested times" });
+    const days = [...times.querySelectorAll("button")].map(b => b.textContent);
+    expect(days).toEqual([
+      "Fri 3 Apr10:00 am",
+      "Tue 7 Apr10:00 am",
+      "Fri 10 Apr10:00 am",
+    ]);
+    expect(
+      screen.getByText(/Promotion discount of A\$60\.00 on A\$400\.00/)
+    ).toBeTruthy();
+    expect(m.check).not.toHaveBeenCalled();
+  });
+
+  it("checks every rhythm with the server and offers only the ones that fit", async () => {
+    const fridays = ["2026-04-03", "2026-04-10", "2026-04-17", "2026-04-24"];
+    m.check.mockImplementation(async (input: { frequency: string }) => {
       if (input.frequency !== "weekly")
         throw { data: { code: "PRECONDITION_FAILED" } };
-      return {
-        dates: Array.from(
-          { length: 6 },
-          (_, i) =>
-            new Date(`2027-02-${String(i + 1).padStart(2, "0")}T09:00:00Z`)
-        ),
-      };
+      return { dates: fridays.map(d => new Date(at(d, 10))), totalCost: 0 };
     });
-    render(
-      <BookingComposer
-        conversationId={1}
-        offer={offer}
-        initialDate={new Date("2027-02-01T09:00:00Z")}
-        onSuccess={() => {}}
-      />
-    );
-    fireEvent.click(screen.getByText("Sleeve"));
-    await screen.findByRole("button", { name: "Weekly" });
-    expect(screen.queryByRole("button", { name: "Monthly" })).toBeNull();
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: /Half sleeve/ }));
+    await settle();
+    expect(m.check).toHaveBeenCalledTimes(4);
+    expect(m.check.mock.calls[0][0]).toMatchObject({
+      offerId: 7,
+      sittings: 4,
+      serviceDuration: 240,
+      artistId: "artist-1",
+      conversationId: 9,
+      timeZone: ZONE,
+    });
+    const rhythm = screen.getByRole("group", { name: "Rhythm" });
     expect(
-      screen.queryByRole("button", { name: "Every two weeks" })
-    ).toBeNull();
-    expect(m.search).toHaveBeenCalledTimes(4);
-    fireEvent.click(screen.getByRole("button", { name: "Weekly" }));
-    await screen.findByText("4 · Review & send");
-    expect(m.search).toHaveBeenCalledTimes(5);
+      [...rhythm.querySelectorAll("button")].map(b => b.textContent)
+    ).toEqual(["Weekly"]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "See or change each date" })
+    );
+    const list = screen.getByRole("list", { name: "Every sitting" });
+    expect(list.querySelectorAll("li")).toHaveLength(4);
+    expect(list.textContent).toContain("Fri 24 Apr");
   });
 });

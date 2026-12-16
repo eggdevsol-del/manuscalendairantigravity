@@ -1,0 +1,390 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Router } from "wouter";
+import { memoryLocation } from "wouter/memory-location";
+
+const m = vi.hoisted(() => ({
+  calls: [] as { path: string; input: any }[],
+  fail: {} as Record<string, string>,
+  failOn: null as number | null,
+  preview: {
+    amountCents: 20680,
+    currency: "aud",
+    sessionCount: 1,
+  } as Record<string, unknown> | null,
+}));
+vi.mock("@/lib/trpc", () => {
+  const mutation = (path: string) => ({
+    useMutation: () => ({
+      isPending: false,
+      reset: () => {},
+      mutateAsync: async (input: any) => {
+        m.calls.push({ path, input });
+        if (
+          m.fail[path] &&
+          (m.failOn == null || input.appointmentId === m.failOn)
+        )
+          throw new Error(m.fail[path]);
+        return path === "payouts.refundTransaction"
+          ? {
+              success: true,
+              status: "succeeded",
+              amountCents: input.expectedAmountCents,
+              currency: "aud",
+            }
+          : { success: true };
+      },
+    }),
+  });
+  return {
+    trpc: {
+      useUtils: () => ({
+        payouts: { invalidate: () => {} },
+        projects: { invalidate: () => {} },
+        appointments: { invalidate: () => {} },
+      }),
+      payouts: {
+        refundPreview: {
+          useQuery: (_input: unknown, options: { enabled: boolean }) => ({
+            data: options.enabled ? m.preview : undefined,
+            isLoading: false,
+            isFetching: false,
+            error: null,
+            refetch: () => {},
+          }),
+        },
+        refundTransaction: mutation("payouts.refundTransaction"),
+      },
+      appointments: {
+        cancelSession: mutation("appointments.cancelSession"),
+        update: mutation("appointments.update"),
+      },
+    },
+  };
+});
+
+import { ToastHost, UNDO_MS, resetToasts } from "../Toast";
+import { resetHeld } from "../useConfirmed";
+import { MoreSheet, resetRefundGuard, type MoreMode } from "./MoreSheet";
+import { readSitting, type SummaryLike } from "./sittingData";
+import type { SittingData } from "./useSitting";
+
+const zone = "Australia/Brisbane";
+const bne = (day: number, h: number, m = 0) =>
+  Date.UTC(2027, 1, day, h - 10, m);
+const iso = (t: number) => new Date(t).toISOString();
+const session = (o: Record<string, unknown> = {}) => ({
+  id: 1,
+  timeZone: zone,
+  projectName: "Half sleeve",
+  startsAt: iso(bne(4, 10)),
+  endsAt: iso(bne(4, 14)),
+  status: "confirmed",
+  sessionPlanId: 5,
+  sessionIndex: 2,
+  sessionTotal: 4,
+  estimateCents: 80000,
+  paidCents: 20000,
+  remainingCents: 60000,
+  pendingRequest: null,
+  ...o,
+});
+const summary = (status = "confirmed", history = true): SummaryLike => ({
+  conversationId: 11,
+  client: { id: "hana", name: "Hana Sato" },
+  sessions: [
+    session({ id: 6, status: "completed", startsAt: iso(bne(1, 10)) }),
+    session({ status }),
+    session({ id: 7, startsAt: iso(bne(18, 10)) }),
+    session({ id: 8, startsAt: iso(bne(25, 10)) }),
+  ],
+  forms: [],
+  history: history
+    ? [{ id: 41, type: "deposit", amountCents: 20000, sittingIds: [1] }]
+    : [],
+});
+const refresh = vi.fn(async () => {});
+function data(
+  now: number,
+  s: SummaryLike,
+  row?: Record<string, unknown>
+): SittingData {
+  return {
+    view: readSitting({ id: 1, summary: s, row, now })!,
+    load: "ready",
+    now,
+    summary: s,
+    summaryLoading: false,
+    dayRows: [],
+    settings: { workSchedule: "[]", timeZone: zone },
+    tier: "free",
+    artistZone: zone,
+    error: null,
+    refresh,
+    retry: () => {},
+  } as unknown as SittingData;
+}
+const onMove = vi.fn();
+function mount(
+  now: number,
+  s = summary(),
+  mode?: MoreMode,
+  row?: Record<string, unknown>
+) {
+  vi.setSystemTime(now);
+  const location = memoryLocation({ path: "/calendar" });
+  return render(
+    <Router hook={location.hook} searchHook={location.searchHook}>
+      <div className="tf-root">
+        <ToastHost />
+        <MoreSheet
+          open
+          mode={mode}
+          data={data(now, s, row)}
+          onClose={() => {}}
+          onMove={onMove}
+        />
+      </div>
+    </Router>
+  );
+}
+const settle = async () => {
+  await act(async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  });
+};
+const slide = (name: RegExp) =>
+  fireEvent.keyDown(screen.getByRole("button", { name }), { key: "Enter" });
+const send = async () => {
+  await act(async () => {
+    vi.advanceTimersByTime(UNDO_MS + 50);
+  });
+  await settle();
+};
+const choose = (name: RegExp) =>
+  fireEvent.click(screen.getByRole("radio", { name }));
+const sent = (path: string) =>
+  m.calls.filter(c => c.path === path).map(c => c.input);
+const result = () => document.querySelector(".tf-sit-result");
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  m.calls = [];
+  m.fail = {};
+  m.failOn = null;
+  m.preview = { amountCents: 20680, currency: "aud", sessionCount: 1 };
+  refresh.mockClear();
+  onMove.mockClear();
+});
+afterEach(() => {
+  resetRefundGuard();
+  resetHeld();
+  resetToasts();
+  vi.useRealTimers();
+});
+
+describe("More, before the sitting", () => {
+  it("chooses nothing for the artist, and offers no no-show before the start", () => {
+    mount(bne(2, 9));
+    expect(
+      screen.getAllByRole("radio").map(r => r.getAttribute("aria-checked"))
+    ).toEqual(["false", "false"]);
+    expect(screen.queryByRole("radio", { name: /No-show/ })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Choose what happens to the deposit/ })
+    ).toBeDisabled();
+  });
+
+  it("holds the cancel for Undo and sends it once", async () => {
+    mount(bne(2, 9));
+    expect(
+      screen.getByRole("radio", { name: /Cancel, keep the A\$200 deposit/ })
+    ).toHaveTextContent("You keep A$196.00 after fees.");
+    choose(/Cancel, keep the A\$200 deposit/);
+    slide(/Slide to cancel, keep A\$200/);
+    expect(m.calls).toEqual([]);
+    await send();
+    expect(sent("appointments.cancelSession")).toEqual([{ appointmentId: 1 }]);
+    expect(result()).toHaveTextContent("Sitting cancelled.");
+    // the artist fee of the Free plan (2%) comes off what was paid, as payouts work it out
+    expect(result()).toHaveTextContent(
+      "You keep A$196.00 of the deposit after fees."
+    );
+    expect(
+      screen.getByRole("link", { name: /Fill this time/ })
+    ).toHaveAttribute("href", "/calendar?date=2027-02-04T12:00&fill=1");
+  });
+
+  it("sends nothing when the cancel is undone", async () => {
+    mount(bne(2, 9));
+    choose(/Cancel, keep/);
+    slide(/Slide to cancel/);
+    fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+    await send();
+    expect(m.calls).toEqual([]);
+    expect(result()).toBeNull();
+  });
+
+  it("cancels the later sittings of the project still going ahead, and never the finished one", async () => {
+    mount(bne(2, 9));
+    choose(/Cancel, keep/);
+    fireEvent.click(screen.getByRole("switch"));
+    slide(/Slide to cancel 3 sittings/);
+    await send();
+    expect(sent("appointments.cancelSession")).toEqual([
+      { appointmentId: 1 },
+      { appointmentId: 7 },
+      { appointmentId: 8 },
+    ]);
+    expect(result()).toHaveTextContent("3 sittings cancelled.");
+  });
+
+  it("says exactly how far it got when a later cancel is refused", async () => {
+    m.fail["appointments.cancelSession"] = "Not your appointment";
+    m.failOn = 7;
+    mount(bne(2, 9));
+    choose(/Cancel, keep/);
+    fireEvent.click(screen.getByRole("switch"));
+    slide(/Slide to cancel 3 sittings/);
+    await send();
+    expect(sent("appointments.cancelSession")).toHaveLength(2);
+    expect(document.querySelector(".tf-toasts")).toHaveTextContent(
+      "Cancelled 1 of 3 sittings. Not your appointment"
+    );
+    expect(result()).toBeNull();
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("refunds once, with the amount the preview showed, and never holds it behind an Undo", async () => {
+    mount(bne(2, 9));
+    choose(/Refund the deposit/);
+    expect(
+      screen.getByRole("radio", { name: /Refund A\$206\.80/ })
+    ).toHaveTextContent(
+      "booking fee included. It does not cancel the sitting."
+    );
+    slide(/Slide to refund A\$206\.80/);
+    await settle();
+    expect(sent("payouts.refundTransaction")).toEqual([
+      { ledgerId: 41, expectedAmountCents: 20680 },
+    ]);
+    expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
+    expect(result()).toHaveTextContent(
+      "Stripe accepted the refund of A$206.80."
+    );
+    expect(result()).toHaveTextContent("The sitting is still booked.");
+    // cancelling is its own step, which the artist takes next
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel the sitting as well" })
+    );
+    expect(screen.getByRole("radio", { name: /Cancel, keep/ })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(sent("appointments.cancelSession")).toEqual([]);
+  });
+
+  it("offers no refund when no deposit payment is linked to the sitting", () => {
+    mount(bne(2, 9), summary("confirmed", false));
+    expect(screen.queryByRole("radio", { name: /Refund/ })).toBeNull();
+  });
+
+  it("offers to move it instead", () => {
+    mount(bne(2, 9));
+    fireEvent.click(screen.getByRole("button", { name: /Move it instead/ }));
+    expect(onMove).toHaveBeenCalled();
+  });
+
+  it("walks the choices with the arrow keys", () => {
+    mount(bne(2, 9));
+    const first = screen.getByRole("radio", { name: /Cancel, keep/ });
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(first).toHaveAttribute("aria-checked", "true");
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(screen.getByRole("radio", { name: /^Refund/ })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByRole("radio", { name: /^Refund/ })).toHaveFocus();
+  });
+});
+
+describe("More, once the sitting has started", () => {
+  it("records a no-show after the hold, and says nothing goes to the client", async () => {
+    mount(bne(4, 10, 20), summary(), "noshow");
+    expect(screen.getByRole("radio", { name: /No-show/ })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByRole("radio", { name: /No-show/ })).toHaveTextContent(
+      "You keep A$196.00 of the A$200 paid. Hana is not sent a message."
+    );
+    slide(/Slide to mark as a no-show/);
+    expect(m.calls).toEqual([]);
+    await send();
+    expect(sent("appointments.update")).toEqual([{ id: 1, status: "no-show" }]);
+    expect(result()).toHaveTextContent("Marked as a no-show.");
+    expect(result()).toHaveTextContent("You keep A$196.00 after fees.");
+  });
+
+  it("offers no No-show or Cancel once the client has arrived", () => {
+    const arrived = {
+      id: 1,
+      conversationId: 11,
+      clientName: "Hana Sato",
+      startTime: "2027-02-04 00:00:00",
+      endTime: "2027-02-04 04:00:00",
+      status: "confirmed",
+      clientArrived: 1,
+      actualStartTime: "2027-02-04 00:17:00",
+    };
+    mount(bne(4, 10, 20), summary(), "noshow", arrived);
+    expect(screen.queryByRole("radio", { name: /No-show/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Cancel/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Slide to mark as a no-show/ })
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Move it instead/ })
+    ).toBeNull();
+  });
+});
+
+describe("More, after the sitting was cancelled", () => {
+  it("offers only the refund", () => {
+    mount(bne(2, 9), summary("cancelled"), "refund");
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    expect(
+      screen.getByRole("radio", { name: /Refund A\$206\.80/ })
+    ).not.toHaveTextContent("does not cancel");
+    expect(
+      screen.queryByRole("button", { name: /Move it instead/ })
+    ).toBeNull();
+  });
+
+  it("does not send a refund again when the sheet is closed and opened before the history catches up", async () => {
+    const first = mount(bne(2, 9), summary("cancelled"), "refund");
+    slide(/Slide to refund A\$206\.80/);
+    await settle();
+    expect(sent("payouts.refundTransaction")).toHaveLength(1);
+    first.unmount();
+    mount(bne(2, 9), summary("cancelled"), "refund");
+    slide(/Slide to refund A\$206\.80/);
+    await settle();
+    expect(sent("payouts.refundTransaction")).toHaveLength(1);
+    expect(document.body).toHaveTextContent(
+      "This refund has already been sent."
+    );
+  });
+
+  it("says when the payment has already been refunded", () => {
+    m.preview = { amountCents: 0, currency: "aud", sessionCount: 1 };
+    mount(bne(2, 9), summary("cancelled"), "refund");
+    expect(
+      screen.getByRole("radio", { name: /Refund the deposit/ })
+    ).toHaveTextContent("already been refunded");
+    expect(
+      screen.getByRole("button", { name: /Nothing to refund/ })
+    ).toBeDisabled();
+  });
+});

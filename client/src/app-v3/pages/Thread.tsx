@@ -21,7 +21,7 @@ import { MESSAGING_BLOCKED } from "@shared/safety";
 import { EditBookingModal } from "@/components/modals/EditBookingModal";
 import { ConversationContext } from "../design/ConversationContext";
 import { ClientPromotion } from "../components/ClientPromotion";
-import { BookingComposer } from "./BookingComposer";
+import { QuoteSheetHost, openQuote } from "../flow/quote";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import {
@@ -79,7 +79,6 @@ export function Thread({
   const now = useOfferClock();
   const activeOffer = activeThreadOffer(offerQuery.data?.offers || [], now);
   const [offerSheet, setOfferSheet] = useState<ThreadOffer | null>(null);
-  const [bookingOffer, setBookingOffer] = useState<ThreadOffer | null>(null);
   const [confirmOfferDecline, setConfirmOfferDecline] = useState(false);
   const [offerCheckout, setOfferCheckout] = useState<number | null>(null);
   const [offerScrolled, setOfferScrolled] = useState(false);
@@ -109,11 +108,10 @@ export function Thread({
     return () => observer.disconnect();
   }, [activeOffer?.id, c.messagesLoading]);
   function bookWithOffer(offer: ThreadOffer) {
-    setBookingOffer(offer);
     setOfferSheet(null);
     setContextOpen(false);
     c.setSelectedProposal(null);
-    setBooking(true);
+    openQuote({ conversationId: id, offer });
   }
   function offerCard(offer: ThreadOffer) {
     return (
@@ -624,16 +622,7 @@ export function Thread({
               </p>
             )}
             {loadingEdit && <p role="status">Loading booking…</p>}
-            {!c.selectedProposal ? (
-              <BookingComposer
-                conversationId={id}
-                offer={bookingOffer || undefined}
-                onSuccess={() => {
-                  refresh();
-                  setBooking(false);
-                }}
-              />
-            ) : (
+            {c.selectedProposal ? (
               <BookingWizardContent
                 onRejectProposal={() =>
                   c.selectedProposal &&
@@ -675,9 +664,10 @@ export function Thread({
                   )
                 }
               />
-            )}
+            ) : null}
           </>
         </SheetShell>
+        {c.isArtist ? <QuoteSheetHost /> : null}
       </div>
       {editingAppointment && (
         <EditBookingModal
@@ -771,8 +761,7 @@ export function Thread({
                   onClick={() => {
                     setContextOpen(false);
                     c.setSelectedProposal(null);
-                    setBookingOffer(null);
-                    setBooking(true);
+                    openQuote({ conversationId: id });
                   }}
                 >
                   <CalendarDays />

@@ -2205,9 +2205,13 @@ html:root[data-wall="white"],
   padding: 12px var(--gutter) calc(var(--safe-bottom) + 14px);
   background: linear-gradient(
     rgba(var(--sheet-rgb), 0),
-    rgba(var(--sheet-rgb), 0.94) 26%
+    rgb(var(--sheet-rgb)) 30%
   );
   z-index: 2;
+}
+/* in a footer the slide's translucent well sits on solid sheet colour, so text scrolled underneath never reads through */
+.tf-root .tf-sheet-foot .tf-slide {
+  background: linear-gradient(var(--well), var(--well)), rgb(var(--sheet-rgb));
 }
 
 /* ---------------------------------------------------------------- toast and undo pill */

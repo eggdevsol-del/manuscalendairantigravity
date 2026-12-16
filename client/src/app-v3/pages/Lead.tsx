@@ -7,6 +7,7 @@ import { Sparkles } from "lucide-react";
 import { LiveStage } from "../design/live";
 import { savedKeys } from "../design/calendarDays";
 import { useSavedDays } from "../data/useSavedDays";
+import { QuoteSheetHost, openQuote } from "../flow/quote";
 import {
   Action,
   Avatar,
@@ -121,10 +122,20 @@ export default function Lead() {
               {lead.conversationId ? (
                 <>
                   <p>
-                    Discuss the idea with your client, then send a booking plan
-                    when the details are agreed.
+                    {lead.status === "proposal_sent"
+                      ? "A quote is with your client. It holds no dates: they stay free until the deposit is paid."
+                      : "Send a quote with dates from your free time, or talk the idea through first."}
                   </p>
                   <Action
+                    disabled={update.isPending}
+                    onClick={() => openQuote({ leadId: lead.id })}
+                  >
+                    {lead.status === "proposal_sent"
+                      ? "Send another quote"
+                      : "Write a quote"}
+                  </Action>
+                  <Action
+                    tone="secondary"
                     disabled={update.isPending}
                     onClick={openConversation}
                   >
@@ -133,8 +144,9 @@ export default function Lead() {
                 </>
               ) : (
                 <p>
-                  This older request has no linked conversation. Use the
-                  supplied contact details to follow up.
+                  This older request has no linked conversation, so a quote
+                  cannot reach them. Use the supplied contact details to follow
+                  up.
                 </p>
               )}
               <div className="v3-stack">
@@ -190,6 +202,7 @@ export default function Lead() {
           </Action>
         </div>
       </SheetShell>
+      <QuoteSheetHost />
     </Screen>
   );
 }

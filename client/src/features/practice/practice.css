@@ -211,3 +211,7 @@ progress {
 
 /* Inline placement uses measured target and visual viewport bounds. */
 .practice-flow-guide { box-sizing: border-box; overflow-wrap: anywhere; overscroll-behavior: contain; }
+/* A modal sheet turns pointer events off on the body; the guide over it stays usable. */
+.practice-flow-guide {
+  pointer-events: auto;
+}

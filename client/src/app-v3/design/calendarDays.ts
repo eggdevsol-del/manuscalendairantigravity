@@ -1,5 +1,6 @@
-/* Pure helpers for the iOS Modern endless calendar: working hours, free time, time-sized layout, and the
-   days an artist saves for a client from "Fill this day". Kept apart so they can be tested without the API. */
+/* Pure helpers for working hours on the device's clock, and the days an artist saves for a client from
+   "Fill this day". Kept apart so they can be tested without the API. The Calendar river's free time and
+   layout are worked out on the artist's own clock by flow/scheduling and flow/calendar/riverDays. */
 import { parseTime } from "@shared/bookingAvailability";
 
 export type CalendarSitting = {
@@ -9,10 +10,6 @@ export type CalendarSitting = {
   status?: string;
 };
 
-const HOUR = 3600000;
-const ms = (v: string | Date) => new Date(v).getTime();
-const end = (s: CalendarSitting) =>
-  s.endTime ? ms(s.endTime) : ms(s.startTime) + 2 * HOUR;
 const minutes = (value?: string) => {
   const t = value ? parseTime(value) : null;
   return t ? t.hour * 60 + t.minute : null;
@@ -61,15 +58,29 @@ export function hoursFor(schedule: any[], day: number) {
   const tattooing = !row?.type || row.type === "work";
   // What the day is when it isn't open for tattooing: a design or personal day, or a day off.
   const kind: "design" | "personal" | "off" =
-    row?.enabled && (row.type === "design" || row.type === "personal") ? row.type : "off";
-  if (!row?.enabled || !tattooing || start === null || close === null || close <= start)
+    row?.enabled && (row.type === "design" || row.type === "personal")
+      ? row.type
+      : "off";
+  if (
+    !row?.enabled ||
+    !tattooing ||
+    start === null ||
+    close === null ||
+    close <= start
+  )
     return { open: false as const, start: null, end: null, breaks: 0, kind };
   const breaks = (row.breaks || []).reduce((sum: number, b: any) => {
     const a = minutes(b.start || b.startTime);
     const z = minutes(b.end || b.endTime);
     return a !== null && z !== null && z > a ? sum + z - a : sum;
   }, 0);
-  return { open: true as const, start, end: close, breaks, kind: "work" as const };
+  return {
+    open: true as const,
+    start,
+    end: close,
+    breaks,
+    kind: "work" as const,
+  };
 }
 
 /** Hours open for tattooing on a day, less breaks. On a day off: the longest tattooing day of the week. */
@@ -80,67 +91,10 @@ export function chairHours(schedule: any[], day: number) {
   };
   const today = hours(day);
   if (today > 0) return today;
-  return Math.max(0, ...Array.from({ length: 7 }, (_, i) => hours(day + i * 86400000)));
-}
-
-/** Free working minutes: opening hours less breaks and bookings. None on a day off. */
-export function freeMinutes(
-  schedule: any[],
-  day: number,
-  sittings: CalendarSitting[]
-) {
-  const h = hoursFor(schedule, day);
-  if (!h.open) return 0;
-  const booked = sittings
-    .filter(s => s.status !== "cancelled")
-    .reduce((sum, s) => sum + (end(s) - ms(s.startTime)) / 60000, 0);
-  return Math.max(0, Math.round(h.end - h.start - h.breaks - booked));
-}
-
-/** Days from today onward with at least two free hours can be filled. Past days never can. */
-export function canFill(free: number, day: number, now: number) {
-  return day >= startOfDay(now) && free >= 120;
-}
-
-/** Lays a day's sittings down a column so each card is as tall as the sitting is long. */
-export function dayColumn(
-  sittings: CalendarSitting[],
-  day: number,
-  now: number,
-  pxPerHour = 40
-) {
-  let h0 = 8;
-  let h1 = 20;
-  for (const s of sittings) {
-    h0 = Math.min(h0, new Date(s.startTime).getHours());
-    h1 = Math.max(h1, Math.ceil((end(s) - day) / HOUR));
-  }
-  const top = day + h0 * HOUR;
-  const y = (t: number) => ((t - top) / HOUR) * pxPerHour;
-  const ticks = [];
-  for (let h = h0; h <= h1; h += 2)
-    ticks.push({
-      top: (h - h0) * pxPerHour,
-      label: new Date(day + h * HOUR)
-        .toLocaleTimeString("en-AU", { hour: "numeric" })
-        .replace(" ", "")
-        .toLowerCase(),
-    });
-  const cards = [...sittings]
-    .sort((a, b) => ms(a.startTime) - ms(b.startTime))
-    .map(s => {
-      const height = Math.max(54, ((end(s) - ms(s.startTime)) / HOUR) * pxPerHour - 4);
-      return {
-        sitting: s,
-        top: y(ms(s.startTime)) + 2,
-        height,
-        short: height < 90,
-        live:
-          s.status !== "cancelled" && ms(s.startTime) <= now && end(s) > now,
-      };
-    });
-  const nowLine = now > top && now < day + h1 * HOUR ? y(now) : null;
-  return { height: (h1 - h0) * pxPerHour + 12, ticks, cards, nowLine };
+  return Math.max(
+    0,
+    ...Array.from({ length: 7 }, (_, i) => hours(day + i * 86400000))
+  );
 }
 
 export function duration(mins: number) {

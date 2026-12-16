@@ -7,7 +7,8 @@ import {
   orderedProjectGroups,
 } from "../data/projectProgress";
 import { SittingCard } from "../components/SittingCard";
-import { SessionStage, SittingNext } from "../components/SessionStage";
+import { SessionStage } from "../components/SessionStage";
+import { SittingContent } from "../flow/sitting";
 import { ProjectHero } from "../components/ProjectHero";
 import { projectKey, projectSessions } from "../data/projectSessions";
 import { projectTitle } from "../design/lockHome";
@@ -49,11 +50,6 @@ import {
   Status,
 } from "../design/primitives";
 import { Thread } from "./Thread";
-import {
-  SessionActions,
-  availableSessionActions,
-  type SessionActionMode,
-} from "./SessionActions";
 
 export default function Booking() {
   const [, params] = useRoute("/projects/:id");
@@ -98,8 +94,7 @@ export default function Booking() {
         selected?.projectName,
         query.data?.sessions.find(s => projectKey(s) === focusedKey)
           ?.projectName,
-        query.data?.plans.find(p => `plan:${p.id}` === focusedKey)
-          ?.projectName
+        query.data?.plans.find(p => `plan:${p.id}` === focusedKey)?.projectName
       )}
       subtitle={
         user?.role === "client"
@@ -201,9 +196,6 @@ export function BookingProject({
     },
   });
   const [collapsedSitting, setCollapsedSitting] = useState<number | null>(null);
-  const [sessionAction, setSessionAction] = useState<SessionActionMode | null>(
-    null
-  );
   const [sign, setSign] = useState(false),
     [balance, setBalance] = useState(false);
   const [plan, setPlan] = useState<number | null>(null);
@@ -277,7 +269,9 @@ export function BookingProject({
         {client &&
           pending.map(p => (
             <Panel tone="attention" key={p.id}>
-              <h2>{projectTitle(p.projectName) ?? "Review your booking proposal"}</h2>
+              <h2>
+                {projectTitle(p.projectName) ?? "Review your booking proposal"}
+              </h2>
               <p>
                 {p.paymentState
                   ? "Your payment is being checked. Do not pay again while we confirm the booking."
@@ -292,24 +286,24 @@ export function BookingProject({
               </Action>
             </Panel>
           ))}
-        {session ? (
+        {session && !client ? (
           <>
-            <SessionStage
-              session={session}
-              clientName={data.client?.name}
-              next={
-                !client && (
-                  <SittingNext
-                    session={session}
-                    clientName={data.client?.name}
-                    onFinish={() => {
-                      setCollapsedSitting(session.id);
-                      setSessionAction("finish");
-                    }}
-                  />
-                )
-              }
-            />
+            <div className="tf-root">
+              <SittingContent
+                sitting={{
+                  appointmentId: session.id,
+                  conversationId: id,
+                  startsAt: session.startsAt,
+                }}
+                inPage
+                messageHref={`/projects/${id}?project=${encodeURIComponent(projectId)}&session=${session.id}&view=Messages`}
+              />
+            </div>
+            {data.location && <Row title={data.location} icon={<MapPin />} />}
+          </>
+        ) : session ? (
+          <>
+            <SessionStage session={session} clientName={data.client?.name} />
             <div>
               <Status
                 tone={
@@ -350,7 +344,7 @@ export function BookingProject({
                     detail={statusLabel(f.status)}
                     icon={f.status === "signed" ? <CheckCircle2 /> : <Circle />}
                     onClick={
-                      client && f.status !== "signed"
+                      f.status !== "signed"
                         ? () => (
                             setCollapsedSitting(session?.id || null),
                             setSign(true)
@@ -362,7 +356,7 @@ export function BookingProject({
               {!data.forms.some(f => f.appointmentId === session.id) && (
                 <p className="v3-muted">No forms attached to this session.</p>
               )}
-              {client && !!forms.data?.length && (
+              {!!forms.data?.length && (
                 <Action
                   onClick={() => (
                     setCollapsedSitting(session?.id || null),
@@ -372,10 +366,7 @@ export function BookingProject({
                   Complete your consent forms
                 </Action>
               )}
-              <Feedback
-                error={client ? forms.error : undefined}
-                onRetry={() => forms.refetch()}
-              />
+              <Feedback error={forms.error} onRetry={() => forms.refetch()} />
             </Section>
           </>
         ) : (
@@ -408,7 +399,7 @@ export function BookingProject({
         )}
       </div>
       <aside className="v3-stack">
-        {session && (
+        {session && client && (
           <Section title="Payment · AUD">
             <dl className="v3-facts">
               <div>
@@ -447,48 +438,18 @@ export function BookingProject({
               )}
           </Section>
         )}
-        <ActionLink
-          href={`/projects/${id}?project=${encodeURIComponent(projectId)}&${session ? `session=${session.id}&` : ""}view=Messages`}
-        >
-          <MessageCircle />
-          Message{" "}
-          {client
-            ? data.artist?.name || "your artist"
-            : data.client?.name || "client"}
-        </ActionLink>
-        {!client && session && (
-          <div className="simple-actions">
-            {availableSessionActions(session)
-              // A started sitting finishes from its card, as "Finish and request".
-              .filter(a => a !== "finish" || session.status !== "confirmed")
-              .map(action => (
-              <Action
-                key={action}
-                tone={
-                  action === "finish"
-                    ? "primary"
-                    : action === "reschedule"
-                      ? "secondary"
-                      : "quiet"
-                }
-                onClick={() => {
-                  setCollapsedSitting(session.id);
-                  setSessionAction(action);
-                }}
-              >
-                {action === "finish"
-                  ? session.status === "completed"
-                    ? "Request remaining balance"
-                    : "Finish session"
-                  : action === "reschedule"
-                    ? "Reschedule"
-                    : action === "no-show"
-                      ? "Mark no-show"
-                      : "Cancel session"}
-              </Action>
-            ))}
-          </div>
-        )}{" "}
+        {/* the artist's sitting has its own Message */}
+        {(client || !session) && (
+          <ActionLink
+            href={`/projects/${id}?project=${encodeURIComponent(projectId)}&${session ? `session=${session.id}&` : ""}view=Messages`}
+          >
+            <MessageCircle />
+            Message{" "}
+            {client
+              ? data.artist?.name || "your artist"
+              : data.client?.name || "client"}
+          </ActionLink>
+        )}
         {client && <EarlierAppointment conversationId={id} />}
       </aside>
     </div>
@@ -504,17 +465,6 @@ export function BookingProject({
     ) || [];
   return (
     <Panel className="ivory-project-card">
-      {sessionAction && session && (
-        <SessionActions
-          session={session}
-          initialMode={sessionAction}
-          onChange={refresh}
-          onClose={() => {
-            setSessionAction(null);
-            setCollapsedSitting(null);
-          }}
-        />
-      )}
       {data && (
         <>
           {siblings.length > 0 && (
@@ -529,16 +479,17 @@ export function BookingProject({
             />
           )}
           <div className="ivory-project-heading">
-            <h2>
-              {nameOf(session?.projectName, data.plans[0]?.projectName)}
-            </h2>
+            <h2>{nameOf(session?.projectName, data.plans[0]?.projectName)}</h2>
             {!client && (session?.sessionPlanId || data.plans.length === 1) && (
               <Action
                 tone="quiet"
                 onClick={() => {
                   setEditingName(session?.sessionPlanId || data.plans[0].id);
                   setNameDraft(
-                    projectTitle(session?.projectName, data.plans[0]?.projectName) ?? ""
+                    projectTitle(
+                      session?.projectName,
+                      data.plans[0]?.projectName
+                    ) ?? ""
                   );
                   saveName.reset();
                 }}
@@ -621,7 +572,6 @@ export function BookingProject({
                     expanded={
                       !sign &&
                       !balance &&
-                      !sessionAction &&
                       tab === "Overview" &&
                       !!selectedId &&
                       s.id === session?.id &&
@@ -781,14 +731,13 @@ export function BookingProject({
                     );
                     const names = [
                       ...new Set(
-                        h.projectKeys.map(
-                          key =>
-                            nameOf(
-                              data.sessions.find(s => projectKey(s) === key)
-                                ?.projectName,
-                              data.plans.find(p => `plan:${p.id}` === key)
-                                ?.projectName
-                            )
+                        h.projectKeys.map(key =>
+                          nameOf(
+                            data.sessions.find(s => projectKey(s) === key)
+                              ?.projectName,
+                            data.plans.find(p => `plan:${p.id}` === key)
+                              ?.projectName
+                          )
                         )
                       ),
                     ];
