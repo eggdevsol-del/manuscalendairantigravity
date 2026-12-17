@@ -132,7 +132,8 @@ export function NavProvider({
       if (closeTopSheet("back") || step()) return;
       const now = state.current;
       const to = fallback ?? home;
-      if (pathnameOf(now.entries[now.index]) === to) return;
+      // the whole address is compared: /settings?section=travel opened from a link still goes back to /settings
+      if (now.entries[now.index] === to) return;
       // nothing behind: the landing takes this page's place, and it reads as going back
       state.current = { ...now, entries: [to, ...now.entries], index: 1 };
       intent.current = "pop";

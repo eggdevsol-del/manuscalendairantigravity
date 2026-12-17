@@ -1,0 +1,545 @@
+/* Tattoi Flow: Supplies. The tray with its quantity bars and costs, the shelves, the product sheet and the
+   orders list. Kit rules: everything sits under .tf-root and every colour is a wallpaper token, so the
+   screen reads on all eight wallpapers. */
+
+/* ---------------------------------------------------------------- the figure */
+.tf-root .tf-sup-figure {
+  margin: 6px 0 8px;
+}
+.tf-root .tf-sup-figure-lead {
+  display: block;
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-2);
+  margin-bottom: 4px;
+}
+
+/* ---------------------------------------------------------------- product art */
+.tf-root .tf-sup-art {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 28%;
+  overflow: hidden;
+  color: var(--ink-2);
+  background: var(--glass);
+  box-shadow: var(--shadow-card);
+}
+.tf-root .tf-sup-art .tf-photo {
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------------------------------------------------------------- cards */
+.tf-root .tf-sup-tray,
+.tf-root .tf-sup-again,
+.tf-root .tf-sup-flight {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tf-root .tf-sup-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tf-root .tf-sup-head .tf-cap,
+.tf-root .tf-sup-tray .tf-cap,
+.tf-root .tf-sup-again .tf-cap,
+.tf-root .tf-sup-orders .tf-cap {
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-block {
+  display: block;
+}
+.tf-root .tf-sup-dash {
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-free {
+  font-weight: 600;
+}
+.tf-root .tf-sup-empty {
+  color: var(--ink-2);
+  margin: 0;
+}
+
+/* an order on its way */
+.tf-root .tf-sup-flight {
+  animation: tf-sup-rise var(--t-slow) var(--spring) both;
+}
+.tf-root .tf-sup-flight .tf-h,
+.tf-root .tf-sup-flight .tf-sub {
+  margin: 0;
+}
+.tf-root .tf-sup-flight .tf-sub {
+  margin-top: 2px;
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-flight-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+  color: var(--paid);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+@keyframes tf-sup-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------------------------------------------------------------- the tray's lines */
+.tf-root .tf-sup-lines,
+.tf-root .tf-sup-again-lines,
+.tf-root .tf-sup-order-list,
+.tf-root .tf-sup-order-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.tf-root .tf-sup-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tf-root .tf-sup-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.tf-root .tf-sup-line-open {
+  flex: none;
+  border-radius: 16px;
+  transition:
+    transform var(--t-fast) var(--ease),
+    opacity var(--t);
+}
+.tf-root .tf-sup-line-open:active {
+  transform: scale(0.94);
+}
+.tf-root .tf-sup-line-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tf-root .tf-sup-line-main .tf-cap {
+  margin: 0;
+}
+.tf-root .tf-sup-line-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+}
+.tf-root .tf-sup-line-name {
+  font-weight: 600;
+  font-size: 15.5px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-sup-line-opt {
+  display: block;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-line-total {
+  flex: none;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-sup-line .tf-fill-bar {
+  transition:
+    width var(--t-fast) var(--ease),
+    opacity var(--t-fast);
+}
+/* out of this order: an empty well with the words, no sliver of fill */
+.tf-root .tf-sup-line.is-out .tf-fill-bar {
+  opacity: 0;
+}
+.tf-root .tf-sup-line.is-out .tf-sup-line-open,
+.tf-root .tf-sup-line.is-out .tf-sup-line-name {
+  opacity: 0.72;
+}
+
+/* ---------------------------------------------------------------- free delivery, shipping, costs */
+.tf-root .tf-sup-delivery {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tf-root .tf-sup-delivery-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sub);
+  font-weight: 500;
+}
+.tf-root .tf-sup-delivery-text .tf-icon {
+  color: var(--ink-2);
+  transition: color var(--t);
+}
+.tf-root .tf-sup-delivery-track {
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--well);
+  overflow: hidden;
+}
+.tf-root .tf-sup-delivery-track i {
+  display: block;
+  height: 100%;
+  min-width: 8px;
+  border-radius: var(--r-pill);
+  background: var(--tf-accent);
+  transition:
+    width var(--t) var(--ease),
+    background var(--t);
+}
+.tf-root .tf-sup-delivery.is-empty .tf-sup-delivery-track i {
+  min-width: 0;
+}
+.tf-root .tf-sup-delivery.is-free .tf-sup-delivery-track i {
+  background: var(--paid);
+}
+.tf-root .tf-sup-delivery.is-free .tf-icon {
+  color: var(--paid);
+}
+.tf-root .tf-sup-ship {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.tf-root .tf-sup-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tf-root .tf-sup-note .tf-sub {
+  margin: 0;
+}
+.tf-root .tf-sup-costs {
+  border-top: 1px solid var(--hair);
+  padding-top: 8px;
+}
+.tf-root .tf-sup-costs .tf-kv--total {
+  font-size: 17px;
+}
+.tf-root .tf-sup-costs .tf-cap {
+  margin: 6px 0 0;
+}
+
+/* ---------------------------------------------------------------- order again */
+.tf-root .tf-sup-again-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-sup-again-lines li,
+.tf-root .tf-sup-order-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  min-width: 0;
+}
+.tf-root .tf-sup-again .tf-cap {
+  margin: 0;
+}
+
+/* ---------------------------------------------------------------- shelves */
+.tf-root .tf-sup-shelves {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 12px;
+}
+.tf-root .tf-sup-shelves .tf-section-head {
+  flex-wrap: wrap;
+}
+.tf-root .tf-sup-shelves .tf-section-head > span {
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.tf-root .tf-sup-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--tap);
+}
+.tf-root .tf-sup-cat {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.tf-root .tf-sup-row {
+  gap: 10px;
+  padding-bottom: 4px;
+}
+.tf-root .tf-sup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 10px;
+}
+.tf-root .tf-sup-tile {
+  width: 128px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 8px 12px;
+  border-radius: 22px;
+  text-align: left;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root .tf-sup-grid .tf-sup-tile {
+  width: auto;
+}
+.tf-root .tf-sup-tile:active {
+  transform: scale(0.96);
+}
+.tf-root .tf-sup-tile-art {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 112px;
+  margin-bottom: 8px;
+  border-radius: 16px;
+  background: var(--well);
+}
+.tf-root .tf-sup-art--fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 16px;
+  background: none;
+  box-shadow: none;
+}
+.tf-root .tf-sup-badge {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+}
+.tf-root .tf-sup-tile-name {
+  padding: 0 4px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  min-height: 35px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tf-root .tf-sup-tile-price {
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-sup-tile.is-out .tf-sup-tile-art {
+  opacity: 0.6;
+}
+
+/* ---------------------------------------------------------------- orders */
+.tf-root .tf-sup-orders {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 6px;
+}
+.tf-root .tf-sup-orders > .tf-h {
+  margin: 0 0 4px;
+}
+.tf-root .tf-sup-order + .tf-sup-order {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-sup-order-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 60px;
+  padding: 8px 0;
+  border-radius: 12px;
+}
+.tf-root .tf-sup-order-status {
+  flex: none;
+  color: var(--ink-2);
+  font-size: var(--fs-sub);
+}
+.tf-root .tf-sup-chev {
+  flex: none;
+  color: var(--ink-2);
+  transition: transform var(--t) var(--ease);
+}
+.tf-root .tf-sup-order.is-open .tf-sup-chev {
+  transform: rotate(180deg);
+}
+.tf-root .tf-sup-order-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 0 14px;
+  animation: tf-sup-open var(--t) var(--ease) both;
+}
+.tf-root .tf-sup-order-detail > .tf-cap {
+  margin: 0;
+}
+.tf-root .tf-sup-order-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-sup-order-line-name {
+  display: block;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-sup-order-line .tf-num {
+  flex: none;
+}
+.tf-root .tf-sup-order-costs {
+  border-top: 1px solid var(--hair);
+  padding-top: 4px;
+}
+.tf-root .tf-sup-order-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+@keyframes tf-sup-open {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------------------------------------------------------------- the directory */
+.tf-root .tf-sup-suppliers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tf-root .tf-sup-suppliers > .tf-h {
+  margin: 0 0 4px;
+}
+.tf-root .tf-sup-logo {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--well);
+  color: var(--ink);
+  font-weight: 600;
+}
+.tf-root .tf-sup-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tf-root .tf-sup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-sup-form .tf-h,
+.tf-root .tf-sup-form .tf-sub {
+  margin: 0;
+}
+.tf-root .tf-sup-form .tf-sub {
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-status {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sub);
+}
+
+/* ---------------------------------------------------------------- product sheet */
+.tf-root .tf-sup-product-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 6px;
+  text-align: center;
+}
+.tf-root .tf-sup-product-hero .tf-sub {
+  margin: 0;
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-product-total {
+  padding-top: 8px;
+}
+.tf-root .tf-sup-product .tf-cap {
+  margin: 0;
+  color: var(--ink-2);
+}
+.tf-root .tf-sup-product-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-sup-flight,
+  .tf-root .tf-sup-order-detail {
+    animation: none;
+  }
+  .tf-root .tf-sup-tile,
+  .tf-root .tf-sup-line-open,
+  .tf-root .tf-sup-chev,
+  .tf-root .tf-sup-delivery-track i,
+  .tf-root .tf-sup-line .tf-fill-bar {
+    transition: none;
+  }
+}

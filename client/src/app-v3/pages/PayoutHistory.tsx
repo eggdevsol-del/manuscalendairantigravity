@@ -1,113 +1,147 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { money, bookingDate } from "@/features/workspace/bookingPresentation";
+import { money } from "@/features/workspace/bookingPresentation";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
-import {
-  Action,
-  Feedback,
-  Panel,
-  Row,
-  Screen,
-  Section,
-  Status,
-} from "../design/primitives";
+import { Action, Feedback, Panel, Status } from "../design/primitives";
+import { useNow } from "../design/LockParts";
+import { FlowScreen, TopBar } from "../flow/FlowScreen";
+import { Button, Card, Row, SectionLabel } from "../flow/controls";
+import { Icon } from "../flow/icons";
+import { formatAud } from "../flow/money";
+import { fmtDate, plural } from "../flow/home/homeData";
+import { Amount, PaymentList, PaymentSheet } from "../flow/money/Payments";
+import { readPayments, type PaymentView } from "../flow/money/moneyData";
+import "../flow/money/money.css";
 
+const PAGE = 20;
+const PAYOUT_STATE: Record<string, ["paid" | "waiting" | "attention", string]> =
+  {
+    paid: ["paid", "In your bank"],
+    pending: ["waiting", "On its way"],
+    in_transit: ["waiting", "On its way"],
+    failed: ["attention", "Failed"],
+    canceled: ["attention", "Cancelled"],
+  };
+
+/**
+ * Payment history: every recorded payment (the newest 100), each opening the same Payment sheet as
+ * Money, and the transfers Stripe has made to the artist's bank.
+ */
 export default function PayoutHistory() {
   const history = trpc.payouts.payoutHistory.useQuery({ limit: 100 });
-  const [refund, setRefund] = useState<number | null>(null);
+  const now = useNow();
+  const [shown, setShown] = useState(PAGE);
+  const [payment, setPayment] = useState<PaymentView | null>(null);
   const data = history.data;
+  const failed = history.error || (data && "error" in data ? data.error : null);
+  const payments = readPayments(
+    ((data && !("error" in data) ? data.entries : []) ?? []) as never[]
+  );
+  const payouts = data && !("error" in data) ? data.payouts : [];
   return (
-    <Screen
-      title="Payment history"
-      subtitle="Client payments, refunds and transfers to your bank."
-      back="/money"
-    >
-      <Feedback
-        loading={history.isLoading}
-        error={history.error || (data && "error" in data ? data.error : null)}
-        onRetry={() => history.refetch()}
-      />
-      {data && !("error" in data) && (
+    <FlowScreen name="payout-history" tourTitle="Payment history">
+      <TopBar back="/money" title="Payment history" align="left" />
+      {history.isLoading ? (
+        <p className="tf-sub" role="status">
+          Loading your payments
+        </p>
+      ) : failed ? (
+        <Card className="tf-money-card" role="alert">
+          <p className="tf-sub">Could not load your payment history.</p>
+          <Button small onClick={() => void history.refetch()}>
+            Try again
+          </Button>
+        </Card>
+      ) : (
         <>
-          <Section title="Bank payouts">
-            {!data.payouts.length && (
-              <Feedback empty="No bank payouts recorded yet." />
-            )}
-            {data.payouts.map(payout => (
-              <Panel key={payout.id}>
-                <Row
-                  title={money(payout.amountCents, payout.currency)}
-                  detail={`${bookingDate(payout.arrivalDate)}${payout.bankLast4 ? ` · Bank ending ${payout.bankLast4}` : ""}`}
-                  trailing={
-                    <Status
-                      tone={
-                        payout.status === "paid"
-                          ? "success"
-                          : payout.status === "failed"
-                            ? "danger"
-                            : "neutral"
-                      }
-                    >
-                      {payout.status}
-                    </Status>
-                  }
+          <section className="tf-money-section">
+            <SectionLabel
+              trail={
+                payments.length ? plural(payments.length, "payment") : null
+              }
+            >
+              Client payments
+            </SectionLabel>
+            <Card className="tf-money-card">
+              {payments.length ? (
+                <PaymentList
+                  payments={payments.slice(0, shown)}
+                  now={now}
+                  onOpen={setPayment}
                 />
-                {payout.description && <p>{payout.description}</p>}
-              </Panel>
-            ))}
-          </Section>
-          <Section title="Payment ledger">
-            <p className="v3-muted">
-              Amounts below are recorded in AUD. Open a refund to verify the
-              original charge and its currency.
-            </p>
-            {!data.entries.length && (
-              <Feedback empty="Your recorded client payments will appear here." />
-            )}
-            {data.entries.map(entry => (
-              <Panel key={entry.id}>
-                <Row
-                  title={entry.clientName || "Transaction"}
-                  detail={`${entry.type.replaceAll("_", " ")} · ${entry.createdAt ? bookingDate(entry.createdAt) : "Date unavailable"}`}
-                  trailing={<strong>{money(entry.amountCents)}</strong>}
-                />
-                <dl className="v3-facts">
-                  <div>
-                    <dt>Platform fee</dt>
-                    <dd>{money(entry.platformFeeCents)}</dd>
-                  </div>
-                  <div>
-                    <dt>Artist fee</dt>
-                    <dd>{money(entry.artistFeeCents)}</dd>
-                  </div>
-                </dl>
-                {entry.stripePaymentId &&
-                  ["deposit", "balance", "store_order", "voucher_sale"].includes(
-                    entry.type
-                  ) && (
-                    <Action tone="quiet" onClick={() => setRefund(entry.id)}>
-                      Review refund
-                    </Action>
-                  )}
-              </Panel>
-            ))}
-          </Section>
-          {data.hasMore && (
-            <p className="v3-muted">
-              Showing the most recent 100 records. Older records remain
-              available in Stripe.
-            </p>
-          )}
+              ) : (
+                <p className="tf-sub">
+                  Your recorded client payments appear here.
+                </p>
+              )}
+              {payments.length > shown ? (
+                <div className="tf-money-more">
+                  <Button
+                    kind="quiet"
+                    small
+                    onClick={() => setShown(n => n + PAGE)}
+                  >
+                    Show more
+                  </Button>
+                </div>
+              ) : null}
+              {payments.length >= 100 ? (
+                <p className="tf-money-note">
+                  The newest 100 payments are listed. Older ones remain in
+                  Stripe.
+                </p>
+              ) : null}
+            </Card>
+          </section>
+          <section className="tf-money-section">
+            <SectionLabel>Transfers to your bank</SectionLabel>
+            <Card className="tf-money-card tf-money-bank">
+              {!payouts.length ? (
+                <p className="tf-sub">No bank payouts recorded yet.</p>
+              ) : (
+                <div className="tf-money-list">
+                  {payouts.map(payout => {
+                    const [tone, words] = PAYOUT_STATE[payout.status] ?? [
+                      "waiting",
+                      payout.status,
+                    ];
+                    const arrives = new Date(payout.arrivalDate).getTime();
+                    return (
+                      <Row
+                        key={payout.id}
+                        lead={
+                          <span className="tf-money-ico">
+                            <Icon name="wallet" size={20} />
+                          </span>
+                        }
+                        title={fmtDate(arrives)}
+                        sub={
+                          payout.bankLast4
+                            ? `Bank ending ${payout.bankLast4}`
+                            : payout.description || "To your bank"
+                        }
+                        trail={
+                          <Amount
+                            text={
+                              payout.currency?.toLowerCase() === "aud"
+                                ? formatAud(payout.amountCents)
+                                : money(payout.amountCents, payout.currency)
+                            }
+                            tone={tone}
+                            sub={words}
+                          />
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          </section>
         </>
       )}
-      {refund !== null && (
-        <RefundSheet
-          ledgerId={refund}
-          onClose={() => setRefund(null)}
-          onSuccess={() => void history.refetch()}
-        />
-      )}
-    </Screen>
+      <PaymentSheet payment={payment} onClose={() => setPayment(null)} />
+    </FlowScreen>
   );
 }
 

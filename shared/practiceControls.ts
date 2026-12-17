@@ -15,6 +15,7 @@ import {
   BUSINESS_MUTATIONS,
   queryBusinessControl,
   mutateBusinessControl,
+  notesOf,
 } from "./practiceBusinessControls";
 import {
   calculateProjectDates,
@@ -277,6 +278,71 @@ const people = (s: PracticeState) =>
         }
       : p
   );
+/* ---------------------------------------------------------------- People sample data
+   conversations.getClients and projects.clientWorkspace as the server shapes them: tlv in whole
+   dollars, and contact details held back (profileAvailable false) for someone who has not yet
+   replied, booked or paid. Sam Chen is that person here. */
+const HELD_BACK = new Set(["practice-sam"]);
+/** A note id not used before: one past the highest, so a removal never frees an id for reuse. */
+const nextNoteId = (notes: any[]) =>
+  `practice-note-${
+    notes.reduce((top: number, n: any) => {
+      const k = Number(/^practice-note-(\d+)$/.exec(String(n.id))?.[1] ?? 0);
+      return Math.max(top, k);
+    }, 0) + 1
+  }`;
+const peopleList = (s: PracticeState) =>
+  people(s).map((p: any) => {
+    const profileAvailable = !HELD_BACK.has(p.id);
+    return {
+      id: p.id,
+      name: p.name,
+      email: profileAvailable ? (p.email ?? null) : null,
+      phone: profileAvailable ? (p.phone ?? null) : null,
+      city: profileAvailable ? (p.city ?? null) : null,
+      country: null,
+      gender: null,
+      birthday: profileAvailable ? (p.birthday ?? null) : null,
+      avatar: p.avatar ?? null,
+      tlv: Math.round((p.lifetimePaid ?? 0) / 100),
+      sittings: p.bookings ?? 0,
+      hasUpcoming: p.id === PRACTICE_CLIENT,
+      hasLead: p.id === PRACTICE_CLIENT,
+      hasPushSubscription: false,
+      profileAvailable,
+    };
+  });
+/** A refusal shaped as the server sends it, so the app reads its code as it would a live one. */
+const refusal = (code: string, message: string) => ({
+  error: { code: -32603, message, data: { code } },
+});
+const clientWorkspace = (s: PracticeState, input: any) => {
+  const id = input?.clientId ?? PRACTICE_CLIENT;
+  const found = peopleList(s).find((p: any) => p.id === id);
+  const own = id === PRACTICE_CLIENT;
+  // the server answers only for someone the artist has a conversation with
+  if (!found && !own)
+    throw refusal("FORBIDDEN", "This client is not in your client list.");
+  return {
+    client: own
+      ? PRACTICE_CLIENTS[0]
+      : found && {
+          id: found.id,
+          name: found.name,
+          email: found.email,
+          phone: found.phone,
+          avatar: found.avatar,
+          birthday: found.birthday,
+        },
+    profileAvailable: found?.profileAvailable ?? own,
+    conversationId: own
+      ? 1
+      : 100 + people(s).findIndex((p: any) => p.id === id),
+    sessions: own ? withoutArrival(practiceSessions(s)) : [],
+    notes: notesOf(s, id),
+    forms: [],
+  };
+};
 const audience = (s: PracticeState, raw: unknown) => {
   const f = audienceSchema.parse(raw ?? {});
   return people(s).filter(
@@ -339,7 +405,7 @@ export function queryPracticeControl(
     case "artistSettings.getPublicByArtistId":
       return { ...defaultSettings, ...box.settings };
     case "conversations.getClients":
-      return people(s);
+      return peopleList(s);
     case "conversations.getById":
       return conversation(s);
     case "conversations.list":
@@ -432,13 +498,7 @@ export function queryPracticeControl(
         messages: messages(s),
       };
     case "projects.clientWorkspace":
-      return {
-        client: PRACTICE_CLIENTS[0],
-        conversationId: 1,
-        sessions: withoutArrival(practiceSessions(s)),
-        notes: box.notes ?? [],
-        forms: [],
-      };
+      return clientWorkspace(s, input);
     case "forms.getTemplates":
       return (
         box.templates ?? {
@@ -610,20 +670,30 @@ export function mutatePracticeControl(
       data = conversation(s);
       break;
     case "conversations.createClient": {
+      // as the server: email and phone are optional, and the answer is the new conversation
       const v = z
         .object({
           name: z.string().min(1),
-          email: z.string().email(),
-          phone: z.string().optional(),
+          email: z.string().email().optional().nullable(),
+          phone: z.string().optional().nullable(),
         })
         .parse(raw);
       const client = {
-        ...PRACTICE_CLIENTS[0],
-        ...v,
         id: `practice-client-${people(s).length}`,
+        name: v.name,
+        role: "client",
+        email: v.email ?? null,
+        phone: v.phone ?? null,
+        bookings: 0,
+        lifetimePaid: 0,
+        inactiveDays: 0,
+      };
+      data = {
+        id: 100 + people(s).length,
+        artistId: PRACTICE_ARTIST,
+        clientId: client.id,
       };
       b.clients = [...people(s), client];
-      data = client;
       break;
     }
     case "messages.send": {
@@ -825,12 +895,14 @@ export function mutatePracticeControl(
       break;
     case "clientProfile.addClientNote":
       b.notes = [
-        ...(b.notes ?? []),
         {
-          id: (b.notes?.length ?? 0) + 1,
+          // the server's note ids are strings, which deleteClientNote takes back
+          id: nextNoteId(b.notes ?? []),
+          clientId: raw.clientId ?? PRACTICE_CLIENT,
           note: raw.note ?? raw.content,
           createdAt: new Date().toISOString(),
         },
+        ...(b.notes ?? []),
       ];
       break;
     case "projects.rename":

@@ -1,64 +1,136 @@
 import { usePractice } from "@/features/practice/PracticeContext";
-import { ReorderRecommendations } from "../components/ReorderRecommendations";
-import { ChevronRight, ShoppingBag } from "lucide-react";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Redirect, useSearch } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { getAssetUrl } from "@/lib/assets";
 import { DotsCheckout } from "@/components/ui/ssot/DotsCheckout";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
-import { money } from "@/features/workspace/bookingPresentation";
-import { LiveStage, StageNumber } from "../design/live";
+import { Action, Panel, Status } from "../design/primitives";
 import {
   countsStock,
-  freeDelivery,
   fromLastOrder,
-  matchOrderItem,
   type StoreProduct,
+  type StoreVariant,
 } from "../design/supplyStore";
+import { useChairDays } from "../components/SupplyStore";
 import {
-  FreeDeliveryBar,
-  ProductArt,
-  ProductSheet,
-  StoreByline,
-  StoreShelves,
-  Suggestions,
-  TrayPill,
-  goalNote,
-  optionName,
-  ChairStage,
-  useChairDays,
-} from "../components/SupplyStore";
-import {
-  Action,
-  ActionLink,
-  Feedback,
-  Panel,
+  Button,
+  Card,
+  Figure,
+  FlowScreen,
+  Icon,
   Row,
-  Screen,
-  SearchField,
-  Section,
-  Status,
-} from "../design/primitives";
-type Item = {
-  productId: number;
-  variantId: number;
-  title: string;
-  variant: string;
-  quantity: number;
-  price: number;
-  stock: number;
-  imageUrl?: string | null;
-};
+  TextField,
+  TopBar,
+  prefersReducedMotion,
+  toast,
+  undoPill,
+  useNav,
+  type SlideBarHandle,
+} from "../flow";
+import {
+  InFlightCard,
+  LoadState,
+  OrderAgainCard,
+  OrdersCard,
+  ProductSheet,
+  Shelves,
+  TrayCard,
+  addAtLeast,
+  awaitingPayment,
+  countOf,
+  dateText,
+  feeLabel,
+  fitToStock,
+  keptQuantities,
+  orderAgainLines,
+  orderInFlight,
+  plural,
+  subtotalOf,
+  suppliesFigure,
+  supplyMoney,
+  trayLines,
+  type SupplyFigure,
+  type SupplyOrder,
+} from "../flow/supplies";
+import "../flow/supplies/supplies.css";
+
 export default function Supplies() {
   const id = Number(new URLSearchParams(useSearch()).get("supplier"));
   if (Number.isInteger(id) && id > 0) return <Catalogue key={id} id={id} />;
   return <Directory />;
 }
+
+/** The one big thin figure, its lead in smaller words above it. */
+function SuppliesHead({ figure }: { figure: SupplyFigure }) {
+  return (
+    <Figure
+      className="tf-sup-figure"
+      long={figure.value.length > 9}
+      caption={figure.caption}
+    >
+      <span className="tf-sup-figure-lead">{figure.lead}</span>
+      {figure.value}
+    </Figure>
+  );
+}
+
+/** Hours booked in the chair over the next fortnight, from the calendar and working hours. */
+function useChairHours() {
+  const days = useChairDays();
+  return days ? days.slice(0, 14).reduce((n, d) => n + d.hours, 0) : null;
+}
+
+const newest = (orders: SupplyOrder[]) =>
+  [...orders].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
+
+/** A saved tray: variant ids and quantities only. Prices and stock come from the current catalogue. */
+function savedBasket(practiceCart: Record<number, number> | null, key: string) {
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = practiceCart ?? JSON.parse(sessionStorage.getItem(key) || "{}");
+  } catch {}
+  return keptQuantities(raw as Record<number, number>);
+}
+
+/**
+ * Checkouts closed at the review step on this device, before any payment. The server keeps them as
+ * pending orders, so they are left out of the status card here rather than shown as confirming.
+ */
+const closedKey = (userId?: string | number) =>
+  `tattoi-supply-closed-checkouts:${userId}`;
+function closedCheckouts(userId?: string | number): number[] {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(closedKey(userId)) || "[]");
+    return Array.isArray(raw)
+      ? raw.filter((n): n is number => Number.isInteger(n))
+      : [];
+  } catch {
+    return [];
+  }
+}
+function rememberClosed(userId: string | number | undefined, orderId: number) {
+  const ids = [...new Set([...closedCheckouts(userId), orderId])].slice(-20);
+  try {
+    sessionStorage.setItem(closedKey(userId), JSON.stringify(ids));
+  } catch {
+    /* Without storage the closed checkout is still left out on this page. */
+  }
+  return ids;
+}
+
+/* ---------------------------------------------------------------- the directory */
 function Directory() {
   const practice = usePractice();
   const { user } = useAuth();
   const query = trpc.suppliers.getSuppliers.useQuery();
+  const orders = trpc.supplierOrders.getSupplierOrders.useQuery();
+  const rhythm = trpc.supplierOrders.getReorderRecommendations.useQuery(
+    undefined,
+    { refetchInterval: 60000 }
+  );
+  const chairHours = useChairHours();
   const [search, setSearch] = useState("");
   const [url, setUrl] = useState("");
   const add = trpc.suppliers.scrapeShopifyStore.useMutation({
@@ -68,7 +140,7 @@ function Directory() {
     },
   });
   const items = query.data?.filter(item =>
-    item.name.toLowerCase().includes(search.toLowerCase())
+    item.name.toLowerCase().includes(search.trim().toLowerCase())
   );
   // Supplier-run stores are slow to load, so start loading the first few while the list is open.
   const utils = trpc.useUtils();
@@ -78,7 +150,7 @@ function Directory() {
         slug: `supplier-${s.merchantId}`,
       });
   }, [query.data, utils]);
-  // Every saved cart, priced from each supplier's current catalogue, for the tray.
+  // Every saved tray, priced from each supplier's current catalogue.
   const baskets = (query.data || [])
     .map(supplier => ({
       supplier,
@@ -93,250 +165,368 @@ function Directory() {
       t.suppliers.getSupplierProducts({ supplierId: b.supplier.id })
     )
   );
-  const lines: Item[] = baskets.flatMap((b, i) =>
-    (catalogues[i]?.data || []).flatMap(product =>
-      product.variants.flatMap(v =>
-        b.quantities[v.id] > 0 && v.inventoryCount > 0
-          ? [
-              {
-                productId: product.id,
-                variantId: v.id,
-                title: product.title,
-                variant: v.title,
-                price: v.priceCents,
-                stock: v.inventoryCount,
-                quantity: Math.min(b.quantities[v.id], v.inventoryCount),
-                imageUrl: product.imageUrl,
-              },
-            ]
-          : []
-      )
-    )
-  );
-  const currencies = [
-    ...new Set(baskets.map(b => b.supplier.currency || "AUD")),
-  ];
+  const trays = baskets.map((b, i) => {
+    const lines = trayLines(
+      (catalogues[i]?.data || []).map(toStoreProduct),
+      b.quantities
+    ).filter(l => l.quantity > 0);
+    return {
+      supplier: b.supplier,
+      currency: b.supplier.currency || "AUD",
+      count: countOf(lines),
+      subtotal: subtotalOf(lines),
+      loading: !catalogues[i]?.data,
+    };
+  });
+  const currencies = [...new Set(trays.map(t => t.currency))];
+  const all = (orders.data || []) as SupplyOrder[];
+  const sorted = newest(all);
+  const lastPaid = sorted.find(o => o.status === "paid") ?? null;
+  const [now] = useState(() => Date.now());
+  const flight = orderInFlight(sorted, null, now, closedCheckouts(user?.id));
+  const figure = suppliesFigure({
+    rhythm: rhythm.data?.[0] ?? null,
+    trayCount: trays.reduce((n, t) => n + t.count, 0),
+    traySubtotal: trays.reduce((n, t) => n + t.subtotal, 0),
+    currency: currencies.length > 1 ? null : currencies[0] || "AUD",
+    lastOrder: lastPaid,
+    chairHours,
+    nameSupplier: true,
+    now,
+  });
   return (
-    <Screen
-      title="Supplies"
-      subtitle="Find what you need for the next session."
-      back="/dashboard"
-    >
-      {query.data && (
-        <SupplyTray
-          items={lines}
-          currency={currencies.length > 1 ? null : currencies[0] || "AUD"}
-        />
-      )}
-      {baskets.map(({ supplier, quantities }) => {
-        const count = Object.values(quantities).reduce((sum, n) => sum + n, 0);
-        return (
-          <Row
-            key={`cart-${supplier.id}`}
-            title={`${supplier.name} cart`}
-            detail={`${count} items · Review current prices and availability`}
-            icon={<ShoppingBag />}
-            href={`/supplies?supplier=${supplier.id}&cart=1`}
-          />
-        );
-      })}
-      <ActionLink href="/supply-orders">Your supply orders</ActionLink>
-      <SearchField
-        value={search}
-        onChange={setSearch}
-        label="Search suppliers"
-      />
-      <Feedback
-        loading={query.isLoading}
-        error={query.error}
-        onRetry={() => query.refetch()}
-      />
-      {!query.isLoading && !query.error && !items?.length && (
-        <Panel>
-          <p>No suppliers match your search.</p>
-        </Panel>
-      )}
-      {items?.map(item => (
-        <Link
-          key={item.id}
-          className="supplier-directory-card"
-          href={
-            item.merchantId
-              ? `/shop/supplier-${item.merchantId}`
-              : `/supplies?supplier=${item.id}`
-          }
-        >
-          {item.logoUrl && (
-            <img
-              className="supplier-directory-image"
-              src={item.logoUrl}
-              alt=""
-              loading="lazy"
-              onError={e => {
-                e.currentTarget.hidden = true;
-              }}
+    <FlowScreen name="supplies" tourTitle="Supplies">
+      <TopBar title="Supplies" back="/dashboard" align="left" titleAs="h2" />
+      <SuppliesHead figure={figure} />
+      {flight ? <InFlightCard order={flight} now={now} /> : null}
+
+      {trays.length ? (
+        <Card className="tf-sup-suppliers" aria-labelledby="tf-sup-trays">
+          <h2 className="tf-h" id="tf-sup-trays">
+            {trays.length === 1 ? "Your tray" : "Your trays"}
+          </h2>
+          {trays.map(t => (
+            <Row
+              key={t.supplier.id}
+              lead={
+                <SupplierLogo
+                  name={t.supplier.name}
+                  logoUrl={t.supplier.logoUrl}
+                />
+              }
+              title={t.supplier.name}
+              sub={
+                t.loading
+                  ? "Checking today’s prices"
+                  : t.count
+                    ? `${plural(t.count, "item")}, ${supplyMoney(t.subtotal, t.currency)} at today’s prices`
+                    : "Nothing still in stock"
+              }
+              chevron
+              href={`/supplies?supplier=${t.supplier.id}&cart=1`}
             />
-          )}
-          <span className="supplier-directory-copy">
-            <strong>{item.name}</strong>
-            <span>{item.currency || "AUD"}</span>
-          </span>
-          <ChevronRight size={18} aria-hidden="true" />
+          ))}
+        </Card>
+      ) : null}
+
+      <Card className="tf-sup-suppliers" aria-labelledby="tf-sup-list">
+        <h2 className="tf-h" id="tf-sup-list">
+          Suppliers
+        </h2>
+        {(query.data?.length ?? 0) > 5 ? (
+          <TextField
+            label="Search suppliers"
+            hideLabel
+            type="search"
+            placeholder="Search suppliers"
+            value={search}
+            onChange={setSearch}
+          />
+        ) : null}
+        <LoadState
+          loading={query.isLoading}
+          error={query.error}
+          what="suppliers"
+          onRetry={() => void query.refetch()}
+        />
+        {!query.isLoading && !query.error && !items?.length ? (
+          <p className="tf-sub tf-sup-empty">
+            {search.trim()
+              ? "No suppliers match your search."
+              : "No suppliers are listed yet."}
+          </p>
+        ) : null}
+        {items?.map(item => (
+          <Row
+            key={item.id}
+            lead={<SupplierLogo name={item.name} logoUrl={item.logoUrl} />}
+            title={item.name}
+            sub={
+              item.merchantId
+                ? "Their own store"
+                : `Prices in ${(item.currency || "AUD").toUpperCase()}`
+            }
+            chevron
+            href={
+              item.merchantId
+                ? `/shop/supplier-${item.merchantId}`
+                : `/supplies?supplier=${item.id}`
+            }
+          />
+        ))}
+      </Card>
+
+      <LoadState
+        loading={orders.isLoading}
+        error={orders.error}
+        what="your supply orders"
+        onRetry={() => void orders.refetch()}
+      />
+      {sorted.length ? <OrdersCard orders={sorted} now={now} /> : null}
+      {sorted.length ? (
+        <Link
+          href="/supply-orders"
+          className="tf-btn tf-btn--quiet tf-btn--block"
+        >
+          All supply orders
         </Link>
-      ))}
-      <ReorderRecommendations showUpcoming />
-      {user?.role === "admin" && (
-        <Section title="Import a supplier catalogue">
+      ) : null}
+
+      {user?.role === "admin" ? (
+        <Card>
           <form
-            className="v3-form"
+            className="tf-sup-form"
             onSubmit={e => {
               e.preventDefault();
               add.mutate({ storeUrl: url });
             }}
           >
-            <label>
-              Store URL
-              <input
-                type="url"
-                required
-                value={url}
-                onChange={e => setUrl(e.target.value)}
-                disabled={add.isPending}
-              />
-            </label>
-            {add.error && <p role="alert">{add.error.message}</p>}
-            <Action type="submit" disabled={add.isPending}>
-              {add.isPending ? "Importing…" : "Import catalogue"}
-            </Action>
+            <h2 className="tf-h">Import a supplier catalogue</h2>
+            <p className="tf-sub">
+              Imported stock shows only whether each option is available from
+              the supplier, not how many they hold.
+            </p>
+            <TextField
+              label="Store URL"
+              type="url"
+              required
+              value={url}
+              onChange={setUrl}
+              disabled={add.isPending}
+              tone={add.error ? "bad" : undefined}
+              hint={add.error?.message}
+            />
+            <Button type="submit" disabled={add.isPending || !url.trim()}>
+              {add.isPending ? "Importing" : "Import catalogue"}
+            </Button>
           </form>
-        </Section>
-      )}
-    </Screen>
+        </Card>
+      ) : null}
+    </FlowScreen>
   );
 }
+
+function SupplierLogo({
+  name,
+  logoUrl,
+}: {
+  name: string;
+  logoUrl?: string | null;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="tf-sup-logo" aria-hidden="true">
+      {logoUrl && !failed ? (
+        <img
+          src={getAssetUrl(logoUrl)}
+          alt=""
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        name.trim().charAt(0).toUpperCase() || <Icon name="box" size={18} />
+      )}
+    </span>
+  );
+}
+
+type ApiProduct = {
+  id: number;
+  title: string;
+  category: string | null;
+  imageUrl: string | null;
+  variants: {
+    id: number;
+    title: string;
+    priceCents: number;
+    inventoryCount: number;
+  }[];
+};
+/** The catalogue as the store shows it: every option with its current price and stock. */
+const toStoreProduct = (p: ApiProduct): StoreProduct => ({
+  id: p.id,
+  title: p.title.trim(),
+  category: p.category,
+  imageUrl: p.imageUrl,
+  variants: p.variants.map(v => ({
+    id: v.id,
+    name: v.title,
+    priceCents: v.priceCents,
+    stock: v.inventoryCount,
+  })),
+});
+
+/* ---------------------------------------------------------------- one supplier */
 function Catalogue({ id }: { id: number }) {
   const practice = usePractice();
   const supplier = trpc.suppliers.getSupplier.useQuery({ id });
   const query = trpc.suppliers.getSupplierProducts.useQuery({ supplierId: id });
   const { user } = useAuth();
   const basketKey = `tattoi-supply-basket:${user?.id}:${id}`;
+  // Variant ids and quantities only; 0 is a line taken out of this order, kept in view until the page is left.
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [restoredKey, setRestoredKey] = useState("");
   const [stockAdjusted, setStockAdjusted] = useState(false);
-  const [selected, setSelected] = useState<StoreProduct | null>(null);
+  const [selected, setSelected] = useState<{
+    product: StoreProduct;
+    variantId: number | null;
+  } | null>(null);
+  const [shipping, setShipping] = useState<string | null>(null);
+  const [reorderNote, setReorderNote] = useState("");
+  const [traySource, setTraySource] = useState<string | null>(null);
+  const trayRef = useRef<HTMLDivElement>(null);
+  const slide = useRef<SlideBarHandle>(null);
+  const [now] = useState(() => Date.now());
+  const search = new URLSearchParams(useSearch());
+  const reorderId = Number(search.get("reorder"));
+  const nav = useNav();
+  const [closed, setClosed] = useState(() => closedCheckouts(user?.id));
+  useEffect(() => setClosed(closedCheckouts(user?.id)), [user?.id]);
+  /*
+   * The directory and each supplier share the path /supplies, and so one remembered scroll: this page
+   * opens at the top and leaves the directory's place as it found it.
+   */
+  useLayoutEffect(() => {
+    const directoryTop = nav?.savedScroll("/supplies");
+    return () => nav?.saveScroll("/supplies", directoryTop ?? 0);
+  }, [nav]);
+
   useEffect(() => {
     if (!user) return;
-    if (practice) {
-      setQuantities(practice.cart ?? {});
-      setRestoredKey(basketKey);
-      return;
-    }
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(basketKey) || "{}");
-      setQuantities(
-        Object.fromEntries(
-          Object.entries(saved).filter(
-            ([key, value]) =>
-              Number.isInteger(Number(key)) &&
-              Number(key) > 0 &&
-              typeof value === "number" &&
-              Number.isInteger(value) &&
-              value > 0
-          )
-        ) as Record<number, number>
-      );
-    } catch {
-      setQuantities({});
-    }
+    setQuantities(
+      savedBasket(practice ? (practice.cart ?? {}) : null, basketKey)
+    );
     setRestoredKey(basketKey);
   }, [basketKey, user?.id]);
   useEffect(() => {
     if (restoredKey !== basketKey) return;
+    const kept = keptQuantities(quantities);
     if (practice) {
-      if (JSON.stringify(quantities) !== JSON.stringify(practice.cart ?? {}))
-        practice.saveCart?.(quantities);
+      if (JSON.stringify(kept) !== JSON.stringify(practice.cart ?? {}))
+        practice.saveCart?.(kept);
       return;
     }
     try {
-      sessionStorage.setItem(basketKey, JSON.stringify(quantities));
+      sessionStorage.setItem(basketKey, JSON.stringify(kept));
     } catch {
-      /* Cart remains usable when storage is unavailable. */
+      /* The tray stays usable when storage is unavailable. */
     }
   }, [basketKey, restoredKey, quantities]);
-  // The catalogue as the store shows it: every option with its current price and stock.
-  const products: StoreProduct[] = (query.data || []).map(p => ({
-    id: p.id,
-    title: p.title.trim(),
-    category: p.category,
-    imageUrl: p.imageUrl,
-    variants: p.variants.map(v => ({
-      id: v.id,
-      name: v.title,
-      priceCents: v.priceCents,
-      stock: v.inventoryCount,
-    })),
-  }));
+
+  const products: StoreProduct[] = (query.data || []).map(toStoreProduct);
   const counts = countsStock(products);
-  // Only identifiers and quantities are retained. Current catalogue data supplies prices and stock.
-  const cart: Item[] = (
-    restoredKey === basketKey ? query.data || [] : []
-  ).flatMap(product =>
-    product.variants.flatMap(v =>
-      quantities[v.id] > 0 && v.inventoryCount > 0
-        ? [
-            {
-              productId: product.id,
-              variantId: v.id,
-              title: product.title,
-              variant: v.title,
-              price: v.priceCents,
-              stock: v.inventoryCount,
-              quantity: Math.min(quantities[v.id], v.inventoryCount),
-              imageUrl: product.imageUrl,
-            },
-          ]
-        : []
-    )
-  );
+  // A saved tray is checked against today's catalogue once both are in.
   useEffect(() => {
     if (!query.data || restoredKey !== basketKey) return;
-    const next = Object.fromEntries(
-      cart.map(item => [item.variantId, item.quantity])
-    );
-    if (
-      Object.keys(next).length !== Object.keys(quantities).length ||
-      Object.entries(next).some(([id, qty]) => quantities[Number(id)] !== qty)
-    ) {
+    const { next, changed } = fitToStock(products, quantities);
+    if (changed) {
       setStockAdjusted(true);
       setQuantities(next);
     }
   }, [query.data, quantities, restoredKey, basketKey]);
-  const setCart = (update: Item[] | ((current: Item[]) => Item[])) => {
-    const next = typeof update === "function" ? update(cart) : update;
-    setQuantities(
-      Object.fromEntries(next.map(item => [item.variantId, item.quantity]))
-    );
-  };
-  /** Raise each option to at least this quantity, never past its stock. */
-  const addAtLeast = (lines: { variantId: number; quantity: number; stock: number }[]) =>
-    setQuantities(current => {
-      const next = { ...current };
-      for (const line of lines)
-        next[line.variantId] = Math.min(
-          Math.max(next[line.variantId] || 0, line.quantity),
-          line.stock
-        );
-      return next;
-    });
-  const reorderId = Number(new URLSearchParams(useSearch()).get("reorder"));
-  const orders = trpc.supplierOrders.getSupplierOrders.useQuery();
+
+  const orders = trpc.supplierOrders.getSupplierOrders.useQuery(undefined, {
+    // only while a checkout started in the last hour may still be confirming
+    refetchInterval: q =>
+      (q.state.data as SupplyOrder[] | undefined)?.some(
+        o => o.supplierId === id && !closed.includes(o.id) && awaitingPayment(o)
+      )
+        ? 15000
+        : false,
+  });
   const rhythm = trpc.supplierOrders.getReorderRecommendations.useQuery();
-  const rates = trpc.supplierOrders.getShippingRates.useQuery({ supplierId: id });
-  const days = useChairDays();
-  const last = orders.data ? fromLastOrder(orders.data, id, products) : null;
-  const usual = rhythm.data?.find(r => r.supplierId === id);
+  const rates = trpc.supplierOrders.getShippingRates.useQuery({
+    supplierId: id,
+  });
+  const chairHours = useChairHours();
+  const create = trpc.supplierOrders.createSupplierCheckout.useMutation();
+  const [created, setCreated] = useState<Created | null>(null);
+  const [checkout, setCheckout] = useState(false);
+
+  const mine = newest(
+    ((orders.data || []) as SupplyOrder[]).filter(o => o.supplierId === id)
+  );
+  const last = orders.data
+    ? fromLastOrder(orders.data as SupplyOrder[], id, products)
+    : null;
+  const usual = rhythm.data?.find(r => r.supplierId === id) ?? null;
+  const flight = orderInFlight(mine, id, now, closed);
+
+  const lines =
+    restoredKey === basketKey ? trayLines(products, quantities) : [];
+  const inOrder = lines.filter(l => l.quantity > 0);
+  const currency = supplier.data?.currency || "AUD";
+  const name = supplier.data?.name || "Supplier";
+
+  const toTray = () =>
+    requestAnimationFrame(() =>
+      trayRef.current?.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "start",
+      })
+    );
+  /** Change the tray, with an Undo that puts back only what this change touched. */
+  const change = (
+    next: (current: Record<number, number>) => Record<number, number>,
+    text: string,
+    source?: string | null
+  ) => {
+    const before = quantities;
+    const after = next(before);
+    const touched = Object.keys({ ...before, ...after })
+      .map(Number)
+      .filter(v => before[v] !== after[v]);
+    if (!touched.length) return false;
+    const sourceBefore = traySource;
+    setQuantities(after);
+    if (source !== undefined) setTraySource(source);
+    undoPill(
+      text,
+      () => {
+        setQuantities(current => {
+          const back = { ...current };
+          for (const v of touched)
+            if (v in before) back[v] = before[v];
+            else delete back[v];
+          return back;
+        });
+        if (source !== undefined) setTraySource(sourceBefore);
+      },
+      { undone: "Your tray is back as it was" }
+    );
+    return true;
+  };
+  const orderAgain = (order: SupplyOrder) => {
+    const added = change(
+      current => addAtLeast(current, orderAgainLines(order, products)),
+      `Added from your ${dateText(order.createdAt)} order`,
+      `From your ${dateText(order.createdAt)} order, at today’s prices`
+    );
+    if (added) toTray();
+    else toast("Everything from that order is already in your tray");
+  };
+
+  // A link from an order (?reorder=12) fills the tray from it once, where stock allows.
   const reordered = useRef(false);
-  const [reorderNote, setReorderNote] = useState("");
   useEffect(() => {
     if (
       !reorderId ||
@@ -346,208 +536,258 @@ function Catalogue({ id }: { id: number }) {
       restoredKey !== basketKey
     )
       return;
-    const order = orders.data.find(
+    const order = (orders.data as SupplyOrder[]).find(
       o => o.id === reorderId && o.supplierId === id && o.status === "paid"
     );
     if (!order) return;
     reordered.current = true;
-    addAtLeast(
-      order.items.flatMap(item => {
-        const variant = matchOrderItem(products, item)?.variant;
-        return variant && variant.stock > 0
-          ? [{ variantId: variant.id, quantity: item.quantity, stock: variant.stock }]
-          : [];
-      })
+    setQuantities(current =>
+      addAtLeast(current, orderAgainLines(order, products))
+    );
+    setTraySource(
+      `From your ${dateText(order.createdAt)} order, at today’s prices`
     );
     setReorderNote(
-      "Previous items added where available. Quantities are limited to current stock; review current prices before payment."
+      "Items from that order are in your tray where still in stock, limited to what the supplier has. Check today’s prices before you check out."
     );
-    setCheckout(true);
   }, [orders.data, query.data, restoredKey, basketKey, reorderId, id]);
-  const [checkout, setCheckout] = useState(
-    new URLSearchParams(window.location.search).get("cart") === "1"
-  );
-  const currency = supplier.data?.currency || "AUD";
-  const count = cart.reduce((n, item) => n + item.quantity, 0);
-  const subtotal = cart.reduce((n, item) => n + item.price * item.quantity, 0);
-  const goal = rates.data ? freeDelivery(rates.data.rates, subtotal) : null;
+
   // A supplier that runs its own store sells from there; its catalogue here is empty.
   if (supplier.data?.merchantId)
-    return <Redirect to={`/shop/supplier-${supplier.data.merchantId}`} replace />;
-  const name = supplier.data?.name || "Supplier";
+    return (
+      <Redirect to={`/shop/supplier-${supplier.data.merchantId}`} replace />
+    );
+
+  const figure = suppliesFigure({
+    rhythm: usual,
+    trayCount: countOf(inOrder),
+    traySubtotal: subtotalOf(inOrder),
+    currency,
+    lastOrder: mine.find(o => o.status === "paid") ?? null,
+    chairHours,
+    now,
+  });
+  // the order just placed is already the status card; its row in Orders still offers it again
+  const againShown =
+    last &&
+    flight?.id !== last.order.id &&
+    !last.lines.every(l => (quantities[l.variant.id] || 0) >= l.quantity);
+  const inTrayOf = (p: StoreProduct) =>
+    p.variants.reduce((n, v) => n + (quantities[v.id] || 0), 0);
+  const photo = (item: SupplyOrder["items"][number]) =>
+    (
+      products.find(p => p.id === item.supplierProductId) ??
+      products.find(p => p.title === item.productTitle.trim())
+    )?.imageUrl;
+  const gone = !supplier.isLoading && !supplier.error && !supplier.data;
+
   return (
-    <Screen
-      title={supplier.data?.name || "Supplier"}
-      subtitle={
-        supplier.data && (
-          <StoreByline
-            name={name}
-            logoUrl={supplier.data.logoUrl}
-            detail={`${query.data ? `${products.length} products · ` : ""}Prices in ${currency}`}
-          />
-        )
-      }
-      back="/supplies"
-      className="supplier-catalogue iosm-ss"
-      action={
-        <Action
-          tone="quiet"
-          aria-label={`Your tray, ${count} items`}
-          onClick={() => setCheckout(true)}
-        >
-          <ShoppingBag size={20} />
-          {count}
-        </Action>
-      }
-    >
-      <Feedback
+    <FlowScreen name="supplies" tourTitle="Supplies" restoreScroll={false}>
+      {/* Back reaches the directory even from a link with nothing behind it */}
+      <TopBar title={name} back="/supplies" align="left" titleAs="h2" />
+      {gone ? (
+        <Card className="tf-sup-again">
+          <h1 className="tf-h">This supplier is no longer available</h1>
+          <p className="tf-sub">
+            Their catalogue has been taken down. Past orders stay in your supply
+            orders.
+          </p>
+          <Button href="/supplies">All suppliers</Button>
+        </Card>
+      ) : (
+        <SuppliesHead figure={figure} />
+      )}
+      <LoadState
         loading={supplier.isLoading || query.isLoading}
         error={supplier.error || query.error}
+        what={supplier.data ? `${name}’s shelves` : "this supplier"}
         onRetry={() => {
           void supplier.refetch();
           void query.refetch();
         }}
       />
-      {days && (
-        <ChairStage days={days}>
-          {last &&
-            (last.lines.every(l => (quantities[l.variant.id] || 0) >= l.quantity) ? (
-              <p className="iosm-ss-done">
-                Everything from your last order is in your tray.
-              </p>
-            ) : (
-              <Suggestions
-                note={`From your last order on ${new Date(last.order.createdAt).toLocaleDateString("en-AU", { day: "numeric", month: "long" })}.${
-                  usual
-                    ? usual.due
-                      ? ` You restock about every ${usual.intervalDays} days, so you're due.`
-                      : ` You restock about every ${usual.intervalDays} days; next around ${new Date(usual.dueAt).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })}.`
-                    : ""
-                }`}
-                lines={last.lines}
-                currency={currency}
-                onAddAll={() =>
-                  addAtLeast(
-                    last.lines.map(l => ({
-                      variantId: l.variant.id,
-                      quantity: l.quantity,
-                      stock: l.variant.stock,
-                    }))
-                  )
-                }
-              />
-            ))}
-        </ChairStage>
-      )}
-      {stockAdjusted && (
-        <p role="status">
-          Some saved items are unavailable or quantities have been reduced to
-          current stock. Review your tray before payment.
+      {flight ? <InFlightCard order={flight} now={now} /> : null}
+      {stockAdjusted ? (
+        <p className="tf-sup-status" role="status">
+          Some saved items are no longer in stock, or {name} has fewer than you
+          had, so your tray has been brought down to match.
         </p>
-      )}
-      {reorderNote && <p role="status">{reorderNote}</p>}
-      {query.data && (
-        <StoreShelves
+      ) : null}
+      {reorderNote ? (
+        <p className="tf-sup-status" role="status">
+          {reorderNote}
+        </p>
+      ) : null}
+
+      {lines.length && supplier.data ? (
+        <div ref={trayRef}>
+          <TrayCard
+            ref={slide}
+            supplierName={name}
+            currency={currency}
+            caption={traySource ?? `At today’s prices from ${name}`}
+            lines={lines}
+            counts={counts}
+            rates={rates.data?.rates ?? null}
+            ratesLoading={rates.isLoading}
+            ratesError={!!rates.error}
+            onRetryRates={() => void rates.refetch()}
+            artistCurrency={rates.data?.artistCurrency ?? null}
+            shipping={shipping}
+            onShipping={setShipping}
+            onQuantity={(variantId, quantity) =>
+              setQuantities(current => ({ ...current, [variantId]: quantity }))
+            }
+            onOpen={(productId, variantId) => {
+              const product = products.find(p => p.id === productId);
+              if (product) setSelected({ product, variantId });
+            }}
+            onCheckout={async shippingRateName => {
+              const data = await create.mutateAsync({
+                supplierId: id,
+                items: inOrder.map(({ productId, variantId, quantity }) => ({
+                  productId,
+                  variantId,
+                  quantity,
+                })),
+                shippingRateName,
+              });
+              setCreated(data);
+              return { ok: true };
+            }}
+            afterCheckout={() => setCheckout(true)}
+          />
+        </div>
+      ) : null}
+
+      {againShown && last ? (
+        <OrderAgainCard
+          order={last.order as SupplyOrder}
+          lines={last.lines}
+          currency={currency}
+          onAdd={() => orderAgain(last.order as SupplyOrder)}
+        />
+      ) : null}
+
+      {query.data && supplier.data ? (
+        <Shelves
           products={products}
           currency={currency}
-          storeName={name}
-          counts={counts}
-          onOpen={setSelected}
+          supplierName={name}
+          inTray={inTrayOf}
+          onOpen={product => setSelected({ product, variantId: null })}
         />
-      )}
-      <TrayPill
-        lines={cart.map(item => ({
-          key: item.variantId,
-          seed: item.productId,
-          imageUrl: item.imageUrl,
-        }))}
-        count={count}
-        subtotal={subtotal}
+      ) : null}
+
+      {mine.length ? (
+        <OrdersCard
+          orders={mine}
+          title="Orders"
+          showSupplier={false}
+          photo={photo}
+          onOrderAgain={orderAgain}
+          now={now}
+        />
+      ) : null}
+      <Link
+        href="/supply-orders"
+        className="tf-btn tf-btn--quiet tf-btn--block"
+      >
+        All supply orders
+      </Link>
+
+      <ProductSheet
+        product={selected?.product ?? null}
+        variantId={selected?.variantId}
+        supplierName={name}
         currency={currency}
-        note={goalNote(goal, currency, "Before delivery and fees")}
-        onOpen={() => setCheckout(true)}
+        counts={counts}
+        inTray={variantId => quantities[variantId] || 0}
+        onSet={(variant: StoreVariant, quantity: number) => {
+          const title = selected?.product.title ?? "Item";
+          const had = quantities[variant.id] || 0;
+          change(
+            current => {
+              const next = { ...current };
+              if (quantity > 0) next[variant.id] = quantity;
+              else delete next[variant.id];
+              return next;
+            },
+            quantity === 0
+              ? `${title} taken out of your tray`
+              : had
+                ? `${title} changed to ${quantity} in your tray`
+                : `${title} added to your tray`
+          );
+        }}
+        onClose={() => setSelected(null)}
       />
-      {selected && (
-        <ProductSheet
-          key={selected.id}
-          product={selected}
-          sub={[selected.category, name].filter(Boolean).join(" · ")}
-          currency={currency}
-          counts={counts}
-          inTray={variantId => quantities[variantId] || 0}
-          onAdd={(variant, quantity) =>
-            setQuantities(current => ({
-              ...current,
-              [variant.id]: Math.min((current[variant.id] || 0) + quantity, variant.stock),
-            }))
-          }
-          onClose={() => setSelected(null)}
-        />
-      )}
-      {checkout && supplier.data && (
+
+      {checkout && created && supplier.data ? (
         <SupplyCheckout
-          supplierId={id}
-          supplierName={supplier.data.name}
-          currency={currency}
-          counts={counts}
-          items={cart}
-          onQuantity={(id, quantity) =>
-            setCart(current =>
-              quantity === 0
-                ? current.filter(item => item.variantId !== id)
-                : current.map(item =>
-                    item.variantId === id
-                      ? { ...item, quantity: Math.min(quantity, item.stock) }
-                      : item
-                  )
-            )
-          }
-          onClose={() => setCheckout(false)}
-          onConfirmed={() => setCart([])}
-          onPaid={() => {
-            setCart([]);
+          data={created}
+          supplierName={name}
+          onClose={step => {
+            if (step === "review")
+              setClosed(rememberClosed(user?.id, created.orderId));
             setCheckout(false);
+            setCreated(null);
+            slide.current?.reset();
+          }}
+          onConfirmed={() => {
+            setQuantities({});
+            setTraySource(null);
+          }}
+          onPaid={() => {
+            setCheckout(false);
+            setCreated(null);
+            setQuantities({});
+            slide.current?.reset();
           }}
         />
-      )}
-    </Screen>
+      ) : null}
+    </FlowScreen>
   );
 }
 
+type Created = {
+  clientSecret: string;
+  orderId: number;
+  subtotalCents: number;
+  platformFeeCents: number;
+  shippingCents: number;
+  totalCents: number;
+  currency: string;
+  exchangeRate: number;
+  supplierCurrency: string;
+};
+
+/**
+ * The secure checkout the tray's slide opens, with the totals the server worked out: review, pay in the
+ * Stripe payment form, then wait for the webhook to confirm. Nothing here pays on its own.
+ */
 function SupplyCheckout({
-  supplierId,
+  data,
   supplierName,
-  currency,
-  counts,
-  items,
-  onQuantity,
   onClose,
   onPaid,
   onConfirmed,
 }: {
-  supplierId: number;
+  data: Created;
   supplierName: string;
-  currency: string;
-  counts: boolean;
-  items: Item[];
-  onQuantity: (id: number, quantity: number) => void;
-  onClose: () => void;
+  /** Says which step it was closed from: from review nothing can have been paid. */
+  onClose: (step: "review" | "payment" | "confirming") => void;
   onPaid: () => void;
   onConfirmed: () => void;
 }) {
-  const [step, setStep] = useState<
-    "cart" | "review" | "payment" | "confirming"
-  >("cart");
-  const rates = trpc.supplierOrders.getShippingRates.useQuery({ supplierId });
-  const [shipping, setShipping] = useState("");
-  const create = trpc.supplierOrders.createSupplierCheckout.useMutation({
-    onSuccess: () => setStep("review"),
-  });
+  const [step, setStep] = useState<"review" | "payment" | "confirming">(
+    "review"
+  );
   const [timedOut, setTimedOut] = useState(false);
   const confirmation = trpc.supplierOrders.getSupplierOrderStatus.useQuery(
-    { orderId: create.data?.orderId || 0 },
+    { orderId: data.orderId },
     {
-      enabled: step === "confirming" && !!create.data,
+      enabled: step === "confirming",
       refetchInterval: step === "confirming" && !timedOut ? 2000 : false,
     }
   );
@@ -566,24 +806,6 @@ function SupplyCheckout({
       void utils.suppliers.invalidate();
     }
   }, [confirmation.data?.success, utils, onConfirmed]);
-  const data = create.data;
-  const localSubtotal = items.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  );
-  const eligible =
-    rates.data?.rates.filter(
-      rate =>
-        (rate.minOrderSubtotalCents === null ||
-          localSubtotal >= rate.minOrderSubtotalCents) &&
-        (rate.maxOrderSubtotalCents === null ||
-          localSubtotal <= rate.maxOrderSubtotalCents)
-    ) || [];
-  // The cheapest rate the order qualifies for, so a free rate is picked once the order reaches it.
-  const chosen =
-    eligible.find(rate => rate.name === shipping) ??
-    [...eligible].sort((a, b) => a.priceCents - b.priceCents)[0];
-  const goal = rates.data ? freeDelivery(rates.data.rates, localSubtotal) : null;
   return (
     <SheetShell
       isOpen
@@ -594,23 +816,20 @@ function SupplyCheckout({
             ? "Confirming your order"
             : `Order from ${supplierName}`
       }
-      onClose={() => {
-        if (!create.isPending)
-          confirmation.data?.success ? onPaid() : onClose();
-      }}
+      onClose={() => (confirmation.data?.success ? onPaid() : onClose(step))}
     >
       <div className="v3-stack">
         {confirmation.data?.success ? (
           <Panel>
             <Status tone="success">Paid</Status>
-            <h2>Order #{data?.orderId}</h2>
+            <h2>Order #{data.orderId}</h2>
             <p>
-              Your payment is confirmed. Supplier handoff is being processed.
-              Shipping confirmation comes from the supplier.
+              Your payment is confirmed and recorded. Shipping confirmation
+              comes from {supplierName}.
             </p>
             <Link
               className="v3-action v3-action-secondary"
-              href="/supply-orders"
+              href={`/supply-orders?order=${data.orderId}`}
               onClick={onPaid}
             >
               View order status
@@ -623,16 +842,20 @@ function SupplyCheckout({
               Payment was submitted. Please don’t pay again. You can check this
               order in Supply orders.
             </p>
-            <Feedback
-              error={confirmation.error}
-              onRetry={() => confirmation.refetch()}
-            />
+            {confirmation.error ? (
+              <p role="alert">{confirmation.error.message}</p>
+            ) : null}
             <Action tone="secondary" onClick={() => confirmation.refetch()}>
               Check confirmation
             </Action>
-            <ActionLink href="/supply-orders">Your supply orders</ActionLink>
+            <Link
+              className="v3-action v3-action-secondary"
+              href={`/supply-orders?order=${data.orderId}`}
+            >
+              Your supply orders
+            </Link>
           </Panel>
-        ) : step === "payment" && data ? (
+        ) : step === "payment" ? (
           <DotsCheckout
             clientSecret={data.clientSecret}
             amountCents={data.totalCents}
@@ -642,28 +865,27 @@ function SupplyCheckout({
               setTimedOut(false);
             }}
           />
-        ) : step === "review" && data ? (
+        ) : (
           <>
             <Panel>
               <dl className="v3-facts">
                 <div>
                   <dt>Products</dt>
-                  <dd>{money(data.subtotalCents, data.currency)}</dd>
+                  <dd>{supplyMoney(data.subtotalCents, data.currency)}</dd>
                 </div>
                 <div>
                   <dt>Shipping</dt>
-                  <dd>{money(data.shippingCents, data.currency)}</dd>
+                  <dd>{supplyMoney(data.shippingCents, data.currency)}</dd>
                 </div>
                 <div>
-                  <dt>Platform fee</dt>
-                  <dd>{money(data.platformFeeCents, data.currency)}</dd>
+                  <dt>{feeLabel(data.currency)}</dt>
+                  <dd>{supplyMoney(data.platformFeeCents, data.currency)}</dd>
                 </div>
                 <div>
                   <dt>Total due</dt>
                   <dd>
                     <strong>
-                      {money(data.totalCents, data.currency)}{" "}
-                      {data.currency.toUpperCase()}
+                      {supplyMoney(data.totalCents, data.currency)}
                     </strong>
                   </dd>
                 </div>
@@ -676,192 +898,18 @@ function SupplyCheckout({
                 checkout rate of {data.exchangeRate}.
               </p>
             )}
+            <p className="v3-muted">
+              Stock and prices were checked just now. You pay on the next step.
+            </p>
             <Action onClick={() => setStep("payment")}>
               Continue to secure checkout
             </Action>
-            <Action tone="secondary" onClick={() => setStep("cart")}>
+            <Action tone="secondary" onClick={() => onClose("review")}>
               Edit order
-            </Action>
-          </>
-        ) : (
-          <>
-            <SupplyTray items={items} currency={currency} goal={goal} />
-            {!!items.length && (
-              <ul className="iosm-ss-lines">
-                {items.map(item => (
-                  <li key={item.variantId}>
-                    <span className="iosm-ss-tile">
-                      <ProductArt
-                        imageUrl={item.imageUrl}
-                        seed={item.productId}
-                        fill={1}
-                      />
-                    </span>
-                    <span className="iosm-ss-line-copy">
-                      <b>{item.title}</b>
-                      {optionName(item.variant) && (
-                        <small>{optionName(item.variant)}</small>
-                      )}
-                      <em>{money(item.price * item.quantity, currency)}</em>
-                      {item.quantity >= item.stock && (
-                        <small role="status">
-                          {counts
-                            ? `All ${item.stock} in stock are in your tray.`
-                            : "One of each option per order."}
-                        </small>
-                      )}
-                    </span>
-                    <span
-                      className="iosm-ss-stepper"
-                      role="group"
-                      aria-label={`${item.title} quantity`}
-                    >
-                      <button
-                        type="button"
-                        aria-label={`Remove one ${item.title}`}
-                        disabled={create.isPending}
-                        onClick={() =>
-                          onQuantity(item.variantId, item.quantity - 1)
-                        }
-                      >
-                        −
-                      </button>
-                      <b>{item.quantity}</b>
-                      <button
-                        type="button"
-                        aria-label={`Add one ${item.title}`}
-                        disabled={create.isPending || item.quantity >= item.stock}
-                        onClick={() =>
-                          onQuantity(item.variantId, item.quantity + 1)
-                        }
-                      >
-                        +
-                      </button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <Feedback
-              loading={rates.isLoading}
-              error={rates.error}
-              onRetry={() => rates.refetch()}
-            />
-            {!!eligible.length && (
-              <div className="v3-form">
-                <label>
-                  Shipping
-                  <select
-                    aria-label="Shipping"
-                    disabled={create.isPending}
-                    value={chosen?.name}
-                    onChange={e => setShipping(e.target.value)}
-                  >
-                    {eligible.map(rate => (
-                      <option key={rate.name} value={rate.name}>
-                        {rate.name} · {money(rate.priceCents, rate.currency)}{" "}
-                        {rate.currency}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
-            <p className="v3-muted">
-              Review the final shipping, currency and fees before payment.
-            </p>
-            {create.error && <p role="alert">{create.error.message}</p>}
-            <Action
-              disabled={
-                !items.length ||
-                create.isPending ||
-                rates.isLoading ||
-                rates.isError
-              }
-              onClick={() =>
-                create.mutate({
-                  supplierId,
-                  items: items.map(({ productId, variantId, quantity }) => ({
-                    productId,
-                    variantId,
-                    quantity,
-                  })),
-                  shippingRateName: chosen?.name,
-                })
-              }
-            >
-              {create.isPending
-                ? "Checking availability…"
-                : "Review checkout total"}
             </Action>
           </>
         )}
       </div>
     </SheetShell>
   );
-}
-
-/** The cart as a tray of bottles, one for each line, with the running total. */
-function SupplyTray({
-  items,
-  currency,
-  goal = null,
-}: {
-  items: Item[];
-  currency: string | null;
-  goal?: { min: number; short: number } | null;
-}) {
-  const count = items.reduce((n, item) => n + item.quantity, 0);
-  const subtotal = items.reduce((n, item) => n + item.price * item.quantity, 0);
-  const total = currency
-    ? money(subtotal, currency)
-    : `${count} item${count === 1 ? "" : "s"}`;
-  return (
-    <LiveStage
-      className="iosm-detail-stage"
-      label={`${count} item${count === 1 ? "" : "s"} in your tray, ${total}`}
-    >
-      <ul className="iosm-ss-shelfline" aria-hidden="true">
-        {items.length ? (
-          items.slice(0, 8).map(item => (
-            <li key={item.variantId} className="iosm-ss-tile">
-              <ProductArt imageUrl={item.imageUrl} seed={item.productId} fill={1} />
-              <em>×{item.quantity}</em>
-            </li>
-          ))
-        ) : (
-          <small>Your tray is empty</small>
-        )}
-        {items.length > 8 && <small>+{items.length - 8}</small>}
-      </ul>
-      <StageNumber
-        over={`${count} item${count === 1 ? "" : "s"} in your tray`}
-        value={total}
-        under={
-          currency
-            ? "Before delivery and checkout fees"
-            : "Across suppliers in different currencies"
-        }
-      />
-      {currency && <FreeDeliveryBar goal={goal} currency={currency} />}
-    </LiveStage>
-  );
-}
-
-/** A saved cart: variant ids and quantities only. Prices and stock come from the current catalogue. */
-function savedBasket(practiceCart: Record<number, number> | null, key: string) {
-  let raw: Record<string, unknown> = {};
-  try {
-    raw = practiceCart ?? JSON.parse(sessionStorage.getItem(key) || "{}");
-  } catch {}
-  return Object.fromEntries(
-    Object.entries(raw).filter(
-      ([id, qty]) =>
-        Number.isInteger(Number(id)) &&
-        Number(id) > 0 &&
-        typeof qty === "number" &&
-        Number.isInteger(qty) &&
-        qty > 0
-    )
-  ) as Record<number, number>;
 }

@@ -419,3 +419,732 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------------------------------------------------------------- the page: jump chips, anchors, shared lines */
+.tf-root .tf-set-jump {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 2px calc(var(--gutter) * -1) 0;
+  padding: 2px var(--gutter) 4px;
+}
+.tf-root .tf-set-jump::-webkit-scrollbar {
+  display: none;
+}
+.tf-root .tf-set-jump > * {
+  flex: none;
+}
+.tf-root .tf-set-card--jump,
+.tf-root .tf-set-anchor {
+  scroll-margin-top: calc(16px + env(safe-area-inset-top, 0px));
+}
+.tf-root .tf-set-anchor {
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-set-lab {
+  font-size: 15.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-set-block {
+  display: block;
+  margin-top: 1px;
+}
+.tf-root .tf-set-ctl {
+  min-height: 44px;
+  gap: 14px;
+}
+.tf-root .tf-set-warn {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  color: var(--ink);
+  font-size: 14.5px;
+}
+.tf-root .tf-set-warn::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--attention);
+  vertical-align: 1px;
+}
+
+/* ---------------------------------------------------------------- booking page: the small phone */
+.tf-root .tf-set-book {
+  display: flex;
+  gap: 16px;
+  align-items: stretch;
+}
+.tf-root .tf-set-book-side {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+.tf-root .tf-set-book-side .tf-btn {
+  align-self: stretch;
+}
+.tf-root .tf-set-book-status {
+  margin: 0;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-phone {
+  position: relative;
+  flex: none;
+  width: 142px;
+  height: 308px;
+  margin: 4px;
+  border-radius: 26px;
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow:
+    0 0 0 3px rgb(var(--sheet-rgb)),
+    0 0 0 4px var(--edge),
+    0 12px 28px rgba(0, 0, 0, 0.3);
+}
+.tf-root .tf-set-pg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* the live booking page has no header photo, so the preview starts with the avatar */
+.tf-root .tf-set-pg-body {
+  position: relative;
+  padding: 26px 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
+}
+.tf-root .tf-set-pg-body .tf-avatar {
+  margin-bottom: 3px;
+  box-shadow: 0 0 0 2px rgba(var(--sheet-rgb), 0.9);
+}
+.tf-root .tf-set-pg-name {
+  font-size: 17px;
+  font-weight: 300;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-set-pg-handle {
+  font-size: 8.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-pg-bio {
+  min-height: 21px;
+  font-size: 8px;
+  line-height: 1.3;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tf-root .tf-set-pg-bio.is-empty {
+  font-style: italic;
+}
+.tf-root .tf-set-pg-facts {
+  margin-top: 5px;
+  padding: 7px 8px;
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 7.8px;
+  line-height: 1.25;
+  background: var(--tf-glass);
+  box-shadow: 0 0 0 0.5px var(--edge) inset;
+}
+.tf-root .tf-set-pg-facts div {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+}
+.tf-root .tf-set-pg-facts i {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink-2);
+}
+.tf-root .tf-set-pg-cta {
+  margin-top: 8px;
+  min-height: 25px;
+  padding: 3px 8px;
+  border-radius: 13px;
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  transition:
+    background var(--t) var(--ease),
+    color var(--t) var(--ease);
+}
+.tf-root .tf-set-phone.is-closed .tf-set-pg-cta {
+  background: var(--well);
+  color: var(--ink);
+  box-shadow: 0 0 0 0.5px var(--edge) inset;
+}
+.tf-root .tf-set-pg-work {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 8px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-pg-work div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+.tf-root .tf-set-pg-work img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 5px;
+  background: var(--well);
+}
+.tf-root .tf-set-pg-url {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 126px;
+  height: 14px;
+  padding: 0 7px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--well);
+  font-size: 7.5px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.tf-root .tf-set-pg-url span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tf-root .tf-set-pg-url svg {
+  flex: none;
+}
+.tf-root .tf-set-link {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-left: 14px;
+  border-radius: 14px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-set-link:focus-within {
+  box-shadow: 0 0 0 2px var(--ink) inset;
+}
+.tf-root .tf-set-link-pre {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: 16px;
+}
+/* repeated like the kit's own input rule so the name sits inside the one field, not in a second box */
+.tf-root .tf-set-link .tf-input.tf-input.tf-input {
+  flex: 1;
+  min-width: 0;
+  padding-left: 0;
+  border-radius: 0 14px 14px 0;
+  background: none;
+  box-shadow: none;
+  font-weight: 600;
+}
+.tf-root .tf-set-link .tf-input.tf-input.tf-input:focus-visible,
+.tf-root .tf-set-link .tf-input.tf-input.tf-input[aria-invalid="true"] {
+  box-shadow: none;
+  outline: none;
+}
+.tf-root .tf-set-link:has(.tf-input[aria-invalid="true"]) {
+  box-shadow: 0 0 0 2px var(--attention) inset;
+}
+.tf-root .tf-set-link-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: -4px;
+}
+.tf-root .tf-set-sheet-line {
+  margin: 0;
+  font-size: 17px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-sub b {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- hours: next opening, next week */
+.tf-root .tf-set-next-when {
+  margin-top: 2px;
+  font-size: 26px;
+  font-weight: 300;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--ink);
+}
+.tf-root .tf-set-wk-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tf-root .tf-set-wk {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+.tf-root .tf-set-wk-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 0 6px;
+  border-radius: 11px;
+  background: var(--well);
+  color: var(--ink);
+  transition: background var(--t) var(--ease);
+}
+.tf-root .tf-set-wk-day.is-sel {
+  box-shadow: 0 0 0 1.5px var(--ink) inset;
+}
+.tf-root .tf-set-wk-dow,
+.tf-root .tf-set-wk-lab {
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-set-wk-lab {
+  color: var(--ink);
+}
+.tf-root .tf-set-wk-day b {
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-set-wk-bar {
+  display: block;
+  width: 60%;
+  height: 4px;
+  margin: 2px 0 1px;
+  border-radius: 2px;
+  background: rgba(var(--ink-rgb), 0.24);
+  overflow: hidden;
+}
+.tf-root .tf-set-wk-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--tf-accent);
+  transition: width var(--t) var(--ease);
+}
+.tf-root .tf-set-wk-day.is-off .tf-set-wk-bar {
+  background: none;
+  box-shadow: 0 0 0 0.75px var(--ink-3) inset;
+}
+.tf-root .tf-set-wk-day.is-off .tf-set-wk-lab {
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- hours: the seven bars */
+.tf-root .tf-set-hours {
+  display: flex;
+  padding: 30px 0 0;
+}
+.tf-root .tf-set-axis {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 192px;
+}
+.tf-root .tf-set-axis span {
+  position: absolute;
+  left: 0;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.tf-root .tf-set-days {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+}
+.tf-root .tf-set-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 38px;
+  min-width: 0;
+}
+.tf-root .tf-set-track {
+  position: relative;
+  width: 30px;
+  border-radius: 11px;
+  background-color: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+  touch-action: none;
+  cursor: pointer;
+  transition: box-shadow var(--t-fast, 120ms) var(--ease);
+}
+.tf-root .tf-set-day.is-sel .tf-set-track {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+.tf-root .tf-set-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 11px;
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.12)),
+    var(--tf-accent);
+  cursor: grab;
+  touch-action: none;
+  transition:
+    top var(--t-fast, 120ms) var(--ease),
+    height var(--t-fast, 120ms) var(--ease);
+}
+.tf-root .tf-set-day.is-dragging .tf-set-bar {
+  cursor: grabbing;
+  transition: none;
+}
+.tf-root .tf-set-day[data-type="design"] .tf-set-bar {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(var(--tf-accent-rgb), 0.95) 0 4px,
+    rgba(var(--tf-accent-rgb), 0.45) 4px 9px
+  );
+}
+.tf-root .tf-set-day[data-type="personal"] .tf-set-bar {
+  background: rgba(var(--ink-rgb), 0.42);
+}
+.tf-root .tf-set-day[data-type="off"] .tf-set-bar {
+  background: none;
+  box-shadow: 0 0 0 1.5px rgba(var(--ink-rgb), 0.34) inset;
+  cursor: pointer;
+}
+.tf-root .tf-set-day[data-type="off"] .tf-set-h,
+.tf-root .tf-set-day[data-type="off"] .tf-set-brk {
+  display: none;
+}
+.tf-root .tf-set-brk {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: rgba(var(--sheet-rgb), 0.82);
+  pointer-events: none;
+}
+/* each handle is a 44 px target reaching out from its end of the bar, so the two never meet */
+.tf-root .tf-set-h {
+  position: absolute;
+  left: calc(50% - 22px);
+  right: calc(50% - 22px);
+  cursor: ns-resize;
+  touch-action: none;
+}
+.tf-root .tf-set-h i {
+  position: absolute;
+  left: 50%;
+  width: 14px;
+  height: 4px;
+  margin-left: -7px;
+  border-radius: 2px;
+  background: var(--tf-on-accent);
+  opacity: 0.6;
+  transition:
+    width var(--t-fast, 120ms) var(--ease),
+    margin-left var(--t-fast, 120ms) var(--ease),
+    opacity var(--t-fast, 120ms) var(--ease);
+}
+.tf-root .tf-set-h--top i {
+  top: calc(var(--out) + 5px);
+}
+.tf-root .tf-set-h--bot i {
+  bottom: calc(var(--out) + 5px);
+}
+.tf-root .tf-set-day[data-type="design"] .tf-set-h i,
+.tf-root .tf-set-day[data-type="personal"] .tf-set-h i {
+  background: var(--ink);
+  opacity: 0.95;
+}
+/* the ring goes on the grip itself, not round the whole square target */
+.tf-root .tf-set-h:focus,
+.tf-root .tf-set-h:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.tf-root .tf-set-h:focus-visible i {
+  width: 22px;
+  margin-left: -11px;
+  opacity: 1;
+  background: var(--tf-on-accent);
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+/* a column can be narrower than a 44 px target, so the name reaches a little past it, centred */
+.tf-root .tf-set-dayname {
+  width: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  margin-top: -30px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  color: var(--ink);
+  transition: background var(--t-fast, 120ms) var(--ease);
+}
+.tf-root .tf-set-dayname b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.tf-root .tf-set-dayname small {
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.tf-root .tf-set-day.is-sel .tf-set-dayname {
+  background: var(--well);
+}
+.tf-root .tf-set-read {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-set-read > .tf-btn {
+  align-self: flex-start;
+}
+.tf-root .tf-set-read-line {
+  margin: 0;
+  min-height: 40px;
+  font-size: 15px;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-read-line b {
+  margin-right: 6px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- services */
+.tf-root .tf-set-svc-pick {
+  margin-top: -4px;
+}
+.tf-root .tf-set-svc-prev {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-set-svc-client {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tf-root .tf-set-svc-name {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-set-svc-maths {
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-set-svc-maths .tf-kv {
+  padding: 4px 0;
+  font-size: 14.5px;
+}
+.tf-root .tf-set-svc-maths .tf-kv--total {
+  padding-top: 8px;
+}
+.tf-root .tf-set-svc-maths .tf-cap {
+  margin: 6px 0 0;
+}
+.tf-root .tf-set-svc-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+
+/* ---------------------------------------------------------------- reminders: the client's lock screen */
+.tf-root .tf-set-lock {
+  position: relative;
+  height: 300px;
+  margin: 5px;
+  border-radius: 34px;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--ink);
+  box-shadow:
+    0 0 0 4px rgb(var(--sheet-rgb)),
+    0 0 0 5px var(--edge),
+    0 16px 36px rgba(0, 0, 0, 0.3);
+}
+.tf-root .tf-set-lock-island {
+  position: absolute;
+  top: 11px;
+  left: 50%;
+  width: 82px;
+  height: 24px;
+  margin-left: -41px;
+  border-radius: 12px;
+  background: #000;
+}
+.tf-root .tf-set-lock-padlock {
+  position: absolute;
+  top: 42px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  color: var(--ink-2);
+}
+.tf-root .tf-set-lock-date {
+  position: relative;
+  margin-top: 62px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 500;
+}
+.tf-root .tf-set-lock-time {
+  position: relative;
+  text-align: center;
+  font-size: 62px;
+  font-weight: 250;
+  line-height: 1.02;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-set-lock-stack {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 26px;
+}
+.tf-root .tf-set-lock-home {
+  position: absolute;
+  left: 50%;
+  bottom: 9px;
+  width: 112px;
+  height: 4px;
+  margin-left: -56px;
+  border-radius: 2px;
+  background: var(--ink-2);
+}
+.tf-root .tf-set-rem-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+}
+.tf-root .tf-set-rem-row .tf-status-line {
+  flex: none;
+}
+.tf-root .tf-set-card > .tf-btn {
+  align-self: flex-start;
+}
+
+/* ---------------------------------------------------------------- the last card */
+.tf-root .tf-set-more {
+  gap: 0;
+  padding-top: 14px;
+  padding-bottom: 6px;
+}
+.tf-root .tf-set-more > .tf-h {
+  margin: 0 0 4px;
+  color: var(--ink);
+}
+.tf-root .tf-set-more .tf-row + .tf-row {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-set-more-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+  color: var(--ink);
+}
+
+@media (max-width: 380px) {
+  .tf-root .tf-set-phone {
+    width: 128px;
+  }
+  .tf-root .tf-set-book {
+    gap: 12px;
+  }
+  .tf-root .tf-set-next-when {
+    font-size: 23px;
+  }
+  .tf-root .tf-set-axis {
+    width: 32px;
+  }
+  .tf-root .tf-set-axis span,
+  .tf-root .tf-set-dayname small {
+    font-size: 11.5px;
+    letter-spacing: -0.02em;
+  }
+  .tf-root .tf-set-h {
+    left: calc(50% - 19px);
+    right: calc(50% - 19px);
+  }
+  .tf-root .tf-set-wk-lab {
+    font-size: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-set-bar,
+  .tf-root .tf-set-h i,
+  .tf-root .tf-set-wk-bar i,
+  .tf-root .tf-set-pg-cta {
+    transition: none;
+  }
+}

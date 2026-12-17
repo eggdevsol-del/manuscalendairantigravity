@@ -1,14 +1,13 @@
-import { usePractice } from "@/features/practice/PracticeContext";
 import { useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import { useLocation, useSearch } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
-import { getAssetUrl } from "@/lib/assets";
-import { useDebounce } from "@/hooks/useDebounce";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { LiveStage } from "../design/live";
+import { Figure, FlowScreen, TopBar } from "../flow";
+import { BookingCard } from "../flow/settings";
 import {
   Action,
   ActionLink,
@@ -452,244 +451,16 @@ function Portfolio() {
   );
 }
 
+/** /settings?section=booking-link: the Booking page card of Settings on a page of its own. */
 export function BookingLink() {
-  const practice = usePractice();
-  const query = trpc.funnel.getFunnelSettings.useQuery();
   return (
-    <Screen
-      title="Your booking link"
-      subtitle="From their first idea to a booking request."
-      back="/settings"
-    >
-      <Feedback
-        loading={query.isLoading}
-        error={query.error}
-        onRetry={() => query.refetch()}
-      />
-      {query.data && (
-        <BookingLinkForm
-          initialSlug={query.data.publicSlug || ""}
-          funnel={query.data}
-        />
-      )}
-    </Screen>
-  );
-}
-type FunnelPreview = {
-  funnelEnabled?: number | boolean | null;
-  funnelBannerUrl?: string | null;
-  styleOptions?: string[] | null;
-  placementOptions?: string[] | null;
-  budgetRanges?: { label: string }[] | null;
-};
-function BookingLinkForm({
-  initialSlug,
-  funnel,
-}: {
-  initialSlug: string;
-  funnel: FunnelPreview;
-}) {
-  const practice = usePractice();
-  const [slug, setSlug] = useState(initialSlug);
-  const [saved, setSaved] = useState(initialSlug);
-  const [message, setMessage] = useState("");
-  const debounced = useDebounce(slug, 400);
-  const changed = slug !== saved;
-  const check = trpc.funnel.checkSlugAvailability.useQuery(
-    { slug: debounced },
-    { enabled: changed && /^[a-z0-9-]{3,50}$/.test(debounced) }
-  );
-  const utils = trpc.useUtils();
-  const save = trpc.funnel.updateFunnelSettings.useMutation({
-    onSuccess: () => {
-      setSaved(slug);
-      setMessage("Booking link saved.");
-      void utils.funnel.invalidate();
-      void utils.artistSettings.invalidate();
-      void utils.feed.invalidate();
-    },
-  });
-  const url = saved ? `${window.location.origin}/book/${saved}` : "";
-  async function copy() {
-    try {
-      if (practice) {
-        await practice.simulate("Copy fictional booking link");
-        return;
-      }
-      await navigator.clipboard.writeText(url);
-      setMessage("Booking link copied.");
-    } catch {
-      setMessage("Copy the link from the field below.");
-    }
-  }
-  async function share() {
-    if (practice) {
-      await practice.simulate("Share fictional booking link");
-      return;
-    }
-    if (!navigator.share) return copy();
-    try {
-      await navigator.share({ title: "Book with me", url });
-    } catch (e) {
-      if (!(e instanceof DOMException && e.name === "AbortError"))
-        setMessage("Couldn’t share. You can copy the link instead.");
-    }
-  }
-  const available =
-    !changed ||
-    (slug === debounced && !check.isFetching && check.data?.available === true);
-  return (
-    <>
-      <LinkPhone
-        slug={slug}
-        funnel={funnel}
-        state={
-          slug.length < 3
-            ? "short"
-            : !changed
-              ? saved
-                ? "live"
-                : "draft"
-              : slug !== debounced || check.isFetching
-                ? "checking"
-                : check.data?.available === false
-                  ? "taken"
-                  : "draft"
-        }
-      />
-      <Panel>
-        <p>
-          Clients open your profile and submit their request first. They create
-          a password afterwards, so an account never stands between them and
-          their first enquiry.
-        </p>
-      </Panel>
-      <form
-        className="v3-form"
-        onSubmit={e => {
-          e.preventDefault();
-          save.mutate({ publicSlug: slug, funnelEnabled: true });
-        }}
-      >
-        <label>
-          Link name
-          <input
-            required
-            minLength={3}
-            aria-label="Link name"
-            maxLength={50}
-            pattern="[a-z0-9-]+"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            disabled={save.isPending}
-            value={slug}
-            onChange={e => {
-              setMessage("");
-              save.reset();
-              setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
-            }}
-          />
-          <small>Use 3–50 lowercase letters, numbers or hyphens.</small>
-        </label>
-        {changed && slug === debounced && check.data?.available === false && (
-          <p role="status">This link name is already taken.</p>
-        )}
-        {check.error && (
-          <p role="alert">
-            Couldn’t check link availability.{" "}
-            <button type="button" onClick={() => check.refetch()}>
-              Try again
-            </button>
-          </p>
-        )}
-        {save.error && <p role="alert">{save.error.message}</p>}
-        <Action
-          type="submit"
-          disabled={!changed || !available || save.isPending || slug.length < 3}
-        >
-          {save.isPending ? "Saving…" : "Save booking link"}
-        </Action>
-      </form>
-      {message && <p role="status">{message}</p>}
-      {url && (
-        <Section title="Ready to share">
-          <div className="v3-form">
-            <label>
-              Your saved booking link
-              <input readOnly value={url} onFocus={e => e.target.select()} />
-            </label>
-          </div>
-          <div className="v3-inline">
-            <Action onClick={share}>Share link</Action>
-            <Action tone="secondary" onClick={copy}>
-              Copy link
-            </Action>
-            <ActionLink href={`/book/${saved}`}>Preview</ActionLink>
-          </div>
-          <p className="v3-muted">
-            Add it to your Instagram bio, website or a message. Share the saved
-            link; unsaved changes are not live.
-          </p>
-        </Section>
-      )}
-    </>
-  );
-}
-
-/** A phone showing exactly what a client opens from your link, updating as you type its name. */
-function LinkPhone({
-  slug,
-  funnel,
-  state,
-}: {
-  slug: string;
-  funnel: FunnelPreview;
-  state: "short" | "live" | "draft" | "checking" | "taken";
-}) {
-  const { user } = useAuth();
-  const settings = trpc.artistSettings.get.useQuery();
-  const open = funnel.funnelEnabled !== 0 && funnel.funnelEnabled !== false;
-  // The request steps, with the choices the artist has set for each one.
-  const steps = [
-    ["Style", funnel.styleOptions],
-    ["Placement", funnel.placementOptions],
-    ["Budget", funnel.budgetRanges?.map(b => b.label)],
-  ] as const;
-  const host = window.location.host.replace(/^www\./, "");
-  const note = {
-    short: "Use at least 3 characters",
-    live: "Live now",
-    draft: "Not saved yet",
-    checking: "Checking it’s free…",
-    taken: "Someone already has this link",
-  }[state];
-  return (
-    <LiveStage className="iosm-phone-stage" label="Your booking page on a client’s phone">
-      <span className="iosm-phone">
-        <span className={`iosm-phone-url ${state}`}>
-          {host}/book/<b>{slug || "your-name"}</b>
-        </span>
-        {funnel.funnelBannerUrl && (
-          <img className="iosm-phone-banner" src={getAssetUrl(funnel.funnelBannerUrl)} alt="" />
-        )}
-        <span className="iosm-phone-me">
-          <Avatar name={user?.name} src={user?.avatar} />
-          <b>{settings.data?.displayName || user?.name || "Your name"}</b>
-          <small>{open ? "Taking booking requests" : "Not taking requests"}</small>
-        </span>
-        {steps.map(([label, options]) => (
-          <span key={label} className="iosm-phone-step">
-            <b>{label}</b>
-            {options?.length ? ` · ${options.slice(0, 3).join(", ")}${options.length > 3 ? ` +${options.length - 3}` : ""}` : ""}
-          </span>
-        ))}
-        <span className={`iosm-phone-btn${open ? "" : " off"}`}>
-          {open ? "Request a booking" : "Requests paused"}
-        </span>
-      </span>
-      <em className={`iosm-phone-note ${state}`}>{note}</em>
-    </LiveStage>
+    <FlowScreen name="booking-link" tourTitle="Your booking link">
+      <TopBar back="/settings" align="left" />
+      <Figure small caption="From their first idea to a booking request.">
+        Your booking link
+      </Figure>
+      <BookingCard />
+    </FlowScreen>
   );
 }
 
@@ -716,7 +487,10 @@ function ProfilePhone({
     form.showWebsite && form.websiteUrl,
   ].filter(Boolean) as string[];
   return (
-    <LiveStage className="iosm-phone-stage" label="Your profile on a client’s phone">
+    <LiveStage
+      className="iosm-phone-stage"
+      label="Your profile on a client’s phone"
+    >
       <span className="iosm-phone">
         <span className="iosm-phone-me">
           <Avatar name={user?.name} src={user?.avatar} />

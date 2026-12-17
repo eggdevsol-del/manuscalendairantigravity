@@ -1,24 +1,6 @@
 import { usePractice } from "@/features/practice/PracticeContext";
-import { isNativeApp } from "@/lib/platform";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useSearch, Redirect } from "wouter";
-import {
-  Briefcase,
-  Bell,
-  UserRound,
-  MapPin,
-  CalendarDays,
-  ShieldCheck,
-  HelpCircle,
-  LogOut,
-  RefreshCw,
-  CreditCard,
-  Database,
-  Plane,
-  Instagram,
-  Link2,
-  Users,
-} from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { APP_VERSION } from "@/lib/version";
 import { forceUpdate } from "@/lib/pwa";
@@ -29,38 +11,62 @@ import DataImport from "./DataImport";
 import Travel from "./Travel";
 import Notifications from "./Notifications";
 import { InstagramImport } from "./Integrations";
-import {
-  Action,
-  Avatar,
-  Row,
-  Screen,
-  SearchField,
-  Section,
-} from "../design/primitives";
 import { AccountEditor, BusinessEditor } from "./SettingsEditors";
-import { AppearanceCard, DepositCard } from "../flow/settings";
+import {
+  AppearanceCard,
+  BookingCard,
+  DepositCard,
+  HoursCard,
+  RemindersCard,
+  ServicesCard,
+} from "../flow/settings";
+import { PlanCard } from "../flow/money/index";
+import {
+  AvatarOrb,
+  Chip,
+  Figure,
+  FlowScreen,
+  Icon,
+  Row,
+  TopBar,
+  useReducedMotion,
+  type IconName,
+} from "../flow";
 import { trpc } from "@/lib/trpc";
-import { resolveDepositPercentage, resolvePaymentTier } from "@shared/fees";
 import { parseSchedule } from "../design/calendarDays";
 
-/** Route-backed settings preserve deep links and browser navigation. */
+/** The cards of the artist's Settings page, in order, with the chip that jumps to each. */
+const ARTIST_CARDS = [
+  ["booking", "Booking page"],
+  ["hours", "Hours"],
+  ["services", "Services"],
+  ["deposit", "Deposit"],
+  ["reminders", "Reminders"],
+  ["wallpaper", "Wallpaper"],
+  ["plan", "Your plan"],
+  ["more", "More"],
+] as const;
+const OTHER_CARDS = [
+  ["wallpaper", "Wallpaper"],
+  ["more", "More"],
+] as const;
+const cardId = (key: string) => `settings-${key}`;
+
+/**
+ * Settings: one page of live cards, each a control beside its preview, saved as it is touched. Chips at
+ * the top jump to a card; "/settings?show=<card>" opens the page at one (show=deposit as before).
+ *
+ * Pages the cards do not cover keep their own ?section= addresses and are listed on the last card, so
+ * every one of them stays one tap away.
+ */
 export default function Settings() {
-  const practice = usePractice();
-  const { user, logout } = useAuth();
-  const [, go] = useLocation();
+  const { user } = useAuth();
   const search = useSearch();
-  const section = new URLSearchParams(search).get("section");
-  const [filter, setFilter] = useState("");
-  const [error, setError] = useState("");
+  const params = new URLSearchParams(search);
+  const section = params.get("section");
   const artist = user?.role === "artist" || user?.role === "admin";
   const settingsPath =
     user?.role === "merchant" ? "/account-settings" : "/settings";
-  const back = () => go(settingsPath);
-  const values = useSettingValues(artist && !section);
-  // "/settings?show=deposit" opens the list with that card in view, once the card is drawn
-  const show = new URLSearchParams(search).get("show");
-  const matches = (words: string) =>
-    words.toLowerCase().includes(filter.trim().toLowerCase());
   if (section === "profile") return <AccountEditor />;
   if (section === "notifications") return <Notifications />;
   if (section === "business" && artist) return <BusinessEditor />;
@@ -75,209 +81,275 @@ export default function Settings() {
   if (section === "consultations" && artist) return <Consultations />;
   if (section === "danger-zone") return <AccountRemoval />;
   if (section === "portfolio") return <Redirect to="/artist-profile" />;
-  const groups = [
-    {
-      title: "Your account",
-      items: [
-        {
-          title: "Profile",
-          detail: "Name, photo and contact details",
-          icon: UserRound,
-          href: settingsPath + "?section=profile",
-        },
-        {
-          title: "Notifications",
-          detail:
-            values.alerts ??
-            (artist
-              ? "Device alerts and saved message templates"
-              : "Device alerts for updates and messages"),
-          icon: Bell,
-          href: settingsPath + "?section=notifications",
-        },
-      ],
-    },
-    ...(artist
-      ? [
-          {
-            title: "Your business",
-            items: [
-              {
-                title: "Business",
-                detail: "Earnings, shopfront, offers and studio",
-                icon: Briefcase,
-                href: "/business",
-              },
-              {
-                title: "Business details",
-                detail:
-                  values.business ??
-                  "Location, contact information and licence",
-                icon: MapPin,
-                href: settingsPath + "?section=business",
-              },
-              {
-                title: "Working hours & services",
-                detail: values.hours ?? "Availability, duration and pricing",
-                icon: CalendarDays,
-                href: "/work-hours",
-              },
-              {
-                title: "Booking link",
-                detail: values.link ?? "Client entry and intake settings",
-                icon: Link2,
-                href: settingsPath + "?section=booking-link",
-              },
-              {
-                title: "Travel & guest spots",
-                detail:
-                  values.travel ?? "Dates, destinations and nearby clients",
-                icon: Plane,
-                href: settingsPath + "?section=travel",
-              },
-              {
-                title: "Forms & consent",
-                detail: "Consent and medical templates",
-                icon: ShieldCheck,
-                href: settingsPath + "?section=regulation",
-              },
-              {
-                title: "Bank payouts",
-                detail: values.payouts ?? "Payment account and verification",
-                icon: CreditCard,
-                href: "/bank-payouts",
-              },
-              {
-                title: "Your plan",
-                detail:
-                  values.plan ??
-                  (isNativeApp()
-                    ? "Your current plan"
-                    : "Free, Pro and Studio"),
-                icon: CreditCard,
-                href: "/subscriptions",
-              },
-              {
-                title: "Studio",
-                detail: values.studio ?? "Team and shared workspace",
-                icon: Users,
-                href: "/studio",
-              },
-            ],
-          },
-          {
-            title: "Connections",
-            items: [
-              {
-                title: "Import clients",
-                detail: "Bring your existing records",
-                icon: Database,
-                href: settingsPath + "?section=data-import",
-              },
-              {
-                title: "Instagram import",
-                detail: "Manage connected portfolio media",
-                icon: Instagram,
-                href: settingsPath + "?section=instagram",
-              },
-            ],
-          },
-        ]
-      : []),
-    {
-      title: "Help & account controls",
-      items: [
-        {
-          title: "Your data and account",
-          detail: "Download your data or delete your account",
-          icon: ShieldCheck,
-          href: settingsPath + "?section=danger-zone",
-        },
-        {
-          title: "Privacy Policy",
-          detail: "What we collect and your choices",
-          icon: HelpCircle,
-          href: "/privacy",
-        },
-        {
-          title: "Terms of Service",
-          detail: "Fees, deposits and cancellations",
-          icon: HelpCircle,
-          href: "/terms",
-        },
-      ],
-    },
-  ];
   return (
-    <Screen
-      title="Settings"
-      back={
-        artist
-          ? "/business"
-          : user?.role === "merchant"
-            ? "/settings"
-            : "/bookings"
-      }
-    >
-      <Row
-        title={user?.name || "Your account"}
-        detail={user?.email}
-        icon={<Avatar name={user?.name} src={user?.avatar} />}
-        href={settingsPath + "?section=profile"}
-      />
-      <SearchField value={filter} onChange={setFilter} label="Find a setting" />
-      {groups.map(group => {
-        const items = group.items.filter(i =>
-          `${i.title} ${i.detail}`.toLowerCase().includes(filter.toLowerCase())
-        );
-        return items.length ? (
-          <Section title={group.title} key={group.title}>
-            {items.map(({ icon: Icon, ...item }) => (
-              <Row key={item.href} {...item} icon={<Icon />} />
-            ))}
-          </Section>
-        ) : null;
-      })}
-      {artist && matches("Deposit percentage payment split") && (
-        <DepositCard scrollIntoViewWhenReady={show === "deposit"} />
-      )}
-      {matches("Appearance wallpaper theme dark white colour") && (
-        <AppearanceCard />
-      )}
-      <Section title="This device">
-        <Row
-          title="Reload latest version"
-          detail={`Version ${APP_VERSION}`}
-          icon={<RefreshCw />}
-          onClick={() =>
-            practice ? practice.simulate("App update preview") : forceUpdate()
-          }
-        />
-      </Section>
-      <Action
-        tone="quiet"
-        onClick={async () => {
-          try {
-            await logout();
-            go("/login");
-          } catch {
-            setError("Couldn’t sign out. Please try again.");
-          }
-        }}
-      >
-        <LogOut />
-        Sign out
-      </Action>
-      {error && <p role="alert">{error}</p>}
-    </Screen>
+    <SettingsCards
+      artist={artist}
+      settingsPath={settingsPath}
+      show={params.get("show")}
+    />
   );
 }
 
-/** The current value of each setting, shown on the Settings list as in the prototype. Every value is read
+function SettingsCards({
+  artist,
+  settingsPath,
+  show,
+}: {
+  artist: boolean;
+  settingsPath: string;
+  show: string | null;
+}) {
+  const { user } = useAuth();
+  const reduced = useReducedMotion();
+  const cards = artist ? ARTIST_CARDS : OTHER_CARDS;
+  const jump = (key: string) => {
+    document.getElementById(cardId(key))?.scrollIntoView?.({
+      block: "start",
+      behavior: reduced ? "auto" : "smooth",
+    });
+  };
+  // a link to another card than the deposit (which brings itself into view once drawn) scrolls once
+  const shown = useRef(false);
+  useEffect(() => {
+    if (!user || shown.current || !show || show === "deposit") return;
+    if (!cards.some(([key]) => key === show)) return;
+    shown.current = true;
+    const frame = requestAnimationFrame(() =>
+      document
+        .getElementById(cardId(show))
+        ?.scrollIntoView?.({ block: "start" })
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [user, show, cards]);
+  return (
+    <FlowScreen name="settings" tourTitle="Settings">
+      <TopBar
+        back={
+          artist
+            ? "/dashboard"
+            : user?.role === "merchant"
+              ? "/settings"
+              : "/bookings"
+        }
+        align="left"
+      />
+      <Figure small caption="Everything saves as you touch it.">
+        Settings
+      </Figure>
+      <nav className="tf-set-jump" aria-label="Jump to a card">
+        {cards.map(([key, words]) => (
+          <Chip key={key} onClick={() => jump(key)}>
+            {words}
+          </Chip>
+        ))}
+      </nav>
+      {user && artist ? (
+        <>
+          <BookingCard id={cardId("booking")} />
+          <HoursCard id={cardId("hours")} />
+          <ServicesCard id={cardId("services")} />
+          <div id={cardId("deposit")} className="tf-set-anchor">
+            <DepositCard scrollIntoViewWhenReady={show === "deposit"} />
+          </div>
+          <RemindersCard
+            id={cardId("reminders")}
+            notificationsHref={`${settingsPath}?section=notifications`}
+          />
+        </>
+      ) : null}
+      <div id={cardId("wallpaper")} className="tf-set-anchor">
+        <AppearanceCard />
+      </div>
+      {user && artist ? (
+        <div id={cardId("plan")} className="tf-set-anchor tf-root">
+          <PlanCard />
+        </div>
+      ) : null}
+      <MoreSettings artist={artist} settingsPath={settingsPath} />
+    </FlowScreen>
+  );
+}
+
+type MoreRow = {
+  title: string;
+  sub: string;
+  icon: IconName;
+  href: string;
+};
+
+/** The last card: every settings page the cards above do not cover, then the account and the device. */
+function MoreSettings({
+  artist,
+  settingsPath,
+}: {
+  artist: boolean;
+  settingsPath: string;
+}) {
+  const practice = usePractice();
+  const { user, logout } = useAuth();
+  const [, go] = useLocation();
+  const [error, setError] = useState("");
+  const values = useSettingValues(artist);
+  const at = (s: string) => `${settingsPath}?section=${s}`;
+  const rows: MoreRow[] = [
+    {
+      title: "Notifications",
+      sub:
+        values.alerts ??
+        (artist
+          ? "Device alerts and saved message templates"
+          : "Device alerts for updates and messages"),
+      icon: "bell",
+      href: at("notifications"),
+    },
+    ...(artist
+      ? ([
+          {
+            title: "Business details",
+            sub: values.business ?? "Location, contact information and licence",
+            icon: "pin",
+            href: at("business"),
+          },
+          {
+            title: "Bank and payouts",
+            sub: values.payouts ?? "Payment account and verification",
+            icon: "card",
+            href: "/bank-payouts",
+          },
+          {
+            title: "Business",
+            sub: "Earnings, shopfront, offers and studio",
+            icon: "wallet",
+            href: "/business",
+          },
+          {
+            title: "Travel and guest spots",
+            sub: values.travel ?? "Dates, destinations and nearby clients",
+            icon: "move",
+            href: at("travel"),
+          },
+          {
+            title: "Forms and consent",
+            sub: "Consent and medical templates",
+            icon: "sign",
+            href: at("regulation"),
+          },
+          {
+            title: "Consultation requests",
+            sub: "The idea behind each appointment",
+            icon: "message",
+            href: at("consultations"),
+          },
+          {
+            title: "Studio",
+            sub: values.studio ?? "Team and shared workspace",
+            icon: "people",
+            href: "/studio",
+          },
+          {
+            title: "Import clients",
+            sub: "Bring your existing records",
+            icon: "box",
+            href: at("data-import"),
+          },
+          {
+            title: "Instagram import",
+            sub: "Manage connected portfolio media",
+            icon: "image",
+            href: at("instagram"),
+          },
+        ] satisfies MoreRow[])
+      : []),
+    {
+      title: "Your data and account",
+      sub: "Download your data or delete your account",
+      icon: "shield",
+      href: at("danger-zone"),
+    },
+    {
+      title: "Privacy",
+      sub: "What we collect and your choices",
+      icon: "eye",
+      href: "/privacy",
+    },
+    {
+      title: "Terms",
+      sub: "Fees, deposits and cancellations",
+      icon: "note",
+      href: "/terms",
+    },
+  ];
+  return (
+    <div className="tf-root">
+      <section
+        id={cardId("more")}
+        className="tf-card tf-set-card tf-set-card--jump tf-set-more"
+        aria-label="More settings"
+      >
+        <h2 className="tf-h">More settings</h2>
+        <Row
+          href={at("profile")}
+          lead={<AvatarOrb name={user?.name} src={user?.avatar} size={40} />}
+          title={user?.name || "Your account"}
+          sub={user?.email || "Name, photo and contact details"}
+          chevron
+        />
+        {rows.map(row => (
+          <Row
+            key={row.href}
+            href={row.href}
+            lead={
+              <span className="tf-set-more-icon">
+                <Icon name={row.icon} size={20} />
+              </span>
+            }
+            title={row.title}
+            sub={row.sub}
+            chevron
+          />
+        ))}
+        <Row
+          onClick={() =>
+            practice ? practice.simulate("App update preview") : forceUpdate()
+          }
+          lead={
+            <span className="tf-set-more-icon">
+              <Icon name="undo" size={20} />
+            </span>
+          }
+          title="Reload latest version"
+          sub={`Version ${APP_VERSION}`}
+        />
+        <Row
+          onClick={async () => {
+            try {
+              await logout();
+              go("/login");
+            } catch {
+              setError("Couldn’t sign out. Please try again.");
+            }
+          }}
+          lead={
+            <span className="tf-set-more-icon">
+              <Icon name="out" size={20} />
+            </span>
+          }
+          title="Sign out"
+        />
+        {error ? (
+          <p className="tf-set-warn" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+/** The current value of each setting, shown on the More settings card. Every value is read
  *  from the artist's own data; a row keeps its usual description until its value has loaded. */
 function useSettingValues(enabled: boolean) {
   const settings = trpc.artistSettings.get.useQuery(undefined, { enabled });
-  const plan = trpc.billing.subscriptionStatus.useQuery(undefined, { enabled });
   const stripe = trpc.artistSettings.getStripeConnectStatus.useQuery(
     undefined,
     {
@@ -286,17 +358,7 @@ function useSettingValues(enabled: boolean) {
   );
   const studio = trpc.studios.getCurrentStudio.useQuery(undefined, { enabled });
   const values: Partial<
-    Record<
-      | "alerts"
-      | "business"
-      | "hours"
-      | "link"
-      | "travel"
-      | "payouts"
-      | "plan"
-      | "studio",
-      string
-    >
+    Record<"alerts" | "business" | "travel" | "payouts" | "studio", string>
   > = {};
   if (typeof Notification !== "undefined")
     values.alerts =
@@ -310,15 +372,6 @@ function useSettingValues(enabled: boolean) {
     values.business =
       [s.businessName, s.businessAddress].filter(Boolean).join(" · ") ||
       "Add your business name and address";
-    const days = parseSchedule(s.workSchedule).filter(
-      (d: any) => d?.enabled && (d.type ?? "work") === "work"
-    ).length;
-    const services = parseSchedule(s.services).length;
-    const tier = resolvePaymentTier(plan.data?.tier ?? s.subscriptionTier);
-    values.hours = `${days} tattooing day${days === 1 ? "" : "s"} a week · ${services} service${services === 1 ? "" : "s"} · ${resolveDepositPercentage(tier, s.depositPercentage)}% deposit`;
-    values.link = s.publicSlug
-      ? `${window.location.host.replace(/^www\./, "")}/book/${s.publicSlug}${s.funnelEnabled === 0 ? " · paused" : ""}`
-      : "Not set up yet";
     const trips = (parseSchedule(s.travelDates) as any[])
       .filter(
         t => t?.endDate && t.endDate >= new Date().toLocaleDateString("en-CA")
@@ -328,7 +381,6 @@ function useSettingValues(enabled: boolean) {
       ? `${trips[0].location || "Next trip"} from ${new Date(`${trips[0].startDate}T12:00`).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}${trips.length > 1 ? ` · ${trips.length - 1} more` : ""}`
       : "No trips planned";
   }
-  if (plan.data?.tierLabel) values.plan = plan.data.tierLabel;
   if (stripe.data)
     values.payouts = !stripe.data.connected
       ? "Not set up"

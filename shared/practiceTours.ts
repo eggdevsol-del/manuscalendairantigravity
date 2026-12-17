@@ -402,20 +402,24 @@ export const PRACTICE_TOURS: Record<
     route: "/clients",
     steps: [
       action(
-        "Open Alex’s record",
+        "Open Alex’s card",
         "^Alex Taylor",
-        "Open the client record with history, contacts and references."
+        "Open their card: who they are, what they have paid and their next sitting."
       ),
       review(
-        "Review client history",
-        "Session history|Client information|Notes",
-        "Explore the record tabs and previous bookings."
+        "Review their card",
+        "^Notes$|Next sitting",
+        "Notes sit under their next sitting. Only you see them."
       ),
-      action("Open private notes", "^Notes$", "Open the client Notes tab."),
+      action(
+        "Open their sittings",
+        "^Sittings",
+        "Open the Sittings section for their bookings. Forms opens the same way."
+      ),
       action(
         "Save a private note",
-        "^Add note$|^Save note$",
-        "Write a note and submit the form.",
+        "^Add note$",
+        "Write a note, then use Add note.",
         "clientProfile.addClientNote"
       ),
     ],
@@ -607,20 +611,34 @@ export const PRACTICE_TOURS: Record<
     steps: [
       action(
         "Choose a supplier",
-        "Practice|Demo|Supply|Supplier",
-        "Browse a supplier’s products."
+        "Studio Tattoo Supply|Practice|Demo",
+        "Browse a supplier’s shelves."
       ),
       action(
         "Choose a product",
         "Cartridge|Ink|Product",
-        "Open the product detail and choose a variant and quantity."
+        "Open the product and choose an option."
       ),
-      action("Add to cart", "Add to cart", "Use the cart action."),
-      action("Open the cart", "Cart", "Review and adjust the cart quantities."),
+      action(
+        "Add to your tray",
+        "to your tray",
+        "Set a quantity on the bar and add it."
+      ),
+      review(
+        "Check your tray",
+        "^Your tray$|Platform fee",
+        "Each line, delivery and the platform fee before checkout."
+      ),
+      action(
+        "Open checkout",
+        "Slide to check out",
+        "Slide to open the secure checkout with the final total.",
+        "supplierOrders.createSupplierCheckout"
+      ),
       review(
         "Review checkout",
-        "Checkout|Delivery",
-        "Review delivery details, quantities and the total before checkout."
+        "Continue to secure checkout|Total due",
+        "Review the server’s totals before paying. Nothing is charged until the payment step."
       ),
     ],
   },

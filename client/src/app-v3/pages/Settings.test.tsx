@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
@@ -6,6 +6,29 @@ import { memoryLocation } from "wouter/memory-location";
 const mocks = vi.hoisted(() => ({
   user: { id: "qa-artist", role: "artist" } as any,
   queries: {} as Record<string, { data?: unknown; isLoading?: boolean }>,
+  native: false,
+}));
+vi.mock("@/lib/platform", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  isNativeApp: () => mocks.native,
+}));
+// the pages behind ?section= are their own; here only that each address opens its page
+vi.mock("./Notifications", () => ({
+  default: () => <h1>Notifications page</h1>,
+}));
+vi.mock("./Forms", () => ({ default: () => <h1>Forms page</h1> }));
+vi.mock("./Travel", () => ({ default: () => <h1>Travel page</h1> }));
+vi.mock("./DataImport", () => ({ default: () => <h1>Import page</h1> }));
+vi.mock("./Integrations", () => ({
+  InstagramImport: () => <h1>Instagram page</h1>,
+}));
+vi.mock("./AccountControls", () => ({
+  AccountRemoval: () => <h1>Your data page</h1>,
+  Consultations: () => <h1>Consultations page</h1>,
+}));
+vi.mock("./SettingsEditors", () => ({
+  AccountEditor: () => <h1>Profile page</h1>,
+  BusinessEditor: () => <h1>Business page</h1>,
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: mocks.user, logout: vi.fn() }),
@@ -106,5 +129,94 @@ describe("Settings: the deposit card", () => {
     mount("/settings");
     expect(screen.getByRole("slider", { name: "Deposit" })).toBeVisible();
     expect(scroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings: nothing is orphaned", () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    mocks.native = false;
+    mocks.user = { id: "qa-artist", role: "artist", name: "Mika" };
+    mocks.queries = {
+      "artistSettings.get": {
+        data: { depositPercentage: 30, subscriptionTier: "pro" },
+      },
+      "billing.subscriptionStatus": {
+        data: { tier: "pro", tierLabel: "Pro", subscriptionStatus: "active" },
+      },
+    };
+  });
+
+  it("lists every settings page the cards do not cover on the last card", () => {
+    mount("/settings");
+    const more = screen.getByRole("region", { name: "More settings" });
+    const hrefs = within(more)
+      .getAllByRole("link")
+      .map(a => a.getAttribute("href"));
+    for (const href of [
+      "/settings?section=profile",
+      "/settings?section=notifications",
+      "/settings?section=business",
+      "/bank-payouts",
+      "/settings?section=travel",
+      "/settings?section=regulation",
+      "/settings?section=consultations",
+      "/studio",
+      "/settings?section=data-import",
+      "/settings?section=instagram",
+      "/settings?section=danger-zone",
+      "/privacy",
+      "/terms",
+    ])
+      expect(hrefs).toContain(href);
+    expect(
+      within(more).getByRole("button", { name: /Reload latest version/ })
+    ).toBeVisible();
+    expect(
+      within(more).getByRole("button", { name: /Sign out/ })
+    ).toBeVisible();
+  });
+
+  it("jumps to each card from the chips at the top", () => {
+    mount("/settings");
+    const chips = screen.getByRole("navigation", { name: "Jump to a card" });
+    for (const name of ["Booking page", "Hours", "Services", "Reminders"])
+      expect(within(chips).getByRole("button", { name })).toBeVisible();
+  });
+
+  it.each([
+    ["profile", "Profile page"],
+    ["notifications", "Notifications page"],
+    ["business", "Business page"],
+    ["regulation", "Forms page"],
+    ["travel", "Travel page"],
+    ["data-import", "Import page"],
+    ["instagram", "Instagram page"],
+    ["consultations", "Consultations page"],
+    ["danger-zone", "Your data page"],
+  ])("still opens ?section=%s at its own page", (section, heading) => {
+    mount(`/settings?section=${section}`);
+    expect(screen.getByRole("heading", { name: heading })).toBeVisible();
+  });
+
+  it("opens the booking link page at ?section=booking-link", () => {
+    mount("/settings?section=booking-link");
+    expect(screen.getByRole("region", { name: "Booking page" })).toBeVisible();
+  });
+
+  it("shows no plan prices or way to buy in the native app", () => {
+    mocks.native = true;
+    mount("/settings");
+    const text = document.body.textContent ?? "";
+    expect(text).not.toMatch(
+      /A\$\s?99|A\$\s?499|per month|Upgrade|Choose Pro/i
+    );
+    expect(screen.queryByRole("button", { name: /Choose|Switch/i })).toBeNull();
+    // the plan card the "Your plan" chip jumps to still says which plan this is
+    const plan = document.getElementById("settings-plan")!;
+    expect(
+      within(plan).getByRole("heading", { name: "Your plan" })
+    ).toBeTruthy();
+    expect(within(plan).getByText("Pro")).toBeTruthy();
   });
 });

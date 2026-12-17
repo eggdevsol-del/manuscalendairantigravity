@@ -1,0 +1,500 @@
+/* Supplies in Flow, the pure part: the tray as lines priced from today's catalogue, its costs worked out
+   by the same rules the server charges with, the figure at the head of the screen and where an order is.
+   No React and no API here, so every rule is tested on its own. */
+import {
+  MIN_PLATFORM_FEE_CENTS,
+  PAYMENT_TIERS,
+  calculateTransactionFees,
+} from "@shared/fees";
+import { money } from "@/features/workspace/bookingPresentation";
+import { formatAud } from "../money";
+import {
+  freeDelivery,
+  matchOrderItem,
+  type StoreProduct,
+} from "../../design/supplyStore";
+
+const DAY = 86400000;
+const ms = (v: string | Date) => new Date(v).getTime();
+export const plural = (n: number, word: string, many = `${word}s`) =>
+  `${n} ${n === 1 ? word : many}`;
+/** Shopify names the only option of a product "Default Title"; it is not worth showing. */
+export const optionLabel = (name?: string | null) =>
+  !name || name === "Default Title" ? "" : name;
+
+/** Money in a supplier's or artist's currency: A$ words for Australian dollars, the app's formatter otherwise. */
+export function supplyMoney(cents: number, currency = "AUD") {
+  return currency.toUpperCase() === "AUD"
+    ? formatAud(cents)
+    : `${money(cents, currency.toUpperCase())} ${currency.toUpperCase()}`;
+}
+
+/**
+ * The most a tray line's bar runs to: the supplier's stock, kept to a length a finger can set one at a
+ * time. A larger amount already in the tray widens it, so nothing is cut back by the bar itself; the
+ * product sheet, with its plus and minus, goes further.
+ */
+export const BAR_MAX = 10;
+export const SHEET_MAX = 50;
+export const barMax = (stock: number, quantity = 0, most = BAR_MAX) =>
+  Math.max(0, Math.min(stock, Math.max(most, quantity)));
+
+/* ---------------------------------------------------------------- the tray */
+export type TrayLine = {
+  productId: number;
+  variantId: number;
+  title: string;
+  option: string;
+  priceCents: number;
+  stock: number;
+  /** 0 is a line taken out of this order: it stays in view until the page is left. */
+  quantity: number;
+  imageUrl: string | null;
+};
+
+/** The tray in catalogue order. Only ids and quantities are kept; prices and stock are today's. */
+export function trayLines(
+  products: StoreProduct[],
+  quantities: Record<number, number>
+): TrayLine[] {
+  return products.flatMap(p =>
+    p.variants.flatMap(v =>
+      v.id in quantities
+        ? [
+            {
+              productId: p.id,
+              variantId: v.id,
+              title: p.title,
+              option: optionLabel(v.name),
+              priceCents: v.priceCents,
+              stock: Math.max(0, v.stock),
+              quantity: Math.max(
+                0,
+                Math.min(quantities[v.id] || 0, Math.max(0, v.stock))
+              ),
+              imageUrl: p.imageUrl,
+            },
+          ]
+        : []
+    )
+  );
+}
+
+/**
+ * A saved tray checked against today's catalogue: options no longer sold or out of stock leave it, and a
+ * quantity above the stock comes down to it. `changed` says whether anything moved.
+ */
+export function fitToStock(
+  products: StoreProduct[],
+  quantities: Record<number, number>
+) {
+  const stock = new Map(
+    products.flatMap(p => p.variants.map(v => [v.id, v.stock] as const))
+  );
+  const next: Record<number, number> = {};
+  let changed = false;
+  for (const [key, qty] of Object.entries(quantities)) {
+    const id = Number(key);
+    const have = stock.get(id);
+    if (have === undefined || (have <= 0 && qty > 0)) {
+      changed = true;
+      continue;
+    }
+    if (qty > have) changed = true;
+    next[id] = Math.min(qty, have);
+  }
+  return { next, changed };
+}
+
+/** What a tray keeps between visits on this device: lines with something in them, nothing else. */
+export const keptQuantities = (quantities: Record<number, number>) =>
+  Object.fromEntries(
+    Object.entries(quantities).filter(
+      ([id, qty]) =>
+        Number.isInteger(Number(id)) &&
+        Number(id) > 0 &&
+        Number.isInteger(qty) &&
+        qty > 0
+    )
+  ) as Record<number, number>;
+
+export const countOf = (lines: { quantity: number }[]) =>
+  lines.reduce((n, l) => n + l.quantity, 0);
+export const subtotalOf = (lines: { quantity: number; priceCents: number }[]) =>
+  lines.reduce((n, l) => n + l.quantity * l.priceCents, 0);
+
+/* ---------------------------------------------------------------- costs */
+export type Rate = {
+  name: string;
+  priceCents: number;
+  currency?: string | null;
+  minOrderSubtotalCents: number | null;
+  maxOrderSubtotalCents: number | null;
+};
+
+/** The rates an order of this size can use, as checkout offers them. */
+export const eligibleRates = (rates: Rate[], subtotal: number) =>
+  rates.filter(
+    r =>
+      (r.minOrderSubtotalCents === null ||
+        subtotal >= r.minOrderSubtotalCents) &&
+      (r.maxOrderSubtotalCents === null || subtotal <= r.maxOrderSubtotalCents)
+  );
+
+/** The platform fee's words: "Platform fee, 3.4% (min A$5)". */
+export function feeLabel(currency = "AUD") {
+  const pct = Math.round(PAYMENT_TIERS.free.platformFeeRate * 1000) / 10;
+  const min = supplyMoney(MIN_PLATFORM_FEE_CENTS, currency).replace(
+    /\.00(?= |$)/,
+    ""
+  );
+  return `Platform fee, ${pct}% (min ${min})`;
+}
+
+export type SupplyCosts = {
+  subtotalCents: number;
+  /** The rate checkout starts on: the one picked, else the cheapest this order qualifies for. */
+  rate: Rate | null;
+  /** Null when no rate applies here and checkout works shipping out. */
+  shippingCents: number | null;
+  /** Null when the supplier sells in another currency: the fee is charged on the converted amount. */
+  feeCents: number | null;
+  /** Null unless every part above is known. */
+  totalCents: number | null;
+  /** Free-delivery progress, only where the supplier's free rate starts at an order size. */
+  free: ReturnType<typeof freeDelivery>;
+  /** The artist pays in another currency, converted at checkout. */
+  converted: boolean;
+};
+
+/**
+ * The tray's costs as checkout will charge them (server/routers/supplierOrders.ts): the products at
+ * today's prices, the shipping rate checkout starts on, and the platform fee from shared/fees on the
+ * products. The fee rate and its minimum are the same on every plan, so the plan does not change it.
+ * Prices are only converted when the supplier sells in another currency; then the fee and the total are
+ * left to checkout rather than guessed.
+ */
+export function supplyCosts(input: {
+  subtotalCents: number;
+  rates: Rate[] | null;
+  chosen?: string | null;
+  supplierCurrency: string;
+  artistCurrency?: string | null;
+}): SupplyCosts {
+  const { subtotalCents } = input;
+  const converted =
+    !!input.artistCurrency &&
+    input.artistCurrency.toUpperCase() !== input.supplierCurrency.toUpperCase();
+  const eligible = input.rates ? eligibleRates(input.rates, subtotalCents) : [];
+  const rate =
+    eligible.find(r => r.name === input.chosen) ??
+    [...eligible].sort((a, b) => a.priceCents - b.priceCents)[0] ??
+    null;
+  const shippingCents = subtotalCents ? (rate ? rate.priceCents : null) : 0;
+  const feeCents = !subtotalCents
+    ? 0
+    : converted
+      ? null
+      : calculateTransactionFees(subtotalCents, "free").platformFeeCents;
+  // progress only where free delivery has a threshold; free without one is just the Shipping line
+  const reach = input.rates ? freeDelivery(input.rates, subtotalCents) : null;
+  const free = reach && reach.min > 0 ? reach : null;
+  return {
+    subtotalCents,
+    rate,
+    shippingCents,
+    feeCents,
+    totalCents:
+      shippingCents === null || feeCents === null
+        ? null
+        : subtotalCents + shippingCents + feeCents,
+    free,
+    converted,
+  };
+}
+
+/** The free-delivery line: how far to go, or that this order has it. */
+export function deliveryText(
+  free: { min: number; short: number } | null,
+  subtotal: number,
+  currency: string
+) {
+  if (!free) return "";
+  const short = (c: number) =>
+    supplyMoney(c, currency).replace(/\.00(?= |$)/, "");
+  if (!subtotal) return `Free delivery over ${short(free.min)}`;
+  return free.short > 0
+    ? `${short(free.short)} more for free delivery`
+    : "Free delivery on this order";
+}
+
+/* ---------------------------------------------------------------- dates */
+export const dayText = (v: string | Date, now = Date.now()) => {
+  const d = new Date(v);
+  const days = Math.round(
+    (new Date(now).setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) /
+      DAY
+  );
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return d
+    .toLocaleDateString("en-AU", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year:
+        d.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric",
+    })
+    .replace(",", "");
+};
+export const dateText = (v: string | Date) =>
+  new Date(v).toLocaleDateString("en-AU", { day: "numeric", month: "long" });
+
+/* ---------------------------------------------------------------- orders */
+export type SupplyOrder = {
+  id: number;
+  supplierId: number;
+  status: string | null;
+  createdAt: string | Date;
+  subtotalCents: number;
+  shippingCents: number;
+  platformFeeCents: number;
+  totalCents: number;
+  currency: string;
+  shopifyDraftOrderId?: string | null;
+  shopifyDraftOrderName?: string | null;
+  supplier?: {
+    name: string;
+    isActive?: number | null;
+    merchantId?: number | null;
+    contactEmail?: string | null;
+  } | null;
+  items: {
+    id?: number;
+    supplierProductId: number;
+    variantId: number | null;
+    productTitle: string;
+    variantTitle: string | null;
+    quantity: number;
+    priceCents: number;
+  }[];
+};
+
+export const ORDER_STEPS = ["Ordered", "Paid", "Sent to supplier"] as const;
+
+/**
+ * How long an unfinished checkout is treated as possibly paid, waiting on Stripe's confirmation. The
+ * server never marks an abandoned checkout as failed (it stays pending), so an older pending order is
+ * one that was not paid for.
+ */
+export const CHECKOUT_WAIT_MS = 60 * 60 * 1000;
+
+export type OrderState = {
+  label: string;
+  tone: "paid" | "attention" | undefined;
+  /** The step reached in `steps`, or null when there are no steps to show. */
+  step: number | null;
+  steps: readonly string[] | null;
+  detail: string;
+};
+
+/**
+ * Where an order is, from what the server records: pending, paid, failed or refunded, and, for a
+ * supplier that runs its own store, whether its draft order was created. Every checkout starts as a
+ * pending order and nothing marks a closed one as failed, so pending only says checkout was started.
+ * Only suppliers that run their own store are passed the order by Tattoi; for the rest the payment is
+ * the last thing recorded. Tattoi is not told when an order ships or arrives, so nothing says it has.
+ */
+export function orderState(order: SupplyOrder): OrderState {
+  const supplier = order.supplier?.name || "the supplier";
+  switch (order.status) {
+    case "pending":
+      return {
+        label: "Checkout not finished",
+        tone: undefined,
+        step: null,
+        steps: null,
+        detail:
+          "If you paid, this changes to Paid within a few minutes. If you closed checkout, nothing was charged.",
+      };
+    case "paid":
+      if (!order.supplier?.merchantId)
+        return {
+          label: "Paid",
+          tone: "paid",
+          step: null,
+          steps: null,
+          detail: `Payment is recorded. Shipping confirmation comes from ${supplier}.`,
+        };
+      return order.shopifyDraftOrderId
+        ? {
+            label: "Sent to supplier",
+            tone: "paid",
+            step: 3,
+            steps: ORDER_STEPS,
+            detail: `${supplier} has the order${order.shopifyDraftOrderName ? ` as ${order.shopifyDraftOrderName}` : ""}. Shipping confirmation comes from them.`,
+          }
+        : {
+            label: "Paid",
+            tone: "paid",
+            step: 2,
+            steps: ORDER_STEPS,
+            detail: `Payment is recorded and the order is being sent to ${supplier}’s store.`,
+          };
+    case "failed":
+      return {
+        label: "Payment failed",
+        tone: "attention",
+        step: null,
+        steps: null,
+        detail: "Nothing was charged for this order.",
+      };
+    case "refunded":
+      return {
+        label: "Refunded",
+        tone: undefined,
+        step: null,
+        steps: null,
+        detail: "This order was refunded.",
+      };
+    default:
+      return {
+        label: order.status
+          ? order.status.charAt(0).toUpperCase() + order.status.slice(1)
+          : "Unknown",
+        tone: undefined,
+        step: null,
+        steps: null,
+        detail: "",
+      };
+  }
+}
+
+/** A pending order young enough that its payment may still be on its way from Stripe. */
+export const awaitingPayment = (order: SupplyOrder, now = Date.now()) =>
+  order.status === "pending" && now - ms(order.createdAt) < CHECKOUT_WAIT_MS;
+
+/** An order's items matched to today's catalogue, at the quantity ordered and never more than the stock. */
+export function orderAgainLines(order: SupplyOrder, products: StoreProduct[]) {
+  return order.items.flatMap(item => {
+    const variant = matchOrderItem(products, item)?.variant;
+    return variant && variant.stock > 0
+      ? [
+          {
+            variantId: variant.id,
+            quantity: Math.min(item.quantity, variant.stock),
+            stock: variant.stock,
+          },
+        ]
+      : [];
+  });
+}
+
+/** Raise each option to at least the order's quantity, never past its stock. */
+export function addAtLeast(
+  quantities: Record<number, number>,
+  lines: { variantId: number; quantity: number; stock: number }[]
+) {
+  const next = { ...quantities };
+  for (const line of lines)
+    next[line.variantId] = Math.min(
+      Math.max(next[line.variantId] || 0, line.quantity),
+      line.stock
+    );
+  return next;
+}
+
+/**
+ * The newest order worth a status card: one paid in the last fortnight, or a checkout started in the
+ * last hour that may still be confirming. `supplierId` null looks across every supplier; `skip` names
+ * checkouts closed here before paying, left out while they are still pending.
+ */
+export function orderInFlight(
+  orders: SupplyOrder[],
+  supplierId: number | null,
+  now = Date.now(),
+  skip: readonly number[] = []
+) {
+  const newest = orders
+    .filter(
+      o =>
+        (supplierId === null || o.supplierId === supplierId) &&
+        // an older pending order is a checkout that was left, not one in flight
+        (o.status !== "pending" ||
+          (awaitingPayment(o, now) && !skip.includes(o.id)))
+    )
+    .sort((a, b) => ms(b.createdAt) - ms(a.createdAt))[0];
+  return newest &&
+    (newest.status === "pending" || newest.status === "paid") &&
+    now - ms(newest.createdAt) < 14 * DAY
+    ? newest
+    : null;
+}
+
+/* ---------------------------------------------------------------- the figure */
+export type Rhythm = {
+  supplierId: number;
+  supplierName: string;
+  intervalDays: number;
+  dueAt: string | Date;
+  due: boolean;
+  sampleOrders: number;
+};
+
+export type SupplyFigure = { lead: string; value: string; caption: string };
+
+/**
+ * The one big figure, from only what the server knows: when a reorder is due from the gaps between paid
+ * orders (two or more), else what is in the tray, else the last order, else an empty tray.
+ */
+export function suppliesFigure(input: {
+  rhythm?: Rhythm | null;
+  trayCount: number;
+  traySubtotal: number;
+  currency: string | null;
+  lastOrder?: SupplyOrder | null;
+  chairHours?: number | null;
+  /** Say which supplier the rhythm is with: on the directory, where there may be several. */
+  nameSupplier?: boolean;
+  now?: number;
+}): SupplyFigure {
+  const now = input.now ?? Date.now();
+  const chair =
+    input.chairHours != null
+      ? ` ${plural(Math.round(input.chairHours), "chair hour")} booked in the next 2 weeks.`
+      : "";
+  // the server needs two paid visits before it suggests a rhythm; one is not a rhythm
+  const r =
+    input.rhythm && input.rhythm.sampleOrders >= 2 ? input.rhythm : null;
+  if (r) {
+    const days = Math.ceil((ms(r.dueAt) - now) / DAY);
+    const about = `You restock${input.nameSupplier ? ` from ${r.supplierName}` : ""} about every ${plural(r.intervalDays, "day")}, going by ${plural(r.sampleOrders, "paid order")}.`;
+    return r.due || days <= 0
+      ? { lead: "Reorder due", value: "now", caption: about + chair }
+      : {
+          lead: "Reorder due in",
+          value: plural(days, "day"),
+          caption: about + chair,
+        };
+  }
+  if (input.trayCount)
+    return {
+      lead: "In your tray",
+      value: plural(input.trayCount, "item"),
+      caption: input.currency
+        ? `${supplyMoney(input.traySubtotal, input.currency)} at today’s prices, before delivery and fees.`
+        : "Across suppliers in different currencies, before delivery and fees.",
+    };
+  if (input.lastOrder)
+    return {
+      lead: "Last ordered",
+      value: dayText(input.lastOrder.createdAt, now),
+      caption: `${plural(countOf(input.lastOrder.items), "item")} from ${input.lastOrder.supplier?.name || "your supplier"}, ${supplyMoney(input.lastOrder.totalCents, input.lastOrder.currency)} paid.${chair}`,
+    };
+  return {
+    lead: "Your tray is",
+    value: "empty",
+    caption:
+      "Pick what you need from a supplier. Nothing is paid until checkout.",
+  };
+}

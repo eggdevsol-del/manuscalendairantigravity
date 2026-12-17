@@ -1,0 +1,667 @@
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { trpc } from "@/lib/trpc";
+import { instant, statusLabel } from "@/features/workspace/bookingPresentation";
+import {
+  CLIENT_DETAILS_PENDING,
+  CLIENT_NOTES_PENDING,
+  isForbidden,
+} from "../../design/ClientNotes";
+import { Button, Card, Row, StatusLine, TextField } from "../controls";
+import { Money } from "../Figure";
+import { Icon } from "../icons";
+import { formatAud, formatAudShort } from "../money";
+import { AvatarOrb, Ring } from "../Ring";
+import { FlowSheet, SheetFoot } from "../Sheet";
+import { readableError, useConfirmed } from "../useConfirmed";
+import { fmtDate, fmtDay, fmtDayTime } from "../home/homeData";
+import { openQuote } from "../quote";
+import { openSitting } from "../sitting";
+import { SavedTick, useSavedTick } from "../settings/SavedTick";
+import {
+  projectText,
+  type PersonInput,
+  type PersonSummary,
+} from "./peopleData";
+import "./people.css";
+
+type Row = Record<string, any>;
+
+export interface ClientCardProps {
+  /** The client shown. Kept by the caller while the sheet falls closed. */
+  clientId: string | null;
+  open: boolean;
+  onClose: () => void;
+  /** Their entry in the client list, which says whether their details are open to the artist. */
+  listed?: (PersonInput & { email?: string | null }) | null;
+  /** Their sittings, read from the calendar. */
+  summary?: PersonSummary | null;
+  /** The calendar row of a sitting, to open the Sitting sheet without a second lookup. */
+  rowOf?: (appointmentId: number) => Row | null;
+  /** A name to show until their records arrive, such as the one just typed to add them. */
+  name?: string | null;
+  /** The calendar has been read. Until then the card reads the next sitting from their own record. */
+  calendarReady?: boolean;
+  /** Add a history entry while open (a router kept in memory). */
+  trapBack?: boolean;
+}
+
+/* A note typed but not added yet is kept per client while the app is open, so closing the card,
+   or going to Message, does not lose it. */
+const drafts = new Map<string, string>();
+/** Forget kept note drafts (tests). */
+export function resetNoteDrafts() {
+  drafts.clear();
+}
+
+/** The client card: who they are, what they have paid, their next sitting, notes, Message and Book in. */
+export function ClientCard({
+  clientId,
+  open,
+  onClose,
+  listed,
+  summary,
+  rowOf,
+  name,
+  calendarReady = true,
+  trapBack,
+}: ClientCardProps) {
+  // someone just added is not in the client list yet: their own record has their name
+  const [loaded, setLoaded] = useState<{ id: string; name: string } | null>(
+    null
+  );
+  const loadedName = loaded && loaded.id === clientId ? loaded.name : null;
+  return (
+    <FlowSheet
+      open={open && !!clientId}
+      onClose={onClose}
+      title={loadedName || listed?.name || summary?.name || name || "Client"}
+      tall
+      trapBack={trapBack}
+      className="tf-sheet--client-card"
+    >
+      {clientId ? (
+        <ClientCardBody
+          key={clientId}
+          clientId={clientId}
+          listed={listed}
+          summary={summary}
+          rowOf={rowOf}
+          calendarReady={calendarReady}
+          onName={name => setLoaded({ id: clientId, name })}
+        />
+      ) : null}
+    </FlowSheet>
+  );
+}
+
+interface Session {
+  id: number;
+  title?: string | null;
+  projectName?: string | null;
+  startTime: string | Date;
+  timeZone?: string | null;
+  status: string;
+  conversationId?: number | null;
+  paidCents: number;
+}
+interface Note {
+  id: string | number;
+  note?: string | null;
+  createdAt?: string | Date | null;
+}
+interface Form {
+  id: number;
+  title?: string | null;
+  status: string;
+  appointmentId?: number | null;
+}
+
+export function ClientCardBody({
+  clientId,
+  listed,
+  summary,
+  rowOf,
+  calendarReady = true,
+  onName,
+}: Omit<ClientCardProps, "open" | "trapBack" | "onClose" | "name"> & {
+  clientId: string;
+  /** Their name, once their own record has it. */
+  onName?: (name: string) => void;
+}) {
+  const query = trpc.projects.clientWorkspace.useQuery(
+    { clientId },
+    { retry: (count, error) => !isForbidden(error) && count < 2 }
+  );
+  const data = query.data as
+    | {
+        client?: {
+          name?: string | null;
+          email?: string | null;
+          phone?: string | null;
+          avatar?: string | null;
+        } | null;
+        profileAvailable?: boolean;
+        conversationId?: number | null;
+        sessions: Session[];
+        notes: Note[];
+        forms: Form[];
+      }
+    | undefined;
+  const ownName = data?.client?.name?.trim() || "";
+  useEffect(() => {
+    if (ownName) onName?.(ownName);
+    // onName is a fresh function each render; only the name matters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownName]);
+  const name = ownName || listed?.name || summary?.name || "Client";
+
+  if (isForbidden(query.error))
+    return (
+      <Card className="tf-ppl-notice" role="status">
+        <p className="tf-h">Not one of your clients yet</p>
+        <p className="tf-sub">
+          {name === "Client" ? "This person" : name} isn’t one of your clients
+          yet, so there is nothing to show here. They appear in your people once
+          they send you a request or a message.
+        </p>
+      </Card>
+    );
+  if (!data) {
+    if (query.error)
+      return (
+        <Card className="tf-ppl-notice" role="alert">
+          <p className="tf-h">Their card could not be loaded</p>
+          <p className="tf-sub">Check the connection and try again.</p>
+          <Button block onClick={() => void query.refetch()}>
+            Try again
+          </Button>
+        </Card>
+      );
+    return (
+      <div className="tf-ppl-wait" role="status" aria-live="polite">
+        <span className="tf-ppl-wait-orb" aria-hidden="true" />
+        <span className="tf-sr">Loading their card</span>
+      </div>
+    );
+  }
+
+  // either answer may hold the details back: the client list, or the workspace itself
+  const limited =
+    listed?.profileAvailable === false || data.profileAvailable === false;
+  const project = summary?.project ?? null;
+  const spent = data.sessions.reduce((sum, s) => sum + (s.paidCents || 0), 0);
+  const conversationId = data.conversationId ?? null;
+  const email = limited ? null : data.client?.email;
+  const phone = limited ? null : data.client?.phone;
+  const now = Date.now();
+  // the calendar is not read yet, or failed: their own record still has their sittings
+  const ahead = !calendarReady || !summary ? nextOf(data.sessions, now) : null;
+  const headLine = project
+    ? projectText(project)
+    : ahead
+      ? ahead.projectName || ahead.title || "A sitting is booked"
+      : summary?.unconfirmed
+        ? "A date is waiting to be confirmed"
+        : (summary ? summary.comingUp : !calendarReady && !!listed?.hasUpcoming)
+          ? "Has a sitting coming up"
+          : "Nothing booked yet";
+
+  return (
+    <div className="tf-ppl-card">
+      <div className="tf-ppl-card-head">
+        <AvatarOrb
+          name={name}
+          src={data.client?.avatar ?? summary?.avatar}
+          size={84}
+          ring={{
+            value: project?.progress ?? 0,
+            label: project ? projectText(project) : undefined,
+          }}
+        />
+        <div className="tf-grow">
+          <p className="tf-ppl-card-line">{headLine}</p>
+          {limited ? (
+            <p className="tf-cap">{CLIENT_DETAILS_PENDING}</p>
+          ) : email || phone ? (
+            <p className="tf-cap tf-ppl-contact">
+              {email ? <a href={`mailto:${email}`}>{email}</a> : null}
+              {email && phone ? <span aria-hidden="true">, </span> : null}
+              {phone ? <a href={`tel:${phone}`}>{phone}</a> : null}
+            </p>
+          ) : (
+            <p className="tf-cap">No email or phone number on their record.</p>
+          )}
+        </div>
+      </div>
+
+      <Card className="tf-ppl-facts">
+        <div className="tf-grow">
+          <p className="tf-figure tf-figure--sm">
+            <Money cents={spent} short format={formatAud} />
+          </p>
+          <p className="tf-cap">
+            {spent
+              ? "paid by them towards their sittings, before fees"
+              : "nothing paid yet"}
+          </p>
+        </div>
+        {project && project.total > 1 ? (
+          <Ring
+            value={project.progress}
+            size={76}
+            label={`${project.done} of ${project.total}`}
+            sub="sittings"
+            title={project.name}
+            ariaLabel={`${project.name}: ${project.done} of ${project.total} sittings done`}
+          />
+        ) : null}
+      </Card>
+
+      <NextRow
+        summary={summary}
+        ahead={ahead}
+        now={now}
+        rowOf={rowOf}
+        conversationId={conversationId}
+      />
+
+      <Notes
+        clientId={clientId}
+        limited={limited}
+        query={query}
+        notes={data.notes}
+      />
+
+      <Disclosure
+        title="Sittings"
+        trail={data.sessions.length ? String(data.sessions.length) : "None yet"}
+      >
+        {data.sessions.length ? (
+          <div className="tf-ppl-list">
+            {data.sessions.map(s => (
+              <Row
+                key={s.id}
+                title={s.projectName || s.title || "Sitting"}
+                sub={`${fmtDayTime(instant(s.startTime).getTime(), now)} · ${statusLabel(s.status)} · ${formatAudShort(s.paidCents || 0)} paid`}
+                chevron
+                onClick={() =>
+                  openSitting({
+                    appointmentId: s.id,
+                    conversationId: s.conversationId ?? conversationId,
+                    startsAt: instant(s.startTime).getTime(),
+                    row: rowOf?.(s.id) ?? null,
+                  })
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="tf-sub">No sittings yet. Book in sends them a quote.</p>
+        )}
+      </Disclosure>
+
+      <Disclosure
+        title="Forms"
+        trail={data.forms.length ? String(data.forms.length) : "None yet"}
+      >
+        {data.forms.length ? (
+          <div className="tf-ppl-list">
+            {data.forms.map(f => (
+              <Row
+                key={f.id}
+                lead={
+                  <span className="tf-ppl-form-icon" aria-hidden="true">
+                    <Icon
+                      name={f.status === "signed" ? "check" : "sign"}
+                      size={18}
+                    />
+                  </span>
+                }
+                title={f.title || "Form"}
+                sub={statusLabel(f.status)}
+                chevron={!!f.appointmentId && !!conversationId}
+                href={
+                  f.appointmentId && conversationId
+                    ? `/projects/${conversationId}?session=${f.appointmentId}`
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <p className="tf-sub">
+            No forms yet. Consent forms you send for a sitting show here.
+          </p>
+        )}
+      </Disclosure>
+
+      {conversationId ? null : (
+        <p className="tf-cap" role="status">
+          There is no conversation with them yet, so there is nothing to message
+          into. Book in starts one when the quote is sent.
+        </p>
+      )}
+      <SheetFoot className="tf-ppl-foot">
+        <Button
+          big
+          icon="message"
+          href={conversationId ? `/chat/${conversationId}` : undefined}
+          disabled={!conversationId}
+        >
+          Message
+        </Button>
+        <Button
+          big
+          kind="primary"
+          icon="calendar"
+          // the Quote sheet opens over the card, so closing it comes back here
+          onClick={() =>
+            openQuote(conversationId ? { conversationId } : { clientId })
+          }
+        >
+          Book in
+        </Button>
+      </SheetFoot>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- next sitting, or why there is none */
+/** Their next sitting from their own record: not cancelled, not done and not yet started. */
+function nextOf(sessions: Session[], now: number): Session | null {
+  return (
+    sessions
+      .filter(
+        s =>
+          !["cancelled", "no-show", "completed"].includes(s.status) &&
+          instant(s.startTime).getTime() > now
+      )
+      .sort((a, b) => +instant(a.startTime) - +instant(b.startTime))[0] ?? null
+  );
+}
+
+/** What is still to pay, the same way the Sitting sheet says it; nothing when no price is set. */
+export function moneyLine(s: {
+  paidCents: number;
+  remainingCents: number;
+}): string | null {
+  if (s.remainingCents > 0)
+    return `${formatAudShort(s.remainingCents)} still to pay`;
+  if (s.paidCents > 0) return "Paid in full";
+  return null;
+}
+
+function NextRow({
+  summary,
+  ahead,
+  now,
+  rowOf,
+  conversationId,
+}: {
+  summary?: PersonSummary | null;
+  /** The next sitting from their own record, when the calendar cannot say. */
+  ahead: Session | null;
+  now: number;
+  rowOf?: (id: number) => Row | null;
+  conversationId: number | null;
+}) {
+  const next = summary?.next ?? null;
+  if (next) {
+    const bits = [
+      next.service +
+        (next.total > 1 ? `, sitting ${next.index} of ${next.total}` : ""),
+      moneyLine(next),
+    ].filter(Boolean);
+    return (
+      <Card
+        tight
+        className="tf-ppl-next"
+        onClick={() =>
+          openSitting({
+            appointmentId: next.id,
+            conversationId: next.conversationId ?? conversationId,
+            startsAt: next.start,
+            row: rowOf?.(next.id) ?? null,
+          })
+        }
+      >
+        <NextIcon />
+        <span className="tf-grow">
+          <span className="tf-cap tf-ppl-line">Next sitting</span>
+          <span className="tf-ppl-next-when">
+            {fmtDayTime(next.start, now)}
+          </span>
+          <span className="tf-sub tf-ppl-line">{bits.join(". ")}</span>
+        </span>
+        <span className="tf-ppl-next-chev" aria-hidden="true">
+          <Icon name="forward" size={18} />
+        </span>
+      </Card>
+    );
+  }
+  // the calendar is not read yet or failed: their own record still knows the next date
+  if (ahead) {
+    const at = instant(ahead.startTime).getTime();
+    return (
+      <Card
+        tight
+        className="tf-ppl-next"
+        onClick={() =>
+          openSitting({
+            appointmentId: ahead.id,
+            conversationId: ahead.conversationId ?? conversationId,
+            startsAt: at,
+          })
+        }
+      >
+        <NextIcon />
+        <span className="tf-grow">
+          <span className="tf-cap tf-ppl-line">Next sitting</span>
+          <span className="tf-ppl-next-when">{fmtDayTime(at, now)}</span>
+          <span className="tf-sub tf-ppl-line">
+            {ahead.projectName || ahead.title || "Sitting"}.{" "}
+            {statusLabel(ahead.status)}
+          </span>
+        </span>
+        <span className="tf-ppl-next-chev" aria-hidden="true">
+          <Icon name="forward" size={18} />
+        </span>
+      </Card>
+    );
+  }
+  let title: ReactNode = "Nothing booked";
+  let sub = "Book in sends them a quote with a date already picked.";
+  if (summary?.comingUp) {
+    title = "Has a sitting coming up";
+    sub = "Your calendar did not load, so its date is not shown here.";
+  } else if (summary?.unconfirmed) {
+    title = <StatusLine tone="waiting">Not confirmed yet</StatusLine>;
+    sub = "They have a date waiting to be confirmed. It shows here once it is.";
+  } else if (summary?.project?.unfinished) {
+    const p = summary.project;
+    title = <StatusLine tone="attention">Due back</StatusLine>;
+    sub = `${p.name} is unfinished, ${p.done} of ${p.total} sittings done and no date set.`;
+  } else if (summary?.last) {
+    sub = `Last sitting ${fmtDay(summary.last.start, now) === "Yesterday" ? "yesterday" : fmtDate(summary.last.start)}, ${summary.last.service}.`;
+  } else if (summary?.hasLead) {
+    title = <StatusLine tone="waiting">Sent a request</StatusLine>;
+    sub = "Book in sends them a quote.";
+  }
+  return (
+    <Card tight className="tf-ppl-next tf-ppl-next--plain">
+      <NextIcon />
+      <span className="tf-grow">
+        <span className="tf-ppl-next-when">{title}</span>
+        <span className="tf-sub tf-ppl-line">{sub}</span>
+      </span>
+    </Card>
+  );
+}
+
+const NextIcon = () => (
+  <span className="tf-ppl-next-icon" aria-hidden="true">
+    <Icon name="calendar" size={20} />
+  </span>
+);
+
+/* ---------------------------------------------------------------- notes */
+function Notes({
+  clientId,
+  limited,
+  query,
+  notes,
+}: {
+  clientId: string;
+  limited: boolean;
+  query: { refetch: () => unknown };
+  notes: Note[];
+}) {
+  const [draft, setDraftState] = useState(() => drafts.get(clientId) ?? "");
+  const setDraft = (value: string) => {
+    setDraftState(value);
+    if (value) drafts.set(clientId, value);
+    else drafts.delete(clientId);
+  };
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const tick = useSavedTick();
+  const add = trpc.clientProfile.addClientNote.useMutation({
+    onSuccess: (_data, sent) => {
+      // a draft changed while the save was on its way is kept
+      if ((drafts.get(sent.clientId) ?? "").trim() === sent.note)
+        drafts.delete(sent.clientId);
+      setDraftState(prev => (prev.trim() === sent.note ? "" : prev));
+      tick.show();
+      void query.refetch();
+    },
+  });
+  const remove = trpc.clientProfile.deleteClientNote.useMutation();
+  const removing = useConfirmed<{ id: string }>({
+    run: ({ id }) => remove.mutateAsync({ noteId: id }),
+    optimistic: ({ id }) => {
+      setHidden(prev => new Set(prev).add(id));
+      return () =>
+        setHidden(prev => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+    },
+    text: "Removing the note",
+    doneText: "Note removed",
+    undoneText: "Note kept",
+    onDone: () => void query.refetch(),
+  });
+  // the server may refuse a save for someone the list has not caught up on
+  const pending = limited || isForbidden(add.error);
+  const save = () => {
+    const note = draft.trim();
+    if (note && !add.isPending) add.mutate({ clientId, note });
+  };
+  const shown = notes.filter(n => !hidden.has(String(n.id)));
+  const now = Date.now();
+  return (
+    <section className="tf-ppl-notes" aria-label="Notes">
+      <div className="tf-ppl-sechead">
+        <h3 className="tf-over">Notes</h3>
+        <span className="tf-cap">Only you see these</span>
+        <SavedTick on={tick.on} words="Note saved" className="tf-ppl-saved" />
+      </div>
+      {pending ? (
+        <p className="tf-sub">
+          {shown.length
+            ? "New notes open up once they reply to you, book or pay. Earlier notes stay below."
+            : CLIENT_NOTES_PENDING}
+        </p>
+      ) : (
+        <div className="tf-ppl-inline">
+          <TextField
+            label="Add a note"
+            hideLabel
+            placeholder="Add a note"
+            value={draft}
+            maxLength={500}
+            enterKeyHint="done"
+            disabled={add.isPending}
+            onChange={setDraft}
+            onEnter={save}
+            tone={add.error ? "bad" : undefined}
+            hint={
+              add.error
+                ? `${readableError(add.error)}. Your note is still here.`
+                : undefined
+            }
+          />
+          <Button
+            aria-label="Add note"
+            disabled={!draft.trim() || add.isPending}
+            onClick={save}
+          >
+            {add.isPending ? "Saving" : "Add"}
+          </Button>
+        </div>
+      )}
+      {shown.length ? (
+        <ul className="tf-ppl-note-list">
+          {shown.map(n => (
+            <li key={n.id} className="tf-ppl-note">
+              <div className="tf-grow">
+                <p className="tf-ppl-note-text">{n.note}</p>
+                {n.createdAt ? (
+                  <p className="tf-cap">
+                    {fmtDay(instant(n.createdAt).getTime(), now)}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="tf-iconbtn tf-ppl-note-x"
+                aria-label="Remove this note"
+                onClick={() => removing.confirm({ id: String(n.id) })}
+              >
+                <Icon name="trash" size={18} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------------- a calm section that opens */
+function Disclosure({
+  title,
+  trail,
+  children,
+}: {
+  title: string;
+  trail?: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <section className="tf-ppl-more">
+      <h3 className="tf-ppl-more-h">
+        <button
+          type="button"
+          className="tf-ppl-more-btn"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(o => !o)}
+        >
+          <span className="tf-over">{title}</span>
+          <span className="tf-cap">{trail}</span>
+          <Icon
+            name="down"
+            size={18}
+            className={open ? "tf-ppl-chev is-open" : "tf-ppl-chev"}
+          />
+        </button>
+      </h3>
+      <div id={id} hidden={!open} className="tf-ppl-more-body">
+        {children}
+      </div>
+    </section>
+  );
+}

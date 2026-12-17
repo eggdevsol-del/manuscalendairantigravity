@@ -312,3 +312,51 @@ describe("practice arrival reads as the server reports it", () => {
     expect(row.pendingRequest).toMatchObject({ id: 1 });
   });
 });
+
+describe("practice client notes and cards", () => {
+  it("keeps note ids unique, newest first and per client, as the server does", () => {
+    let s = seedPractice();
+    const add = (clientId: string, note: string) => {
+      s = mutatePracticeControl(s, "clientProfile.addClientNote", {
+        clientId,
+        note,
+      }).state;
+    };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
+    add("practice-client", "First");
+    vi.setSystemTime(new Date("2026-12-01T11:00:00Z"));
+    add("practice-client", "Second");
+    vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+    add("practice-sam", "For Sam");
+    const first = queryPracticeControl(s, "clientProfile.getClientNotes", {
+      clientId: "practice-client",
+    });
+    expect(first.map((n: any) => n.note)).toEqual(["Second", "First"]);
+    s = mutatePracticeControl(s, "clientProfile.deleteClientNote", {
+      noteId: first[1].id,
+    }).state;
+    vi.setSystemTime(new Date("2026-12-01T13:00:00Z"));
+    add("practice-client", "Third");
+    const ids = (s.sandbox?.notes ?? []).map((n: any) => n.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(
+      queryPracticeControl(s, "projects.clientWorkspace", {
+        clientId: "practice-client",
+      }).notes.map((n: any) => n.note)
+    ).toEqual(["Third", "Second"]);
+  });
+
+  it("refuses a card for someone who is not the artist's client", () => {
+    const s = seedPractice();
+    let refused: any = null;
+    try {
+      queryPracticeControl(s, "projects.clientWorkspace", {
+        clientId: "someone-else",
+      });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused?.error?.data?.code).toBe("FORBIDDEN");
+  });
+});

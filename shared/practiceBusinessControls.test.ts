@@ -49,6 +49,10 @@ describe("connected artist practice outcomes", () => {
       query(state, "suppliers.getSupplierProducts", {})[0].variants[0]
         .inventoryCount
     ).toBe(7);
+    // the practice supplier runs no store, so, as the webhook does, nothing is passed on to one
+    expect(
+      query(state, "supplierOrders.getSupplierOrderStatus", { orderId: 1 })
+    ).toMatchObject({ shopifyDraftOrderId: null, shopifyDraftOrderName: null });
     expect(
       query(state, "supplierOrders.getReorderRecommendations", {})[0].items[0]
         .quantity

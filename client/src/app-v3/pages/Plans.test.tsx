@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -49,6 +49,7 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 import Plans from "./Plans";
+import { PlanCard } from "../flow/money/PlanCard";
 import { PAGE_GUIDES } from "@/components/tooltip-tour/pageGuides";
 
 const purchaseWords =
@@ -64,15 +65,23 @@ beforeEach(() => {
     stripeSubscriptionId: null,
   };
   mocks.offer.mockClear();
+  mocks.checkout.mockClear();
+  mocks.portal.mockClear();
   mocks.earnings.mockClear();
 });
 
 describe("Plans on the web", () => {
-  it("shows prices and lets a Free artist choose Pro", () => {
+  it("shows prices and lets a Free artist choose Pro through checkout", () => {
     render(<Plans />);
-    expect(screen.getByRole("button", { name: "Choose Pro" })).toBeTruthy();
     expect(screen.getByText("$99.00")).toBeTruthy();
     expect(screen.getByText("$499.00")).toBeTruthy();
+    // nothing is bought until a plan is picked and its own button is pressed
+    expect(screen.queryByRole("button", { name: "Choose Pro" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /^Pro,/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose Pro" }));
+    expect(mocks.checkout).toHaveBeenCalledTimes(1);
+    expect(mocks.checkout).toHaveBeenCalledWith({});
+    fireEvent.click(screen.getByRole("radio", { name: /^Studio,/ }));
     expect(screen.getByRole("link", { name: "Set up Studio" })).toBeTruthy();
   });
 
@@ -84,9 +93,8 @@ describe("Plans on the web", () => {
       stripeSubscriptionId: "sub_1",
     };
     render(<Plans />);
-    expect(
-      screen.getByRole("button", { name: "Manage Pro billing" })
-    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Manage billing" }));
+    expect(mocks.portal).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -124,5 +132,30 @@ describe("Plans in the native app", () => {
     expect(screen.getByText(/^Renews/)).toBeTruthy();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(container.textContent).not.toMatch(purchaseWords);
+  });
+
+  it("embeds on Money and Settings as the current plan only", () => {
+    for (const tier of ["free", "pro"]) {
+      mocks.status = {
+        tier,
+        tierLabel: tier === "pro" ? "Pro" : "Free",
+        renewalDate: null,
+        cancelAtPeriodEnd: false,
+        stripeSubscriptionId: tier === "pro" ? "sub_1" : null,
+      };
+      const { container, unmount } = render(
+        <div className="tf-root">
+          <PlanCard heading={false} />
+        </div>
+      );
+      expect(screen.getByText("Current plan")).toBeTruthy();
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(screen.queryAllByRole("radio")).toHaveLength(0);
+      expect(container.querySelector("a")).toBeNull();
+      expect(container.textContent).not.toMatch(purchaseWords);
+      unmount();
+    }
+    expect(mocks.offer).not.toHaveBeenCalled();
+    expect(mocks.earnings).not.toHaveBeenCalled();
   });
 });

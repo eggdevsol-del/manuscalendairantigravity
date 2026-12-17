@@ -1,0 +1,361 @@
+import { describe, expect, it } from "vitest";
+import { calculateTransactionFees } from "@shared/fees";
+import {
+  ORDER_STEPS,
+  addAtLeast,
+  awaitingPayment,
+  deliveryText,
+  feeLabel,
+  fitToStock,
+  keptQuantities,
+  orderAgainLines,
+  orderInFlight,
+  orderState,
+  plural,
+  suppliesFigure,
+  supplyCosts,
+  trayLines,
+  type Rate,
+  type SupplyOrder,
+} from "./supplyData";
+import type { StoreProduct } from "../../design/supplyStore";
+
+const DAY = 86400000;
+const now = Date.UTC(2027, 1, 10, 0);
+const products: StoreProduct[] = [
+  {
+    id: 1,
+    title: "Dynamic Black",
+    category: "Ink",
+    imageUrl: null,
+    variants: [
+      { id: 11, name: "240 ml", priceCents: 3800, stock: 4 },
+      { id: 12, name: "30 ml", priceCents: 1200, stock: 0 },
+    ],
+  },
+  {
+    id: 2,
+    title: "Round Liner 3RL",
+    category: "Needles",
+    imageUrl: null,
+    variants: [{ id: 21, name: "Default Title", priceCents: 4200, stock: 30 }],
+  },
+];
+const rates: Rate[] = [
+  {
+    name: "Standard",
+    priceCents: 1500,
+    minOrderSubtotalCents: null,
+    maxOrderSubtotalCents: 24999,
+  },
+  {
+    name: "Express",
+    priceCents: 2500,
+    minOrderSubtotalCents: null,
+    maxOrderSubtotalCents: null,
+  },
+  {
+    name: "Free",
+    priceCents: 0,
+    minOrderSubtotalCents: 25000,
+    maxOrderSubtotalCents: null,
+  },
+];
+const order = (over: Partial<SupplyOrder> = {}): SupplyOrder => ({
+  id: 12,
+  supplierId: 1,
+  status: "paid",
+  createdAt: new Date(now - 3 * DAY).toISOString(),
+  subtotalCents: 8000,
+  shippingCents: 1500,
+  platformFeeCents: 500,
+  totalCents: 10000,
+  currency: "AUD",
+  supplier: { name: "Northside Supply" },
+  items: [
+    {
+      supplierProductId: 1,
+      variantId: 11,
+      productTitle: "Dynamic Black",
+      variantTitle: "240 ml",
+      quantity: 6,
+      priceCents: 3800,
+    },
+    {
+      supplierProductId: 9,
+      variantId: 99,
+      productTitle: "Gone",
+      variantTitle: null,
+      quantity: 1,
+      priceCents: 100,
+    },
+  ],
+  ...over,
+});
+
+describe("the tray", () => {
+  it("prices lines from today's catalogue and holds quantities to stock", () => {
+    const lines = trayLines(products, { 11: 9, 21: 2 });
+    expect(lines.map(l => [l.variantId, l.quantity, l.option])).toEqual([
+      [11, 4, "240 ml"],
+      [21, 2, ""],
+    ]);
+  });
+  it("brings a saved tray down to stock and drops what is gone", () => {
+    expect(fitToStock(products, { 11: 9, 12: 1, 404: 2, 21: 3 })).toEqual({
+      next: { 11: 4, 21: 3 },
+      changed: true,
+    });
+    expect(fitToStock(products, { 21: 3 }).changed).toBe(false);
+  });
+  it("keeps only real lines with something in them", () => {
+    expect(keptQuantities({ 11: 2, 21: 0, 0: 3, 5: 1.5 } as any)).toEqual({
+      11: 2,
+    });
+  });
+});
+
+describe("costs", () => {
+  it("charges the platform fee exactly as shared/fees works it out", () => {
+    const costs = supplyCosts({
+      subtotalCents: 20800,
+      rates,
+      supplierCurrency: "AUD",
+      artistCurrency: "AUD",
+    });
+    expect(costs.rate?.name).toBe("Standard");
+    expect(costs.shippingCents).toBe(1500);
+    expect(costs.feeCents).toBe(
+      calculateTransactionFees(20800, "free").platformFeeCents
+    );
+    expect(costs.totalCents).toBe(20800 + 1500 + costs.feeCents!);
+    // the minimum fee applies to small orders
+    expect(
+      supplyCosts({ subtotalCents: 1000, rates, supplierCurrency: "AUD" })
+        .feeCents
+    ).toBe(500);
+  });
+  it("keeps the picked rate and moves to free delivery past the threshold", () => {
+    expect(
+      supplyCosts({
+        subtotalCents: 20800,
+        rates,
+        chosen: "Express",
+        supplierCurrency: "AUD",
+      }).shippingCents
+    ).toBe(2500);
+    const free = supplyCosts({
+      subtotalCents: 26000,
+      rates,
+      supplierCurrency: "AUD",
+    });
+    expect(free.shippingCents).toBe(0);
+    expect(free.free).toMatchObject({ short: 0 });
+  });
+  it("leaves the fee and total to checkout when prices are converted", () => {
+    const costs = supplyCosts({
+      subtotalCents: 20800,
+      rates,
+      supplierCurrency: "NZD",
+      artistCurrency: "AUD",
+    });
+    expect(costs.converted).toBe(true);
+    expect(costs.feeCents).toBeNull();
+    expect(costs.totalCents).toBeNull();
+  });
+  it("shows no free-delivery progress where free delivery has no threshold", () => {
+    const always: Rate[] = [
+      {
+        name: "Free",
+        priceCents: 0,
+        minOrderSubtotalCents: null,
+        maxOrderSubtotalCents: null,
+      },
+    ];
+    for (const subtotal of [0, 1000]) {
+      const costs = supplyCosts({
+        subtotalCents: subtotal,
+        rates: always,
+        supplierCurrency: "AUD",
+      });
+      expect(costs.free).toBeNull();
+      expect(deliveryText(costs.free, subtotal, "AUD")).toBe("");
+      expect(costs.shippingCents).toBe(0);
+    }
+  });
+  it("says nothing about free delivery where the supplier has no threshold", () => {
+    const costs = supplyCosts({
+      subtotalCents: 1000,
+      rates: rates.slice(0, 2),
+      supplierCurrency: "AUD",
+    });
+    expect(costs.free).toBeNull();
+    expect(deliveryText(costs.free, 1000, "AUD")).toBe("");
+    expect(deliveryText({ min: 25000, short: 4200 }, 20800, "AUD")).toBe(
+      "A$42 more for free delivery"
+    );
+    expect(deliveryText({ min: 25000, short: 0 }, 26000, "AUD")).toBe(
+      "Free delivery on this order"
+    );
+  });
+  it("names the fee rate and minimum from shared/fees", () => {
+    expect(feeLabel()).toBe("Platform fee, 3.4% (min A$5)");
+  });
+});
+
+describe("orders", () => {
+  it("shows only the states the server records", () => {
+    // every checkout is a pending order and nothing marks a closed one failed
+    const pending = orderState(order({ status: "pending" }));
+    expect(pending).toMatchObject({
+      label: "Checkout not finished",
+      tone: undefined,
+      step: null,
+      steps: null,
+    });
+    expect(pending.detail).toBe(
+      "If you paid, this changes to Paid within a few minutes. If you closed checkout, nothing was charged."
+    );
+    expect(pending.detail).not.toMatch(/don.t pay again|confirming/i);
+    // a supplier with its own store is sent the order, so it has steps
+    const store = { name: "Northside Supply", merchantId: 7 };
+    expect(orderState(order({ supplier: store }))).toMatchObject({
+      label: "Paid",
+      step: 2,
+      steps: ORDER_STEPS,
+    });
+    const sent = orderState(
+      order({
+        supplier: store,
+        shopifyDraftOrderId: "gid://1",
+        shopifyDraftOrderName: "#D1",
+      })
+    );
+    expect(sent).toMatchObject({ label: "Sent to supplier", step: 3 });
+    expect(sent.detail).toContain("Shipping confirmation comes from them");
+    expect(orderState(order({ status: "failed" })).detail).toBe(
+      "Nothing was charged for this order."
+    );
+    for (const s of ["pending", "paid", "failed", "refunded"])
+      expect(orderState(order({ status: s })).label).not.toMatch(
+        /deliver|arriv|ship/i
+      );
+  });
+  it("records only the payment for a supplier Tattoi does not pass orders to", () => {
+    const paid = orderState(
+      order({ supplier: { name: "Northside Supply", merchantId: null } })
+    );
+    expect(paid).toEqual({
+      label: "Paid",
+      tone: "paid",
+      step: null,
+      steps: null,
+      detail:
+        "Payment is recorded. Shipping confirmation comes from Northside Supply.",
+    });
+    expect(paid.detail).not.toMatch(/passing|support/i);
+  });
+  it("orders again at the quantities ordered, never past stock", () => {
+    const lines = orderAgainLines(order(), products);
+    expect(lines).toEqual([{ variantId: 11, quantity: 4, stock: 4 }]);
+    expect(addAtLeast({ 11: 1, 21: 2 }, lines)).toEqual({ 11: 4, 21: 2 });
+    expect(addAtLeast({ 11: 4 }, lines)).toEqual({ 11: 4 });
+  });
+  it("finds the newest order still being paid for or passed on", () => {
+    const old = order({ id: 1, createdAt: new Date(now - 20 * DAY) });
+    expect(orderInFlight([old], 1, now)).toBeNull();
+    const paid = order({ id: 2 });
+    expect(orderInFlight([old, paid], 1, now)?.id).toBe(2);
+    const started = order({
+      id: 3,
+      status: "pending",
+      createdAt: new Date(now - 10 * 60000),
+    });
+    expect(orderInFlight([paid, started], 1, now)?.id).toBe(3);
+    expect(orderInFlight([paid, started], null, now)?.id).toBe(3);
+    // a checkout closed here before paying is left out
+    expect(orderInFlight([paid, started], 1, now, [3])?.id).toBe(2);
+    // and shown again once the server records it paid
+    expect(
+      orderInFlight([paid, { ...started, status: "paid" }], 1, now, [3])?.id
+    ).toBe(3);
+    expect(orderInFlight([order({ status: "refunded" })], 1, now)).toBeNull();
+  });
+  it("treats a checkout left for over an hour as abandoned, not confirming", () => {
+    const left = order({
+      id: 4,
+      status: "pending",
+      createdAt: new Date(now - 2 * 3600000),
+    });
+    expect(awaitingPayment(left, now)).toBe(false);
+    expect(awaitingPayment(left, now - 1.5 * 3600000)).toBe(true);
+    expect(orderInFlight([left], 1, now)).toBeNull();
+    expect(orderInFlight([order({ id: 2 }), left], null, now)?.id).toBe(2);
+  });
+});
+
+describe("the figure", () => {
+  const rhythm = {
+    supplierId: 1,
+    supplierName: "Northside Supply",
+    intervalDays: 29,
+    dueAt: new Date(now + 9 * DAY).toISOString(),
+    due: false,
+    sampleOrders: 3,
+  };
+  it("counts down to a reorder only from a real rhythm", () => {
+    expect(
+      suppliesFigure({
+        rhythm,
+        trayCount: 0,
+        traySubtotal: 0,
+        currency: "AUD",
+        chairHours: 23,
+        nameSupplier: true,
+        now,
+      })
+    ).toEqual({
+      lead: "Reorder due in",
+      value: "9 days",
+      caption:
+        "You restock from Northside Supply about every 29 days, going by 3 paid orders. 23 chair hours booked in the next 2 weeks.",
+    });
+    // one paid visit is not a rhythm
+    expect(
+      suppliesFigure({
+        rhythm: { ...rhythm, sampleOrders: 1 },
+        trayCount: 0,
+        traySubtotal: 0,
+        currency: "AUD",
+        now,
+      }).value
+    ).toBe("empty");
+  });
+  it("falls back to the tray, then the last order", () => {
+    expect(
+      suppliesFigure({
+        trayCount: 3,
+        traySubtotal: 12200,
+        currency: "AUD",
+        now,
+      })
+    ).toMatchObject({ lead: "In your tray", value: "3 items" });
+    const last = suppliesFigure({
+      trayCount: 0,
+      traySubtotal: 0,
+      currency: "AUD",
+      lastOrder: order(),
+      now,
+    });
+    expect(last.lead).toBe("Last ordered");
+    expect(last.caption).toContain("7 items from Northside Supply");
+  });
+});
+
+describe("words", () => {
+  it("counts with a word's own plural where it is not just an s", () => {
+    expect(plural(1, "match", "matches")).toBe("1 match");
+    expect(plural(3, "match", "matches")).toBe("3 matches");
+    expect(plural(2, "item")).toBe("2 items");
+  });
+});

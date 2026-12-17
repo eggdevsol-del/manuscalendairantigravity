@@ -7,7 +7,15 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Link, Redirect, Route, Router, Switch, useLocation } from "wouter";
+import {
+  Link,
+  Redirect,
+  Route,
+  Router,
+  Switch,
+  useLocation,
+  useSearch,
+} from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { FlowScreen, TopBar } from "./FlowScreen";
 import { NavProvider, useNav } from "./nav";
@@ -47,6 +55,15 @@ function Money() {
     </FlowScreen>
   );
 }
+function SettingsPage() {
+  const search = useSearch();
+  return (
+    <FlowScreen name="settings">
+      <TopBar title="Settings" back="/settings" />
+      <p data-testid="search">{search || "no section"}</p>
+    </FlowScreen>
+  );
+}
 function Depth() {
   const nav = useNav();
   const [path] = useLocation();
@@ -66,6 +83,7 @@ function Routes() {
         <Route path="/dashboard" component={Home} />
         <Route path="/calendar" component={Calendar} />
         <Route path="/money" component={Money} />
+        <Route path="/settings" component={SettingsPage} />
       </Switch>
       <Depth />
     </>
@@ -158,6 +176,15 @@ describe("FlowScreen, TopBar and Back with a router kept in memory", () => {
     mount("/money");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(at()).toBe("/calendar depth 0 back");
+  });
+
+  it("goes back to the fallback from a link to one of its sections, with nothing behind", () => {
+    mount("/settings?section=travel");
+    expect(screen.getByTestId("search").textContent).toBe("section=travel");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByTestId("search").textContent).toBe("no section");
+    // the same page with another section does not slide
+    expect(at()).toBe("/settings depth 0 none");
   });
 
   it("closes an open sheet before it leaves the page", () => {

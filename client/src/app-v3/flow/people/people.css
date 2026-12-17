@@ -1,0 +1,419 @@
+/* Tattoi Flow: People, the client card and Add someone. Every colour is a wallpaper token. */
+
+.tf-root.tf-screen--people .tf-figure-wrap {
+  margin: 6px 0 8px;
+}
+
+/* ---------------------------------------------------------------- search */
+.tf-root .tf-ppl-search {
+  position: relative;
+}
+.tf-root .tf-ppl-search-icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  margin-top: -10px;
+  color: var(--ink-2);
+  pointer-events: none;
+  z-index: 1;
+  display: flex;
+}
+.tf-root .tf-ppl-search .tf-input.tf-input.tf-input {
+  padding-left: 44px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  -webkit-appearance: none;
+  appearance: none;
+}
+.tf-root .tf-ppl-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.tf-root .tf-ppl-search.has-text .tf-input.tf-input.tf-input {
+  padding-right: 46px;
+}
+.tf-root .tf-ppl-search .tf-iconbtn {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  margin-top: calc(var(--tap) / -2);
+  color: var(--ink-2);
+  z-index: 1;
+}
+
+/* ---------------------------------------------------------------- calm rows of orbs */
+.tf-root .tf-ppl-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-top: 18px;
+  min-width: 0;
+  padding-bottom: calc(var(--safe-bottom) + 24px);
+}
+.tf-root .tf-ppl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-root .tf-ppl-row {
+  display: flex;
+  gap: 4px;
+  padding-top: 6px;
+  padding-bottom: 4px;
+  padding-left: calc(var(--gutter) - 6px);
+  scroll-padding-left: calc(var(--gutter) - 6px);
+  scroll-snap-type: x proximity;
+}
+/* the kit's sideways scroller sets its own padding: the first ring lines up with the row's label.
+   A scroller clips on both axes, so the padding above and below leaves room for the focus ring. */
+.tf-root .tf-hscroll.tf-ppl-row {
+  padding: 8px var(--gutter) 10px calc(var(--gutter) - 6px);
+  margin-bottom: -6px;
+  scroll-padding-left: calc(var(--gutter) - 6px);
+}
+.tf-root .tf-ppl-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 4px;
+  padding-top: 6px;
+  margin: 0 -6px;
+}
+.tf-root .tf-ppl-orb {
+  width: 90px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 2px 8px;
+  border-radius: 20px;
+  text-align: center;
+  color: var(--ink);
+  transition:
+    transform var(--t-fast) var(--ease),
+    background var(--t-fast);
+}
+.tf-root .tf-ppl-orb:active {
+  transform: scale(0.95);
+  background: var(--well);
+}
+.tf-root .tf-ppl-orb .tf-ring {
+  margin-bottom: 6px;
+}
+/* a lighter track than the kit's, so an empty ring still reads as a ring around the orb */
+.tf-root .tf-ppl-orb .tf-ring .tf-ring-track,
+.tf-root .tf-ppl-card-head .tf-ring .tf-ring-track {
+  stroke: var(--edge);
+}
+.tf-root .tf-ppl-orb-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-root .tf-ppl-orb-sub {
+  font-size: 12.5px;
+  line-height: 1.25;
+  color: var(--ink-2);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-ppl-orb-sub span {
+  display: block;
+}
+.tf-root .tf-ppl-orb--ghost {
+  pointer-events: none;
+}
+.tf-root .tf-ppl-wait-orb {
+  display: block;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-ppl-none,
+.tf-root .tf-ppl-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tf-root .tf-ppl-none .tf-h {
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-ppl-none .tf-btn {
+  margin-top: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-ppl-trouble {
+  margin: 0;
+}
+.tf-root .tf-ppl-link {
+  min-height: var(--tap);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ---------------------------------------------------------------- Add someone */
+.tf-root .tf-ppl-add {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 8px;
+}
+.tf-root .tf-ppl-add-more {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--tap);
+  padding: 0 4px;
+  color: var(--ink);
+  font-size: var(--fs-sub);
+  font-weight: 600;
+  border-radius: var(--r-inner);
+}
+
+/* ---------------------------------------------------------------- the client card */
+.tf-root .tf-ppl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+}
+.tf-root .tf-ppl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.tf-root .tf-ppl-card-line {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.25;
+  margin: 0 0 3px;
+}
+.tf-root .tf-ppl-card-head .tf-cap {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.tf-root .tf-ppl-contact a {
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--hair);
+  text-underline-offset: 3px;
+}
+.tf-root .tf-ppl-facts {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.tf-root .tf-ppl-facts .tf-figure {
+  line-height: 1.05;
+  margin: 0;
+}
+.tf-root .tf-ppl-facts .tf-cap {
+  margin: 4px 0 0;
+}
+.tf-root .tf-card.tf-ppl-next {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 14px;
+  width: 100%;
+  color: var(--ink);
+}
+.tf-root .tf-ppl-next-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+}
+.tf-root .tf-ppl-next-when {
+  display: block;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.tf-root .tf-ppl-next-when .tf-status-line {
+  font-size: inherit;
+  font-weight: inherit;
+}
+.tf-root .tf-ppl-line {
+  display: block;
+}
+.tf-root .tf-ppl-next-chev {
+  flex: none;
+  color: var(--ink-2);
+  display: flex;
+}
+
+/* notes */
+.tf-root .tf-ppl-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tf-root .tf-ppl-sechead {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+  min-height: 28px;
+}
+.tf-root .tf-ppl-sechead .tf-over {
+  margin: 0;
+}
+.tf-root .tf-ppl-saved {
+  top: -2px;
+}
+/* the Saved pill takes the caption's place for a moment, rather than sitting over its words */
+.tf-root .tf-ppl-sechead > .tf-cap {
+  transition: opacity var(--t-fast);
+}
+.tf-root .tf-ppl-sechead:has(.tf-set-saved.is-on) > .tf-cap {
+  opacity: 0;
+}
+.tf-root .tf-ppl-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tf-root .tf-ppl-inline .tf-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tf-root .tf-ppl-inline .tf-btn {
+  flex: none;
+  min-height: 48px;
+}
+.tf-root .tf-ppl-note-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+.tf-root .tf-ppl-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 0 8px;
+}
+.tf-root .tf-ppl-note + .tf-ppl-note {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-ppl-note-text {
+  font-size: 15px;
+  line-height: 1.35;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.tf-root .tf-ppl-note .tf-cap {
+  margin: 2px 0 0;
+}
+.tf-root .tf-ppl-note-x {
+  margin: -6px -8px 0 0;
+  color: var(--ink-2);
+}
+
+/* sittings and forms, folded away until asked for */
+.tf-root .tf-ppl-more {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-ppl-more-h {
+  margin: 0;
+  font: inherit;
+}
+.tf-root .tf-ppl-more-btn {
+  width: 100%;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  color: var(--ink);
+  text-align: left;
+  border-radius: 10px;
+}
+.tf-root .tf-ppl-more-btn .tf-over {
+  flex: 1 1 auto;
+}
+.tf-root .tf-ppl-more-btn .tf-cap {
+  color: var(--ink-2);
+}
+.tf-root .tf-ppl-chev {
+  color: var(--ink-2);
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root .tf-ppl-chev.is-open {
+  transform: rotate(180deg);
+}
+.tf-root .tf-ppl-more-body {
+  padding-bottom: 8px;
+}
+.tf-root .tf-ppl-more-body > .tf-sub {
+  margin: 0;
+}
+.tf-root .tf-ppl-list {
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-ppl-list .tf-row + .tf-row {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-ppl-form-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+}
+
+/* Message and Book in */
+/* focus moved to something under the sticky Message and Book in foot scrolls it clear of the foot */
+.tf-root .tf-sheet--client-card .tf-sheet-body {
+  scroll-padding-bottom: calc(var(--safe-bottom) + 100px);
+}
+.tf-root .tf-ppl-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.tf-root .tf-ppl-foot .tf-btn {
+  padding-left: 12px;
+  padding-right: 12px;
+  white-space: nowrap;
+}
+
+/* while the client card is open, toasts and the Undo pill sit above its two buttons */
+body:has(.tf-sheet--client-card) .tf-root.tf-toasts {
+  bottom: calc(var(--safe-bottom) + 98px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-ppl-orb,
+  .tf-root .tf-ppl-chev,
+  .tf-root .tf-ppl-sechead > .tf-cap {
+    transition: none;
+  }
+  .tf-root .tf-ppl-orb:active {
+    transform: none;
+  }
+}

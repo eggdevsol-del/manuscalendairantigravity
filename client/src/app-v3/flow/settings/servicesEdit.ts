@@ -1,0 +1,162 @@
+import {
+  MIN_PLATFORM_FEE_CENTS,
+  PAYMENT_TIERS,
+  calculateBookingPaymentSplit,
+  roundCents,
+  type PaymentTier,
+} from "@shared/fees";
+import { formatAudShort } from "../money";
+
+/**
+ * The Services card's edits on the stored list (artistSettings.services, JSON text). Each service is
+ * { name, duration (minutes), price (dollars, as the public page and the Quote sheet read it),
+ * description, sittings, showInFunnel, ...anything else }. The list is saved whole, so an edit
+ * changes only the fields touched and every other field of every service goes back as it came.
+ */
+export type StoredService = {
+  name?: unknown;
+  duration?: unknown;
+  price?: unknown;
+  description?: unknown;
+  sittings?: unknown;
+  showInFunnel?: unknown;
+  [key: string]: unknown;
+};
+
+export const SITTINGS_MAX = 52;
+export const DURATION_MAX = 1440;
+
+/** The stored list, or null when it is not a list (shown, never replaced). */
+export function readStoredServices(raw: unknown): StoredService[] | null {
+  try {
+    const parsed =
+      typeof raw === "string" ? JSON.parse(raw || "[]") : (raw ?? []);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.map(item =>
+      item && typeof item === "object" ? (item as StoredService) : {}
+    );
+  } catch {
+    return null;
+  }
+}
+
+const num = (v: unknown, fallback: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+/** One service as the card reads it. */
+export function serviceView(s: StoredService) {
+  return {
+    name: typeof s.name === "string" ? s.name : "",
+    minutes: Math.max(0, Math.round(num(s.duration, 0))),
+    priceCents: Math.max(0, Math.round(num(s.price, 0) * 100)),
+    description: typeof s.description === "string" ? s.description : "",
+    sittings: Math.max(1, Math.round(num(s.sittings, 1)) || 1),
+    shown: s.showInFunnel !== false,
+  };
+}
+
+/** The list with one service changed. Its other fields, and the other services, are left alone. */
+export function patchService(
+  list: readonly StoredService[],
+  index: number,
+  patch: Partial<StoredService>
+): StoredService[] {
+  return list.map((s, i) => (i === index ? { ...s, ...patch } : s));
+}
+
+/** Why a service cannot be saved, in the words the Working hours page has always used. */
+export function serviceProblem(s: StoredService): string | null {
+  const name = typeof s.name === "string" ? s.name.trim() : "";
+  const duration = s.duration,
+    price = s.price,
+    sittings = s.sittings ?? 1;
+  if (
+    !name ||
+    typeof duration !== "number" ||
+    !Number.isInteger(duration) ||
+    duration <= 0 ||
+    duration > DURATION_MAX ||
+    typeof price !== "number" ||
+    !Number.isFinite(price) ||
+    price < 0 ||
+    typeof sittings !== "number" ||
+    !Number.isInteger(sittings) ||
+    sittings < 1 ||
+    sittings > SITTINGS_MAX
+  )
+    return "Enter a name, positive duration and valid price and session count.";
+  return null;
+}
+
+/** A rate as a percentage without float noise: 0.034 -> "3.4%". */
+const percentWords = (rate: number) => `${Number((rate * 100).toFixed(2))}%`;
+
+export interface ServiceQuote {
+  pct: number;
+  /** The whole quote: one sitting's price times the sittings. */
+  totalCents: number;
+  /** The deposit of every sitting, paid as one payment today. */
+  depositCents: number;
+  /** The booking fee the client pays on top of the deposit. */
+  feeCents: number;
+  feeLabel: string;
+  /** Deposit and booking fee. */
+  payTodayCents: number;
+  /** Left to pay on each sitting day, before that day's booking fee. */
+  onDayCents: number;
+  /** What the client pays on each sitting day through Tattoi: the balance and that day's booking fee. */
+  onDayClientCents: number;
+  /** The fee the artist's plan takes from the deposit. Zero on Pro and Studio. */
+  artistFeeCents: number;
+  artistFeeLabel: string;
+  /** What reaches the artist from the deposit, after the plan's fee. */
+  receiveCents: number;
+}
+
+/** A quote for this service, by the shared rules the server charges with (shared/fees). */
+export function serviceQuote(input: {
+  priceCents: number;
+  sittings: number;
+  tier: PaymentTier;
+  pct: number;
+}): ServiceQuote {
+  const split = calculateBookingPaymentSplit(
+    input.priceCents,
+    input.pct,
+    input.tier,
+    Math.max(1, input.sittings)
+  );
+  const fees = split.depositFees;
+  const config = PAYMENT_TIERS[input.tier];
+  const atMinimum =
+    fees.platformFeeCents === MIN_PLATFORM_FEE_CENTS &&
+    roundCents(split.totalDepositCents * config.platformFeeRate) <
+      MIN_PLATFORM_FEE_CENTS;
+  return {
+    pct: input.pct,
+    totalCents: split.totalProjectCents,
+    depositCents: split.totalDepositCents,
+    feeCents: fees.platformFeeCents,
+    feeLabel: atMinimum
+      ? `Booking fee, ${formatAudShort(MIN_PLATFORM_FEE_CENTS)} minimum`
+      : `Booking fee, ${percentWords(config.platformFeeRate)}`,
+    payTodayCents: fees.clientTotalCents,
+    onDayCents: split.balancePerSittingCents,
+    onDayClientCents: split.balanceFeesPerSitting.clientTotalCents,
+    artistFeeCents: fees.artistFeeCents,
+    artistFeeLabel: `Tattoi fee on your plan, ${percentWords(config.artistFeeRate)}`,
+    receiveCents: fees.artistPayoutCents,
+  };
+}
+
+/**
+ * The length bar's top: 8 hours, or 12, or the saved length rounded up, whichever holds it. A length
+ * at the 8-hour top gets the 12-hour bar, so it can still be made longer.
+ */
+export function lengthMax(minutes: number): number {
+  if (minutes < 480) return 480;
+  if (minutes <= 720) return 720;
+  return Math.min(DURATION_MAX, Math.ceil(minutes / 60) * 60);
+}

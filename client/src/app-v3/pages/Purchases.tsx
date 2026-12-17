@@ -4,7 +4,6 @@ import { trpc } from "@/lib/trpc";
 import { bookingDate, money } from "@/features/workspace/bookingPresentation";
 import {
   Action,
-  ActionLink,
   Feedback,
   Panel,
   Row,
@@ -15,7 +14,16 @@ import {
 } from "../design/primitives";
 import { LiveStage } from "../design/live";
 import { OrderTrack } from "../components/DetailStages";
-import { ProductArt, optionName } from "../components/SupplyStore";
+import { useSearch } from "wouter";
+import { Button, Card, FlowScreen, TextField, TopBar } from "../flow";
+import {
+  LoadState,
+  OrdersCard,
+  awaitingPayment,
+  plural,
+  type SupplyOrder as SupplyOrderRow,
+} from "../flow/supplies";
+import "../flow/supplies/supplies.css";
 export default function Purchases() {
   const { user } = useAuth();
   const query = trpc.storefront.getPurchases.useQuery();
@@ -157,168 +165,90 @@ export default function Purchases() {
     </Screen>
   );
 }
+/**
+ * Every supply order, newest first, opening in place. The same list sits on Supplies; this page keeps
+ * the links that name an order (/supply-orders?order=12) and a search for a long history.
+ */
 export function SupplyOrders() {
-  const orderId = Number(
-    new URLSearchParams(window.location.search).get("order")
-  );
+  const orderId = Number(new URLSearchParams(useSearch()).get("order"));
   const query = trpc.supplierOrders.getSupplierOrders.useQuery(undefined, {
-    refetchInterval: 15000,
+    // only while a checkout started in the last hour may still be confirming
+    refetchInterval: q =>
+      (q.state.data as SupplyOrderRow[] | undefined)?.some(o =>
+        awaitingPayment(o)
+      )
+        ? 15000
+        : false,
   });
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<number | null>(
-    Number.isInteger(orderId) && orderId > 0 ? orderId : null
-  );
-  const filtered = query.data?.filter(order =>
-    `${order.id} ${order.supplier?.name} ${order.items.map(item => item.productTitle).join(" ")}`
+  const [now] = useState(() => Date.now());
+  const all = (query.data || []) as SupplyOrderRow[];
+  const words = search.trim().toLowerCase();
+  const filtered = all.filter(order =>
+    `${order.id} #${order.id} ${order.supplier?.name} ${order.items.map(item => item.productTitle).join(" ")}`
       .toLowerCase()
-      .includes(search.toLowerCase())
+      .includes(words)
   );
-  const order = query.data?.find(order => order.id === selected);
-  // Order lines keep no photo; the supplier's catalogue still has one while it sells the product.
+  // Order lines keep no photo; the catalogue of an open link's supplier still has one while it sells it.
+  const linked = all.find(order => order.id === orderId);
   const catalogue = trpc.suppliers.getSupplierProducts.useQuery(
-    { supplierId: order?.supplierId ?? 0 },
-    { enabled: !!order && order.supplier?.isActive === 1 }
+    { supplierId: linked?.supplierId ?? 0 },
+    { enabled: !!linked && linked.supplier?.isActive === 1 }
   );
-  const photo = (productId: number, title: string) =>
+  const photo = (item: SupplyOrderRow["items"][number]) =>
     (
-      catalogue.data?.find(p => p.id === productId) ??
-      catalogue.data?.find(p => p.title.trim() === title.trim())
+      catalogue.data?.find(p => p.id === item.supplierProductId) ??
+      catalogue.data?.find(p => p.title.trim() === item.productTitle.trim())
     )?.imageUrl;
   return (
-    <Screen
-      title="Supply orders"
-      subtitle="Payment and supplier handoff, kept separate."
-      back="/supplies"
-    >
-      <Feedback
+    <FlowScreen name="supply-orders" tourTitle="Supply orders">
+      <TopBar title="Supply orders" back="/supplies" align="left" />
+      <p className="tf-sub tf-sup-status">
+        What each order was charged and where its payment is. Shipping
+        confirmation comes from the supplier.
+      </p>
+      {all.length > 5 ? (
+        <TextField
+          label="Search supply orders"
+          hideLabel
+          type="search"
+          placeholder="Search by supplier, item or order number"
+          value={search}
+          onChange={setSearch}
+        />
+      ) : null}
+      <LoadState
         loading={query.isLoading}
         error={query.error}
-        onRetry={() => query.refetch()}
+        what="your supply orders"
+        onRetry={() => void query.refetch()}
       />
-      {order ? (
-        <Section
-          title={`Order #${order.id}`}
-          action={
-            <Action tone="quiet" onClick={() => setSelected(null)}>
-              All orders
-            </Action>
+      {query.data && !all.length ? (
+        <Card className="tf-sup-again">
+          <h2 className="tf-h">No supply orders yet</h2>
+          <p className="tf-sub">
+            Orders you pay for in Supplies show here, with where each one is.
+          </p>
+          <Button href="/supplies">Go to Supplies</Button>
+        </Card>
+      ) : null}
+      {all.length && !filtered.length ? (
+        <p className="tf-sub tf-sup-empty">No supply orders match.</p>
+      ) : null}
+      {filtered.length ? (
+        <OrdersCard
+          key={words}
+          orders={filtered}
+          title={
+            words ? plural(filtered.length, "match", "matches") : "All orders"
           }
-        >
-          <OrderStage
-            headline={
-              order.status === "pending"
-                ? "Confirming payment"
-                : order.status === "failed"
-                  ? "Payment failed"
-                  : order.status === "refunded"
-                    ? "Refunded"
-                    : order.shopifyDraftOrderId
-                      ? `With ${order.supplier?.name || "the supplier"}`
-                      : "Paid"
-            }
-            detail={`Ordered ${new Date(order.createdAt).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })} · ${money(order.totalCents, order.currency)} ${order.currency.toUpperCase()}`}
-            steps={
-              order.status === "pending" || order.status === "paid"
-                ? ["Ordered", "Paid", "With supplier"]
-                : null
-            }
-            reached={
-              order.status === "pending" ? 0 : order.shopifyDraftOrderId ? 2 : 1
-            }
-          />
-          <ul className="iosm-ss-lines">
-            {order.items.map(item => (
-              <li key={item.id}>
-                <span className="iosm-ss-tile">
-                  <ProductArt
-                    imageUrl={photo(item.supplierProductId, item.productTitle)}
-                    seed={item.supplierProductId}
-                    fill={1}
-                  />
-                  <em>×{item.quantity}</em>
-                </span>
-                <span className="iosm-ss-line-copy">
-                  <b>{item.productTitle}</b>
-                  {optionName(item.variantTitle) && (
-                    <small>{optionName(item.variantTitle)}</small>
-                  )}
-                  <em>
-                    {money(item.priceCents * item.quantity, order.currency)}
-                  </em>
-                </span>
-              </li>
-            ))}
-          </ul>
-          <Panel>
-            <dl className="v3-facts">
-              <div>
-                <dt>Products</dt>
-                <dd>{money(order.subtotalCents, order.currency)}</dd>
-              </div>
-              <div>
-                <dt>Delivery</dt>
-                <dd>{money(order.shippingCents, order.currency)}</dd>
-              </div>
-              <div>
-                <dt>Platform fee</dt>
-                <dd>{money(order.platformFeeCents, order.currency)}</dd>
-              </div>
-              <div>
-                <dt>Order total</dt>
-                <dd>
-                  {money(order.totalCents, order.currency)}{" "}
-                  {order.currency.toUpperCase()}
-                </dd>
-              </div>
-            </dl>
-            {order.status === "paid" && (
-              <p>
-                {order.shopifyDraftOrderId
-                  ? `Supplier draft ${order.shopifyDraftOrderName || order.shopifyDraftOrderId} was created. Shipping confirmation comes from the supplier.`
-                  : "Payment is recorded. Supplier handoff is pending. If it does not update, contact support with this order number."}
-              </p>
-            )}
-          </Panel>
-          {order.status === "paid" && order.supplier?.isActive === 1 && (
-            <ActionLink
-              href={`/supplies?supplier=${order.supplierId}&reorder=${order.id}`}
-            >
-              Order these again
-            </ActionLink>
-          )}
-          {order.supplier?.contactEmail && (
-            <a
-              className="v3-action v3-action-secondary"
-              href={`mailto:${order.supplier.contactEmail}?subject=${encodeURIComponent(`Order #${order.id}`)}`}
-            >
-              Email {order.supplier.name}
-            </a>
-          )}
-        </Section>
-      ) : (
-        <>
-          <SearchField
-            value={search}
-            onChange={setSearch}
-            label="Search supply orders"
-          />
-          {!query.isLoading && !query.error && !filtered?.length && (
-            <Panel>
-              <p>No matching supply orders.</p>
-            </Panel>
-          )}
-          {filtered?.map(order => (
-            <Row
-              key={order.id}
-              title={`${order.supplier?.name || "Supplier"} · #${order.id}`}
-              detail={`${order.items.length} line items · ${money(order.totalCents, order.currency)} ${order.currency.toUpperCase()}`}
-              trailing={<Status>{order.status}</Status>}
-              onClick={() => setSelected(order.id)}
-            />
-          ))}
-        </>
-      )}
-    </Screen>
+          openId={Number.isInteger(orderId) && orderId > 0 ? orderId : null}
+          showAll
+          photo={photo}
+          now={now}
+        />
+      ) : null}
+    </FlowScreen>
   );
 }
 

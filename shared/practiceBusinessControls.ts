@@ -192,6 +192,92 @@ const supplier = {
   websiteUrl: "https://example.test",
   isActive: 1,
 };
+/* ---- Supplies sample data: the practice supplier's shelves, shipping rates and order rows, shaped as
+   suppliers.getSupplierProducts, supplierOrders.getShippingRates and supplierOrders.getSupplierOrders
+   return them. The first product is the shop fixture, kept first so the practice tours still use it. */
+const supplyVariant = (
+  id: number,
+  title: string,
+  priceCents: number,
+  inventoryCount: number
+) => ({ id, title, name: title, priceCents, inventoryCount });
+const supplyProduct = (
+  id: number,
+  title: string,
+  category: string,
+  variants: ReturnType<typeof supplyVariant>[]
+) => ({
+  id,
+  supplierId: 1,
+  title,
+  description: `${title} for studio use`,
+  category,
+  imageUrl: null,
+  priceCents: variants[0].priceCents,
+  inventoryCount: variants.reduce((n, v) => n + v.inventoryCount, 0),
+  isActive: 1,
+  fulfillmentType: "delivery",
+  variants,
+});
+const supplierFixtureProducts = () => [
+  ...fixtureProducts(),
+  supplyProduct(2, "Lining black ink", "Ink", [
+    supplyVariant(21, "120 ml", 1900, 12),
+    supplyVariant(22, "240 ml", 3400, 6),
+  ]),
+  supplyProduct(3, "Grey wash set", "Ink", [
+    supplyVariant(31, "Default Title", 6400, 3),
+  ]),
+  supplyProduct(4, "Second skin film", "Aftercare", [
+    supplyVariant(41, "15 cm × 2 m", 3200, 20),
+    supplyVariant(42, "15 cm × 10 m", 8900, 4),
+  ]),
+  supplyProduct(5, "Aftercare balm", "Aftercare", [
+    supplyVariant(51, "50 g", 1600, 25),
+  ]),
+  supplyProduct(6, "Nitrile gloves", "Studio", [
+    supplyVariant(61, "Medium, box of 100", 2200, 40),
+    supplyVariant(62, "Large, box of 100", 2200, 0),
+  ]),
+  supplyProduct(7, "Ink caps", "Studio", [
+    supplyVariant(71, "Box of 1000", 900, 60),
+  ]),
+];
+/** Standard delivery up to A$149.99, free from A$150, as supplier shipping zones set them. */
+const supplyRates = [
+  {
+    name: "Standard delivery",
+    priceCents: 1000,
+    currency: "AUD",
+    minOrderSubtotalCents: null,
+    maxOrderSubtotalCents: 14999,
+  },
+  {
+    name: "Free delivery",
+    priceCents: 0,
+    currency: "AUD",
+    minOrderSubtotalCents: 15000,
+    maxOrderSubtotalCents: null,
+  },
+];
+const supplyRateFor = (subtotal: number, name?: string) => {
+  const fits = supplyRates.filter(
+    r =>
+      (r.minOrderSubtotalCents === null ||
+        subtotal >= r.minOrderSubtotalCents) &&
+      (r.maxOrderSubtotalCents === null || subtotal <= r.maxOrderSubtotalCents)
+  );
+  // The server refuses a missing or unknown rate; practice tours send none, so they get the cheapest.
+  const rate = name
+    ? fits.find(r => r.name === name)
+    : [...fits].sort((a, b) => a.priceCents - b.priceCents)[0];
+  if (!rate)
+    throw new Error(
+      "Choose an available shipping rate for this order and destination."
+    );
+  return rate;
+};
+/* ---- end of Supplies sample data */
 const offer = {
   enabled: true,
   available: true,
@@ -218,6 +304,14 @@ function requireManager(s: PracticeState) {
       "Only a practice studio owner or manager can manage the team."
     );
 }
+/** One client's notes, newest first, as the server orders them. */
+export const notesOf = (s: PracticeState, clientId: string) =>
+  ((s.sandbox?.notes ?? []) as any[])
+    .filter(n => (n.clientId ?? PRACTICE_CLIENT) === clientId)
+    .sort((a, b) =>
+      String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""))
+    );
+
 export function queryBusinessControl(
   s: PracticeState,
   path: string,
@@ -227,6 +321,12 @@ export function queryBusinessControl(
   const b = s.sandbox ?? {},
     sessions = c.sessions,
     paid = s.booking.paid;
+  // Money sample data: the card deposit as the server's ledger holds it, with the booking fee the
+  // client paid on top, the plan fee for the artist's plan and what reached the artist
+  const fees = calculateTransactionFees(
+    paid,
+    resolvePaymentTier(c.settings.subscriptionTier)
+  );
   const ledger = b.ledger ?? [
     {
       id: 1,
@@ -238,9 +338,11 @@ export function queryBusinessControl(
       sessionIndex: 1,
       projectName: b.projectName ?? "Botanical forearm",
       stripePaymentId: "practice_payment",
-      platformFeeCents: 0,
-      artistFeeCents: 0,
-      paymentMethod: "Card",
+      platformFeeCents: paid ? fees.platformFeeCents : 0,
+      artistFeeCents: paid ? fees.artistFeeCents : 0,
+      netCents: paid - (paid ? fees.artistFeeCents : 0),
+      payoutStatus: "pending",
+      paymentMethod: "card",
       createdAt: new Date().toISOString(),
       refundedCents: 0,
       refundable: true,
@@ -473,7 +575,20 @@ export function queryBusinessControl(
       return {
         connected: !!b.bankConnected,
         availableAmountCents: paid,
-        pendingAmountCents: 0,
+        // Money sample data: with no bank connected the server sums the ledger's unpaid payments,
+        // less the plan fee and what was refunded
+        pendingAmountCents: b.bankConnected
+          ? 0
+          : ledger.reduce(
+              (sum: number, e: any) =>
+                ["deposit", "balance", "store_order"].includes(e.type)
+                  ? sum +
+                    e.amountCents -
+                    (e.artistFeeCents ?? 0) -
+                    (e.refundedCents ?? 0)
+                  : sum,
+              0
+            ),
         nextPayoutAmountCents: paid,
         nextPayoutArrivalDate: null,
         currency: "aud",
@@ -488,10 +603,11 @@ export function queryBusinessControl(
     case "payouts.refundPreview": {
       const entry = ledger.find((r: any) => r.id === input.ledgerId);
       if (!entry) throw new Error("Practice transaction not found.");
-      const amount = Math.max(
-        0,
-        entry.amountCents - (entry.refundedCents ?? 0)
-      );
+      // as the server: what is left of the charge, the booking fee the client paid included
+      const amount =
+        (entry.refundedCents ?? 0) >= entry.amountCents
+          ? 0
+          : entry.amountCents + (entry.platformFeeCents ?? 0);
       return {
         eligible: amount > 0,
         canRefund: amount > 0,
@@ -506,48 +622,50 @@ export function queryBusinessControl(
     case "suppliers.getSupplier":
       return supplier;
     case "suppliers.getSupplierProducts":
-      return b.supplierProducts ?? fixtureProducts();
+      return b.supplierProducts ?? supplierFixtureProducts();
     case "supplierOrders.getSupplierOrders":
       return b.supplyOrders ?? [];
     case "supplierOrders.getShippingRates":
       return {
-        currency: "AUD",
-        rates: [
-          {
-            id: 1,
-            name: "Standard delivery",
-            amountCents: 1000,
-            priceCents: 1000,
-            minOrderSubtotalCents: null,
-            maxOrderSubtotalCents: null,
-            estimatedDeliveryDays: "3–5 days",
-          },
-        ],
+        rates: supplyRates,
+        artistCountry: "AU",
+        artistCurrency: "AUD",
       };
     case "supplierOrders.getSupplierOrderStatus": {
       const order = b.supplyOrders?.find((o: any) => o.id === input.orderId);
       return {
         success: order?.status === "paid",
         status: order?.status ?? "pending",
-        orderId: input.orderId,
-        order,
+        shopifyDraftOrderId: order?.shopifyDraftOrderId ?? null,
+        shopifyDraftOrderName: order?.shopifyDraftOrderName ?? null,
       };
     }
-    case "supplierOrders.getReorderRecommendations":
-      return (b.supplyOrders ?? [])
+    case "supplierOrders.getReorderRecommendations": {
+      // One suggestion for the practice supplier from its newest paid order, as the server shapes it.
+      // sampleOrders counts real paid visits, so the screen can tell there is no rhythm yet.
+      const paidOrders = (b.supplyOrders ?? [])
         .filter((o: any) => o.status === "paid")
-        .map((o: any) => ({
+        .sort(
+          (x: any, y: any) => +new Date(y.createdAt) - +new Date(x.createdAt)
+        );
+      if (!paidOrders.length) return [];
+      const latest = paidOrders[0];
+      const dueAt = new Date(+new Date(latest.createdAt) + 30 * 86400000);
+      return [
+        {
           supplierId: 1,
           supplierName: supplier.name,
-          lastOrderId: o.id,
-          orderId: o.id,
-          items: o.items,
-          due: true,
-          dueAt: new Date().toISOString(),
+          orderId: latest.id,
+          items: latest.items,
           intervalDays: 30,
-          sampleOrders: 2,
-          estimatedTotalCents: o.totalCents,
-        }));
+          dueAt: dueAt.toISOString(),
+          due: +dueAt <= Date.now(),
+          sampleOrders: new Set(
+            paidOrders.map((o: any) => String(o.createdAt).slice(0, 10))
+          ).size,
+        },
+      ];
+    }
     case "storefront.getProducts":
       return b.products ?? fixtureProducts();
     case "storefront.getSeminars":
@@ -659,7 +777,7 @@ export function queryBusinessControl(
     case "clientProfile.getClientProfile":
       return { ...c.clients[0], ...b.clientProfile };
     case "clientProfile.getClientNotes":
-      return b.notes ?? [];
+      return notesOf(s, input?.clientId ?? PRACTICE_CLIENT);
     case "aftercare.getTemplate":
       return {
         template:
@@ -910,7 +1028,13 @@ export function mutateBusinessControl(
       for (const order of b.supplyOrders ?? [])
         if (order.status === "pending") {
           order.status = "paid";
-          b.supplierProducts ??= fixtureProducts();
+          // as the Stripe webhook does: only a supplier with a merchant store is passed a draft order
+          // (server/services/supplierFulfilment.ts); the practice supplier has none
+          if (order.supplier?.merchantId) {
+            order.shopifyDraftOrderId = `practice-draft-${order.id}`;
+            order.shopifyDraftOrderName = `#D${1000 + order.id}`;
+          }
+          b.supplierProducts ??= supplierFixtureProducts();
           for (const item of order.items) {
             const variant = b.supplierProducts
               .flatMap((p: any) => p.variants)
@@ -1161,7 +1285,7 @@ export function mutateBusinessControl(
     case "billing.createPortalSession":
       return { url: "https://example.test/practice-billing" };
     case "suppliers.scrapeShopifyStore":
-      b.supplierProducts = fixtureProducts();
+      b.supplierProducts = supplierFixtureProducts();
       return { supplierId: 1, imported: 1, success: true };
     case "supplierOrders.createSupplierCheckout": {
       const items = z
@@ -1175,8 +1299,8 @@ export function mutateBusinessControl(
         .parse(raw.items);
       if (new Set(items.map(i => i.variantId)).size !== items.length)
         throw new Error("Combine duplicate variants into a single quantity.");
-      const products = b.supplierProducts ?? fixtureProducts();
-      const rows = items.map(i => {
+      const products = b.supplierProducts ?? supplierFixtureProducts();
+      const rows = items.map((i, n) => {
         const product = products.find((p: any) =>
           p.variants.some((v: any) => v.id === i.variantId)
         );
@@ -1188,11 +1312,13 @@ export function mutateBusinessControl(
             "Practice stock changed. Reduce the quantity and retry."
           );
         return {
-          ...i,
+          id: n + 1,
           supplierProductId: product.id,
+          variantId: variant.id,
           productTitle: product.title,
-          variantName: variant.name,
-          unitPriceCents: variant.priceCents,
+          variantTitle: variant.title,
+          quantity: i.quantity,
+          priceCents: variant.priceCents,
         };
       });
       const existing = (b.supplyOrders ?? []).find(
@@ -1205,14 +1331,16 @@ export function mutateBusinessControl(
           ...existing,
           orderId: existing.id,
           clientSecret: "cs_practice_supply",
-          platformFeeCents: 0,
           supplierCurrency: "AUD",
           exchangeRate: 1,
         };
-      const subtotal = rows.reduce(
-          (n, i) => n + i.unitPriceCents * i.quantity,
-          0
-        ),
+      const subtotal = rows.reduce((n, i) => n + i.priceCents * i.quantity, 0),
+        shipping = supplyRateFor(
+          subtotal,
+          typeof raw.shippingRateName === "string"
+            ? raw.shippingRateName
+            : undefined
+        ).priceCents,
         fees = calculateTransactionFees(
           subtotal,
           resolvePaymentTier(c.settings.subscriptionTier)
@@ -1221,13 +1349,16 @@ export function mutateBusinessControl(
       const order = {
         id,
         supplierId: 1,
-        supplierName: supplier.name,
+        supplier,
         status: "pending",
         items: rows,
         subtotalCents: subtotal,
-        shippingCents: 1000,
-        totalCents: subtotal + 1000 + fees.platformFeeCents,
+        platformFeeCents: fees.platformFeeCents,
+        shippingCents: shipping,
+        totalCents: subtotal + shipping + fees.platformFeeCents,
         currency: "AUD",
+        shopifyDraftOrderId: null,
+        shopifyDraftOrderName: null,
         createdAt: new Date().toISOString(),
       };
       b.supplyOrders = [...(b.supplyOrders ?? []), order];
@@ -1235,8 +1366,8 @@ export function mutateBusinessControl(
         orderId: id,
         clientSecret: "cs_practice_supply",
         subtotalCents: subtotal,
-        shippingCents: 1000,
-        totalCents: subtotal + 1000 + fees.platformFeeCents,
+        shippingCents: shipping,
+        totalCents: subtotal + shipping + fees.platformFeeCents,
         platformFeeCents: fees.platformFeeCents,
         supplierCurrency: "AUD",
         exchangeRate: 1,
@@ -1351,8 +1482,10 @@ export function mutateBusinessControl(
       ).entries.map((e: any) =>
         e.id === raw.ledgerId ? { ...e, refundedCents: e.amountCents } : e
       );
-      s.booking.paid = Math.max(0, s.booking.paid - preview.amountCents);
-      b.refunds = (b.refunds ?? 0) + preview.amountCents;
+      const base =
+        b.ledger.find((e: any) => e.id === raw.ledgerId)?.amountCents ?? 0;
+      s.booking.paid = Math.max(0, s.booking.paid - base);
+      b.refunds = (b.refunds ?? 0) + base;
       return {
         success: true,
         status: "succeeded",
