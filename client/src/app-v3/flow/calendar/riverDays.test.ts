@@ -11,6 +11,7 @@ import {
   pickDay,
   readBoard,
   readHolds,
+  readCancelled,
   readOffers,
   readRows,
   shortRange,
@@ -729,5 +730,70 @@ describe("quotes waiting for a deposit and held moves", () => {
     expect(
       pickDay({ ...base, busy: [], allowed: new Set<number>() }).thin
     ).toBe("Nothing free");
+  });
+});
+
+describe("today's cancellations", () => {
+  const since = at(WED, 0);
+  const cancelled = (o: Record<string, unknown> = {}) => ({
+    id: 5,
+    status: "cancelled",
+    clientName: "Hana Sato",
+    projectName: "Half sleeve",
+    startTime: iso(WED, 10),
+    endTime: iso(WED, 14),
+    updatedAt: iso(WED, 8),
+    ...o,
+  });
+
+  it("names each sitting of the day cancelled since midnight, in time order, once", () => {
+    const list = readCancelled(
+      [
+        cancelled({ id: 6, startTime: iso(WED, 15), endTime: iso(WED, 16) }),
+        cancelled(),
+        // the same row from a second query
+        cancelled(),
+      ],
+      WED,
+      ZONE,
+      since
+    );
+    expect(list.map(c => c.id)).toEqual([5, 6]);
+    expect(list[0]).toMatchObject({
+      first: "Hana",
+      service: "Half sleeve",
+      start: at(WED, 10),
+      end: at(WED, 14),
+    });
+  });
+
+  it("leaves out sittings going ahead, cancelled before today, on another day, and blocked time", () => {
+    expect(
+      readCancelled(
+        [
+          cancelled({ status: "confirmed" }),
+          cancelled({ id: 7, updatedAt: iso("2026-12-15", 18) }),
+          cancelled({ id: 8, startTime: iso(THU, 10), endTime: iso(THU, 12) }),
+          cancelled({ id: -3 }),
+          cancelled({ id: 9, updatedAt: null }),
+          null as never,
+        ],
+        WED,
+        ZONE,
+        since
+      )
+    ).toEqual([]);
+    expect(readCancelled(undefined, WED, ZONE, since)).toEqual([]);
+  });
+
+  it("judges the day on the artist's clock: late evening in Perth is the next day in Brisbane", () => {
+    const late = cancelled({
+      startTime: iso(WED, 23),
+      endTime: iso(WED, 23, 30),
+    });
+    expect(readCancelled([late], WED, ZONE, since)).toHaveLength(1);
+    expect(
+      readCancelled([late], WED, "Australia/Brisbane", since)
+    ).toHaveLength(0);
   });
 });

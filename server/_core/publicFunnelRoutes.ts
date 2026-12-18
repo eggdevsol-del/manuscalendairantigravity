@@ -15,6 +15,10 @@ import {
   parseDateOfBirth,
   UNDERAGE_MESSAGE,
 } from "../../shared/age";
+import {
+  REQUESTS_PAUSED,
+  takingRequests,
+} from "../services/bookingRequestsOpen";
 
 const CONSENT_MESSAGE =
   "Please agree to the Terms of Service and Privacy Policy to send your request.";
@@ -467,6 +471,12 @@ export function registerPublicFunnelRoutes(app: Express) {
       });
       if (!isAdult(birthdate, calendarDateInTimeZone(settings?.timeZone))) {
         return res.status(400).json({ error: UNDERAGE_MESSAGE });
+      }
+      // A paused booking page takes no new request: nothing below is written.
+      if (!takingRequests(settings)) {
+        return res
+          .status(409)
+          .json({ error: REQUESTS_PAUSED, code: "requests_paused" });
       }
 
       const now = new Date();

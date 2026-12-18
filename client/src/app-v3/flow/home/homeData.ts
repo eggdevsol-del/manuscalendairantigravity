@@ -577,6 +577,87 @@ export function needsYou(
   return out.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 }
 
+/* ---------------------------------------------------------------- clients asking to move */
+/** A live move request as reschedules.list sends it. */
+export interface MoveAsk {
+  id: number;
+  appointmentId: number;
+  conversationId: number;
+  initiator: "artist" | "client";
+  startsAt: string;
+  endsAt: string;
+  expiresAt: string;
+  oldStartsAt: string | null;
+  sessionIndex: number | null;
+  isClient: boolean;
+  otherName: string | null;
+}
+export interface MoveNeed {
+  id: string;
+  requestId: number;
+  conversationId: number;
+  tone: "waiting";
+  title: string;
+  detail: string;
+  /** A few words for the group's summary line. */
+  short: string;
+}
+
+/**
+ * The clients waiting for the artist's answer to a move they asked for, the soonest to run out first.
+ * The artist's own proposals wait on the client, so they are not here; nor is anything already run out.
+ */
+export function moveNeeds(
+  rows: readonly MoveAsk[] | null | undefined,
+  now: number
+): MoveNeed[] {
+  return (rows ?? [])
+    .filter(
+      r =>
+        r.initiator === "client" &&
+        !r.isClient &&
+        (timeOf(r.expiresAt) ?? 0) > now &&
+        timeOf(r.startsAt) != null
+    )
+    .sort((a, b) => ms(a.expiresAt) - ms(b.expiresAt))
+    .map(r => {
+      const first = firstName(r.otherName);
+      const from = timeOf(r.oldStartsAt);
+      const to = ms(r.startsAt);
+      return {
+        id: `move-${r.id}`,
+        requestId: r.id,
+        conversationId: r.conversationId,
+        tone: "waiting" as const,
+        title: `${first} asked to move`,
+        detail: `${from != null ? `From ${fmtDayTime(from, now)} to` : "To"} ${fmtDayTime(to, now)}. Answer by ${fmtDayTime(ms(r.expiresAt), now).replace(/^(Today|Tomorrow)/, w => w.toLowerCase())}`,
+        short: `${first} asked to move`,
+      };
+    });
+}
+
+/**
+ * The closed Needs you group and Home's ring, counting the clients' move asks with the other needs:
+ * how many, the summary line and the tone. A client waiting for an answer needs the artist as much as a
+ * late client does, so it is never "All clear" while one waits.
+ */
+export function needsTally(
+  needs: readonly Pick<Need, "short">[],
+  moves: readonly Pick<MoveNeed, "short">[],
+  formsPartial = false
+): { count: number; summary: string; tone: "attention" | undefined } {
+  const all = [...needs, ...moves];
+  return {
+    count: all.length,
+    summary: all.length
+      ? all.map(n => n.short).join(", ")
+      : formsPartial
+        ? "No one late, nothing overdue"
+        : "All clear",
+    tone: all.length ? "attention" : undefined,
+  };
+}
+
 /* ---------------------------------------------------------------- quotes waiting for a deposit */
 
 /**

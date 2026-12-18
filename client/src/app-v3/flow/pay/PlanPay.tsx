@@ -37,7 +37,9 @@ import {
   planMoney,
   useQuoteDeadline,
   planPaidLines,
+  planClosedWhy,
   refusalOf,
+  refusalWords,
   whenText,
   type ItemCredit,
   type Refusal,
@@ -250,6 +252,37 @@ export function PlanPay({
         </PayGone>
       </PayColumn>
     );
+  const closedWhy = planClosedWhy(plan);
+  if (closedWhy === "taken")
+    return (
+      <PayColumn state="gone">
+        {head}
+        <PayGone
+          title="This time was booked by someone else"
+          text={`Nothing was charged. Message ${first} about another time.`}
+        >
+          {message}
+          {close}
+        </PayGone>
+      </PayColumn>
+    );
+  if (closedWhy === "refundTaken" || closedWhy === "refundClosed")
+    return (
+      <PayColumn state="gone">
+        {head}
+        <PayGone
+          title="Your deposit is on its way back"
+          text={`${
+            closedWhy === "refundTaken"
+              ? "This time was taken just before your payment"
+              : "This quote was closed just before your payment"
+          }, so nothing was booked. Everything you paid, booking fee included, is being refunded to the card you used. Refunds usually show within 5 to 10 business days. Message ${first} about another time.`}
+        >
+          {message}
+          {close}
+        </PayGone>
+      </PayColumn>
+    );
   if (plan.status === "withdrawn")
     return (
       <PayColumn state="gone">
@@ -361,9 +394,16 @@ export function PlanPay({
       <PayFigure cents={m.todayCents} caption={caption} />
       {refusal ? (
         <PayRefusal
-          refusal={refusal}
+          refusal={{ ...refusal, text: refusalWords(refusal) }}
           refreshing={query.isFetching}
           onRefresh={refresh}
+          other={
+            refusal.kind === "taken" && conversationId > 0 ? (
+              <Button small icon="message" href={`/chat/${conversationId}`}>
+                Message {first}
+              </Button>
+            ) : undefined
+          }
         />
       ) : null}
       <PayLines model={lines} label="The price" />

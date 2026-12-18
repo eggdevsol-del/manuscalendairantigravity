@@ -1,18 +1,67 @@
 import { desc, eq, and, lt, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
+  appointments,
+  artistSettings,
   consultations,
   conversations,
   messages,
   users,
   notificationOutbox,
   InsertConsultation,
+  sessionPlans,
 } from "../../drizzle/schema";
 import { getDb, withDatabaseTransaction } from "./core";
+import { REQUESTS_PAUSED, takingRequests } from "./bookingRequestsOpen";
 
 // ============================================================================
 // Consultation operations
 // ============================================================================
+
+/**
+ * Whether a client already has real history with an artist: a request or sitting between them, a quote
+ * the artist made them, or a word from the artist in their thread. An empty thread is not history: any
+ * client may open one (conversations.getOrCreate), so it cannot be what lets a request past a pause.
+ */
+async function knownToArtist(
+  db: any,
+  artistId: string,
+  clientId: string,
+  conversationId: number | undefined
+): Promise<boolean> {
+  const between = (
+    table: typeof consultations | typeof appointments | typeof sessionPlans
+  ) => and(eq(table.artistId, artistId), eq(table.clientId, clientId));
+  if (
+    await db.query.consultations.findFirst({
+      columns: { id: true },
+      where: between(consultations),
+    })
+  )
+    return true;
+  if (
+    await db.query.appointments.findFirst({
+      columns: { id: true },
+      where: between(appointments),
+    })
+  )
+    return true;
+  if (
+    await db.query.sessionPlans.findFirst({
+      columns: { id: true },
+      where: between(sessionPlans),
+    })
+  )
+    return true;
+  if (!conversationId) return false;
+  return !!(await db.query.messages.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(messages.conversationId, conversationId),
+      eq(messages.senderId, artistId)
+    ),
+  }));
+}
 
 export async function createConsultation(
   input: InsertConsultation & { requestId?: string }
@@ -45,6 +94,21 @@ export async function createConsultation(
         eq(conversations.clientId, consultation.clientId)
       ),
     });
+    // A paused booking page takes no request from someone new to the artist. A client with real
+    // history with them (knownToArtist) can still ask, as they can still message them.
+    const settings = await db.query.artistSettings.findFirst({
+      where: eq(artistSettings.userId, consultation.artistId),
+    });
+    if (
+      !takingRequests(settings) &&
+      !(await knownToArtist(
+        db,
+        consultation.artistId,
+        consultation.clientId,
+        conversation?.id
+      ))
+    )
+      throw new TRPCError({ code: "CONFLICT", message: REQUESTS_PAUSED });
     if (requestId && conversation) {
       const previous = await db.query.messages.findFirst({
         where: and(

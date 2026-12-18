@@ -71,6 +71,8 @@ export const CONTROL_QUERIES = [
   "designBrief.get",
   "designBrief.generate",
   "reschedules.get",
+  "reschedules.list",
+  "reschedules.freeStarts",
 ] as const;
 export const CONTROL_MUTATIONS = [
   ...BUSINESS_MUTATIONS,
@@ -492,6 +494,20 @@ export function queryPracticeControl(
               },
             ]
           : [],
+        // the payment history as the server sends it: the card deposit and the sitting it pays for,
+        // so Refund and Cancel and refund work on it (ledger row 1, practice payouts)
+        history: s.booking.paid
+          ? [
+              {
+                id: 1,
+                type: "deposit",
+                amountCents: s.booking.paid,
+                method: "card",
+                createdAt: new Date().toISOString(),
+                sittingIds: [1],
+              },
+            ]
+          : [],
         forms:
           s.booking.forms === "signed"
             ? [
@@ -590,12 +606,43 @@ export function queryPracticeControl(
         brief: s.client.brief || "Black-and-grey botanical forearm design.",
         references: [],
       };
-    case "reschedules.get":
+    case "reschedules.get": {
+      // the artist's own proposal, as the server sends it: the client answers, so the artist sees it
+      // waiting. Practice has no withdraw, so none is offered.
+      const zone = box.settings?.timeZone ?? "Australia/Brisbane";
+      const estimate = s.booking.proposedPrice ?? s.booking.price;
       return {
         id: 1,
-        status: "pending",
-        oldStart: s.booking.dates[0],
-        newStart: s.booking.proposedDate,
+        status: s.booking.proposedDate ? "pending" : "withdrawn",
+        expiresAt: new Date(Date.now() + 24 * 3600000).toISOString(),
+        isClient: false,
+        initiator: "artist",
+        canAnswer: false,
+        canWithdraw: false,
+        terms: {
+          kind: "reschedule",
+          oldStart: s.booking.dates[0],
+          newStart: s.booking.proposedDate ?? s.booking.dates[0],
+          timeZone: zone,
+          sessionIndex: 1,
+          oldEstimateCents: s.booking.price,
+          estimateCents: estimate,
+          paidCents: s.booking.paid,
+          remainingCents: Math.max(0, estimate - s.booking.paid),
+          removedDiscountCents: Math.max(0, estimate - s.booking.price),
+        },
+      };
+    }
+    case "reschedules.list":
+      // no client asks to move a practice sitting
+      return [];
+    case "reschedules.freeStarts":
+      return {
+        timeZone: box.settings?.timeZone ?? "Australia/Brisbane",
+        canAsk: false,
+        reason: "Practice bookings move through your artist.",
+        noticeHours: 72,
+        starts: [],
       };
     case "booking.checkAvailability": {
       const v = z
@@ -998,8 +1045,43 @@ export function mutatePracticeControl(
       break;
     }
     case "appointments.cancelSession":
+      // Cancel and refund is one step, as on the server: the deposit is refunded as Payments would
+      // (refused when the amount shown is no longer what is left), then the sitting is cancelled
+      if (raw?.refund) {
+        const history = mutateBusinessControl(
+          s,
+          "payouts.refundTransaction",
+          {
+            ledgerId:
+              (b.ledger ?? []).find((e: any) => e.type === "deposit")?.id ?? 1,
+            expectedAmountCents: raw.refund.expectedRefundCents,
+          },
+          {
+            artist: { ...artist, ...b.artist },
+            clients: people(s),
+            sessions: practiceSessions(s),
+            messages: messages(s),
+            settings: { ...defaultSettings, ...b.settings },
+          }
+        );
+        s.booking.status = "cancelled";
+        b.cancelledAt = new Date().toISOString();
+        data = {
+          success: true,
+          refund: {
+            status: history.status,
+            amountCents: history.amountCents,
+            currency: history.currency,
+          },
+        };
+        break;
+      }
+      s.booking.status = "cancelled";
+      b.cancelledAt = new Date().toISOString();
+      break;
     case "appointments.cancelProjectSessions":
       s.booking.status = "cancelled";
+      b.cancelledAt = new Date().toISOString();
       break;
     case "dashboard.requestPayment":
       s.booking.status = "awaiting final payment";

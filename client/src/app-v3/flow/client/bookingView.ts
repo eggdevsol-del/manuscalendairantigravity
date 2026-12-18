@@ -731,3 +731,134 @@ export function waitFor(
     ) ?? null
   );
 }
+
+/* ---------------------------------------------------------------- asking to move */
+/** A live move request as reschedules.list sends it (the fields this screen reads). */
+export interface MoveRequest {
+  id: number;
+  appointmentId: number;
+  initiator: "artist" | "client";
+  startsAt: string;
+  expiresAt: string;
+}
+/** What reschedules.freeStarts says about one sitting. */
+export interface FreeStartsAnswer {
+  timeZone: string;
+  canAsk: boolean;
+  reason: string | null;
+  noticeHours: number;
+  starts: string[];
+}
+
+/** Where "Need to move?" is up to for the sitting in focus. */
+export type MoveStage =
+  /** The client asked; the artist has not answered. */
+  | { kind: "asked"; request: MoveRequest }
+  /** The artist proposed a time; the client answers it in the thread. */
+  | { kind: "proposed"; request: MoveRequest }
+  /** Not a sitting the client can move here; the words say why. */
+  | { kind: "closed"; reason: string }
+  /** Free starts to choose from. */
+  | { kind: "open"; days: MoveDay[] }
+  /** Asking is open but there is no free time in the window. */
+  | { kind: "full" }
+  | { kind: "loading" };
+
+export interface MoveDay {
+  /** "2027-01-13", on the artist's clock. */
+  key: string;
+  /** "Wed 13 Jan". */
+  label: string;
+  /** Each start that day: the instant, and "10:00 am". */
+  times: { iso: string; label: string }[];
+}
+
+/** The live request on a sitting, if any: the newest one that has not run out. */
+export function moveRequestFor(
+  requests: readonly MoveRequest[] | null | undefined,
+  appointmentId: number,
+  now: number
+): MoveRequest | null {
+  return (
+    (requests ?? [])
+      .filter(r => r.appointmentId === appointmentId && ms(r.expiresAt) > now)
+      .sort((a, b) => b.id - a.id)[0] ?? null
+  );
+}
+
+/** The free starts grouped by day on the artist's clock, in time order. */
+export function startsByDay(starts: readonly string[], timeZone?: string) {
+  const days: MoveDay[] = [];
+  for (const iso of [...starts].sort((a, b) => ms(a) - ms(b))) {
+    const key = dayKey(ms(iso), timeZone);
+    let day = days[days.length - 1];
+    if (!day || day.key !== key) {
+      day = { key, label: fmtDay(iso, timeZone), times: [] };
+      days.push(day);
+    }
+    day.times.push({ iso, label: fmtClock(iso, timeZone) });
+  }
+  return days;
+}
+
+/** Where the sitting's move is up to, from the client's requests and the free starts. */
+export function moveStage(input: {
+  sitting: ClientSitting;
+  requests: readonly MoveRequest[] | null | undefined;
+  free: FreeStartsAnswer | null | undefined;
+  now: number;
+}): MoveStage {
+  const request = moveRequestFor(input.requests, input.sitting.id, input.now);
+  if (request)
+    return request.initiator === "client"
+      ? { kind: "asked", request }
+      : { kind: "proposed", request };
+  if (isUnconfirmed(input.sitting))
+    return {
+      kind: "closed",
+      reason:
+        "This sitting is not confirmed yet. Message your artist to change the time.",
+    };
+  if (!input.free) return { kind: "loading" };
+  if (!input.free.canAsk)
+    return {
+      kind: "closed",
+      reason:
+        input.free.reason ||
+        "This sitting can no longer be moved here. Message your artist instead.",
+    };
+  const days = startsByDay(input.free.starts, input.free.timeZone);
+  return days.length ? { kind: "open", days } : { kind: "full" };
+}
+
+/**
+ * What the client is told after tapping Withdraw. The server answers with the request's status, which is
+ * not 'withdrawn' when the artist answered first (or it ran out) a moment earlier: then the sitting may
+ * have moved, and the words must say so.
+ */
+export function withdrawnWords(
+  status: string | null | undefined,
+  artistName: string,
+  askedFor: string,
+  timeZone?: string
+): string {
+  if (status === "withdrawn")
+    return "Request withdrawn. Your sitting stays as it is";
+  if (status === "accepted")
+    return `${capital(artistWord(artistName))} had already agreed. Your sitting is now ${fmtWhen(askedFor, timeZone)}`;
+  return "This request had already closed. Your sitting stays as it is";
+}
+
+/** The line under "Need to move?" without opening it. */
+export function moveSummary(
+  stage: MoveStage,
+  artistName: string,
+  timeZone?: string
+): string {
+  const Artist = capital(artistWord(artistName));
+  if (stage.kind === "asked")
+    return `Asked for ${fmtWhen(stage.request.startsAt, timeZone)}, waiting for ${artistWord(artistName)}`;
+  if (stage.kind === "proposed")
+    return `${Artist} proposed ${fmtWhen(stage.request.startsAt, timeZone)}`;
+  return `Ask ${artistWord(artistName)} for another time`;
+}

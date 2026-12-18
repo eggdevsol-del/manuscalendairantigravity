@@ -14,6 +14,7 @@ import { ProposalPreview } from "../ProposalPreview";
 import { toast } from "../Toast";
 import { openQuote } from "../quote/quoteStore";
 import { useConfirmed } from "../useConfirmed";
+import { planClosedWhy } from "../pay/payWords";
 import { savedPlanMoney } from "./planMoney";
 import {
   canRemind,
@@ -39,6 +40,10 @@ const PLAN_WORDS: Record<string, [Tone | undefined, string]> = {
   refunded: [undefined, "Refunded"],
   lapsed: ["attention", "Lapsed, the dates are free again"],
   replaced: [undefined, "Replaced by a new quote"],
+  // another client's deposit booked the time first
+  taken: [undefined, "Booked by someone else"],
+  refundTaken: [undefined, "Refunded: the time was taken"],
+  refundClosed: [undefined, "Refunded: the quote had closed"],
 };
 
 /**
@@ -160,13 +165,14 @@ export function PlanCard({
     plan.status === "pending" &&
     !plan.paymentState &&
     quoteLapsed(plan.expiresAt, now);
+  const closedWhy = planClosedWhy(plan);
   const status =
     closing ||
     (ranOut
       ? "lapsed"
       : plan.status === "withdrawn" && plan.replacedBy
         ? "replaced"
-        : plan.status);
+        : (closedWhy ?? plan.status));
   const booked = !closing && (!!sessions.length || plan.status === "accepted");
   const confirming = !booked && status === "pending" && !!plan.paymentState;
   const payable =
@@ -412,6 +418,19 @@ export function PlanCard({
           </div>
         </div>
         <StatusLine tone={statusLine.tone}>{statusLine.text}</StatusLine>
+        {status === "refundTaken" || status === "refundClosed" ? (
+          <p className="tf-thr-fine">
+            {side === "client"
+              ? "Nothing was booked. Everything you paid is on its way back to your card."
+              : `Nothing was booked. ${other}’s deposit is being refunded in full.`}
+          </p>
+        ) : status === "taken" ? (
+          <p className="tf-thr-fine">
+            {side === "client"
+              ? "Nothing was charged. Another client’s deposit booked this time first."
+              : `Another client’s deposit booked this time first. Nothing was charged to ${other}.`}
+          </p>
+        ) : null}
         {status === "lapsed" ? (
           <p className="tf-thr-fine">
             {side === "client"

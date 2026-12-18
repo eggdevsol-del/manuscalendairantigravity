@@ -92,6 +92,98 @@ describe("connected artist practice outcomes", () => {
       })
     ).toThrow("Review");
   });
+  it("cancels and refunds a sitting in one step, as the server does, and refuses a changed amount", () => {
+    const seeded = seedPractice();
+    const preview = query(seeded, "payouts.refundPreview", { ledgerId: 1 });
+    expect(() =>
+      mutate(seeded, "appointments.cancelSession", {
+        appointmentId: 1,
+        refund: { expectedRefundCents: preview.amountCents + 1 },
+      })
+    ).toThrow("Review");
+    const done = mutate(seeded, "appointments.cancelSession", {
+      appointmentId: 1,
+      refund: { expectedRefundCents: preview.amountCents },
+    });
+    expect(done.data).toEqual({
+      success: true,
+      refund: {
+        status: "succeeded",
+        amountCents: preview.amountCents,
+        currency: "aud",
+      },
+    });
+    expect(done.state.booking.status).toBe("cancelled");
+    expect(done.state.booking.paid).toBe(0);
+    // the calendar can say it was cancelled today
+    const row = query(done.state, "appointments.getArtistCalendar", {})[0];
+    expect(row.status).toBe("cancelled");
+    expect(Date.parse(row.updatedAt)).toBeGreaterThan(Date.now() - 60000);
+    expect(
+      query(done.state, "payouts.refundPreview", { ledgerId: 1 }).amountCents
+    ).toBe(0);
+    // without a refund it only cancels, as before
+    const plain = mutate(seeded, "appointments.cancelSession", {
+      appointmentId: 1,
+    });
+    expect(plain.state.booking.status).toBe("cancelled");
+    expect(plain.state.booking.paid).toBe(seeded.booking.paid);
+  });
+  it("offers a time to several waiting people as one group and takes it back", () => {
+    let state = seedPractice();
+    const two = [
+      { id: 1, conversationId: 1, clientName: "Mia Chen", status: "waiting" },
+      { id: 2, conversationId: 2, clientName: "Leo Park", status: "waiting" },
+      {
+        id: 3,
+        conversationId: 3,
+        clientName: "Ana Ruiz",
+        status: "offered",
+        expiresAt: new Date(Date.now() + 3600000).toISOString(),
+      },
+    ];
+    state = { ...state, sandbox: { ...state.sandbox, waitlist: two } };
+    const sent = mutate(state, "waitlist.offerMany", {
+      ids: [1, 2, 3, 9],
+      startsAt: "2027-01-12T00:00:00.000Z",
+      durationMinutes: 120,
+      estimateCents: 50000,
+      depositCents: 10000,
+      expiresInHours: 24,
+      confirmedOutsideHours: [],
+      timeZone: "Australia/Brisbane",
+    });
+    expect(sent.data.offered).toEqual([1, 2]);
+    expect(sent.data.skipped).toEqual([
+      { id: 3, reason: "live_offer" },
+      { id: 9, reason: "not_found" },
+    ]);
+    const rows = query(sent.state, "waitlist.list", {});
+    expect(
+      rows
+        .filter((r: any) => r.offerGroupId === sent.data.offerGroupId)
+        .map((r: any) => r.id)
+    ).toEqual([1, 2]);
+    expect(rows[0].status).toBe("offered");
+    // open no later than the offered start, as the server sets it
+    expect(Date.parse(rows[0].expiresAt)).toBeLessThanOrEqual(
+      Date.parse("2027-01-12T00:00:00.000Z")
+    );
+    const back = mutate(sent.state, "waitlist.withdrawOffer", {
+      offerGroupId: sent.data.offerGroupId,
+    });
+    expect(back.data).toEqual({ withdrawn: [1, 2], stillPaying: 0 });
+    const after = query(back.state, "waitlist.list", {});
+    expect(
+      after.slice(0, 2).map((r: any) => [r.status, r.offerGroupId, r.startsAt])
+    ).toEqual([
+      ["waiting", null, null],
+      ["waiting", null, null],
+    ]);
+    expect(() =>
+      mutate(back.state, "waitlist.withdrawOffer", { id: 1 })
+    ).toThrow("already closed");
+  });
   it("enforces studio permission branches and keeps invitations fictional", () => {
     let state = mutate(seedPractice(), "studios.createStudio", {
       name: "Practice studio",

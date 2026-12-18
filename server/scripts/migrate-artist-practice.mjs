@@ -224,6 +224,39 @@ try {
     throw new Error("sessionPlans.status has no 'lapsed' value after the batch 2 migration.");
   if (!(await indexExists("sessionPlans", "sp_status_expires")))
     throw new Error("sessionPlans.sp_status_expires is missing after the batch 2 migration.");
+  // Server batch 3, in deploy order: server/migrations/20261219-waitlist-groups.sql (one time
+  // offered to several waiting clients), 20261219-waitlist-expiry-index.sql (offers that close on
+  // the server), 20261219-client-move-requests.sql (who asked to move a sitting; every existing
+  // request was made by an artist) and 20261219-public-openings.sql (next openings on the public
+  // page, off for every artist until they turn it on). Additive: nullable or defaulted columns and
+  // two indexes, added only when missing. No records are changed.
+  const batchThreeColumns = [
+    ["waitlist_entries", "offerGroupId", "VARCHAR(36) NULL"],
+    ["waitlist_entries", "offeredAt", "DATETIME NULL"],
+    ["reschedule_requests", "initiator", "ENUM('artist','client') NOT NULL DEFAULT 'artist'"],
+    ["artistSettings", "publicOpenings", "TINYINT NOT NULL DEFAULT 0"],
+    ["leads", "requestedStartsAt", "DATETIME NULL"],
+  ];
+  for (const [table, column, definition] of batchThreeColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  const batchThreeIndexes = [
+    ["waitlist_entries", "waitlist_group_idx", "(artistId, offerGroupId)"],
+    ["waitlist_entries", "waitlist_status_expires", "(status, expiresAt)"],
+  ];
+  for (const [table, index, columns] of batchThreeIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD INDEX \`${index}\` ${columns}`);
+  }
+  for (const [table, column] of batchThreeColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 3 migration.`);
+  for (const [table, index] of batchThreeIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 3 migration.`);
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

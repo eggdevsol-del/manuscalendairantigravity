@@ -9,7 +9,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useAuth } from "@/_core/hooks/useAuth";
 import { getAssetUrl } from "@/lib/assets";
+import { trpc } from "@/lib/trpc";
 import { cx } from "../cx";
 import { formatAudShort } from "../money";
 import { prefersReducedMotion } from "../motion";
@@ -18,8 +20,11 @@ import { Icon } from "../icons";
 import { Ring, hueOf } from "../Ring";
 import * as scheduling from "../scheduling";
 import {
+  CANCELLED_WORDS,
   dayLong,
   dayShort,
+  dayStart,
+  readCancelled,
   durNoWrap,
   fmtDuration,
   fullRange,
@@ -36,6 +41,54 @@ import {
 } from "./riverDays";
 
 const PX = BLOCK_PX_PER_HOUR / 60;
+
+/* ---------------------------------------------------------------- today's cancellations */
+
+/**
+ * Today's sittings cancelled today, each as a quiet line under the day: "Cancelled, the time is open
+ * again". Read with its own small query (today only, includeCancelledSince midnight), so the river's
+ * own queries and what they draw stay as they are. The freed time is already drawn as free.
+ */
+export function TodayCancelled({
+  dayKey,
+  zone,
+}: {
+  dayKey: string;
+  zone: string;
+}) {
+  const { user } = useAuth();
+  const artistLike = user?.role === "artist" || user?.role === "admin";
+  const since = dayStart(dayKey, zone);
+  const until = dayStart(scheduling.addDays(dayKey, 1), zone);
+  const [query] = trpc.useQueries(t => [
+    t.appointments.getArtistCalendar(
+      {
+        artistId: user?.id ?? "",
+        startDate: new Date(since),
+        endDate: new Date(until),
+        includeCancelledSince: new Date(since),
+      },
+      { enabled: artistLike && !!user?.id }
+    ),
+  ]);
+  const cancelled = readCancelled(
+    query?.data as Record<string, unknown>[] | undefined,
+    dayKey,
+    zone,
+    since
+  );
+  if (!cancelled.length) return null;
+  return (
+    <div className="tf-cal-cancelled" role="group" aria-label="Cancelled today">
+      {cancelled.map(c => (
+        <p key={c.id} className="tf-cal-quiet">
+          <b>{CANCELLED_WORDS}:</b>{" "}
+          {`${c.first === "Client" ? c.name : c.first}, ${shortRange(c.start, c.end, zone)}`}
+        </p>
+      ))}
+    </div>
+  );
+}
 
 /* ---------------------------------------------------------------- shared pieces */
 
@@ -485,6 +538,9 @@ function DayViewInner(p: DayViewProps) {
         ) : null}
         {day.isToday ? nowLine.node : null}
       </div>
+      {day.isToday && p.own ? (
+        <TodayCancelled dayKey={day.key} zone={zone} />
+      ) : null}
     </div>
   );
 }

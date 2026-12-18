@@ -141,10 +141,48 @@ function sittingRequest(
   return out;
 }
 
+/**
+ * The open link a calendar row carries (getArtistCalendar sends it to the artist, with its tracking and
+ * never its token): undefined when the row does not say, null when no link is out or it has lapsed.
+ */
+export function rowRequest(
+  row: Row | null | undefined
+): SittingRequest | null | undefined {
+  if (!row || row.pendingRequest === undefined) return undefined;
+  const link = row.pendingRequest as Row | null;
+  if (!link || link.expired) return null;
+  return {
+    id: Number(link.id),
+    amountCents: Number(link.amountCents) || 0,
+    expiresAt: link.expiresAt ?? null,
+    createdAt: link.createdAt ?? null,
+    lastSentAt: link.lastSentAt ?? null,
+    sendCount: link.sendCount ?? null,
+    seenAt: link.seenAt ?? null,
+  };
+}
+
+/** Sent, Seen or Lapsed for the open link, Paid for a paid one, on the sitting's own clock; else null. */
+export function linkTracker(v: SittingView, now: number): Tracker | null {
+  const pending =
+    v.pendingRequest && typeof v.pendingRequest.id === "number"
+      ? { ...v.pendingRequest, id: v.pendingRequest.id }
+      : null;
+  return trackRequest(
+    { pending, latest: v.latestRequest },
+    new Date(now),
+    v.timeZone
+  );
+}
+
 /** "Paid" or "Lapsed" for the sitting's newest link, when the artist has it; else null. */
 export function settledLink(v: SittingView, now: number): Tracker | null {
   if (v.pendingRequest) return null;
-  const tracker = trackRequest({ latest: v.latestRequest }, new Date(now));
+  const tracker = trackRequest(
+    { latest: v.latestRequest },
+    new Date(now),
+    v.timeZone
+  );
   return tracker && (tracker.state === "paid" || tracker.state === "lapsed")
     ? tracker
     : null;
@@ -256,11 +294,12 @@ export function readSitting(input: {
           unsigned: formRows.filter(f => f.status !== "signed").length,
         }
       : null,
+    // the summary when it has loaded; until then (or with no conversation) the calendar row's own
     pendingRequest: session
       ? session.pendingRequest
         ? sittingRequest(session.pendingRequest)
         : null
-      : undefined,
+      : rowRequest(row),
     latestRequest: session?.latestRequest ?? null,
     done: plan.filter(s => s.status === "completed").length,
     total: Math.max(home.total, plan.length || 1),

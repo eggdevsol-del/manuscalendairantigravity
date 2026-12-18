@@ -102,8 +102,10 @@ type Way = "wait" | "quote" | "book";
 
 /**
  * Fill this day: what a free stretch is worth and the ways to fill it that the server can keep. Offer
- * it to one person on the waitlist, quote a request for this day, or book someone directly. An offer
- * is made to one person at a time, so a time is never promised to two people at once.
+ * it to someone on the waitlist, quote a request for this day, or book someone directly. An offer goes
+ * to one person, or to several at once (waitlist.offerMany): each may accept, the first deposit books
+ * the time and the others stay on the waitlist. An offer still open can be taken back
+ * (waitlist.withdrawOffer), from one person or from everyone it went to.
  */
 export function FillSheet(props: FillSheetProps) {
   return (
@@ -128,6 +130,8 @@ function FillBody(p: FillSheetProps) {
     [...blocks].sort((a, b) => b.minutes - a.minutes)[0] ??
     null;
   const [way, setWay] = useState<Way | null>(null);
+  // bumped when an offer is taken back: the server's free times are read again
+  const [freshAt, setFreshAt] = useState(0);
 
   const leads = trpc.funnel.getLeads.useQuery(
     { status: "new", limit: 5, offset: 0 },
@@ -212,6 +216,11 @@ function FillBody(p: FillSheetProps) {
           zone={zone}
           now={now}
           waitlist={p.waitlist}
+          onTakenBack={() => {
+            setFreshAt(Date.now());
+            void p.onOffered();
+            void p.onConflict();
+          }}
         />
       ))}
 
@@ -249,6 +258,7 @@ function FillBody(p: FillSheetProps) {
                   {...p}
                   block={offerBlock ?? block}
                   people={people}
+                  freshAt={freshAt}
                 />
               ) : w === "quote" ? (
                 <QuoteCard
@@ -347,21 +357,102 @@ function CardHead({
 
 /* ---------------------------------------------------------------- an offer already out */
 
+/** "Ana", "Ana and Ben", "Ana, Ben and Cy", or "5 people" past three. */
+export function peopleWords(firsts: readonly string[]): string {
+  if (firsts.length > 3) return `${firsts.length} people`;
+  return firsts.length <= 2
+    ? firsts.join(" and ")
+    : `${firsts.slice(0, -1).join(", ")} and ${firsts[firsts.length - 1]}`;
+}
+
+/** What waitlist.list adds to an artist's row for offers sent to several people. */
+type GroupedRow = WaitlistRow & { offerGroupId?: string | null };
+
+interface TakeBack {
+  /** Every open offer of one group, taken back in one call. */
+  offerGroupId?: string;
+  /** Otherwise these entries, one call each. */
+  ids: number[];
+  firsts: string[];
+}
+
+/**
+ * How to take back the open offers of `people`: the whole group in one call when they were all sent
+ * together, else one entry at a time (older single offers for the same time).
+ */
+export function takeBackOf(
+  people: readonly { id: number; first: string }[],
+  waitlist: readonly WaitlistRow[]
+): TakeBack {
+  const groups = new Set(
+    people.map(
+      x =>
+        (waitlist.find(w => w.id === x.id) as GroupedRow | undefined)
+          ?.offerGroupId ?? null
+    )
+  );
+  const [only] = Array.from(groups);
+  return {
+    ...(people.length > 1 && groups.size === 1 && only
+      ? { offerGroupId: only }
+      : {}),
+    ids: people.map(x => x.id),
+    firsts: people.map(x => x.first),
+  };
+}
+
 function OfferCard({
   offer: o,
   zone,
   now,
   waitlist,
+  onTakenBack,
 }: {
   offer: RiverOffer;
   zone: string;
   now: number;
   waitlist: readonly WaitlistRow[];
+  /** An offer was taken back: the waitlist and the free times are read again. */
+  onTakenBack: () => void;
 }) {
   const words = offerWords(o, zone, now);
   const person = o.people[0];
   const conversation = waitlist.find(w => w.id === person?.id)?.conversationId;
   const taken = o.people.some(x => x.accepted);
+  const open = o.people.filter(x => !x.accepted);
+  const many = o.people.length > 1;
+  const withdraw = trpc.waitlist.withdrawOffer.useMutation();
+  const [refused, setRefused] = useState<string | null>(null);
+  const [gone, setGone] = useState<number[]>([]);
+  const back = useConfirmed<TakeBack>({
+    run: async v => {
+      if (v.offerGroupId)
+        return withdraw.mutateAsync({ offerGroupId: v.offerGroupId });
+      for (const id of v.ids) await withdraw.mutateAsync({ id });
+      return null;
+    },
+    optimistic: v => {
+      setRefused(null);
+      setGone(v.ids);
+      return () => setGone([]);
+    },
+    text: v => `Taking the offer back from ${peopleWords(v.firsts)}`,
+    doneText: v =>
+      `Offer taken back. ${peopleWords(v.firsts)} ${
+        v.firsts.length === 1 ? "is" : "are"
+      } still on your waitlist`,
+    undoneText: "Offer kept",
+    onDone: () => onTakenBack(),
+    onError: error => {
+      setGone([]);
+      setRefused(
+        String((error as { message?: unknown })?.message ?? "") ||
+          "The offer could not be taken back. Try again."
+      );
+      onTakenBack();
+    },
+  });
+  const left = open.filter(x => !gone.includes(x.id));
   return (
     <Card className="tf-fill-card tf-fill-open">
       <CardHead
@@ -376,7 +467,49 @@ function OfferCard({
           ? "The sitting is booked once the deposit is paid. Until then the time stays open on the server, so book nothing else into it."
           : `${o.expiresAt ? `The offer is open until ${scheduling.whenLabel(o.expiresAt, zone, now)}. ` : ""}The sitting is booked only if the deposit is paid. If the offer lapses, the time can be offered again.`}
       </p>
-      {conversation ? (
+      {many ? (
+        <p className="tf-sub tf-fill-note">
+          {`Sent to ${o.people.length} people. The first deposit books it; the others stay on your waitlist.`}
+        </p>
+      ) : null}
+      {refused ? (
+        <p className="tf-sub tf-fill-note" role="alert">
+          {refused}
+        </p>
+      ) : null}
+      {left.length ? (
+        <div className="tf-fill-takeback" role="group" aria-label="Take the offer back">
+          {many
+            ? left.map(x => (
+                <Button
+                  key={x.id}
+                  small
+                  disabled={back.pending}
+                  aria-label={`Take the offer back from ${x.first}`}
+                  onClick={() => back.confirm(takeBackOf([x], waitlist))}
+                >
+                  {`Take it back from ${x.first}`}
+                </Button>
+              ))
+            : null}
+          {left.length > 1 || !many ? (
+            <Button
+              small
+              icon="undo"
+              disabled={back.pending}
+              aria-label={
+                left.length > 1
+                  ? `Take the offer back from all ${left.length} people`
+                  : `Take the offer back from ${left[0].first}`
+              }
+              onClick={() => back.confirm(takeBackOf(left, waitlist))}
+            >
+              {left.length > 1 ? "Take it back from everyone" : "Take it back"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {conversation && !many ? (
         <Button small href={`/chat/${conversation}`} icon="message">
           Message {person.first}
         </Button>
@@ -510,9 +643,13 @@ export function waitlistRows(
   return out.sort((a, b) => Number(b.fits) - Number(a.fits));
 }
 
+/** The most people one offer goes to (the server's cap). */
+export const MAX_OFFER_PEOPLE = 20;
+
 interface OfferVars {
-  id: number;
-  first: string;
+  /** One person: waitlist.offer. Several: waitlist.offerMany, one group. */
+  ids: number[];
+  firsts: string[];
   startsAt: string;
   durationMinutes: number;
   estimateCents: number;
@@ -528,6 +665,8 @@ function WaitlistCard(
   p: FillSheetProps & {
     block: DayModel["blocks"][number];
     people: Person[];
+    /** Changes when an offer was taken back: the server's free times are read again. */
+    freshAt?: number;
   }
 ) {
   const { block, zone, now } = p;
@@ -535,7 +674,14 @@ function WaitlistCard(
   const [pickedId, setPickedId] = useState<number | null>(
     fitting.length === 1 ? fitting[0].row.id : null
   );
-  const picked = fitting.find(r => r.row.id === pickedId) ?? null;
+  // "Offer to several people": everyone ticked gets the same offer, as one group
+  const [several, setSeveral] = useState(false);
+  const [pickedIds, setPickedIds] = useState<number[]>([]);
+  const picks = several
+    ? fitting.filter(r => pickedIds.includes(r.row.id))
+    : fitting.filter(r => r.row.id === pickedId);
+  const picked = picks[0] ?? null;
+  const [skippedNote, setSkippedNote] = useState<string | null>(null);
 
   // what to offer: a saved service that fits this free time, or the free time itself at the rate
   const options = useMemo(() => {
@@ -595,13 +741,20 @@ function WaitlistCard(
     );
   }, [server.held, block.start, minutes]);
   const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    if (!p.freshAt) return;
+    setRefused(null);
+    void server.refetch();
+    // read again only when an offer was taken back
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.freshAt]);
   const offer = trpc.waitlist.offer.useMutation();
+  const offerMany = trpc.waitlist.offerMany.useMutation();
   const bar = useRef<SlideBarHandle>(null);
   const [sending, setSending] = useState<OfferVars | null>(null);
-  const send = useConfirmed<OfferVars>({
-    run: v =>
-      offer.mutateAsync({
-        id: v.id,
+  const send = useConfirmed<OfferVars, { skipped?: unknown[] } | unknown>({
+    run: v => {
+      const terms = {
         startsAt: v.startsAt,
         durationMinutes: v.durationMinutes,
         estimateCents: v.estimateCents,
@@ -609,14 +762,19 @@ function WaitlistCard(
         expiresInHours: offerHours(Date.parse(v.startsAt), Date.now()),
         confirmedOutsideHours: [],
         timeZone: zone,
-      }),
+      };
+      return v.ids.length === 1
+        ? offer.mutateAsync({ id: v.ids[0], ...terms })
+        : offerMany.mutateAsync({ ids: v.ids, ...terms });
+    },
     optimistic: v => {
+      setSkippedNote(null);
       setSending(v);
       return () => setSending(null);
     },
     text: v =>
-      `Offering ${scheduling.timeLabel(v.startsAt, zone)} to ${v.first}`,
-    doneText: v => `Offered to ${v.first}`,
+      `Offering ${scheduling.timeLabel(v.startsAt, zone)} to ${peopleWords(v.firsts)}`,
+    doneText: v => `Offered to ${peopleWords(v.firsts)}`,
     undoneText: "Not offered. Nothing was sent",
     onUndo: () => bar.current?.reset(),
     onError: error => {
@@ -633,7 +791,15 @@ function WaitlistCard(
         void p.onConflict();
       }
     },
-    onDone: () => {
+    onDone: result => {
+      const skipped = Array.isArray((result as { skipped?: unknown[] })?.skipped)
+        ? (result as { skipped: unknown[] }).skipped.length
+        : 0;
+      if (skipped)
+        setSkippedNote(
+          `${skipped === 1 ? "One person" : `${skipped} people`} could not be sent it: they already have an offer open or have left your waitlist.`
+        );
+      setPickedIds([]);
       void Promise.resolve(p.onOffered()).finally(() => setSending(null));
     },
   });
@@ -641,13 +807,15 @@ function WaitlistCard(
   useEffect(() => {
     if (pickedId != null && !fitting.some(r => r.row.id === pickedId))
       setPickedId(null);
-  }, [fitting, pickedId]);
+    if (pickedIds.some(id => !fitting.some(r => r.row.id === id)))
+      setPickedIds(ids => ids.filter(id => fitting.some(r => r.row.id === id)));
+  }, [fitting, pickedId, pickedIds]);
 
   if (sending)
     return (
       <Card className="tf-fill-card tf-fill-open">
         <CardHead
-          title={`Offering it to ${sending.first}`}
+          title={`Offering it to ${peopleWords(sending.firsts)}`}
           sub={`${scheduling.whenLabel(sending.startsAt, zone, now)}, ${fmtDuration(sending.durationMinutes)}`}
           trail={
             <StatusLine tone="waiting">
@@ -665,32 +833,61 @@ function WaitlistCard(
 
   const ready =
     !!picked && !!option && deposit >= 100 && estimate >= 100 && !clash;
+  const full = several && pickedIds.length >= MAX_OFFER_PEOPLE;
+  const firsts = picks.map(r => r.first);
   return (
     <Card className="tf-fill-card tf-fill-wait">
       <CardHead
         title="Offer it to someone on your waitlist"
-        sub="One person at a time. They get a link to pay the deposit, and the sitting is booked once they do."
+        sub={
+          several
+            ? "Everyone you tick gets the same offer. The first to pay the deposit books it; the others stay on your waitlist."
+            : "One person at a time. They get a link to pay the deposit, and the sitting is booked once they do."
+        }
       />
+      {fitting.length > 1 ? (
+        <Button
+          small
+          kind="quiet"
+          aria-pressed={several}
+          onClick={() => {
+            setSeveral(on => !on);
+            setPickedIds(pickedId != null ? [pickedId] : []);
+          }}
+        >
+          {several ? "Offer to one person" : "Offer to several people"}
+        </Button>
+      ) : null}
       <div
         className="tf-fill-people"
-        role="radiogroup"
-        aria-label="Who to offer it to"
+        role={several ? "group" : "radiogroup"}
+        aria-label={several ? "Who to offer it to, up to 20" : "Who to offer it to"}
       >
         {p.people.map(r => {
-          const on = r.row.id === pickedId;
+          const on = several
+            ? pickedIds.includes(r.row.id)
+            : r.row.id === pickedId;
           return (
             <button
               key={r.row.id}
               type="button"
-              role="radio"
+              role={several ? "checkbox" : "radio"}
               aria-checked={on}
-              disabled={!r.fits}
+              disabled={!r.fits || (full && !on)}
               className={cx(
                 "tf-fill-person",
                 on && "is-on",
                 !r.fits && "is-out"
               )}
-              onClick={() => setPickedId(r.row.id)}
+              onClick={() =>
+                several
+                  ? setPickedIds(ids =>
+                      ids.includes(r.row.id)
+                        ? ids.filter(id => id !== r.row.id)
+                        : [...ids, r.row.id]
+                    )
+                  : setPickedId(r.row.id)
+              }
             >
               <AvatarOrb
                 name={r.name}
@@ -770,6 +967,11 @@ function WaitlistCard(
             The offer is open until {scheduling.whenLabel(expiresAt, zone, now)}
             . Nothing is charged unless they take it.
           </p>
+          {skippedNote ? (
+            <p className="tf-sub tf-fill-note" role="status">
+              {skippedNote}
+            </p>
+          ) : null}
           {refused || clash ? (
             <p className="tf-sub tf-fill-note" role="alert">
               {refused && !clash
@@ -785,8 +987,10 @@ function WaitlistCard(
             ref={bar}
             label={
               picked
-                ? `Slide to offer to ${picked.first}`
-                : "Choose who to offer it to"
+                ? `Slide to offer to ${peopleWords(firsts)}`
+                : several
+                  ? "Tick who to offer it to"
+                  : "Choose who to offer it to"
             }
             disabled={!ready || send.pending}
             held={send.state === "held"}
@@ -794,8 +998,8 @@ function WaitlistCard(
             onConfirm={() =>
               picked && option
                 ? send.confirm({
-                    id: picked.row.id,
-                    first: picked.first,
+                    ids: picks.map(r => r.row.id),
+                    firsts,
                     startsAt: new Date(block.start).toISOString(),
                     durationMinutes: option.minutes,
                     estimateCents: estimate,

@@ -15,9 +15,21 @@ vi.mock("@/lib/trpc", () => {
   const mutation = (path: string) => ({
     useMutation: () => ({
       isPending: false,
-      mutate: (input: unknown, options?: { onSuccess?: () => void }) => {
+      mutate: (
+        input: unknown,
+        options?: {
+          onSuccess?: () => void;
+          onError?: (error: unknown) => void;
+        }
+      ) => {
         m.calls.push({ path, input });
-        options?.onSuccess?.();
+        if (m.fail === path)
+          options?.onError?.(
+            Object.assign(new Error(m.failWords), {
+              data: { code: m.failCode },
+            })
+          );
+        else options?.onSuccess?.();
       },
       mutateAsync: async (input: unknown) => {
         m.calls.push({ path, input });
@@ -59,7 +71,13 @@ import { FILL_COMMIT_MS } from "../FillBar";
 import { ToastHost, UNDO_MS, resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
 import { toSitting } from "./homeData";
-import { NowCard, PaidLine, type SittingExtras } from "./NowCard";
+import {
+  NowCard,
+  PaidLine,
+  isSittingDay,
+  rowRequestExtras,
+  type SittingExtras,
+} from "./NowCard";
 
 const at = (h: number, m = 0) => new Date(2026, 11, 15, h, m).getTime();
 const iso = (h: number, m = 0) => new Date(at(h, m)).toISOString();
@@ -650,5 +668,131 @@ describe("Now card inside the Sitting sheet", () => {
       screen.getByRole("button", { name: /Open Hana’s sitting/ })
     );
     expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Now card, Arrived only on the sitting's day", () => {
+  it("sends no arrival time of its own: the server sets it on its clock", () => {
+    mount(hana(), at(9, 50));
+    fireEvent.click(screen.getByRole("button", { name: "Arrived" }));
+    expect(sent("appointments.update")[0].input).toEqual({
+      id: 1,
+      clientArrived: 1,
+      status: "confirmed",
+    });
+  });
+
+  it("offers no Arrived for a sitting missed on an earlier day", () => {
+    mount(hana(), new Date(2026, 11, 16, 9, 0).getTime());
+    expect(screen.getByText(/Hana was due on/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /has arrived/ })).toBeNull();
+    expect(
+      screen.getByText("Arrived can only be marked on the day of the sitting.")
+    ).toBeTruthy();
+    // the no-show step stays
+    expect(
+      screen.getByRole("button", { name: "Mark Hana as a no-show" })
+    ).toBeTruthy();
+  });
+
+  it("shows the server's refusal on the card, and reloads", () => {
+    m.fail = "appointments.update";
+    m.failCode = "BAD_REQUEST";
+    m.failWords = "You can check in on the day of your sitting.";
+    mount(hana(), at(9, 50));
+    fireEvent.click(screen.getByRole("button", { name: "Arrived" }));
+    expect(
+      screen.getByText("You can check in on the day of your sitting.", {
+        selector: ".tf-now p",
+      })
+    ).toBeTruthy();
+    expect(pill()).not.toBe("Hana is in the chair");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("judges the day on the sitting's own clock", () => {
+    // 11:30 pm on Tue 15 Dec in Perth is already Wed 16 Dec in Brisbane
+    const start = Date.UTC(2026, 11, 15, 15, 30);
+    const s = { start, timeZone: "Australia/Perth" };
+    expect(isSittingDay(s, Date.UTC(2026, 11, 15, 2, 0))).toBe(true);
+    expect(isSittingDay(s, Date.UTC(2026, 11, 15, 16, 30))).toBe(false);
+    expect(
+      isSittingDay({ start, timeZone: "Australia/Brisbane" }, start + 3600000)
+    ).toBe(true);
+  });
+});
+
+describe("Now card, the balance request from the calendar row", () => {
+  const done = () => hana({ status: "completed", clientArrived: 1 });
+  const link = (o: Record<string, unknown> = {}) => ({
+    id: 9,
+    amountCents: 60000,
+    createdAt: new Date(at(14, 0)).toISOString(),
+    lastSentAt: new Date(at(14, 0)).toISOString(),
+    sendCount: 1,
+    seenAt: null,
+    expiresAt: new Date(at(14, 0) + 48 * 3600000).toISOString(),
+    expired: false,
+    ...o,
+  });
+
+  it("reads the row's link, its lapse, and says nothing for a row that does not carry one", () => {
+    expect(rowRequestExtras({ pendingRequest: link() })).toMatchObject({
+      pendingRequest: { id: 9, amountCents: 60000 },
+      lapsedRequest: null,
+    });
+    expect(
+      rowRequestExtras({ pendingRequest: link({ expired: true }) })
+    ).toMatchObject({ pendingRequest: null, lapsedRequest: { id: 9 } });
+    expect(rowRequestExtras({ pendingRequest: null })).toEqual({
+      pendingRequest: null,
+      lapsedRequest: null,
+    });
+    expect(rowRequestExtras({})).toBeUndefined();
+    expect(rowRequestExtras(null)).toBeUndefined();
+  });
+
+  it("tracks the link as Sent, Seen and Paid from the row, with no project summary", () => {
+    mount(done(), at(14, 30), {
+      ...rowRequestExtras({
+        pendingRequest: link({ seenAt: new Date(at(14, 20)).toISOString() }),
+      }),
+      requestLoad: "ready",
+    });
+    const steps = screen.getByRole("list", {
+      name: "Balance request: sent and seen, not paid yet",
+    });
+    expect(steps.textContent).toContain("Sent");
+    expect(steps.textContent).toContain("Seen");
+    expect(steps.textContent).toContain("Paid");
+    expect(screen.getByText(/Seen 10 min ago/)).toBeTruthy();
+  });
+
+  it("knows the request even for a sitting with no conversation", () => {
+    mount(
+      hana({ status: "completed", clientArrived: 1, conversationId: null }),
+      at(14, 30),
+      { ...rowRequestExtras({ pendingRequest: null }), requestLoad: "ready" }
+    );
+    expect(screen.queryByText(/has no conversation/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Slide to request A\$600/ })
+    ).toBeTruthy();
+  });
+
+  it("offers a new request once the row says the link lapsed", () => {
+    mount(done(), at(14, 30), {
+      ...rowRequestExtras({
+        pendingRequest: link({
+          expired: true,
+          expiresAt: new Date(at(14, 0)).toISOString(),
+        }),
+      }),
+      requestLoad: "ready",
+    });
+    expect(screen.getByText(/Link lapsed/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Slide to send a new request/ })
+    ).toBeTruthy();
   });
 });

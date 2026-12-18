@@ -127,6 +127,8 @@ export const BUSINESS_MUTATIONS = [
   "suppliers.scrapeShopifyStore",
   "supplierOrders.createSupplierCheckout",
   "waitlist.offer",
+  "waitlist.offerMany",
+  "waitlist.withdrawOffer",
   "waitlist.leave",
   "waitlist.accept",
   "instagram.startImport",
@@ -142,6 +144,14 @@ export const BUSINESS_MUTATIONS = [
   "practice.setStudioRole",
   "practice.saveCart",
 ] as const;
+/** When a practice waitlist offer closes, as the server works it out. */
+const offerExpiry = (raw: any) => {
+  const start = Date.parse(raw?.startsAt ?? "");
+  const open = Date.now() + (Number(raw?.expiresInHours) || 24) * 3600000;
+  return new Date(
+    Number.isFinite(start) ? Math.min(start, open) : open
+  ).toISOString();
+};
 type Context = {
   artist: any;
   clients: any[];
@@ -479,6 +489,10 @@ export function queryBusinessControl(
           depositPaid: a.paidCents >= a.depositCents ? 1 : 0,
           appointmentType: "tattoo",
           createdAt: new Date().toISOString(),
+          // when a cancelled sitting was cancelled, so the calendar can say today's cancellations
+          ...(a.status === "cancelled" && b.cancelledAt
+            ? { updatedAt: b.cancelledAt }
+            : {}),
           client: c.clients[0],
         }))
         .concat(b.personalAppointments ?? []);
@@ -1386,14 +1400,99 @@ export function mutateBusinessControl(
       b.waitlist = [
         {
           id: 1,
+          name: s.client.name,
+          clientName: s.client.name,
+          conversationId: 1,
           client: c.clients[0],
           clientId: c.clients[0].id,
           status: "offered",
           ...raw,
+          // as the server: open for the hours chosen, never past the offered start
+          expiresAt: offerExpiry(raw),
+          offeredAt: new Date().toISOString(),
         },
       ];
       s.notifications.push("Practice waitlist offer · No message sent");
       return { success: true };
+    case "waitlist.offerMany": {
+      // as the server: one group for everyone sent it; anyone not waiting (or holding an offer whose
+      // time has passed) is skipped and reported. Nothing reaches anyone.
+      const rows: any[] = queryBusinessControl(s, "waitlist.list", {}, c);
+      const ids: number[] = Array.isArray(raw?.ids) ? raw.ids.map(Number) : [];
+      const offerGroupId = `practice-group-${Date.now()}`;
+      const offeredAt = new Date().toISOString();
+      const offered: number[] = [];
+      const skipped: { id: number; reason: string }[] = [];
+      const { ids: _ids, ...terms } = raw ?? {};
+      const open = (r: any) =>
+        r.status === "waiting" ||
+        (r.status === "offered" &&
+          !!r.expiresAt &&
+          Date.parse(r.expiresAt) <= Date.now());
+      for (const id of ids) {
+        const row = rows.find(r => r.id === id);
+        if (!row) skipped.push({ id, reason: "not_found" });
+        else if (!open(row))
+          skipped.push({
+            id,
+            reason: row.status === "offered" ? "live_offer" : "not_waiting",
+          });
+        else offered.push(id);
+      }
+      const expiresAt = offerExpiry(terms);
+      b.waitlist = rows.map(r =>
+        offered.includes(r.id)
+          ? {
+              ...r,
+              ...terms,
+              status: "offered",
+              expiresAt,
+              offerGroupId,
+              offeredAt,
+            }
+          : r
+      );
+      if (offered.length)
+        s.notifications.push(
+          `Practice waitlist offer to ${offered.length} people · No message sent`
+        );
+      return { offerGroupId, offered, skipped };
+    }
+    case "waitlist.withdrawOffer": {
+      // as the server: offered entries go back to waiting with their offer cleared; one already
+      // paying is refused, and the thread is where its quote is withdrawn
+      const rows: any[] = queryBusinessControl(s, "waitlist.list", {}, c);
+      const mine = rows.filter(r =>
+        raw?.offerGroupId
+          ? r.offerGroupId === raw.offerGroupId
+          : r.id === Number(raw?.id)
+      );
+      const stillPaying = mine.filter(r => r.status === "accepted").length;
+      const open = mine.filter(r => r.status === "offered");
+      if (!open.length)
+        throw new Error(
+          stillPaying
+            ? "They have started paying; withdraw the quote in the thread instead."
+            : "This offer has already closed."
+        );
+      const withdrawn = open.map(r => r.id);
+      b.waitlist = rows.map(r =>
+        withdrawn.includes(r.id)
+          ? {
+              ...r,
+              status: "waiting",
+              startsAt: null,
+              durationMinutes: null,
+              estimateCents: null,
+              depositCents: null,
+              expiresAt: null,
+              offerGroupId: null,
+              offeredAt: null,
+            }
+          : r
+      );
+      return { withdrawn, stillPaying };
+    }
     case "waitlist.leave":
       b.waitlist = [];
       return { success: true };

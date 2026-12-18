@@ -9,10 +9,15 @@ import {
   artistWord,
   gatherBookings,
   headline,
+  moveRequestFor,
+  moveStage,
+  moveSummary,
+  startsByDay,
   paidOf,
   pickFocus,
   sittingSteps,
   waitFor,
+  withdrawnWords,
   type ClientPlan,
   type ClientSitting,
 } from "./bookingView";
@@ -416,5 +421,151 @@ describe("an artist with no name", () => {
     )[0];
     expect(headline(b, NOW).sentence).toMatch(/^Your artist has quoted\./);
     expect(bookingSteps(b).labels[1]).toBe("Your artist quotes");
+  });
+});
+
+describe("asking to move", () => {
+  const free = (p: Record<string, unknown> = {}) => ({
+    timeZone: "Australia/Melbourne",
+    canAsk: true,
+    reason: null,
+    noticeHours: 72,
+    starts: [day(8, 2), day(6), day(6, 2)],
+    ...p,
+  });
+  const request = (p: Record<string, unknown> = {}) => ({
+    id: 32,
+    appointmentId: 7,
+    initiator: "client" as const,
+    startsAt: day(6, 2),
+    expiresAt: day(1),
+    ...p,
+  });
+
+  it("groups the free starts by day on the artist's clock, in time order", () => {
+    expect(startsByDay(free().starts, "Australia/Melbourne")).toEqual([
+      {
+        key: "2026-12-24",
+        label: "Thu 24 Dec",
+        times: [
+          { iso: day(6), label: "11:00 am" },
+          { iso: day(6, 2), label: "1:00 pm" },
+        ],
+      },
+      {
+        key: "2026-12-26",
+        label: "Sat 26 Dec",
+        times: [{ iso: day(8, 2), label: "1:00 pm" }],
+      },
+    ]);
+    // 11 pm UTC is the next morning in Melbourne
+    expect(
+      startsByDay(["2026-12-23T23:00:00.000Z"], "Australia/Melbourne")[0].key
+    ).toBe("2026-12-24");
+  });
+
+  it("finds the live request on the sitting", () => {
+    expect(moveRequestFor([request()], 7, NOW)?.id).toBe(32);
+    expect(moveRequestFor([request()], 8, NOW)).toBeNull();
+    expect(moveRequestFor([request({ expiresAt: day(-1) })], 7, NOW)).toBe(
+      null
+    );
+    expect(moveRequestFor(undefined, 7, NOW)).toBeNull();
+  });
+
+  it("says where the move is up to", () => {
+    const s = sitting({ id: 7 });
+    expect(
+      moveStage({ sitting: s, requests: [request()], free: null, now: NOW })
+    ).toEqual({ kind: "asked", request: request() });
+    expect(
+      moveStage({
+        sitting: s,
+        requests: [request({ initiator: "artist" })],
+        free: free(),
+        now: NOW,
+      }).kind
+    ).toBe("proposed");
+    expect(
+      moveStage({ sitting: s, requests: [], free: undefined, now: NOW })
+    ).toEqual({ kind: "loading" });
+    expect(
+      moveStage({
+        sitting: s,
+        requests: [],
+        free: free({ canAsk: false, reason: "Too close", starts: [] }),
+        now: NOW,
+      })
+    ).toEqual({ kind: "closed", reason: "Too close" });
+    expect(
+      moveStage({
+        sitting: s,
+        requests: [],
+        free: free({ starts: [] }),
+        now: NOW,
+      })
+    ).toEqual({ kind: "full" });
+    const open = moveStage({
+      sitting: s,
+      requests: [],
+      free: free(),
+      now: NOW,
+    });
+    expect(open.kind === "open" && open.days.map(d => d.label)).toEqual([
+      "Thu 24 Dec",
+      "Sat 26 Dec",
+    ]);
+  });
+
+  it("does not offer a move for a sitting not confirmed yet", () => {
+    const s = sitting({
+      id: 7,
+      status: "pending",
+      paymentStatus: "pending_deposit",
+      depositPaidCents: 0,
+    });
+    const stage = moveStage({
+      sitting: s,
+      requests: [],
+      free: free(),
+      now: NOW,
+    });
+    expect(stage.kind).toBe("closed");
+  });
+
+  it("sums it up in one line", () => {
+    expect(
+      moveSummary(
+        { kind: "asked", request: request() },
+        "Kai Nakamura",
+        "Australia/Melbourne"
+      )
+    ).toBe("Asked for Thu 24 Dec, 1:00 pm, waiting for Kai");
+    expect(
+      moveSummary(
+        { kind: "proposed", request: request({ initiator: "artist" }) },
+        "Kai Nakamura",
+        "Australia/Melbourne"
+      )
+    ).toBe("Kai proposed Thu 24 Dec, 1:00 pm");
+    expect(moveSummary({ kind: "loading" }, "Your artist")).toBe(
+      "Ask your artist for another time"
+    );
+  });
+});
+
+describe("withdrawnWords", () => {
+  const at = "2026-12-24T03:00:00.000Z";
+  it("reads the server's answer, not the button that was tapped", () => {
+    expect(
+      withdrawnWords("withdrawn", "Kai Moana", at, "Australia/Brisbane")
+    ).toBe("Request withdrawn. Your sitting stays as it is");
+    expect(
+      withdrawnWords("accepted", "Kai Moana", at, "Australia/Brisbane")
+    ).toBe("Kai had already agreed. Your sitting is now Thu 24 Dec, 1:00 pm");
+    for (const status of ["declined", "expired", undefined])
+      expect(
+        withdrawnWords(status, "Kai Moana", at, "Australia/Brisbane")
+      ).toBe("This request had already closed. Your sitting stays as it is");
   });
 });

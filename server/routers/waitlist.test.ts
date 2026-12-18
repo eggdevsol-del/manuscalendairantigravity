@@ -62,6 +62,8 @@ vi.mock("../services/core", () => {
                 ? mocks.lockedEntries
                 : [mocks.entry],
             limit: async () => mocks.conflicts,
+            // an offer locks its entries in id order
+            orderBy: () => ({ for: async () => [mocks.entry] }),
           }),
         }),
       };
@@ -213,7 +215,7 @@ describe("waitlist offer outside business hours", () => {
         ...offer,
         confirmedOutsideHours: [key],
       })
-    ).toEqual({ offered: true });
+    ).toMatchObject({ offered: true });
   });
   it("sends an offer inside hours without asking", async () => {
     expect(
@@ -221,7 +223,7 @@ describe("waitlist offer outside business hours", () => {
         ...offer,
         durationMinutes: 30,
       })
-    ).toEqual({ offered: true });
+    ).toMatchObject({ offered: true });
   });
 });
 describe("waitlist offer deposit and busy time", () => {

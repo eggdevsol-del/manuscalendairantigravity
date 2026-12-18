@@ -13,6 +13,11 @@ import {
   firstBusyConflict,
   freeStarts,
   hasWorkingDays,
+  itemRange,
+  offerGroupOfPlan,
+  overlappingCheckouts,
+  overlappingPendingPlans,
+  PAYER_KINDS,
   WRITER_KINDS,
 } from "./busyTime";
 import { hasRescheduleHold } from "./rescheduleHolds";
@@ -23,6 +28,8 @@ type Query = {
   joined: boolean;
   where: { sql: string; params: unknown[] };
   limit: number | null;
+  /** The locking clause asked for (FOR SHARE, FOR UPDATE), if any. */
+  lock?: string;
 };
 
 /** A database that answers each table with the rows given and records every query it was asked. */
@@ -48,9 +55,15 @@ function fakeDb(rows: Map<unknown, any[]>) {
             q.where = { sql, params };
             const all = rows.get(table) ?? [];
             return Object.assign(Promise.resolve(all), {
-              limit: async (n: number) => {
+              limit: (n: number) => {
                 q.limit = n;
-                return all.slice(0, n);
+                const some = all.slice(0, n);
+                return Object.assign(Promise.resolve(some), {
+                  for: async (mode: string) => {
+                    q.lock = mode;
+                    return some;
+                  },
+                });
               },
             });
           },
@@ -227,6 +240,52 @@ describe("busyRanges", () => {
     expect(q.where.params).toContain("offered");
   });
 
+  it("counts one time offered to several people once, and an entry with no group alone", async () => {
+    const offered = {
+      startsAt: "2027-03-02 04:00:00",
+      durationMinutes: 90,
+      expiresAt: "2027-03-01 20:00:00",
+    };
+    const f = fakeDb(
+      new Map([
+        [
+          s.waitlistEntries,
+          [
+            { id: 21, clientId: "c1", clientName: "Ana", offerGroupId: "g1", ...offered },
+            { id: 22, clientId: "c2", clientName: "Ben", offerGroupId: "g1", ...offered },
+            { id: 23, clientId: "c3", clientName: "Cy", offerGroupId: "g1", ...offered },
+            { id: 24, clientId: "c4", clientName: "Dee", offerGroupId: null, ...offered },
+          ],
+        ],
+      ])
+    );
+    const busy = await busyRanges(f.db, "artist", FROM, TO, {
+      now: NOW,
+      kinds: ["offer"],
+    });
+    expect(busy).toEqual([
+      {
+        kind: "offer",
+        start: new Date("2027-03-02T04:00:00Z"),
+        end: new Date("2027-03-02T05:30:00Z"),
+        entryId: 21,
+        offerGroupId: "g1",
+        groupSize: 3,
+        clientName: "3 people",
+        expiresAt: new Date("2027-03-01T20:00:00Z"),
+      },
+      {
+        kind: "offer",
+        start: new Date("2027-03-02T04:00:00Z"),
+        end: new Date("2027-03-02T05:30:00Z"),
+        entryId: 24,
+        clientId: "c4",
+        clientName: "Dee",
+        expiresAt: new Date("2027-03-01T20:00:00Z"),
+      },
+    ]);
+  });
+
   it("applies every exclusion: the moving sitting, its own move request and replaced offers", async () => {
     const f = fakeDb(new Map());
     await busyRanges(f.db, "artist", FROM, TO, {
@@ -335,8 +394,8 @@ describe("busyRanges", () => {
 });
 
 describe("firstBusyConflict", () => {
-  it("checks writers' sources only: sittings, holds and held quotes, never offers or the connected calendar", async () => {
-    expect(WRITER_KINDS).toEqual(["sitting", "hold", "quote"]);
+  it("checks writers' sources only: sittings, holds, held quotes and live offers, never the connected calendar", async () => {
+    expect(WRITER_KINDS).toEqual(["sitting", "hold", "quote", "offer"]);
     const f = fakeDb(new Map());
     expect(
       await firstBusyConflict(f.db, "artist", FROM, TO, {
@@ -348,9 +407,60 @@ describe("firstBusyConflict", () => {
       s.appointments,
       s.rescheduleRequests,
       s.sessionPlanItems,
+      s.waitlistEntries,
     ]);
     expect(f.queries.every(q => q.limit === 1 && !q.joined)).toBe(true);
     expect(m.calendar).not.toHaveBeenCalled();
+  });
+
+  it("refuses every writer over a live offer by default", async () => {
+    const f = fakeDb(
+      new Map([
+        [
+          s.waitlistEntries,
+          [
+            {
+              id: 21,
+              clientId: "c3",
+              startsAt: "2027-03-02 04:00:00",
+              durationMinutes: 90,
+              expiresAt: "2027-03-01 20:00:00",
+              offerGroupId: "g1",
+            },
+          ],
+        ],
+      ])
+    );
+    expect(
+      await firstBusyConflict(f.db, "artist", FROM, TO, { now: NOW })
+    ).toMatchObject({ kind: "offer", entryId: 21, offerGroupId: "g1" });
+  });
+
+  it("lets one offer group's own offers and accepted quotes through", async () => {
+    const f = fakeDb(new Map());
+    await firstBusyConflict(f.db, "artist", FROM, TO, {
+      now: NOW,
+      excludeOfferGroupId: "g1",
+    });
+    const [o] = f.of(s.waitlistEntries);
+    expect(o.where.sql).toContain(
+      "(`waitlist_entries`.`offerGroupId` is null or `waitlist_entries`.`offerGroupId` <> ?)"
+    );
+    expect(o.where.params).toContain("g1");
+    const [qt] = f.of(s.sessionPlanItems);
+    expect(qt.where.sql).toContain(
+      "NOT IN (SELECT `sessionPlanId` FROM `waitlist_entries` WHERE `artistId` = ? AND `offerGroupId` = ? AND `sessionPlanId` IS NOT NULL)"
+    );
+    expect(qt.where.params).toEqual(expect.arrayContaining(["artist", "g1"]));
+  });
+
+  it("asks nothing of groups when none is excluded", async () => {
+    const f = fakeDb(new Map());
+    await firstBusyConflict(f.db, "artist", FROM, TO, { now: NOW });
+    expect(f.of(s.waitlistEntries)[0].where.sql).not.toContain("offerGroupId");
+    expect(f.of(s.sessionPlanItems)[0].where.sql).not.toContain(
+      "waitlist_entries"
+    );
   });
 
   it("stops at the cheapest source that clashes", async () => {
@@ -434,6 +544,31 @@ describe("firstBusyConflict", () => {
     expect(held.queries[0].where.params).toContain(9);
     const free = fakeDb(new Map());
     expect(await hasRescheduleHold(free.db, "artist", FROM, TO)).toBe(false);
+  });
+});
+
+describe("reading the newest rows", () => {
+  it("reads sittings and held move requests with FOR SHARE when the caller asks", async () => {
+    const f = fakeDb(new Map());
+    await firstBusyConflict(f.db, "artist", FROM, TO, {
+      kinds: ["sitting", "hold"],
+      lock: true,
+      now: NOW,
+    });
+    expect(f.of(s.appointments).map(q => q.lock)).toEqual(["share"]);
+    expect(f.of(s.rescheduleRequests).map(q => q.lock)).toEqual(["share"]);
+  });
+
+  it("takes no lock by default", async () => {
+    const f = fakeDb(new Map());
+    await firstBusyConflict(f.db, "artist", FROM, TO, { now: NOW });
+    expect(f.queries.length).toBeGreaterThan(0);
+    for (const q of f.queries) expect(q.lock).toBeUndefined();
+  });
+
+  it("lets a client pay over a live offer, but not over a sitting, hold or held quote", () => {
+    expect(PAYER_KINDS).toEqual(["sitting", "hold", "quote"]);
+    expect(WRITER_KINDS).toContain("offer");
   });
 });
 
@@ -704,5 +839,82 @@ describe("held quotes", () => {
       })
     ).toBeNull();
     expect(f.of(s.sessionPlanItems)).toEqual([]);
+  });
+});
+
+describe("other clients' quotes over the same time", () => {
+  /** Records the joined plan query and answers it with `rows`. */
+  const joined = (rows: any[]) => {
+    const asked: { sql: string; params: unknown[] }[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          innerJoin: () => ({
+            where: async (condition: any) => {
+              asked.push(dialect.sqlToQuery(condition));
+              return rows;
+            },
+          }),
+        }),
+      }),
+    };
+    return { db, asked };
+  };
+  const range = itemRange({ startsAt: "2027-03-02 01:00:00", durationMinutes: 90 });
+
+  it("reads a sitting as [start, end)", () => {
+    expect(range).toEqual({
+      start: new Date("2027-03-02T01:00:00Z"),
+      end: new Date("2027-03-02T02:30:00Z"),
+    });
+  });
+
+  it("finds pending quotes with a checkout started that overlap, leaving the quote itself out", async () => {
+    const f = joined([
+      { id: 9, clientId: "ben", conversationId: 2, stripeSessionId: "pi_9" },
+      { id: 9, clientId: "ben", conversationId: 2, stripeSessionId: "pi_9" },
+    ]);
+    expect(await overlappingCheckouts(f.db, "artist", [range], [5])).toEqual([
+      { id: 9, clientId: "ben", conversationId: 2, stripeSessionId: "pi_9" },
+    ]);
+    const [q] = f.asked;
+    expect(q.sql).toContain("`sessionPlans`.`status` = ?");
+    expect(q.sql).toContain("`sessionPlans`.`stripeSessionId` is not null");
+    expect(q.sql).toContain("`sessionPlans`.`id` not in (?)");
+    expect(q.sql).toContain(
+      "DATE_ADD(`sessionPlanItems`.`startsAt`, INTERVAL `sessionPlanItems`.`durationMinutes` MINUTE) > ?"
+    );
+    expect(q.params).toEqual([
+      "artist",
+      "pending",
+      "2027-03-02 02:30:00",
+      "2027-03-02 01:00:00",
+      5,
+    ]);
+  });
+
+  it("finds every overlapping pending quote, paying or not, for the winner to close", async () => {
+    const f = joined([]);
+    await overlappingPendingPlans(f.db, "artist", [range, range], []);
+    expect(f.asked).toHaveLength(2);
+    expect(f.asked[0].sql).not.toContain("stripeSessionId");
+    expect(f.asked[0].sql).not.toContain("not in");
+  });
+
+  it("names the offer group a quote was accepted from", async () => {
+    const asked: unknown[] = [];
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: (condition: any) => {
+            asked.push(dialect.sqlToQuery(condition).params);
+            return { limit: async () => [{ offerGroupId: "g1" }] };
+          },
+        }),
+      }),
+    };
+    expect(await offerGroupOfPlan(db, "artist", 8)).toBe("g1");
+    // narrowed by the artist, so the waitlist's artist indexes serve it
+    expect(asked).toEqual([["artist", 8]]);
   });
 });

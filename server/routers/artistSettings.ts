@@ -82,6 +82,7 @@ export const artistSettingsRouter = router({
           quietHoursEnd: 7,
           quoteHoldHours: null,
           remindQuote: 0,
+          publicOpenings: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -171,6 +172,8 @@ export const artistSettingsRouter = router({
           .optional(),
         /** Nudge the client half-way through a held quote. */
         remindQuote: z.boolean().optional(),
+        /** Show the next openings and pick-a-time on the public page (off by default). */
+        publicOpenings: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -225,6 +228,12 @@ export const artistSettingsRouter = router({
         remindQuote:
           input.remindQuote !== undefined
             ? input.remindQuote
+              ? 1
+              : 0
+            : undefined,
+        publicOpenings:
+          input.publicOpenings !== undefined
+            ? input.publicOpenings
               ? 1
               : 0
             : undefined,

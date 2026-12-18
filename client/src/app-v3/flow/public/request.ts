@@ -7,6 +7,10 @@
  * request afterwards (auth.claimLead). Signed in, it goes to consultations.create for the account itself.
  */
 import { isAdult, parseDateOfBirth, UNDERAGE_MESSAGE } from "@shared/age";
+import { OPENING_GONE, REQUESTS_PAUSED } from "@shared/publicOpenings";
+import { dayKeyOf, dayLabel, timeLabel } from "../scheduling";
+
+export { OPENING_GONE, REQUESTS_PAUSED };
 
 /**
  * Photos a request can carry, and the largest file: the limits the request form has always had. Up to 5
@@ -94,6 +98,11 @@ export interface RequestDraft {
   placement: string;
   /** A service the artist lists, or empty for "Help me choose". */
   service: string;
+  /**
+   * One of the artist's openings for that service, as an ISO instant, or empty for any time. A
+   * preferred time only: it holds nothing, and the server checks it is still open when it is sent.
+   */
+  start: string;
   name: string;
   email: string;
   phone: string;
@@ -123,6 +132,7 @@ export function blankDraft(): RequestDraft {
     styles: [NOT_SURE],
     placement: "",
     service: "",
+    start: "",
     name: "",
     email: "",
     phone: "",
@@ -327,7 +337,59 @@ export function publicInput(
     timeframe: d.when || undefined,
     referenceUrls: o.referenceUrls,
     placementUrls: o.placementUrls?.length ? o.placementUrls : undefined,
+    // a picked time goes with the service that decides its length, or not at all
+    ...(d.start && d.service
+      ? { requestedStart: d.start, requestedService: d.service }
+      : {}),
   };
+}
+
+/* ---------------------------------------------------------------- picking a time */
+export interface OpeningDay {
+  /** The day on the artist's clock, YYYY-MM-DD. */
+  key: string;
+  /** "Tomorrow" or "Tue 2 Mar". */
+  label: string;
+  starts: { value: string; label: string }[];
+}
+
+/** The openings the server sent (booking.publicOpenings starts), as days on the artist's clock. */
+export function openingDays(
+  starts: readonly string[],
+  timeZone: string,
+  now: Date = new Date()
+): OpeningDay[] {
+  const days: OpeningDay[] = [];
+  for (const value of starts) {
+    const at = Date.parse(value);
+    if (!Number.isFinite(at)) continue;
+    const key = dayKeyOf(at, timeZone);
+    let day = days[days.length - 1];
+    if (!day || day.key !== key) {
+      day = { key, label: dayLabel(at, timeZone, +now), starts: [] };
+      days.push(day);
+    }
+    day.starts.push({ value, label: timeLabel(at, timeZone) });
+  }
+  return days;
+}
+
+/** A picked time in words, for the fold's summary: "Tue 2 Mar, 9:00 am". */
+export function openingLabel(
+  value: string,
+  timeZone: string,
+  now: Date = new Date()
+): string {
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return "";
+  const day = dayLabel(at, timeZone, +now);
+  return `${day}${/^(Today|Tomorrow)$/.test(day) ? " " : ", "}${timeLabel(at, timeZone)}`;
+}
+
+/** "Brisbane time", from the artist's zone, for a line that says which clock the times are on. */
+export function zoneWords(timeZone: string): string {
+  const city = timeZone.split("/").pop()?.replace(/_/g, " ") || timeZone;
+  return `${city} time`;
 }
 
 /**

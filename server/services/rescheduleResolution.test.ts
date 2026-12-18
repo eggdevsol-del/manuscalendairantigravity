@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as s from "../../drizzle/schema";
 const m = vi.hoisted(() => ({
   request: {} as any,
@@ -32,7 +32,13 @@ vi.mock("./booking.service", () => ({
   parseWorkSchedule: () => [],
   validateAppointmentForWorkHours: m.hours,
 }));
-import { resolveReschedule } from "./rescheduleApproval";
+import {
+  MOVE_CLOSED_NOTE,
+  closePendingMoveRequests,
+  proposeReschedule,
+  resolveReschedule,
+} from "./rescheduleApproval";
+import { fakeDatabase } from "./whereTestKit";
 beforeEach(() => {
   vi.clearAllMocks();
   m.writes = [];
@@ -163,4 +169,196 @@ it("rejects changed payments and unavailable dates", async () => {
     "no longer available"
   );
   expect(m.update).not.toHaveBeenCalled();
+});
+
+/* lane b3-client-ask: who answers depends on who asked; the artist's proposals work as before. */
+it("treats a request with no initiator, or the artist's, exactly as before", async () => {
+  for (const initiator of [undefined, "artist"]) {
+    m.request.status = "pending";
+    m.request.initiator = initiator;
+    vi.clearAllMocks();
+    await expect(resolveReschedule(1, "client", "withdraw")).rejects.toThrow();
+    await expect(resolveReschedule(1, "artist", "decline")).rejects.toThrow();
+    expect(await resolveReschedule(1, "client", "decline")).toEqual({
+      status: "declined",
+    });
+    expect(m.message).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content:
+          "Reschedule request closed. The original booking remains unchanged.",
+      })
+    );
+    m.request.status = "pending";
+    expect(await resolveReschedule(1, "artist", "withdraw")).toEqual({
+      status: "withdrawn",
+    });
+  }
+  expect(m.update).not.toHaveBeenCalled();
+});
+it("lets the artist answer and the client withdraw a client's ask, not the other way round", async () => {
+  m.request.initiator = "client";
+  await expect(resolveReschedule(1, "client", "accept")).rejects.toThrow();
+  await expect(resolveReschedule(1, "client", "decline")).rejects.toThrow();
+  await expect(resolveReschedule(1, "artist", "withdraw")).rejects.toThrow();
+  expect(m.update).not.toHaveBeenCalled();
+  expect(m.request.status).toBe("pending");
+});
+
+describe("proposeReschedule while a request waits", () => {
+  const pendingOf = (initiator?: string) => ({
+    id: 7,
+    appointmentId: 4,
+    status: "pending",
+    initiator,
+    expiresAt: "2099-01-01 00:00:00",
+    termsJson: JSON.stringify({ other: true }),
+  });
+  const propose = (pending: object[]) =>
+    proposeReschedule(
+      {
+        query: { sessionPlanItems: { findFirst: async () => ({ id: 3 }) } },
+        select: () => ({
+          from: () => ({
+            where: async () => pending,
+            innerJoin: () => ({ where: () => ({ limit: async () => [] }) }),
+          }),
+        }),
+        insert: () => ({ values: m.push }),
+      },
+      {
+        id: 4,
+        artistId: "artist",
+        clientId: "client",
+        conversationId: 9,
+        timeZone: "Australia/Brisbane",
+        sessionIndex: 1,
+        startTime: "2099-01-05T00:00:00Z",
+        endTime: "2099-01-05T01:00:00Z",
+        totalExpectedAmountCents: 75000,
+        totalPaidAmountCents: 20000,
+      },
+      {
+        id: 6,
+        originalJson: JSON.stringify({
+          items: [{ id: 3, estimateCents: 100000 }],
+        }),
+        quoteJson: JSON.stringify({
+          items: [{ id: 3, estimateCents: 75000 }],
+        }),
+      },
+      { kind: "discount", name: "January" },
+      new Date("2099-02-05T00:00:00Z"),
+      new Date("2099-02-05T01:00:00Z"),
+      true
+    );
+
+  it("tells the artist to answer a client's ask, which they cannot withdraw", async () => {
+    await expect(propose([pendingOf("client")])).rejects.toThrow(
+      "Your client has asked to move this sitting. Agree or decline that first."
+    );
+    expect(m.push).not.toHaveBeenCalled();
+    expect(m.message).not.toHaveBeenCalled();
+  });
+
+  it("still asks the artist to withdraw their own proposal first", async () => {
+    for (const initiator of [undefined, "artist"])
+      await expect(propose([pendingOf(initiator)])).rejects.toThrow(
+        "A reschedule request is already awaiting the client. Withdraw it before sending another."
+      );
+  });
+});
+
+describe("closePendingMoveRequests", () => {
+  const request = (id: number, over: Record<string, unknown> = {}) => ({
+    id,
+    appointmentId: 4,
+    artistId: "artist",
+    clientId: "client",
+    conversationId: 9,
+    status: "pending",
+    initiator: "client",
+    startsAt: "2099-02-05 00:00:00",
+    endsAt: "2099-02-05 01:00:00",
+    expiresAt: "2099-01-01 00:00:00",
+    termsJson: "{}",
+    ...over,
+  });
+  const world = (rows: object[]) =>
+    fakeDatabase(
+      {
+        reschedule_requests: rows,
+        messages: [],
+        conversations: [{ id: 9 }],
+        notification_outbox: [],
+        user_blocks: [],
+      },
+      s
+    );
+
+  it("withdraws the live requests and says so once, to the other person", async () => {
+    const db = world([
+      request(1),
+      request(2, { initiator: "artist" }),
+      request(3, { expiresAt: "2020-01-01 00:00:00" }),
+      request(4, { status: "declined" }),
+      request(5, { appointmentId: 99 }),
+    ]);
+    expect(await closePendingMoveRequests(db.db, 4, "artist")).toBe(2);
+    const status = Object.fromEntries(
+      db.tables.reschedule_requests.map(r => [r.id, r.status])
+    );
+    expect(status).toEqual({
+      1: "withdrawn",
+      2: "withdrawn",
+      3: "expired",
+      4: "declined",
+      5: "pending",
+    });
+    expect(db.tables.messages).toHaveLength(1);
+    expect(db.tables.messages[0]).toMatchObject({
+      conversationId: 9,
+      senderId: "artist",
+      messageType: "system",
+      content: `${MOVE_CLOSED_NOTE}.`,
+    });
+    expect(JSON.parse(db.tables.messages[0].metadata)).toMatchObject({
+      type: "reschedule_update",
+      requestIds: [1, 2],
+      status: "withdrawn",
+    });
+    const pushes = db.tables.notification_outbox.map(r =>
+      JSON.parse(r.payloadJson)
+    );
+    expect(pushes).toEqual([
+      expect.objectContaining({ targetUserId: "client", url: "/chat/9" }),
+    ]);
+    // a second call finds nothing open and says nothing
+    expect(await closePendingMoveRequests(db.db, 4, "artist")).toBe(0);
+    expect(db.tables.messages).toHaveLength(1);
+    expect(db.tables.notification_outbox).toHaveLength(1);
+  });
+
+  it("uses the caller's words and tells the artist when the client's side closes it", async () => {
+    const db = world([request(1)]);
+    await closePendingMoveRequests(
+      db.db,
+      4,
+      "client",
+      "The sitting was cancelled, so the move request is closed"
+    );
+    expect(db.tables.messages[0].content).toBe(
+      "The sitting was cancelled, so the move request is closed."
+    );
+    expect(
+      JSON.parse(db.tables.notification_outbox[0].payloadJson).targetUserId
+    ).toBe("artist");
+  });
+
+  it("says nothing when only run-out requests were open", async () => {
+    const db = world([request(1, { expiresAt: "2020-01-01 00:00:00" })]);
+    expect(await closePendingMoveRequests(db.db, 4, "artist")).toBe(0);
+    expect(db.tables.reschedule_requests[0].status).toBe("expired");
+    expect(db.tables.messages).toHaveLength(0);
+    expect(db.tables.notification_outbox).toHaveLength(0);
+  });
 });

@@ -130,8 +130,32 @@ export function createUploadLimiter(): ProcedureLimiter {
   };
 }
 
+// Public procedures that read an artist's diary (start times only): cheap to call, so each is
+// capped per caller to keep anyone from mapping an artist's free time by hammering it.
+export const PUBLIC_LIMITED_PROCEDURES = ["booking.publicOpenings"];
+
+export function createPublicLimiter(): ProcedureLimiter {
+  return {
+    matches: procedure => PUBLIC_LIMITED_PROCEDURES.includes(procedure),
+    // 30 per minute per IP, counted separately for each procedure
+    limiter: rateLimit({
+      windowMs: 60 * 1000,
+      max: 30,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: (req, res) =>
+        `${clientKey(req)}:${res.locals[LIMITED_PROCEDURE]}`,
+      handler: trpcTooManyRequests(
+        "Too many requests, please try again in a minute."
+      ),
+      validate,
+    }),
+  };
+}
+
 export const authLimiter = createAuthLimiter();
 export const uploadLimiter = createUploadLimiter();
+export const publicLimiter = createPublicLimiter();
 
 /**
  * Mount on the tRPC base path; applies the limiter only to requests that call

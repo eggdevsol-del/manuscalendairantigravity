@@ -299,6 +299,55 @@ export function readRows(rows: readonly Row[]): {
   };
 }
 
+/* ---------------------------------------------------------------- today's cancellations */
+
+/** A sitting cancelled today, drawn as a quiet line: its time is open again. */
+export interface RiverCancelled {
+  id: number;
+  name: string;
+  first: string;
+  service: string;
+  start: number;
+  end: number;
+}
+
+/** What the river says under today's sittings for each one cancelled today. */
+export const CANCELLED_WORDS = "Cancelled, the time is open again";
+
+/**
+ * The sittings of day `key` (on the clock of `zone`) cancelled at or after `since`, from calendar rows
+ * read with includeCancelledSince. In start order, each once. Rows that are not cancelled, connected
+ * calendar events and rows without a cancel time are left out.
+ */
+export function readCancelled(
+  rows: readonly Row[] | null | undefined,
+  key: string,
+  zone: string,
+  since: number
+): RiverCancelled[] {
+  const out = new Map<number, RiverCancelled>();
+  for (const row of rows ?? []) {
+    if (!row || row.status !== "cancelled") continue;
+    if (isExternalEvent(row as { id: unknown })) continue;
+    const start = ms(row.startTime);
+    const changed = ms(row.updatedAt);
+    if (!Number.isFinite(start) || !Number.isFinite(changed)) continue;
+    if (changed < since || scheduling.dayKeyOf(start, zone) !== key) continue;
+    const end = row.endTime ? ms(row.endTime) : start + 2 * HOUR;
+    const name = String(row.clientName || row.client?.name || "Client");
+    out.set(Number(row.id), {
+      id: Number(row.id),
+      name,
+      first: firstName(name),
+      service:
+        projectTitle(row.projectName, row.serviceName, row.title) ?? "Sitting",
+      start,
+      end: end > start ? end : start + 2 * HOUR,
+    });
+  }
+  return [...out.values()].sort((a, b) => a.start - b.start || a.id - b.id);
+}
+
 /* ---------------------------------------------------------------- waitlist offers */
 
 export interface WaitlistRow {

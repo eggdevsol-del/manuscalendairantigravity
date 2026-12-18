@@ -7,17 +7,53 @@ import { offerRulesSchema } from "../../shared/offerRules";
 import { requireOffersEnabled } from "../services/offerAvailability";
 import * as schema from "../../drizzle/schema";
 import { eq } from "drizzle-orm";
-import { fromZonedTime } from "date-fns-tz";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { artistProcedure, router, publicProcedure } from "../_core/trpc";
+import {
+  artistProcedure,
+  router,
+  protectedProcedure,
+  publicProcedure,
+} from "../_core/trpc";
 import * as db from "../db";
 import * as BookingService from "../services/booking.service";
 import { checkAndApplyNewClient } from "./promotions";
 import { busyRanges } from "../services/busyTime";
+import { publicOpenings } from "../services/publicOpenings";
+import { OPENING_DAYS } from "../../shared/publicOpenings";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 
 /** How far ahead suggestions look for busy time when no completion date bounds them. */
 const SEARCH_HORIZON_MS = 5 * 366 * 24 * 3600000;
+
+/**
+ * Whether this signed-in person may read an artist's day-by-day busy indicators as the artist does:
+ * the artist themselves, an admin, or an active owner or manager of the artist's active studio (the
+ * rule appointments.getArtistCalendar uses).
+ */
+async function seesArtistDiary(
+  user: { id: string; role?: string | null },
+  artistId: string
+): Promise<boolean> {
+  if (user.id === artistId || user.role === "admin") return true;
+  const dbRef = await db.getDb();
+  if (!dbRef) return false;
+  const member = await dbRef.query.studioMembers.findFirst({
+    where: (sm, { eq, and }) =>
+      and(eq(sm.userId, artistId), eq(sm.status, "active")),
+  });
+  if (!member?.studioId) return false;
+  const requester = await dbRef.query.studioMembers.findFirst({
+    where: (sm, { eq, and }) =>
+      and(eq(sm.studioId, member.studioId), eq(sm.userId, user.id)),
+  });
+  return (
+    !!requester &&
+    requester.status === "active" &&
+    (requester.role === "owner" || requester.role === "manager")
+  );
+}
 
 export const bookingRouter = router({
   checkAvailability: artistProcedure
@@ -181,7 +217,30 @@ export const bookingRouter = router({
       }
     }),
 
-  getCalendarIndicators: publicProcedure
+  /**
+   * The artist's next openings and, for one service, its start times, for their public page. Null
+   * unless the booking page takes requests and the artist shows openings (off by default). Start
+   * times only, for the artist's own service lengths, 14 days at most; never what is busy.
+   */
+  publicOpenings: publicProcedure
+    .input(
+      z.object({
+        slug: z.string().trim().min(1).max(50),
+        serviceName: z.string().max(255).optional(),
+        days: z.number().int().min(1).max(OPENING_DAYS).optional(),
+      })
+    )
+    .query(async ({ input }) => {
+      const database = await db.getDb();
+      if (!database) return null;
+      return publicOpenings(database, input);
+    }),
+
+  /**
+   * Busy share per day, keyed by the day on the artist's own clock. The artist, an admin, or their
+   * studio's owner or manager see it; anyone else gets {}, whether or not the artist shows openings.
+   */
+  getCalendarIndicators: protectedProcedure
     .input(
       z.object({
         artistId: z.string(),
@@ -189,11 +248,17 @@ export const bookingRouter = router({
         endDate: z.date(),
       })
     )
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const { artistId, startDate, endDate } = input;
 
+      // What is booked, day by day, is the artist's own: anyone else gets {}, openings or not. The
+      // public page's only view of free time is booking.publicOpenings (start times, 14 days).
+      if (!(await seesArtistDiary(ctx.user, artistId))) return {};
       const artistSettings = await db.getArtistSettings(artistId);
       if (!artistSettings || !artistSettings.services) return {};
+      const timeZone = getBusinessTimezone(
+        artistSettings.timeZone || undefined
+      );
 
       let services: any[] = [];
       try {
@@ -236,10 +301,8 @@ export const bookingRouter = router({
 
         if (durationMinutes <= 0) continue;
 
-        // Use standard YYYY-MM-DD local format
-        const dateKey = `${start.getFullYear()}-${String(
-          start.getMonth() + 1
-        ).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`;
+        // The day on the artist's own clock, never the server's
+        const dateKey = formatInTimeZone(start, timeZone, "yyyy-MM-dd");
 
         let percentage = 25; // partial / quarter day
         if (durationMinutes >= 300) {

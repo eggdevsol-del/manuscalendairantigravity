@@ -19,6 +19,8 @@ import { RequestSent, type SentRequest } from "./RequestSent";
 import {
   MAX_IDEA,
   MAX_PHOTOS,
+  OPENING_GONE,
+  REQUESTS_PAUSED,
   MAX_PLACEMENT_PHOTOS,
   MIN_IDEA,
   PLACEMENTS,
@@ -33,6 +35,8 @@ import {
   keepDraft,
   missing,
   nextStyles,
+  openingDays,
+  openingLabel,
   photoCounts,
   photoProblem,
   publicInput,
@@ -40,6 +44,7 @@ import {
   sendHint,
   validEmail,
   validPhone,
+  zoneWords,
   type Missing,
   type RequestDraft,
   type RequestPhoto,
@@ -47,7 +52,8 @@ import {
 
 /**
  * A refusal that sending again cannot change: the booking page is gone (NOT_FOUND), or the artist
- * is not taking requests (CONFLICT). The server's own words, or calm ones when it sends none.
+ * is not taking requests (CONFLICT: not available, or the page was paused meanwhile). The server's
+ * own words, or calm ones when it sends none.
  */
 export function finalRefusal(error: unknown): string | null {
   const e = error as { data?: { code?: unknown }; message?: unknown } | null;
@@ -57,9 +63,20 @@ export function finalRefusal(error: unknown): string | null {
     return said && said !== "NOT_FOUND"
       ? readableError(said)
       : "This booking page could not be found.";
+  if (code === "CONFLICT" && said === REQUESTS_PAUSED) return REQUESTS_PAUSED;
   if (code === "CONFLICT" && /not available/i.test(said))
     return readableError(said);
   return null;
+}
+
+/** The picked time was taken, or is no longer offered, since the openings were read. */
+export function openingGone(error: unknown): boolean {
+  const e = error as { data?: { code?: unknown }; message?: unknown } | null;
+  return (
+    e?.data?.code === "CONFLICT" &&
+    typeof e?.message === "string" &&
+    e.message.trim() === OPENING_GONE
+  );
 }
 
 export interface RequestArtist {
@@ -149,6 +166,93 @@ function Paused({
         Back to {first}’s page
       </Button>
     </>
+  );
+}
+
+/**
+ * "Preferred time": the artist's openings for the chosen service, when they show them
+ * (booking.publicOpenings answers null otherwise, and then nothing is drawn). Mounted only for a
+ * signed-out request with a service: a signed-in request goes to the artist's thread, which takes no
+ * picked time. A picked time the latest openings no longer offer is let go, so it is never sent stale.
+ */
+function OpeningsFold({
+  slug,
+  service,
+  start,
+  first,
+  open,
+  gone,
+  onToggle,
+  onPick,
+}: {
+  slug: string;
+  service: string;
+  start: string;
+  first: string;
+  open: boolean;
+  /** Bumped when the server said the picked time went: read the openings again. */
+  gone: number;
+  onToggle: () => void;
+  onPick: (start: string) => void;
+}) {
+  const openings = trpc.booking.publicOpenings.useQuery(
+    { slug, serviceName: service },
+    { enabled: !!slug, staleTime: 60_000, retry: false }
+  );
+  const refetch = useRef(openings.refetch);
+  refetch.current = openings.refetch;
+  useEffect(() => {
+    if (gone) void refetch.current();
+  }, [gone]);
+  const zone = openings.data?.timeZone ?? "";
+  const starts = openings.data?.starts ?? [];
+  useEffect(() => {
+    if (start && openings.data !== undefined && !starts.includes(start))
+      onPick("");
+  });
+  const days = zone ? openingDays(starts, zone) : [];
+  if (!days.length) return null;
+  let viewerZone = "";
+  try {
+    viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    // no zone to compare: say nothing about it
+  }
+  return (
+    <Fold
+      label="Preferred time"
+      summary={start ? openingLabel(start, zone) : "Any time"}
+      open={open}
+      onToggle={onToggle}
+    >
+      <Chips
+        label="Preferred time"
+        options={[{ value: "", label: "Any time" }]}
+        value={start ? null : ""}
+        onChange={() => onPick("")}
+      />
+      {days.map(day => (
+        <div key={day.key}>
+          <div className="tf-label pa-fold-note">
+            <span>{day.label}</span>
+          </div>
+          <Chips
+            label={`Times on ${day.label}`}
+            options={day.starts}
+            value={start || null}
+            allowNone
+            onChange={next => onPick(next ?? "")}
+          />
+        </div>
+      ))}
+      <p className="tf-hint pa-fold-note">
+        A preferred time only: it holds nothing and there is no payment now.{" "}
+        {first} confirms the date in your quote.
+        {viewerZone && viewerZone !== zone
+          ? ` Times are in ${zoneWords(zone)}.`
+          : ""}
+      </p>
+    </Fold>
   );
 }
 
@@ -349,7 +453,9 @@ function RequestForm({
     setDraftState(d => ({ ...d, ...patch }));
   useEffect(() => keepDraft(artist.slug, draft), [artist.slug, draft]);
 
-  const [fold, setFold] = useState<"style" | "place" | "service" | null>(null);
+  const [fold, setFold] = useState<
+    "style" | "place" | "service" | "time" | null
+  >(null);
   const [seen, setSeen] = useState<Partial<Record<Missing, boolean>>>({});
   const [photoError, setPhotoError] = useState("");
   const [error, setError] = useState("");
@@ -364,6 +470,8 @@ function RequestForm({
   const submit = trpc.funnel.submitPublicBooking.useMutation();
   const consultation = trpc.consultations.create.useMutation();
   const utils = trpc.useUtils();
+  // bumped when the server says a picked time went, so the openings are read again
+  const [goneCount, setGoneCount] = useState(0);
 
   const left = missing(draft, signedIn);
   const hint = sendHint(draft, left);
@@ -531,6 +639,12 @@ function RequestForm({
       }
     } catch (e) {
       const closed = finalRefusal(e);
+      if (openingGone(e)) {
+        // the time went meanwhile: let it go and read the openings again
+        set({ start: "" });
+        setFold("time");
+        setGoneCount(n => n + 1);
+      }
       setFinal(!!closed);
       setError(
         closed ??
@@ -728,7 +842,7 @@ function RequestForm({
                   })),
                 ]}
                 value={draft.service}
-                onChange={service => set({ service: service ?? "" })}
+                onChange={service => set({ service: service ?? "", start: "" })}
               />
               {draft.service &&
               artist.services.find(s => s.name === draft.service)
@@ -741,6 +855,18 @@ function RequestForm({
                 </p>
               ) : null}
             </Fold>
+          ) : null}
+          {!signedIn && !loading && draft.service ? (
+            <OpeningsFold
+              slug={artist.slug}
+              service={draft.service}
+              start={draft.start}
+              first={first}
+              open={fold === "time"}
+              gone={goneCount}
+              onToggle={() => setFold(f => (f === "time" ? null : "time"))}
+              onPick={start => set({ start })}
+            />
           ) : null}
           <Fold
             label="Style"

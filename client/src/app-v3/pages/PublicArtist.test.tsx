@@ -30,6 +30,11 @@ vi.mock("@/lib/trpc", () => {
         },
       },
       conversations: { getOrCreate: { useMutation: mutation(m.getOrCreate) } },
+      booking: {
+        publicOpenings: {
+          useQuery: () => ({ data: null, isLoading: false, refetch: vi.fn() }),
+        },
+      },
       funnel: {
         submitPublicBooking: { useMutation: mutation(vi.fn()) },
         uploadPublicImage: { useMutation: mutation(vi.fn()) },

@@ -86,3 +86,54 @@ describe("cumulative refund reconciliation", () => {
     expect(f.booking).toMatchObject({ remainingBalanceCents: 27000 });
   });
 });
+
+describe("the refund of a deposit that booked nothing", () => {
+  it("writes only the refund ledger row: no sitting to change", async () => {
+    const { memoryDb } = await import("./testing/memoryDb");
+    const m = memoryDb({
+      payment_ledger: [
+        {
+          id: 1,
+          bookingId: null,
+          artistId: "artist",
+          clientId: "ben",
+          transactionType: "deposit",
+          amountCents: 20000,
+          platformFeeCents: 400,
+          artistFeeCents: 0,
+          stripePaymentId: "pi_9",
+          paymentMethod: "card",
+          metadata: JSON.stringify({ unfulfilled: true, reason: "slot_taken" }),
+        },
+      ],
+      sessionPlans: [
+        { id: 9, artistId: "artist", clientId: "ben", status: "refunded", stripeSessionId: "pi_9" },
+      ],
+      sessionPlanItems: [
+        { id: 2, sessionPlanId: 9, depositCents: 20000, appointmentId: null },
+      ],
+      appointments: [{ id: 70, artistId: "artist", totalPaidAmountCents: 20000 }],
+    });
+    const refund = {
+      id: "ch_pi_9",
+      payment_intent: "pi_9",
+      amount: 20400,
+      amount_refunded: 20400,
+    } as any;
+    await reconcileChargeRefund(m.db, refund, 400);
+    // a second notification of the same refund adds nothing
+    await reconcileChargeRefund(m.db, refund, 400);
+    expect(m.log.filter(l => l.op === "update")).toEqual([]);
+    const refunds = m.tables.payment_ledger.filter(
+      r => r.transactionType === "refund"
+    );
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0]).toMatchObject({
+      bookingId: null,
+      amountCents: -20000,
+      platformFeeCents: -400,
+      stripePaymentId: "pi_9",
+    });
+    expect(m.tables.appointments[0].totalPaidAmountCents).toBe(20000);
+  });
+});

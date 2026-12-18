@@ -14,6 +14,7 @@
 import { sendMorningBalanceReminders } from "./balanceReminder";
 import { expireLapsedPaymentRequests } from "./paymentRequestClose";
 import { lapseQuotes, nudgeQuotes } from "./quoteLapse";
+import { expireOffersStep } from "./offerExpiry";
 
 export type SchedulerStep = {
   /** For the log. Unique. */
@@ -87,6 +88,7 @@ export const STEPS: SchedulerStep[] = [
   lapseQuotesStep,
   nudgeQuotesStep,
   paymentLinksStep,
+  expireOffersStep,
 ];
 
 /** When each step last started, by name. */

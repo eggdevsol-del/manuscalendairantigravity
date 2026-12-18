@@ -141,6 +141,7 @@ export function BookingCard({
         displayName?: string | null;
         showCity?: number | boolean | null;
         keywords?: string | null;
+        publicOpenings?: number | boolean | null;
       }
     | undefined;
   // the same choices getPublicArtistProfile makes for the live page
@@ -258,6 +259,12 @@ export function BookingCard({
             ? "Clients can open your page and send requests."
             : "Your page stays up and says bookings are closed, with its request button turned off until you turn this back on."}
       </p>
+      <OpeningsRow
+        stored={!!Number(row?.publicOpenings ?? 0)}
+        ready={!!settings.data}
+        taking={enabled && !!savedSlug}
+        onSaved={() => tick.show()}
+      />
       <div className="tf-set-book">
         <div
           className={cx("tf-set-phone", !enabled && "is-closed")}
@@ -473,6 +480,77 @@ export function BookingCard({
           void utils.feed.invalidate();
         }}
       />
+    </>
+  );
+}
+
+/**
+ * "Show my next openings": off by default. On, the page shows each service's next opening and lets a
+ * new client pick a preferred time from the openings (start times only, 14 days ahead, never what is
+ * booked). It saves at once (artistSettings.upsert); the switch shows the saved value and, while
+ * saving, the value asked for. A failure puts it back and says so.
+ */
+function OpeningsRow({
+  stored,
+  ready,
+  taking,
+  onSaved,
+}: {
+  stored: boolean;
+  ready: boolean;
+  taking: boolean;
+  onSaved: () => void;
+}) {
+  const utils = trpc.useUtils();
+  const save = trpc.artistSettings.upsert.useMutation();
+  const labelId = useId();
+  const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  const [error, setError] = useState("");
+  const on = asked ?? stored;
+  const change = async (next: boolean) => {
+    setError("");
+    setAsked(next);
+    try {
+      await save.mutateAsync({ publicOpenings: next });
+      utils.artistSettings.get.setData(undefined, (old: any) =>
+        old ? { ...old, publicOpenings: next ? 1 : 0 } : old
+      );
+      onSaved();
+      void utils.artistSettings.get.invalidate();
+      void utils.booking.publicOpenings.invalidate();
+    } catch {
+      setError("Showing your openings did not save. Try again.");
+    } finally {
+      setAsked(undefined);
+    }
+  };
+  return (
+    <>
+      <div className="tf-set-rem-row">
+        <span className="tf-grow">
+          <span className="tf-set-lab" id={labelId}>
+            Show my next openings
+          </span>
+          <span className="tf-cap tf-set-block">
+            {on
+              ? taking
+                ? "Your page shows when each service is next open, and new clients can pick a preferred time. Only start times inside your hours show, at least a day ahead and up to 2 weeks out, never what is booked. A picked time holds nothing: you confirm it in the quote."
+                : "On, and shown again once you are taking bookings."
+              : "Off: your page shows no dates or times. Clients ask and you reply with a quote."}
+          </span>
+        </span>
+        <Toggle
+          checked={on}
+          labelledBy={labelId}
+          disabled={!ready || save.isPending}
+          onChange={next => void change(next)}
+        />
+      </div>
+      {error ? (
+        <p className="tf-set-warn" role="alert">
+          {error}
+        </p>
+      ) : null}
     </>
   );
 }

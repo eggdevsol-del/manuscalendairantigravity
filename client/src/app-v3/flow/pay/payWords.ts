@@ -578,6 +578,8 @@ export type RefusalKind =
   | "busy"
   /** This can no longer be paid (taken, replaced, not pending). */
   | "gone"
+  /** Another client is paying for the same time right now: the first deposit books it. */
+  | "taken"
   /** The artist cannot take card payments yet. */
   | "setup"
   /** Anything else, in the server's own words. */
@@ -589,6 +591,8 @@ export interface Refusal {
 }
 
 const SAID = [
+  // read first: "Ask your artist for another time" is not this client's own payment confirming
+  { kind: "taken" as const, test: /someone else is paying/i },
   {
     kind: "gone" as const,
     test: /has lapsed|no longer pending|no longer available|replaced|already recorded|already fully paid|already paid|already been (fully )?paid|no longer awaiting|not awaiting|no balance is left|could not be found|temporarily held|refunded/i,
@@ -668,6 +672,50 @@ export function refusalOf(error: unknown): Refusal {
     "That did not go through. Nothing was charged.";
   const hit = SAID.find(s => s.test.test(text));
   return { kind: hit?.kind ?? calm?.kind ?? "other", text };
+}
+
+/**
+ * Another client's deposit for the same time is going through. Nothing was charged here; if their
+ * payment fails, the time can be paid for again, so Refresh stays.
+ */
+export const SOMEONE_PAYING_TEXT =
+  "Someone else is paying for this time right now. Nothing was charged. Ask your artist for another time, or refresh in a few minutes.";
+
+/** The client's words for a refusal: the server's, with what it means for their money when needed. */
+export function refusalWords(refusal: Refusal): string {
+  return refusal.kind === "taken" ? SOMEONE_PAYING_TEXT : refusal.text;
+}
+
+/* ---------------------------------------------------------------- why a quote closed */
+/**
+ * Why a closed quote closed, read from what the server wrote on it:
+ * - "taken": another client's deposit booked its time first (the proposal says status "taken");
+ * - "refundTaken": the client paid just after someone else booked the time, so the deposit is being
+ *   refunded in full and nothing was booked;
+ * - "refundClosed": the client paid just as the quote was withdrawn or lapsed: refunded in full;
+ * - null: anything else (open, booked, declined, withdrawn by the artist, a refund after booking).
+ */
+export type PlanClosedWhy = "taken" | "refundTaken" | "refundClosed" | null;
+
+export function planClosedWhy(plan: {
+  status: string;
+  items?: readonly { appointmentId?: number | null }[] | null;
+  message?: { metadata?: string | null } | null;
+}): PlanClosedWhy {
+  let meta: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(plan.message?.metadata || "{}");
+    if (parsed && typeof parsed === "object") meta = parsed;
+  } catch {
+    /* an unreadable proposal says nothing more */
+  }
+  if (plan.status === "withdrawn" && meta.status === "taken") return "taken";
+  if (plan.status !== "refunded") return null;
+  // a refund of a deposit that booked sittings is the artist's ordinary refund
+  if ((plan.items ?? []).some(item => !!item.appointmentId)) return null;
+  if (meta.refundReason === "slot_taken") return "refundTaken";
+  if (meta.refundReason === "plan_closed") return "refundClosed";
+  return null;
 }
 
 /** The /pay/ checkout's error codes (funnel.createPaymentRequestCheckout) in words. */

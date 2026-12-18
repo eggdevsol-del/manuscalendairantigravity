@@ -1365,7 +1365,14 @@ export async function handleStripeWebhook(req: Request, res: Response) {
             where: eq(sessionPlans.stripeSessionId, pi.id),
           });
           if (paidPlan) {
-            await fulfillSessionPlan(db, paidPlan.id, pi);
+            // A payment for a time someone else took first (or for a quote closed meanwhile) is
+            // refunded in full inside fulfilment and reported as refunded: the event is then marked
+            // processed like any other, so Stripe does not retry it.
+            const outcome = await fulfillSessionPlan(db, paidPlan.id, pi);
+            if (outcome?.refunded)
+              console.log(
+                `[Stripe] Session plan ${paidPlan.id} could not be booked; deposit ${pi.id} refunded`
+              );
             break;
           }
           if (piMeta.type === "session_plan_deposit")

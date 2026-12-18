@@ -45,6 +45,7 @@ import {
 import { nb, type Load } from "./HomeTop";
 import { trackRequest, type TrackedPending } from "../thread/requestTracker";
 import { LinkTracker, SendAgain } from "../thread/SendAgain";
+import { dayKeyOf, scheduleZone } from "../scheduling";
 
 /** What Home knows about a sitting beyond its calendar row. `undefined` means not known yet. */
 export interface SittingExtras {
@@ -70,13 +71,74 @@ export interface SittingExtras {
   requestLoad?: Load;
 }
 
+/**
+ * A sitting's open payment link as its calendar row carries it (appointments.getArtistCalendar):
+ * the artist's tracking fields and whether it has lapsed. Never its token.
+ */
+export interface RowPendingRequest {
+  id: number;
+  amountCents: number;
+  createdAt?: string | null;
+  lastSentAt?: string | null;
+  sendCount?: number | null;
+  seenAt?: string | null;
+  expiresAt?: string | null;
+  expired?: boolean;
+}
+
+/**
+ * The balance request of a sitting read from its calendar row, in the shape the Now card takes, so
+ * no project summary is needed for it. A link past its 48 hours is the lapsed one. Undefined when the
+ * row does not say (a server from before rows carried it): ask the summary then.
+ */
+export function rowRequestExtras(
+  row: { pendingRequest?: RowPendingRequest | null } | null | undefined
+): Pick<SittingExtras, "pendingRequest" | "lapsedRequest"> | undefined {
+  if (!row || row.pendingRequest === undefined) return undefined;
+  const link = row.pendingRequest;
+  if (!link) return { pendingRequest: null, lapsedRequest: null };
+  const tracked = {
+    id: link.id,
+    amountCents: link.amountCents,
+    createdAt: link.createdAt ?? null,
+    lastSentAt: link.lastSentAt ?? null,
+    sendCount: link.sendCount ?? null,
+    seenAt: link.seenAt ?? null,
+    expiresAt: link.expiresAt ?? null,
+  };
+  return link.expired
+    ? { pendingRequest: null, lapsedRequest: tracked }
+    : { pendingRequest: tracked, lapsedRequest: null };
+}
+
+/**
+ * The sitting's own day, on its own clock (the device's when it has none): Arrived is only taken on
+ * that day, as the server rules.
+ */
+export function isSittingDay(
+  s: { start: number; timeZone?: string | null },
+  now: number
+): boolean {
+  const zone = s.timeZone
+    ? scheduleZone(s.timeZone)
+    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return dayKeyOf(now, zone) === dayKeyOf(s.start, zone);
+}
+
 /** A request past its 48 hours can no longer be paid; the server closes it when a new one is sent. */
 const hasLapsed = (
   request: { expiresAt?: string | null } | null | undefined,
   now: number
 ) =>
-  !!request?.expiresAt &&
-  new Date(request.expiresAt.replace(" ", "T") + "Z").getTime() <= now;
+  !!request?.expiresAt && storedTime(request.expiresAt) <= now;
+
+/** A stored time: a database time ("YYYY-MM-DD HH:MM:SS", UTC) or an ISO time with its zone. */
+function storedTime(value: string): number {
+  const text = value.trim();
+  return /([zZ]|[+-]\d\d:?\d\d)$/.test(text)
+    ? new Date(text).getTime()
+    : new Date(text.replace(" ", "T") + "Z").getTime();
+}
 
 /** A CONFLICT is the server saying no in words written for the artist; show them as given. */
 const conflictWords = (error: unknown): string | null =>
@@ -219,6 +281,8 @@ export function NowCard({
   const [noShow, setNoShow] = useState(false);
   // the server's words when it refused to send the balance request, until the next try
   const [refusal, setRefusal] = useState<string | null>(null);
+  // the server's words when it refused Arrived (not the sitting's day, no longer booked)
+  const [arriveRefusal, setArriveRefusal] = useState<string | null>(null);
   const finishBar = useRef<SlideBarHandle>(null);
   const cashBar = useRef<SlideBarHandle>(null);
   const requestBar = useRef<SlideBarHandle>(null);
@@ -228,6 +292,7 @@ export function NowCard({
     lastPhase.current = phase;
     setPanel(null);
     setRefusal(null);
+    setArriveRefusal(null);
   }, [phase]);
 
   const update = trpc.appointments.update.useMutation();
@@ -237,13 +302,14 @@ export function NowCard({
   const money = balanceMoney(due, tier);
   const changed = () => void onChanged();
 
-  /* Arrived: sent at once, and Undo really takes it back. */
-  const arrive = () =>
+  /* Arrived: sent at once, and Undo really takes it back. The server sets the arrival time on its own
+     clock and takes it only on the sitting's day. */
+  const arrive = () => {
+    setArriveRefusal(null);
     update.mutate(
       {
         id: s.id,
         clientArrived: 1,
-        actualStartTime: new Date().toISOString(),
         status: "confirmed",
       },
       {
@@ -264,10 +330,20 @@ export function NowCard({
             { undone: "Taking the arrival back" }
           );
         },
-        onError: error =>
-          toast(readableError(error), { tone: "attention", ms: 5000 }),
+        onError: error => {
+          const words = readableError(error);
+          // a refusal stays on the card, where Arrived was
+          const code = (error as { data?: { code?: string } } | null)?.data
+            ?.code;
+          if (code === "BAD_REQUEST" || code === "CONFLICT")
+            setArriveRefusal(words);
+          else toast(words, { tone: "attention", ms: 5000 });
+          changed();
+        },
       }
     );
+  };
+  const onTheDay = isSittingDay(s, now);
 
   /* Finish: with a balance it finishes the sitting and sends the request in one step on the server. */
   const finish = useConfirmed<{ dueCents: number; paysCents: number }>({
@@ -457,7 +533,11 @@ export function NowCard({
                 : moneyWords
           )}
         </p>
-        {canArrive(s, now) ? (
+        {!onTheDay ? (
+          <p className="tf-cap">
+            {nb("Arrived can only be marked on the day of the sitting.")}
+          </p>
+        ) : canArrive(s, now) ? (
           <Button
             kind="primary"
             big
@@ -476,6 +556,11 @@ export function NowCard({
             {nb(`Arrived opens at ${fmtTime(s.start - ARRIVAL_WINDOW)}`)}
           </p>
         )}
+        {arriveRefusal ? (
+          <p className="tf-cap" role="status">
+            {arriveRefusal}
+          </p>
+        ) : null}
         {late ? (
           <div className="tf-now-chips">
             <Button
@@ -592,16 +677,22 @@ export function NowCard({
     const sent = lapsed ? null : out;
     // the artist's tracker for the link that is out: sent when, seen when, Send again
     const live = extras?.pendingRequest;
+    // days in "Seen yesterday" are counted on the sitting's own clock
     const tracker =
       sent && live && typeof live.id === "number"
-        ? trackRequest({ pending: { ...live, id: live.id } }, new Date(now))
+        ? trackRequest(
+            { pending: { ...live, id: live.id } },
+            new Date(now),
+            s.timeZone ?? undefined
+          )
         : null;
     // undefined: the request has not been looked up yet, so the card does not offer to send one
     const known = out !== undefined;
-    const lookup: "none" | Load = !s.conversationId
-      ? "none"
-      : known
-        ? "ready"
+    // the calendar row can say what is out even with no conversation to look in
+    const lookup: "none" | Load = known
+      ? "ready"
+      : !s.conversationId
+        ? "none"
         : (extras?.requestLoad ?? "loading");
     tone = "waiting";
     over = sent ? "Balance requested" : "Balance to collect";
@@ -612,7 +703,22 @@ export function NowCard({
             Link lapsed · Send a new one
           </p>
         ) : null}
-        {sent ? (
+        {sent && tracker ? (
+          <Steps
+            labels={["Sent", "Seen", "Paid"]}
+            current={tracker.step}
+            subs={[
+              formatAudShort(sent.amountCents),
+              tracker.state === "seen" ? "Opened" : "Not yet",
+              "Waiting",
+            ]}
+            label={
+              tracker.state === "seen"
+                ? "Balance request: sent and seen, not paid yet"
+                : "Balance request: sent, not seen yet"
+            }
+          />
+        ) : sent ? (
           <Steps
             labels={["Sent", "Paid"]}
             current={1}

@@ -397,6 +397,8 @@ describe("lapseQuotes", () => {
           estimateCents: 50000,
           depositCents: 10000,
           expiresAt: "2027-05-10 11:00:00",
+          offerGroupId: "group-1",
+          offeredAt: "2027-05-09 11:00:00",
           serviceName: "Fine line",
         },
         { id: 62, sessionPlanId: 7, status: "accepted" },
@@ -412,6 +414,9 @@ describe("lapseQuotes", () => {
       estimateCents: null,
       depositCents: null,
       expiresAt: null,
+      // a group offer's fields go too, so the entry is plainly waiting again
+      offerGroupId: null,
+      offeredAt: null,
       // the client's own wish stays
       serviceName: "Fine line",
     });

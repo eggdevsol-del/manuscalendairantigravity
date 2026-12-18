@@ -11,6 +11,8 @@ import {
   fmtDayTime,
   fmtDuration,
   miniDays,
+  moveNeeds,
+  needsTally,
   needsYou,
   nowCards,
   nowPhase,
@@ -594,5 +596,96 @@ describe("quotes waiting for a deposit", () => {
     );
     expect(cards.map(c => c.planId)).toEqual([1]);
     for (const c of cards) expect(`${c.title} ${c.detail}`).not.toMatch(/\$/);
+  });
+});
+
+describe("clients asking to move", () => {
+  const NOW = new Date(2027, 0, 4, 10, 0).getTime();
+  const at = (d: number, h: number) =>
+    new Date(2027, 0, 4 + d, h, 0).toISOString();
+  const row = (id: number, over: Record<string, unknown> = {}) => ({
+    id,
+    appointmentId: 40 + id,
+    conversationId: 9,
+    initiator: "client" as const,
+    startsAt: at(9, 10),
+    endsAt: at(9, 12),
+    expiresAt: at(1, 9),
+    oldStartsAt: at(8, 10),
+    sessionIndex: 2,
+    isClient: false,
+    otherName: "Sam Carter",
+    ...over,
+  });
+
+  it("lists each client waiting for an answer, the soonest to run out first", () => {
+    const needs = moveNeeds(
+      [row(1), row(2, { otherName: "Noor Haddad", expiresAt: at(0, 15) })],
+      NOW
+    );
+    expect(needs.map(n => n.title)).toEqual([
+      "Noor asked to move",
+      "Sam asked to move",
+    ]);
+    expect(needs[1]).toEqual({
+      id: "move-1",
+      requestId: 1,
+      conversationId: 9,
+      tone: "waiting",
+      title: "Sam asked to move",
+      detail: `From ${fmtDayTime(Date.parse(at(8, 10)), NOW)} to ${fmtDayTime(Date.parse(at(9, 10)), NOW)}. Answer by tomorrow 9:00 am`,
+      short: "Sam asked to move",
+    });
+  });
+
+  it("leaves out the artist's own proposals, a client's view and anything run out", () => {
+    expect(
+      moveNeeds(
+        [
+          row(1, { initiator: "artist" }),
+          row(2, { isClient: true }),
+          row(3, { expiresAt: at(0, 9) }),
+        ],
+        NOW
+      )
+    ).toEqual([]);
+    expect(moveNeeds(undefined, NOW)).toEqual([]);
+  });
+
+  it("names someone without a name calmly", () => {
+    const [need] = moveNeeds(
+      [row(1, { otherName: null, oldStartsAt: null })],
+      NOW
+    );
+    expect(need.title).toBe("Client asked to move");
+    expect(need.detail).toMatch(/^To /);
+  });
+});
+
+describe("needsTally", () => {
+  it("counts a client's move ask with the other needs", () => {
+    expect(needsTally([], [{ short: "Sam asked to move" }])).toEqual({
+      count: 1,
+      summary: "Sam asked to move",
+      tone: "attention",
+    });
+    expect(
+      needsTally([{ short: "Noor is late" }], [{ short: "Sam asked to move" }])
+    ).toEqual({
+      count: 2,
+      summary: "Noor is late, Sam asked to move",
+      tone: "attention",
+    });
+  });
+
+  it("is all clear only when nothing waits", () => {
+    expect(needsTally([], [])).toEqual({
+      count: 0,
+      summary: "All clear",
+      tone: undefined,
+    });
+    expect(needsTally([], [], true).summary).toBe(
+      "No one late, nothing overdue"
+    );
   });
 });

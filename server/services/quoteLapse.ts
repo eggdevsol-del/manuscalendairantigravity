@@ -238,6 +238,8 @@ export async function lapseQuote(
         estimateCents: null,
         depositCents: null,
         expiresAt: null,
+        offerGroupId: null,
+        offeredAt: null,
         sessionPlanId: null,
       })
       .where(

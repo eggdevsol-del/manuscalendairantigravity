@@ -74,7 +74,14 @@ export const reconciliationRouter = router({
           confirmed: false,
           message: `Stripe status: ${payment.status}. No booking changes made.`,
         };
-      await fulfillSessionPlan(db, plan.id, payment);
+      const outcome = await fulfillSessionPlan(db, plan.id, payment);
+      // the time was taken or the quote closed before the payment landed: refunded, not booked
+      if (outcome?.refunded)
+        return {
+          confirmed: false,
+          message:
+            "The time could not be booked; the deposit has been refunded in full.",
+        };
       return {
         confirmed: true,
         message: "Payment verified and every session confirmed.",

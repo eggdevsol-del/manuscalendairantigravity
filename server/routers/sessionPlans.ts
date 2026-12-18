@@ -6,8 +6,13 @@ import {
 import {
   conflictMessage,
   firstBusyConflict,
+  itemRange,
+  offerGroupOfPlan,
+  overlappingCheckouts,
+  PAYER_KINDS,
   WRITER_KINDS,
 } from "../services/busyTime";
+import { returnPlanEntry } from "../services/waitlistOffers";
 import { offersEnabled } from "../services/offerAvailability";
 import { fulfillSessionPlan } from "../services/sessionPlanFulfillment";
 import {
@@ -50,6 +55,12 @@ import {
   remindQuote,
   stamp as planStamp,
 } from "../services/quoteLapse";
+
+/** The words for a payment refused because another client is paying for the same time. */
+export const SOMEONE_PAYING_MESSAGE =
+  "Someone else is paying for this time right now. Ask your artist for another time.";
+/** Stripe states in which another client's payment is going through (or has gone through). */
+const PAYING_STATES = new Set(["processing", "succeeded", "requires_capture"]);
 
 /** The words for a refused payment of a quote whose hold has run out. */
 export const LAPSED_MESSAGE =
@@ -669,17 +680,21 @@ export const sessionPlansRouter = router({
             message:
               "This deposit is already recorded or this proposal has been replaced. Refresh your bookings; do not pay again.",
           });
-        for (const item of plan.items) {
-          const start = new Date(
-            item.startsAt.includes("T")
-              ? item.startsAt
-              : item.startsAt.replace(" ", "T") + "Z"
-          );
-          const end = new Date(+start + item.durationMinutes * 60000);
-          // this proposal's own dates never block it, once quotes hold time
+        // a quote accepted from a group offer is not blocked by its siblings' offers or quotes: the
+        // first deposit wins
+        const offerGroupId = await offerGroupOfPlan(
+          dbRef,
+          plan.artistId,
+          plan.id
+        );
+        const ranges = plan.items.map(item => itemRange(item));
+        for (const { start, end } of ranges) {
+          // this proposal's own dates never block it, once quotes hold time; a waitlist offer over
+          // them does not either (first deposit wins: fulfilment sends the offer back to waiting)
           const clash = await firstBusyConflict(dbRef, plan.artistId, start, end, {
-            kinds: WRITER_KINDS,
+            kinds: PAYER_KINDS,
             excludePlanIds: [plan.id],
+            excludeOfferGroupId: offerGroupId,
           });
           if (clash)
             throw new TRPCError({
@@ -688,6 +703,33 @@ export const sessionPlansRouter = router({
                 clash.kind === "hold"
                   ? "This sitting time is temporarily held for a reschedule. Ask your artist for another date."
                   : "This sitting is no longer available. Ask your artist for another date before paying.",
+            });
+        }
+        // First deposit wins: refused while another client's payment for an overlapping time is going
+        // through. A checkout someone has only opened does not block; the first to pay books it.
+        for (const other of await overlappingCheckouts(
+          dbRef,
+          plan.artistId,
+          ranges,
+          [plan.id]
+        )) {
+          let status: string;
+          try {
+            status = (
+              await stripe.paymentIntents.retrieve(other.stripeSessionId!)
+            ).status;
+          } catch (error: any) {
+            if (error?.code === "resource_missing") continue;
+            throw new TRPCError({
+              code: "CONFLICT",
+              message:
+                "We could not check this time just now. Try again in a minute.",
+            });
+          }
+          if (PAYING_STATES.has(status))
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: SOMEONE_PAYING_MESSAGE,
             });
         }
         if (!plan.stripeSessionId)
@@ -873,6 +915,8 @@ export const sessionPlansRouter = router({
           .update(schema.sessionPlans)
           .set({ status: "declined" })
           .where(eq(schema.sessionPlans.id, plan.id));
+        // a quote accepted from a waitlist offer puts its client back on the waitlist
+        await returnPlanEntry(dbRef, plan.artistId, plan.id);
 
         if (offersEnabled()) {
           const application = await dbRef.query.offerApplications.findFirst({
@@ -952,6 +996,8 @@ export const sessionPlansRouter = router({
           .where(eq(schema.sessionPlans.id, plan.id));
 
         await releasePlanOffer(dbRef, plan.id);
+        // a quote accepted from a waitlist offer puts its client back on the waitlist
+        await returnPlanEntry(dbRef, plan.artistId, plan.id);
 
         // Insert system message
         if (plan.conversationId) {

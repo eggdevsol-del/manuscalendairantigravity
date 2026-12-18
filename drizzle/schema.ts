@@ -218,6 +218,10 @@ export const artistSettings = mysqlTable(
     quoteHoldHours: int(),
     remindQuote: tinyint().notNull().default(0),
     // end lane b2-quotes
+    // lane b3-public (server/migrations/20261219-public-openings.sql): 1 shows the artist's next openings
+    // and pick-a-time on their public page; 0 (the default) keeps their free time private
+    publicOpenings: tinyint().notNull().default(0),
+    // end lane b3-public
   },
   table => [unique("artistSettings_publicSlug_unique").on(table.publicSlug)]
 );
@@ -1394,6 +1398,10 @@ export const leads = mysqlTable(
 
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
     updatedAt: timestamp({ mode: "string" }).default(sql`(now())`),
+    // lane b3-public (server/migrations/20261219-public-openings.sql): the opening a public requester
+    // picked, UTC. A preferred time only: it holds nothing and books nothing.
+    requestedStartsAt: datetime({ mode: "string" }),
+    // end lane b3-public
   },
   table => [
     index("idx_artist_status").on(table.artistId, table.status),
@@ -2958,10 +2966,21 @@ export const waitlistEntries = mysqlTable(
     serviceName: varchar({ length: 255 }),
     durationHint: int(),
     // end lane b2-client-totals-waitlist-fields
+    // lane b3-waitlist-groups (server/migrations/20261219-waitlist-groups.sql): one time offered to
+    // several waiting clients shares an offerGroupId; offeredAt is when the offer was sent. Both empty
+    // on older entries, which are single offers.
+    offerGroupId: varchar({ length: 36 }),
+    offeredAt: datetime({ mode: "string" }),
+    // end lane b3-waitlist-groups
   },
   table => [
     index("waitlist_artist_status_idx").on(table.artistId, table.status),
     index("waitlist_client_idx").on(table.clientId),
+    // lane b3-waitlist-groups (20261219-waitlist-groups.sql, 20261219-waitlist-expiry-index.sql): an
+    // offer's group, and the expiry step's scan
+    index("waitlist_group_idx").on(table.artistId, table.offerGroupId),
+    index("waitlist_status_expires").on(table.status, table.expiresAt),
+    // end lane b3-waitlist-groups
   ]
 );
 
@@ -3124,6 +3143,11 @@ export const rescheduleRequests = mysqlTable(
     termsJson: text().notNull(),
     createdAt: datetime({ mode: "string" }).notNull(),
     resolvedAt: datetime({ mode: "string" }),
+    // lane b3-client-ask (server/migrations/20261219-client-move-requests.sql): who asked for the move.
+    // 'artist' (the default, and every older row) proposes a time for the client to accept; 'client'
+    // asks for a time for the artist to agree to or decline.
+    initiator: mysqlEnum(["artist", "client"]).notNull().default("artist"),
+    // end lane b3-client-ask
   },
   t => [
     index("reschedule_hold_artist").on(t.artistId, t.status, t.expiresAt),

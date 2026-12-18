@@ -150,6 +150,11 @@ describe("Balance request card", () => {
 });
 
 describe("Balance request card, the artist's side", () => {
+  // the words depend on the time of day ("2 h ago" turns into "yesterday" just after midnight)
+  const atMidday = () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 15, 14, 0));
+  };
   const ago = (minutes: number) =>
     new Date(Date.now() - minutes * 60000).toISOString();
   const tracked = (over = {}) => ({
@@ -165,6 +170,7 @@ describe("Balance request card, the artist's side", () => {
   });
 
   it("says when the link went and offers to send it again", () => {
+    atMidday();
     m.sessions = [sitting({ pendingRequest: tracked() })];
     show("artist");
     expect(screen.getByText("Link sent 2 h ago")).toBeTruthy();
@@ -183,6 +189,7 @@ describe("Balance request card, the artist's side", () => {
   });
 
   it("moves to Seen when the client opened the link, even before the message is read", () => {
+    atMidday();
     m.sessions = [sitting({ pendingRequest: tracked({ seenAt: ago(5) }) })];
     show("artist");
     expect(screen.getByText("Seen 5 min ago")).toBeTruthy();

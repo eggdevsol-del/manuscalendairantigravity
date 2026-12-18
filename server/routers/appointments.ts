@@ -31,10 +31,12 @@ import { eq, sql, and, or, gte, lte, inArray, not } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { canAccessFeature, getFeatureLimit } from "../_core/tierPermissions";
 import { withProjectImages } from "../services/projectImages";
+import { studioCalendarFor } from "../services/studioCalendarView";
 import {
   CANCEL_REASON_MAX,
   cancelProjectSittings,
   cancelSitting,
+  cancelSittingWithRefund,
 } from "../services/sittingCancellation";
 import { dayKeyOf } from "../../shared/freeTime";
 import { toInstant } from "../services/notify";
@@ -161,12 +163,20 @@ export const appointmentsRouter = router({
         endDate: z.date().optional(),
         /** Also return legacy 'pending' appointment rows. Off: every screen sees what it saw before. */
         includePending: z.boolean().optional(),
+        /** Also return sittings cancelled at or after this time (status 'cancelled'), for "Cancelled,
+         *  the time is open again". Off: cancelled sittings stay hidden. */
+        includeCancelledSince: z.date().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
       const hidden = input.includePending
         ? ["cancelled"]
         : ["cancelled", "pending"];
+      // only passed when asked, so every other caller reads the calendar exactly as before
+      const extras: [] | [{ includeCancelledSince: Date }] =
+        input.includeCancelledSince
+          ? [{ includeCancelledSince: input.includeCancelledSince }]
+          : [];
       // Validate permission: You must be the artist requesting your own calendar, OR an admin.
       if (ctx.user.id !== input.artistId && ctx.user.role !== "admin") {
         const dbRef = await db.getDb();
@@ -203,7 +213,8 @@ export const appointmentsRouter = router({
           member!.studioId,
           input.startDate,
           input.endDate,
-          hidden
+          hidden,
+          ...extras
         );
         return scoped.filter(
           appointment => appointment.artistId === input.artistId
@@ -213,7 +224,8 @@ export const appointmentsRouter = router({
         input.artistId,
         input.startDate,
         input.endDate,
-        hidden
+        hidden,
+        ...extras
       );
       return withProjectImages(results);
     }),
@@ -269,12 +281,14 @@ export const appointmentsRouter = router({
         });
       }
 
-      return db.getStudioCalendar(
+      const rows = await db.getStudioCalendar(
         input.studioId,
         input.startDate,
         input.endDate,
         input.includePending ? ["cancelled"] : ["cancelled", "pending"]
       );
+      // a plain member sees only their own payment links' tracking, not the other artists'
+      return studioCalendarFor(rows, ctx.user.id, member.role);
     }),
 
   /**
@@ -1957,6 +1971,10 @@ export const appointmentsRouter = router({
               pendingFormCount: forms.filter(f => f.appointmentId === a.id)
                 .length,
               completedAt: a.completedAt,
+              /** When the client was checked in (Arrived), on the server's clock; null before. */
+              arrivedAt: a.actualStartTime
+                ? timestamp(a.actualStartTime)
+                : null,
               aftercareTemplateId: a.aftercareTemplateId,
               conversationId: a.conversationId,
             };
@@ -1987,6 +2005,8 @@ export const appointmentsRouter = router({
   /**
    * Artist cancels one sitting: the one guarded path (sittingCancellation.cancelSitting). Closes every
    * way to pay it, withdraws pending moves, logs the reason and tells the client in the thread and by push.
+   * With `refund`, the sitting's card deposit is refunded in the same step (cancelSittingWithRefund): the
+   * refund is sent last, and if Stripe does not take it nothing is cancelled.
    */
   cancelSession: artistProcedure
     .input(
@@ -1994,9 +2014,36 @@ export const appointmentsRouter = router({
         appointmentId: z.number().int().positive(),
         /** Why, for the artist's own records; never shown to the client. */
         reason: z.string().trim().max(CANCEL_REASON_MAX).optional(),
+        /** Cancel and refund: the refundable amount the artist was shown (payouts.refundPreview). */
+        refund: z
+          .object({ expectedRefundCents: z.number().int().positive() })
+          .optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
+      if (input.refund) {
+        const expectedRefundCents = input.refund.expectedRefundCents;
+        const done = await priceTransaction(tx =>
+          cancelSittingWithRefund(tx, {
+            appointmentId: input.appointmentId,
+            artistId: ctx.user.id,
+            reason: input.reason,
+            expectedRefundCents,
+          })
+        );
+        return {
+          success: true,
+          cancelledCount: 1,
+          appointmentId: done.appointmentId,
+          linksClosed: done.linksClosed,
+          notified: done.pushed,
+          refund: {
+            status: done.refund.status,
+            amountCents: done.refund.amountCents,
+            currency: done.refund.currency,
+          },
+        };
+      }
       const result = await priceTransaction(tx =>
         cancelSitting(tx, {
           appointmentId: input.appointmentId,
@@ -2010,6 +2057,7 @@ export const appointmentsRouter = router({
         appointmentId: result.appointmentId,
         linksClosed: result.linksClosed,
         notified: result.pushed,
+        refund: null,
       };
     }),
 

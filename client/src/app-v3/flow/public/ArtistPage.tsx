@@ -12,6 +12,7 @@ import { AvatarOrb } from "../Ring";
 import { toast } from "../Toast";
 import { readableError } from "../useConfirmed";
 import { requestSteps } from "./RequestSent";
+import { openingLabel, zoneWords } from "./request";
 import {
   RequestSheet,
   firstName,
@@ -72,8 +73,10 @@ function Fact({
 
 /**
  * An artist's public page in Flow: their work melting into the wallpaper, who they are, the few facts
- * worth knowing before asking, their work and services, and one way to ask. Prices and free times are
- * private to the artist today, so services say "By quote" and nothing here promises a date.
+ * worth knowing before asking, their work and services, and one way to ask. Prices are private to the
+ * artist, so services say "By quote". Free times are private too unless the artist turns on "Show my
+ * next openings" (booking.publicOpenings answers null otherwise): then each service says when it is
+ * next open, on the artist's clock, and nothing here holds or promises that time.
  */
 export function ArtistPage({
   artist,
@@ -102,6 +105,25 @@ export function ArtistPage({
   const [viewing, setViewing] = useState<number | null>(null);
   const [reporting, setReporting] = useState(false);
   const message = trpc.conversations.getOrCreate.useMutation();
+  const openings = trpc.booking.publicOpenings.useQuery(
+    { slug: handle },
+    { enabled: open && !!handle, staleTime: 60_000, retry: false }
+  );
+  const openingZone = openings.data?.timeZone ?? "";
+  const nextOpening = (name: string) => {
+    const at = openings.data?.services.find(
+      s => s.serviceName === name
+    )?.nextOpening;
+    return at && openingZone ? openingLabel(at, openingZone) : "";
+  };
+  const viewerZone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      return "";
+    }
+  })();
+  const anyOpening = artist.services.some(s => nextOpening(s.name));
 
   const work = artist.portfolio;
   const hero = work.find(item => !isVideo(item) && item.imageUrl) ?? work[0];
@@ -294,27 +316,41 @@ export function ArtistPage({
             Services
           </h2>
           <Card className="pa-services">
-            {artist.services.map(service => (
-              <Row
-                key={service.name}
-                title={service.name}
-                sub={service.description || undefined}
-                trail="By quote"
-                chevron={canAsk}
-                label={
-                  canAsk
-                    ? `Request ${service.name}, priced by quote`
-                    : undefined
-                }
-                onClick={
-                  canAsk ? () => ask({ service: service.name }) : undefined
-                }
-              />
-            ))}
+            {artist.services.map(service => {
+              const next = open ? nextOpening(service.name) : "";
+              return (
+                <Row
+                  key={service.name}
+                  title={service.name}
+                  sub={
+                    service.description || next ? (
+                      <>
+                        {service.description}
+                        {service.description && next ? <br /> : null}
+                        {next ? `Next opening ${next}` : null}
+                      </>
+                    ) : undefined
+                  }
+                  trail="By quote"
+                  chevron={canAsk}
+                  label={
+                    canAsk
+                      ? `Request ${service.name}, priced by quote${next ? `, next opening ${next}` : ""}`
+                      : undefined
+                  }
+                  onClick={
+                    canAsk ? () => ask({ service: service.name }) : undefined
+                  }
+                />
+              );
+            })}
           </Card>
           <p className="pa-note">
             {first} prices each tattoo to the idea, so the price comes in your
             quote.
+            {anyOpening
+              ? ` Openings are a guide and are not held until your deposit is paid${openingZone && viewerZone && viewerZone !== openingZone ? `. Times are in ${zoneWords(openingZone)}` : ""}.`
+              : ""}
           </p>
         </section>
       ) : null}

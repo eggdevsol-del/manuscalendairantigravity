@@ -1,9 +1,22 @@
-import { firstBusyConflict, type BusyKind } from "./busyTime";
-import { consumePlanOffer } from "./offerCheckout";
+import {
+  firstBusyConflict,
+  itemRange,
+  offerGroupOfPlan,
+  overlappingPendingPlans,
+  type BusyKind,
+} from "./busyTime";
+import { consumePlanOffer, releasePlanOffer } from "./offerCheckout";
 import { eq, and } from "drizzle-orm";
 import type Stripe from "stripe";
 import * as schema from "../../drizzle/schema";
 import { generateRequiredForms } from "./appointmentService";
+import { postSystemMessage, queuePush } from "./notify";
+import { stripe } from "./stripe";
+import {
+  releaseTakenOffers,
+  returnPlanEntry,
+  tellTaken,
+} from "./waitlistOffers";
 
 /**
  * What a payment that arrived is checked against: sittings and held move requests only. An unpaid
@@ -17,9 +30,290 @@ const mysqlDate = (date: Date) =>
 const utcDate = (date: string) =>
   new Date(date.includes("T") ? date : date.replace(" ", "T") + "Z");
 
+/** Why a payment that arrived could not be booked. */
+export type UnfulfilledReason = "slot_taken" | "plan_closed";
+
+export const SLOT_TAKEN_TEXT =
+  "This time was taken just before your payment. Your deposit is being refunded in full.";
+export const PLAN_CLOSED_TEXT =
+  "This quote was closed just before your payment. Your deposit is being refunded in full.";
+export const BOOKED_ELSEWHERE_TEXT = "This time has been booked by someone else";
+
+/** Stripe states in which a checkout can still be paid, and so can be cancelled. */
+const LIVE_INTENT = [
+  "requires_payment_method",
+  "requires_confirmation",
+  "requires_action",
+];
+
+/** A Stripe call whose failure is logged and passed over, so it can never undo a booking. */
+async function fromStripe<T>(
+  what: string,
+  call: () => Promise<T>
+): Promise<T | undefined> {
+  try {
+    return await call();
+  } catch (error) {
+    console.error(`[sessionPlans] ${what}`, error);
+    return undefined;
+  }
+}
+
+/**
+ * Sets `status` (and any `extra` fields) on a quote's proposal message, keeping the rest of its
+ * metadata. The thread and the Pay sheet read it: "taken" is a quote closed because another client's
+ * deposit booked its time; "refunded" carries refundReason.
+ */
+async function markProposal(
+  tx: any,
+  messageId: number | null,
+  status: string,
+  extra: Record<string, unknown> = {}
+) {
+  if (!messageId) return;
+  const message = await tx.query.messages.findFirst({
+    where: eq(schema.messages.id, messageId),
+  });
+  let metadata: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(message?.metadata || "{}");
+    if (parsed && typeof parsed === "object") metadata = parsed;
+  } catch {
+    /* an unreadable proposal still gets its status */
+  }
+  await tx
+    .update(schema.messages)
+    .set({ metadata: JSON.stringify({ ...metadata, ...extra, status }) })
+    .where(eq(schema.messages.id, messageId));
+}
+
+/** The charge behind a paid deposit, read from Stripe (amount_refunded is only current there). */
+async function chargeOf(payment: Stripe.PaymentIntent): Promise<Stripe.Charge> {
+  let chargeId =
+    typeof payment.latest_charge === "string"
+      ? payment.latest_charge
+      : payment.latest_charge?.id;
+  if (!chargeId) {
+    const fresh = await stripe.paymentIntents.retrieve(payment.id);
+    chargeId =
+      typeof fresh.latest_charge === "string"
+        ? fresh.latest_charge
+        : fresh.latest_charge?.id;
+  }
+  if (!chargeId) throw new Error("The paid deposit has no charge yet.");
+  return stripe.charges.retrieve(chargeId);
+}
+
+/**
+ * A payment succeeded for a quote that can no longer be booked (its time was taken, or the quote was
+ * closed while the client paid). The money is recorded and returned in full: never kept with no
+ * booking. Inside the caller's transaction, under the plan and artist locks:
+ *   a) the deposit ledger row, exactly as a booked quote writes it, with no booking, so the refund
+ *      Stripe reports later (charge.refunded) finds it and writes only its own refund row;
+ *   b) the quote 'refunded', its proposal marked, its offer reservation released, and a waitlist entry
+ *      it came from put back to waiting;
+ *   c) a line in the thread and a push to the client and the artist;
+ *   d) LAST, the Stripe refund, once only: a charge already refunded is left, and the fixed idempotency
+ *      key makes a retry of the same call return the first refund. If the transaction later rolls back,
+ *      the webhook's retry finds the charge refunded and refunds nothing more.
+ */
+export async function refundUnfulfillablePlan(
+  tx: any,
+  plan: any,
+  payment: Stripe.PaymentIntent,
+  reason: UnfulfilledReason,
+  stripeConnectAccountId: string,
+  /** The payment's charge, when the caller has just read it. */
+  knownCharge?: Stripe.Charge
+) {
+  const recorded = await tx.query.paymentLedger.findFirst({
+    where: and(
+      eq(schema.paymentLedger.stripePaymentId, payment.id),
+      eq(schema.paymentLedger.transactionType, "deposit")
+    ),
+  });
+  if (!recorded)
+    await tx.insert(schema.paymentLedger).values({
+      bookingId: null,
+      artistId: plan.artistId,
+      clientId: plan.clientId,
+      transactionType: "deposit",
+      amountCents: plan.depositTotalCents,
+      platformFeeCents: plan.platformFeeCents || 0,
+      artistFeeCents: Number(payment.metadata?.artistFeeCents || 0),
+      stripePaymentId: payment.id,
+      stripeConnectAccountId,
+      tier: payment.metadata?.tier || "free",
+      paymentMethod: "card",
+      metadata: JSON.stringify({
+        unfulfilled: true,
+        reason,
+        sessionPlanId: plan.id,
+      }),
+    });
+  await tx
+    .update(schema.sessionPlans)
+    .set({ status: "refunded" })
+    .where(eq(schema.sessionPlans.id, plan.id));
+  await markProposal(tx, plan.messageId ?? null, "refunded", {
+    refundReason: reason,
+  });
+  await releasePlanOffer(tx, plan.id);
+  await returnPlanEntry(tx, plan.artistId, plan.id);
+
+  const text = reason === "slot_taken" ? SLOT_TAKEN_TEXT : PLAN_CLOSED_TEXT;
+  if (plan.conversationId)
+    await postSystemMessage(tx, {
+      conversationId: plan.conversationId,
+      senderId: plan.artistId,
+      text,
+      metadata: {
+        type: "session_plan_refunded",
+        sessionPlanId: plan.id,
+        reason,
+      },
+    });
+  const url = plan.conversationId ? `/chat/${plan.conversationId}` : "/bookings";
+  await queuePush(tx, {
+    toUserId: plan.clientId,
+    fromUserId: plan.artistId,
+    title: "Your deposit is being refunded",
+    body: text,
+    url,
+    data: { type: "session_plan_refunded", sessionPlanId: plan.id },
+  });
+  await queuePush(tx, {
+    toUserId: plan.artistId,
+    fromUserId: plan.clientId,
+    title: "A deposit is being refunded",
+    body:
+      reason === "slot_taken"
+        ? "Someone paid for a time that was already taken. Their deposit is being refunded in full."
+        : "A client paid a quote that had been closed. Their deposit is being refunded in full.",
+    url,
+    data: { type: "session_plan_refunded", sessionPlanId: plan.id },
+  });
+
+  // d) the refund, after every check and write above
+  const charge = knownCharge ?? (await chargeOf(payment));
+  if ((charge.amount_refunded || 0) < charge.amount)
+    await stripe.refunds.create(
+      {
+        charge: charge.id,
+        reverse_transfer: true,
+        refund_application_fee: true,
+        metadata: { sessionPlanId: String(plan.id), reason },
+      },
+      { idempotencyKey: `plan-unfulfilled-refund:${payment.id}` }
+    );
+  return { alreadyProcessed: false, refunded: true as const };
+}
+
+/**
+ * Cancels a quote's checkout if it can still be paid. False when the client is already paying (their
+ * own webhook settles that payment, refunding it) or Stripe could not be asked; true otherwise. A
+ * Stripe failure is logged and passed over, never undoing the booking that called it.
+ */
+async function closeCheckout(planId: number, paymentIntentId: string | null) {
+  if (!paymentIntentId) return true;
+  const intent = await fromStripe(
+    `Could not check the checkout of quote ${planId}`,
+    () => stripe.paymentIntents.retrieve(paymentIntentId)
+  );
+  if (!intent || !["canceled", ...LIVE_INTENT].includes(intent.status))
+    return false;
+  if (intent.status !== "canceled")
+    await fromStripe(`Could not cancel the checkout of quote ${planId}`, () =>
+      stripe.paymentIntents.cancel(paymentIntentId)
+    );
+  return true;
+}
+
+/**
+ * The deposit that booked `ranges` wins: every other pending quote of the artist over the same time
+ * is closed. A checkout that can still be paid is cancelled at Stripe (a Stripe failure is logged and
+ * passed over, never undoing this booking); a client already paying is left for their own webhook,
+ * which refunds them. Each closed quote is marked 'withdrawn' and its client told. Then the rest of
+ * the booked quote's offer group, and any other live offer over the time, go back to waiting.
+ *
+ * Another quote of the same client (an alternative or an older copy) is closed quietly: they booked
+ * this time themselves, so nothing tells them someone else did.
+ *
+ * Quote rows are taken with SKIP LOCKED after the artist lock (the reverse of accept's order), so this
+ * never waits on a client who is mid-accept: that accept then finds the new sitting and refuses. The
+ * checkout such a quote already has is still cancelled, so a Pay sheet left open on it cannot charge
+ * the card for a time that is gone.
+ */
+async function closeLosers(
+  tx: any,
+  plan: any,
+  ranges: { start: Date; end: Date }[],
+  offerGroupId: string | null
+) {
+  const losers = await overlappingPendingPlans(tx, plan.artistId, ranges, [
+    plan.id,
+  ]);
+  for (const loser of losers) {
+    const [locked] = await tx
+      .select()
+      .from(schema.sessionPlans)
+      .where(eq(schema.sessionPlans.id, loser.id))
+      .for("update", { skipLocked: true });
+    if (!locked) {
+      // held by a writer that will refuse on the new sitting before it could reuse the checkout
+      await closeCheckout(loser.id, loser.stripeSessionId);
+      continue;
+    }
+    if (locked.status !== "pending") continue;
+    if (!(await closeCheckout(locked.id, locked.stripeSessionId ?? null)))
+      continue;
+    await tx
+      .update(schema.sessionPlans)
+      .set({ status: "withdrawn" })
+      .where(
+        and(
+          eq(schema.sessionPlans.id, locked.id),
+          eq(schema.sessionPlans.status, "pending")
+        )
+      );
+    await releasePlanOffer(tx, locked.id);
+    if (locked.clientId === plan.clientId) {
+      // their own other quote for this time: closed, with no "someone else" anywhere
+      await returnPlanEntry(tx, plan.artistId, locked.id);
+      continue;
+    }
+    await markProposal(tx, locked.messageId ?? null, "taken");
+    const entry = await returnPlanEntry(tx, plan.artistId, locked.id);
+    if (entry) {
+      await tellTaken(tx, entry, plan.artistId);
+      continue;
+    }
+    if (locked.conversationId)
+      await postSystemMessage(tx, {
+        conversationId: locked.conversationId,
+        senderId: plan.artistId,
+        text: BOOKED_ELSEWHERE_TEXT,
+        metadata: { type: "session_plan_taken", sessionPlanId: locked.id },
+      });
+    await queuePush(tx, {
+      toUserId: locked.clientId,
+      fromUserId: plan.artistId,
+      title: "This time has been booked",
+      body: "Someone else booked this time first. Message your artist about another time.",
+      url: locked.conversationId ? `/chat/${locked.conversationId}` : "/bookings",
+      data: { type: "session_plan_taken", sessionPlanId: locked.id },
+    });
+  }
+  await releaseTakenOffers(tx, plan.artistId, ranges, offerGroupId);
+}
+
 /**
  * Fulfil a stored PaymentIntent under a row lock; every internal write rolls back together. A payment
  * that succeeded is honoured even when the quote's hold has run out: expiry is never checked here.
+ * A payment that succeeded for a time someone else has taken, or for a quote closed meanwhile, is
+ * refunded in full instead (refundUnfulfillablePlan) and reported as { refunded: true }, so the
+ * webhook settles. A payment that does not match the quote (amount, currency, recipient) still throws:
+ * that needs a person.
  */
 export async function fulfillSessionPlan(
   database: any,
@@ -52,7 +346,10 @@ export async function fulfillSessionPlan(
     )
       throw new Error("Payment amount or currency does not match the plan.");
     if (plan.status === "accepted") return { alreadyProcessed: true };
-    if (plan.status !== "pending")
+    // refunded here before: the charge is already being returned
+    if (payment && plan.status === "refunded")
+      return { alreadyProcessed: true, refunded: true };
+    if (plan.status !== "pending" && !payment)
       throw new Error(
         "Paid plan needs reconciliation: it is no longer pending."
       );
@@ -85,6 +382,63 @@ export async function fulfillSessionPlan(
         destination !== settings.stripeConnectAccountId)
     )
       throw new Error("Payment recipient does not match the artist.");
+    // withdrawn, lapsed or declined while the client paid: the money goes back
+    if (plan.status !== "pending")
+      return refundUnfulfillablePlan(
+        tx,
+        plan,
+        payment!,
+        "plan_closed",
+        settings.stripeConnectAccountId
+      );
+    const offerGroupId = await offerGroupOfPlan(tx, plan.artistId, plan.id);
+    const ranges = items.map((item: any) => itemRange(item));
+    // every time is checked before anything is written or any offer credit is spent
+    for (const range of ranges) {
+      // sittings and held move requests; no quote's hold (its own or another client's) blocks a payment.
+      // Read with FOR SHARE: the webhook's transaction may already have a snapshot from before it
+      // waited for the artist lock, and a plain read would miss the sitting another deposit booked
+      // meanwhile.
+      const conflict = await firstBusyConflict(
+        tx,
+        plan.artistId,
+        range.start,
+        range.end,
+        {
+          kinds: FULFILMENT_KINDS,
+          excludePlanIds: [plan.id],
+          excludeOfferGroupId: offerGroupId,
+          lock: true,
+        }
+      );
+      if (!conflict) continue;
+      if (!payment)
+        throw new Error(
+          "Paid plan needs reconciliation: a session time is no longer available."
+        );
+      return refundUnfulfillablePlan(
+        tx,
+        plan,
+        payment,
+        "slot_taken",
+        settings.stripeConnectAccountId
+      );
+    }
+    // Last check before any write: money already sent back is never booked. A refund made by an
+    // earlier attempt whose transaction then rolled back leaves the plan pending; if the clash has
+    // gone since, this retry must still not confirm a sitting whose deposit has been returned.
+    if (payment) {
+      const charge = await chargeOf(payment);
+      if ((charge.amount_refunded || 0) > 0)
+        return refundUnfulfillablePlan(
+          tx,
+          plan,
+          payment,
+          "slot_taken",
+          settings.stripeConnectAccountId,
+          charge
+        );
+    }
     const membership = await tx.query.studioMembers.findFirst({
       where: and(
         eq(schema.studioMembers.userId, plan.artistId),
@@ -115,15 +469,6 @@ export async function fulfillSessionPlan(
         offerQuote?.items.find(i => i.id === item.id)?.creditCents || 0;
       const start = utcDate(item.startsAt);
       const end = new Date(+start + item.durationMinutes * 60000);
-      // sittings and held move requests; no quote's hold (its own or another client's) blocks a payment
-      const conflict = await firstBusyConflict(tx, plan.artistId, start, end, {
-        kinds: FULFILMENT_KINDS,
-        excludePlanIds: [plan.id],
-      });
-      if (conflict)
-        throw new Error(
-          "Paid plan needs reconciliation: a session time is no longer available."
-        );
       const [created] = await tx.insert(schema.appointments).values({
         artistId: plan.artistId,
         studioId: membership?.studioId || null,
@@ -189,6 +534,7 @@ export async function fulfillSessionPlan(
       .update(schema.sessionPlans)
       .set({ status: "accepted", acceptedAt: now })
       .where(eq(schema.sessionPlans.id, plan.id));
+    await closeLosers(tx, plan, ranges, offerGroupId);
     return { alreadyProcessed: false };
   });
 }

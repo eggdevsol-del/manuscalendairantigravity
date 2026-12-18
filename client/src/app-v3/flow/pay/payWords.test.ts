@@ -14,8 +14,11 @@ import {
   rangeText,
   SERVER_WORDS,
   errorCode,
+  planClosedWhy,
   refusalOf,
+  refusalWords,
   requestCheckoutRefusal,
+  SOMEONE_PAYING_TEXT,
   serverSaid,
   whenText,
 } from "./payWords";
@@ -387,5 +390,49 @@ describe("refusals by code", () => {
       kind: "gone",
       text: "This payment link has lapsed. Nothing was charged. Ask your artist for a new link.",
     });
+  });
+});
+
+describe("first deposit wins", () => {
+  const someoneElse = {
+    message:
+      "Someone else is paying for this time right now. Ask your artist for another time.",
+    data: { code: "CONFLICT" },
+  };
+  it("knows another client paying for the time apart from the client's own payment", () => {
+    const refusal = refusalOf(someoneElse);
+    expect(refusal.kind).toBe("taken");
+    expect(refusalWords(refusal)).toBe(SOMEONE_PAYING_TEXT);
+    expect(SOMEONE_PAYING_TEXT).toMatch(/Nothing was charged/);
+    // other refusals keep the server's own words
+    const busy = refusalOf({
+      message: "This payment is already processing. Check Bookings for confirmation; do not pay again.",
+      data: { code: "CONFLICT" },
+    });
+    expect(busy.kind).toBe("busy");
+    expect(refusalWords(busy)).toBe(busy.text);
+  });
+
+  const plan = (status: string, meta: unknown, booked = false) => ({
+    status,
+    items: [{ appointmentId: booked ? 70 : null }],
+    message: { metadata: meta === undefined ? null : JSON.stringify(meta) },
+  });
+  it("reads why a quote closed from what the server wrote on it", () => {
+    expect(planClosedWhy(plan("withdrawn", { status: "taken" }))).toBe("taken");
+    expect(planClosedWhy(plan("withdrawn", { status: "withdrawn" }))).toBeNull();
+    expect(
+      planClosedWhy(plan("refunded", { status: "refunded", refundReason: "slot_taken" }))
+    ).toBe("refundTaken");
+    expect(
+      planClosedWhy(plan("refunded", { status: "refunded", refundReason: "plan_closed" }))
+    ).toBe("refundClosed");
+    // a refund after the sittings were booked is the artist's ordinary refund
+    expect(
+      planClosedWhy(plan("refunded", { refundReason: "slot_taken" }, true))
+    ).toBeNull();
+    expect(planClosedWhy(plan("pending", { status: "taken" }))).toBeNull();
+    expect(planClosedWhy({ status: "refunded", message: { metadata: "{not json" } })).toBeNull();
+    expect(planClosedWhy({ status: "withdrawn" })).toBeNull();
   });
 });

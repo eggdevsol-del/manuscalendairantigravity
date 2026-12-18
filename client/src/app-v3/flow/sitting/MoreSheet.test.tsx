@@ -6,15 +6,21 @@ import { memoryLocation } from "wouter/memory-location";
 const m = vi.hoisted(() => ({
   calls: [] as { path: string; input: any }[],
   fail: {} as Record<string, string>,
+  /** The tRPC code a failing call carries (none: a plain error, as a lost answer has). */
+  failCode: {} as Record<string, string>,
+  /** What the refund preview reads once it is asked again. */
+  refetched: null as Record<string, unknown> | null,
   failOn: null as number | null,
   projectCount: 3,
+  refundStatus: "succeeded",
   preview: {
     amountCents: 20680,
     currency: "aud",
     sessionCount: 1,
   } as Record<string, unknown> | null,
 }));
-vi.mock("@/lib/trpc", () => {
+vi.mock("@/lib/trpc", async () => {
+  const { useReducer } = await import("react");
   const mutation = (path: string) => ({
     useMutation: () => ({
       isPending: false,
@@ -25,7 +31,10 @@ vi.mock("@/lib/trpc", () => {
           m.fail[path] &&
           (m.failOn == null || input.appointmentId === m.failOn)
         )
-          throw new Error(m.fail[path]);
+          throw Object.assign(
+            new Error(m.fail[path]),
+            m.failCode[path] ? { data: { code: m.failCode[path] } } : {}
+          );
         return path === "payouts.refundTransaction"
           ? {
               success: true,
@@ -35,7 +44,16 @@ vi.mock("@/lib/trpc", () => {
             }
           : path === "appointments.cancelProjectSessions"
             ? { success: true, cancelledCount: m.projectCount }
-            : { success: true };
+            : path === "appointments.cancelSession" && input.refund
+              ? {
+                  success: true,
+                  refund: {
+                    status: m.refundStatus,
+                    amountCents: input.refund.expectedRefundCents,
+                    currency: "aud",
+                  },
+                }
+              : { success: true };
       },
     }),
   });
@@ -58,13 +76,21 @@ vi.mock("@/lib/trpc", () => {
       }),
       payouts: {
         refundPreview: {
-          useQuery: (_input: unknown, options: { enabled: boolean }) => ({
-            data: options.enabled ? m.preview : undefined,
-            isLoading: false,
-            isFetching: false,
-            error: null,
-            refetch: () => {},
-          }),
+          useQuery: (_input: unknown, options: { enabled: boolean }) => {
+            // asking again draws the sheet again, as a refetched query does
+            const [, redraw] = useReducer((n: number) => n + 1, 0);
+            return {
+              data: options.enabled ? m.preview : undefined,
+              isLoading: false,
+              isFetching: false,
+              error: null,
+              refetch: () => {
+                if (!m.refetched) return;
+                m.preview = m.refetched;
+                redraw();
+              },
+            };
+          },
         },
         refundTransaction: mutation("payouts.refundTransaction"),
       },
@@ -184,8 +210,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   m.calls = [];
   m.fail = {};
+  m.failCode = {};
+  m.refetched = null;
   m.failOn = null;
   m.projectCount = 3;
+  m.refundStatus = "succeeded";
   m.preview = { amountCents: 20680, currency: "aud", sessionCount: 1 };
   refresh.mockClear();
   onMove.mockClear();
@@ -202,7 +231,7 @@ describe("More, before the sitting", () => {
     mount(bne(2, 9));
     expect(
       screen.getAllByRole("radio").map(r => r.getAttribute("aria-checked"))
-    ).toEqual(["false", "false"]);
+    ).toEqual(["false", "false", "false"]);
     expect(screen.queryByRole("radio", { name: /No-show/ })).toBeNull();
     expect(
       screen.getByRole("button", { name: /Choose what happens to the deposit/ })
@@ -354,11 +383,182 @@ describe("More, before the sitting", () => {
     fireEvent.keyDown(first, { key: "ArrowDown" });
     expect(first).toHaveAttribute("aria-checked", "true");
     fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(
+      screen.getByRole("radio", { name: /^Cancel and refund/ })
+    ).toHaveAttribute("aria-checked", "true");
+    fireEvent.keyDown(first, { key: "ArrowDown" });
     expect(screen.getByRole("radio", { name: /^Refund/ })).toHaveAttribute(
       "aria-checked",
       "true"
     );
     expect(screen.getByRole("radio", { name: /^Refund/ })).toHaveFocus();
+  });
+});
+
+describe("More, cancel and refund in one step", () => {
+  it("cancels and refunds with one call, the amount the preview showed, and no Undo hold", async () => {
+    mount(bne(2, 9));
+    choose(/Cancel and refund the deposit/);
+    expect(
+      screen.getByRole("radio", { name: /Cancel and refund A\$206\.80/ })
+    ).toHaveTextContent(
+      "If the refund does not go through, nothing is cancelled."
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Client asked" }));
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(sent("appointments.cancelSession")).toEqual([
+      {
+        appointmentId: 1,
+        reason: "Client asked",
+        refund: { expectedRefundCents: 20680 },
+      },
+    ]);
+    // never a separate refund, and never held behind an Undo
+    expect(sent("payouts.refundTransaction")).toEqual([]);
+    expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
+    expect(result()).toHaveTextContent(
+      "Sitting cancelled and A$206.80 refunded."
+    );
+    expect(result()).toHaveTextContent("Hana sees a message in your thread.");
+    expect(refresh).toHaveBeenCalled();
+    expect(
+      screen.getByRole("link", { name: /Fill this time/ })
+    ).toHaveAttribute("href", "/calendar?date=2027-02-04T12:00&fill=1");
+  });
+
+  it("says a pending refund is on its way at Stripe", async () => {
+    m.refundStatus = "pending";
+    mount(bne(2, 9), summary(), "cancelrefund");
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(result()).toHaveTextContent(
+      "Sitting cancelled. The refund of A$206.80 is on its way at Stripe."
+    );
+  });
+
+  it("never shows Stripe's own status name", async () => {
+    m.refundStatus = "requires_action";
+    mount(bne(2, 9), summary(), "cancelrefund");
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(result()).toHaveTextContent(
+      "Sitting cancelled. The refund of A$206.80 is on its way at Stripe."
+    );
+    expect(result()).not.toHaveTextContent("requires_action");
+  });
+
+  it("finishes the cancel when Stripe took the refund but the answer was lost, with the same amount", async () => {
+    m.fail["appointments.cancelSession"] = "Internal server error";
+    m.failCode["appointments.cancelSession"] = "INTERNAL_SERVER_ERROR";
+    // Stripe counts the refund it took, so nothing is left to refund when the preview is asked again
+    m.refetched = { amountCents: 0, currency: "aud", sessionCount: 1 };
+    mount(bne(2, 9), summary(), "cancelrefund");
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(result()).toBeNull();
+    const finish = screen.getByRole("button", {
+      name: /Slide to finish cancelling \(the refund was sent\)/,
+    });
+    expect(finish).not.toBeDisabled();
+    expect(
+      screen.getByRole("radio", { name: /^Cancel and refund/ })
+    ).toHaveTextContent("No second refund is sent.");
+    expect(document.body).toHaveTextContent("Nothing more is sent to Stripe.");
+    delete m.fail["appointments.cancelSession"];
+    slide(/Slide to finish cancelling/);
+    await settle();
+    expect(sent("appointments.cancelSession")).toEqual([
+      { appointmentId: 1, refund: { expectedRefundCents: 20680 } },
+      { appointmentId: 1, refund: { expectedRefundCents: 20680 } },
+    ]);
+    expect(sent("payouts.refundTransaction")).toEqual([]);
+    expect(result()).toHaveTextContent(
+      "Sitting cancelled and A$206.80 refunded."
+    );
+  });
+
+  it("offers no finishing slide after a refusal, which sent nothing", async () => {
+    m.fail["appointments.cancelSession"] =
+      "This deposit has already been refunded. Cancel the sitting on its own.";
+    m.failCode["appointments.cancelSession"] = "CONFLICT";
+    m.refetched = { amountCents: 0, currency: "aud", sessionCount: 1 };
+    mount(bne(2, 9), summary(), "cancelrefund");
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(
+      screen.queryByRole("button", { name: /Slide to finish cancelling/ })
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Nothing to refund/ })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("radio", { name: /^Cancel and refund/ })
+    ).toHaveTextContent("Cancel the sitting on its own.");
+    expect(sent("appointments.cancelSession")).toHaveLength(1);
+  });
+
+  it("offers no finishing slide when nothing was tried", () => {
+    m.preview = { amountCents: 0, currency: "aud", sessionCount: 1 };
+    mount(bne(2, 9), summary(), "cancelrefund");
+    expect(
+      screen.getByRole("button", { name: /Nothing to refund/ })
+    ).toBeDisabled();
+  });
+
+  it("shows the server's refusal, cancels nothing on screen, and lets the artist try again", async () => {
+    m.fail["appointments.cancelSession"] =
+      "Stripe could not send the refund, so nothing was cancelled. Try again in a minute.";
+    mount(bne(2, 9), summary(), "cancelrefund");
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(result()).toBeNull();
+    expect(document.body).toHaveTextContent(
+      "Stripe could not send the refund, so nothing was cancelled."
+    );
+    delete m.fail["appointments.cancelSession"];
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(sent("appointments.cancelSession")).toHaveLength(2);
+    expect(result()).toHaveTextContent(
+      "Sitting cancelled and A$206.80 refunded."
+    );
+  });
+
+  it("does not offer it for a deposit that paid for later sittings still booked", () => {
+    m.preview = { amountCents: 20680, currency: "aud", sessionCount: 2 };
+    const s = summary();
+    s.history = [
+      { id: 41, type: "deposit", amountCents: 20000, sittingIds: [1, 7] },
+    ];
+    mount(bne(2, 9), s, "cancelrefund");
+    const choice = screen.getByRole("radio", { name: /Cancel and refund/ });
+    expect(choice).toBeDisabled();
+    expect(choice).toHaveTextContent(
+      "This deposit covers 2 sittings. Cancel the rest too, or refund in Payments."
+    );
+  });
+
+  it("offers it once the other sittings on the deposit are cancelled", async () => {
+    m.preview = { amountCents: 20680, currency: "aud", sessionCount: 2 };
+    const s = summary();
+    s.sessions = s.sessions!.map(x =>
+      x.id === 7 ? { ...x, status: "cancelled" } : x
+    );
+    s.history = [
+      { id: 41, type: "deposit", amountCents: 20000, sittingIds: [1, 7] },
+    ];
+    mount(bne(2, 9), s, "cancelrefund");
+    slide(/Slide to cancel and refund A\$206\.80/);
+    await settle();
+    expect(sent("appointments.cancelSession")).toHaveLength(1);
+  });
+
+  it("is not offered once the client has arrived, nor without a deposit payment", () => {
+    mount(bne(2, 9), summary("confirmed", false));
+    expect(
+      screen.queryByRole("radio", { name: /Cancel and refund/ })
+    ).toBeNull();
   });
 });
 

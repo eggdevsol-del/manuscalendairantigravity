@@ -117,6 +117,12 @@ vi.mock("@/lib/trpc", () => {
         offer: {
           useMutation: () => ({ mutateAsync: m.offer, isPending: false }),
         },
+        offerMany: {
+          useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+        },
+        withdrawOffer: {
+          useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+        },
       },
       funnel: {
         getLeads: query(() => ({

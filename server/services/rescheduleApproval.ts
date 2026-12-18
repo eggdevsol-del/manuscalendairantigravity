@@ -7,6 +7,9 @@ import { sittingFinancials } from "./sittingFinancials";
 import { revisedBookingPrice } from "../domain/paymentState";
 import { createMessage } from "./conversationService";
 import { RESCHEDULE_HOLD_HOURS } from "../../shared/reschedule";
+import { checkoutOverlaps } from "./moveCheckoutGuard";
+import { offerBalanceCheckoutOpen } from "./offerBalanceGuard";
+import { formatWhen, postSystemMessage, queuePush } from "./notify";
 const mysql = (d: Date) => d.toISOString().slice(0, 19).replace("T", " ");
 export const utc = (d: string) =>
   new Date(d.includes("T") ? d : d.replace(" ", "T") + "Z");
@@ -154,8 +157,11 @@ export async function proposeReschedule(
           depositForfeited: false,
           requestId: request.id,
         };
+      // only the person who asked may withdraw: a client's ask is the artist's to answer
       fail(
-        "A reschedule request is already awaiting the client. Withdraw it before sending another."
+        request.initiator === "client"
+          ? "Your client has asked to move this sitting. Agree or decline that first."
+          : "A reschedule request is already awaiting the client. Withdraw it before sending another."
       );
     }
   }
@@ -202,12 +208,11 @@ export async function resolveReschedule(
     const found = await tx.query.rescheduleRequests.findFirst({
       where: eq(s.rescheduleRequests.id, requestId),
     });
-    if (
-      !found ||
-      (action === "withdraw"
-        ? found.artistId !== userId
-        : found.clientId !== userId)
-    )
+    // Whoever asked may withdraw; the other person agrees or declines. Older rows are the artist's.
+    const askedByClient = found?.initiator === "client";
+    const asker = askedByClient ? found?.clientId : found?.artistId;
+    const answerer = askedByClient ? found?.artistId : found?.clientId;
+    if (!found || (action === "withdraw" ? asker : answerer) !== userId)
       throw new TRPCError({ code: "FORBIDDEN" });
     await tx
       .select({ id: s.users.id })
@@ -234,6 +239,7 @@ export async function resolveReschedule(
       .from(s.appointments)
       .where(eq(s.appointments.id, r.appointmentId))
       .for("update");
+    if (askedByClient) return answerClientAsk(tx, r, b, terms, userId, action);
     if (action === "accept") {
       if (!b) fail("The sitting is no longer available.");
       const amounts = sittingFinancials(b);
@@ -340,4 +346,189 @@ export async function resolveReschedule(
             : "withdrawn",
     };
   });
+}
+
+/**
+ * The artist answers a client's ask (agree or decline), or the client withdraws it. Runs inside
+ * resolveReschedule's transaction with its locks already taken (artist, request, appointment) and the
+ * request known to be pending and live. Agreeing moves the sitting and its plan item to the asked-for
+ * time; nothing about money changes, so open payment links stay valid and promotions are not rewritten.
+ * For the same reason a payment that lands between the ask and the answer does not block agreeing: only
+ * the sitting's status and times are re-checked, with the time still free and the sitting not begun.
+ * A discounted balance checkout still open does block, as its offer was judged against the old date.
+ */
+async function answerClientAsk(
+  tx: any,
+  r: any,
+  b: any,
+  terms: any,
+  userId: string,
+  action: "accept" | "decline" | "withdraw"
+) {
+  const now = new Date();
+  const zone = terms.timeZone || b?.timeZone;
+  const start = utc(r.startsAt),
+    end = utc(r.endsAt);
+  if (action === "accept") {
+    if (
+      !b ||
+      b.status !== "confirmed" ||
+      +utc(b.startTime) !== +utc(terms.oldStart) ||
+      +utc(b.endTime) !== +utc(terms.oldEnd)
+    )
+      fail(
+        "This sitting changed after the request was sent, so it can no longer be agreed here. Decline it and message your client."
+      );
+    if (+utc(b.startTime) <= +now)
+      fail(
+        "This sitting has already started, so it can no longer be moved here. Decline it and message your client."
+      );
+    if (start <= now) fail("The asked-for time has passed.");
+    if (await offerBalanceCheckoutOpen(tx, b.id))
+      fail(
+        "Your client has a discounted balance payment open for this sitting. Agree once it has gone through or been cancelled."
+      );
+    // the sitting's own time and its own request never block; everything else does
+    if (
+      (await bookings.checkAppointmentOverlap(r.artistId, start, end, b.id)) ||
+      (await checkoutOverlaps(tx, r.artistId, start, end))
+    )
+      fail("This time is no longer available.");
+    await tx
+      .update(s.rescheduleRequests)
+      .set({ status: "accepted", resolvedAt: mysql(now) })
+      .where(eq(s.rescheduleRequests.id, r.id));
+    await bookings.updateAppointment(
+      b.id,
+      { startTime: start.toISOString(), endTime: end.toISOString() },
+      userId
+    );
+    if (terms.itemId)
+      await tx
+        .update(s.sessionPlanItems)
+        .set({ startsAt: mysql(start) })
+        .where(eq(s.sessionPlanItems.id, terms.itemId));
+  } else
+    await tx
+      .update(s.rescheduleRequests)
+      .set({
+        status: action === "decline" ? "declined" : "withdrawn",
+        resolvedAt: mysql(now),
+      })
+      .where(eq(s.rescheduleRequests.id, r.id));
+  const when = formatWhen(start, zone);
+  const text =
+    action === "accept"
+      ? `Move agreed. Sitting ${terms.sessionIndex || 1} is now ${when}. Payments and the price are unchanged.`
+      : action === "decline"
+        ? `Sitting ${terms.sessionIndex || 1} stays as it is. The request to move to ${when} was declined.`
+        : `The request to move to ${when} was withdrawn. The sitting stays as it is.`;
+  await postSystemMessage(tx, {
+    conversationId: r.conversationId,
+    senderId: userId,
+    text,
+    metadata: {
+      type: "reschedule_update",
+      requestId: r.id,
+      status:
+        action === "accept"
+          ? "accepted"
+          : action === "decline"
+            ? "declined"
+            : "withdrawn",
+    },
+  });
+  await queuePush(tx, {
+    toUserId: userId === r.artistId ? r.clientId : r.artistId,
+    fromUserId: userId,
+    title: action === "accept" ? "Sitting moved" : "Move request closed",
+    body: text,
+    url: `/chat/${r.conversationId}`,
+    data: {
+      type: "reschedule_update",
+      requestId: r.id,
+      appointmentId: r.appointmentId,
+      conversationId: r.conversationId,
+    },
+  });
+  return {
+    status:
+      action === "accept"
+        ? "accepted"
+        : action === "decline"
+          ? "declined"
+          : "withdrawn",
+  };
+}
+
+/** The words closePendingMoveRequests writes when the caller gives none. */
+export const MOVE_CLOSED_NOTE =
+  "Your artist moved this sitting, so the move request is closed";
+
+/**
+ * Closes every pending move request on a sitting, for a write that changes the sitting itself (the
+ * artist moves, edits or cancels it, marks a no-show, or a waitlist opening is taken as the move). Live
+ * requests become 'withdrawn' and one system message and one push tell the other person; requests that
+ * had already run out become 'expired' quietly. Each row is claimed with a conditional UPDATE, so a
+ * request answered or expired meanwhile is left alone and a second call does nothing. Call it inside
+ * the caller's transaction, holding the artist's users row lock as every booking writer does. Returns
+ * how many live requests it closed.
+ */
+export async function closePendingMoveRequests(
+  tx: any,
+  appointmentId: number,
+  byUserId: string,
+  note: string = MOVE_CLOSED_NOTE
+): Promise<number> {
+  const now = new Date();
+  const rows: any[] = await tx
+    .select()
+    .from(s.rescheduleRequests)
+    .where(
+      and(
+        eq(s.rescheduleRequests.appointmentId, appointmentId),
+        eq(s.rescheduleRequests.status, "pending")
+      )
+    );
+  const closed: any[] = [];
+  for (const row of rows) {
+    const live = +utc(row.expiresAt) > +now;
+    const [claim] = await tx
+      .update(s.rescheduleRequests)
+      .set({ status: live ? "withdrawn" : "expired", resolvedAt: mysql(now) })
+      .where(
+        and(
+          eq(s.rescheduleRequests.id, row.id),
+          eq(s.rescheduleRequests.status, "pending")
+        )
+      );
+    if (live && Number(claim?.affectedRows) === 1) closed.push(row);
+  }
+  if (!closed.length) return 0;
+  const first = closed[0];
+  const text = /[.!?]$/.test(note.trim()) ? note.trim() : `${note.trim()}.`;
+  await postSystemMessage(tx, {
+    conversationId: first.conversationId,
+    senderId: byUserId,
+    text,
+    metadata: {
+      type: "reschedule_update",
+      requestId: first.id,
+      requestIds: closed.map(r => r.id),
+      status: "withdrawn",
+    },
+  });
+  await queuePush(tx, {
+    toUserId: byUserId === first.artistId ? first.clientId : first.artistId,
+    fromUserId: byUserId,
+    title: "Move request closed",
+    body: text,
+    url: `/chat/${first.conversationId}`,
+    data: {
+      type: "reschedule_update",
+      appointmentId,
+      conversationId: first.conversationId,
+    },
+  });
+  return closed.length;
 }

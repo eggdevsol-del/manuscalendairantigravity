@@ -92,7 +92,11 @@ vi.mock("@/lib/trpc", () => {
         reschedule: mutation,
         cancelSession: mutation,
       },
-      dashboard: { requestPayment: mutation, recordManualPayment: mutation },
+      dashboard: {
+        requestPayment: mutation,
+        recordManualPayment: mutation,
+        resendPaymentRequest: mutation,
+      },
       payouts: {
         refundPreview: query(() => undefined),
         refundTransaction: mutation,
@@ -103,7 +107,8 @@ vi.mock("@/lib/trpc", () => {
 
 import { resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
-import { SittingContent, SittingSheetHost } from "./SittingSheet";
+import { SittingContent, SittingSheetHost, nowExtras } from "./SittingSheet";
+import { readSitting } from "./sittingData";
 import { openSitting, resetSittingStore } from "./sittingStore";
 
 const zone = "Australia/Brisbane";
@@ -500,5 +505,98 @@ describe("before the sitting", () => {
       <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
     );
     expect(screen.queryByRole("button", { name: /Remind Hana/ })).toBeNull();
+  });
+});
+
+describe("the payment link from the calendar row", () => {
+  const link = (o: Record<string, unknown> = {}) => ({
+    id: 9,
+    amountCents: 60000,
+    createdAt: iso(bne(4, 14, 5)),
+    lastSentAt: iso(bne(4, 14, 5)),
+    sendCount: 1,
+    seenAt: iso(bne(4, 14, 20)),
+    expiresAt: iso(bne(6, 14)),
+    expired: false,
+    ...o,
+  });
+
+  it("tracks the link as Sent, Seen and Paid before the project summary has loaded", () => {
+    vi.setSystemTime(bne(4, 14, 30));
+    m.summary = null;
+    m.rows = [
+      row({
+        status: "completed",
+        clientArrived: 1,
+        timeZone: zone,
+        pendingRequest: link(),
+      }),
+    ];
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(
+      screen.getByRole("region", { name: /Now: Hana, Balance requested/ })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("list", {
+        name: "Balance request: sent and seen, not paid yet",
+      })
+    ).toBeTruthy();
+    expect(screen.getByText(/Seen 10 min ago/)).toBeTruthy();
+  });
+
+  it("shows an open link sent before the day as a tracker line, on the sitting's clock", () => {
+    vi.setSystemTime(bne(2, 12));
+    m.summary = null;
+    m.rows = [
+      row({
+        timeZone: zone,
+        pendingRequest: link({
+          createdAt: iso(bne(2, 9)),
+          lastSentAt: iso(bne(2, 9)),
+          seenAt: null,
+        }),
+      }),
+    ];
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(screen.getByText("Payment link: Link sent 3 h ago")).toBeTruthy();
+  });
+
+  it("tells the Now card what the row says, with or without a conversation", () => {
+    const r = row({ status: "completed", pendingRequest: link() });
+    const v = readSitting({ id: 1, row: r, now: bne(4, 15) })!;
+    expect(
+      nowExtras(v, { dayRows: [r], summaryLoading: true, error: null })
+    ).toMatchObject({ pendingRequest: { id: 9 }, requestLoad: "ready" });
+    const alone = readSitting({
+      id: 1,
+      row: { ...r, conversationId: null },
+      now: bne(4, 15),
+    })!;
+    expect(
+      nowExtras(alone, {
+        dayRows: [{ ...r, conversationId: null }],
+        summaryLoading: false,
+        error: null,
+      })
+    ).toMatchObject({ pendingRequest: { id: 9 }, requestLoad: "ready" });
+    // a row from before rows carried the link: wait for the summary, as before
+    expect(
+      nowExtras(v, { dayRows: [row()], summaryLoading: true, error: null })
+    ).toEqual({ requestLoad: "loading" });
+    // the summary has loaded and says nothing is open; the row names the lapsed link
+    const lapsed = row({
+      status: "completed",
+      pendingRequest: link({ expired: true }),
+    });
+    expect(
+      nowExtras(
+        { ...v, pendingRequest: null },
+        { dayRows: [lapsed], summaryLoading: false, error: null }
+      )
+    ).toMatchObject({ pendingRequest: null, lapsedRequest: { id: 9 } });
   });
 });

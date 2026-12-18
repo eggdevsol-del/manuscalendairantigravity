@@ -48,6 +48,7 @@ vi.mock("@/lib/trpc", () => {
       conversations: { list: q("conversations"), getClients: q("clients") },
       payouts: { nextPayout: q("payout"), earningsBreakdown: q("earnings") },
       suppliers: { getSuppliers: q("suppliers") },
+      reschedules: { list: q("moves") },
       dashboard: {
         requestPayment: mutation(),
         recordManualPayment: mutation(),
@@ -623,5 +624,49 @@ describe("artist Home", () => {
         .getByRole("link", { name: "Set up payouts", hidden: true })
         .getAttribute("href")
     ).toBe("/bank-payouts");
+  });
+
+  it("counts a client waiting for an answer to their move in Needs you and the ring", () => {
+    m.answers = {
+      ...full(),
+      calendar: { data: [] },
+      moves: {
+        data: [
+          {
+            id: 41,
+            appointmentId: 9,
+            conversationId: 19,
+            initiator: "client",
+            startsAt: iso(11, 0, 18),
+            endsAt: iso(13, 0, 18),
+            expiresAt: iso(20, 0, 15),
+            oldStartsAt: iso(11, 0, 22),
+            sessionIndex: 1,
+            isClient: false,
+            otherName: "Mia Chen",
+          },
+          // the artist's own proposal waits on the client, not on the artist
+          {
+            id: 42,
+            appointmentId: 10,
+            conversationId: 20,
+            initiator: "artist",
+            startsAt: iso(11, 0, 19),
+            endsAt: iso(13, 0, 19),
+            expiresAt: iso(20, 0, 15),
+            oldStartsAt: iso(11, 0, 23),
+            sessionIndex: 1,
+            isClient: false,
+            otherName: "Leo Park",
+          },
+        ],
+      },
+    };
+    mount();
+    expect(summary("Needs you")).toBe("Mia asked to move");
+    expect(group("Needs you").textContent).toContain("1");
+    expect(
+      screen.getByRole("button", { name: /^Needs you, 1 thing/ })
+    ).toBeTruthy();
   });
 });

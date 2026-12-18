@@ -1,7 +1,4 @@
-import {
-  confirmedOutsideHoursInput,
-  requireHoursConfirmed,
-} from "../services/businessHoursGuard";
+import { confirmedOutsideHoursInput } from "../services/businessHoursGuard";
 import { artistCanAcceptPayments } from "../services/artistPaymentReadiness";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { z } from "zod";
@@ -11,19 +8,36 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { withDatabaseTransaction, getDb } from "../services/core";
 import { requireArtist, requireConversationAccess } from "../services/access";
 import * as schema from "../../drizzle/schema";
-import {
-  calculateTransactionFees,
-  requireTierDeposit,
-  resolvePaymentTier,
-} from "../domain/fees";
-import {
-  conflictMessage,
-  firstBusyConflict,
-  WRITER_KINDS,
-} from "../services/busyTime";
+import { calculateTransactionFees } from "../domain/fees";
+import { firstBusyConflict, WRITER_KINDS } from "../services/busyTime";
 import { assertOfferAvailable } from "../domain/waitlist";
+import {
+  MAX_OFFER_PEOPLE,
+  sendOffer,
+  withdrawOffers,
+} from "../services/waitlistOffers";
 const mysql = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
 const rowId = z.object({ id: z.number().int().positive() });
+
+/** One time offered: when, how long, what it costs, how long the people have to answer. */
+const offerTerms = {
+  startsAt: z.string().datetime(),
+  durationMinutes: z.number().int().min(15).max(1440),
+  estimateCents: z.number().int().min(100).max(10000000),
+  depositCents: z.number().int().min(100),
+  expiresInHours: z.number().int().min(1).max(72),
+  confirmedOutsideHours: confirmedOutsideHoursInput,
+  /** The zone the offer was entered in; business hours are judged there. */
+  timeZone: z.string().max(64).optional(),
+};
+
+/** Why one person could not be sent an offer, in the artist's words. */
+const SKIP_WORDS = {
+  not_found: "This entry is not on your waitlist.",
+  not_waiting: "This entry cannot receive another offer.",
+  live_offer:
+    "They already have an offer waiting for an answer. Take it back first.",
+} as const;
 
 /** A service the client may name when joining: one the artist shows to clients, matched by name. */
 export function findWaitlistService(
@@ -56,6 +70,28 @@ export function findWaitlistService(
   return null;
 }
 
+/** Time to pay that a quote accepted from an offer always has, unless its sitting starts sooner. */
+export const ACCEPT_GRACE_MINUTES = 30;
+
+/**
+ * When a quote accepted from an offer lapses: when the offer would have closed, but never less than
+ * ACCEPT_GRACE_MINUTES after accepting (someone who accepts at the last minute still has time to pay),
+ * and never after the sitting starts. Stored form, UTC.
+ */
+export function quoteExpiry(
+  offerExpiresAt: string,
+  startsAt: string,
+  now: Date
+) {
+  const at = (value: string) =>
+    +new Date(value.includes("T") ? value : value.replace(" ", "T") + "Z");
+  const until = Math.min(
+    at(startsAt),
+    Math.max(at(offerExpiresAt), +now + ACCEPT_GRACE_MINUTES * 60000)
+  );
+  return mysql(new Date(until));
+}
+
 /** A stored time ("2026-12-18 09:30:00", UTC) as ISO with Z; null when it cannot be read. */
 function isoUtc(value: string | null): string | null {
   if (!value) return null;
@@ -76,6 +112,8 @@ interface WaitlistListRow {
   depositCents: number | null;
   expiresAt: string | null;
   sessionPlanId: number | null;
+  offerGroupId: string | null;
+  offeredAt: string | null;
   createdAt: string | null;
   serviceName: string | null;
   durationHint: number | null;
@@ -118,6 +156,10 @@ type WaitlistView = ReturnType<typeof baseRow> & {
   /** Artist view only. */
   clientId?: string;
   clientAvatar?: string | null;
+  /** Artist view only: one time offered to several people shares a group. */
+  offerGroupId?: string | null;
+  /** Artist view only: when the offer was sent, ISO with Z. */
+  offeredAt?: string | null;
   /** Client view only. */
   artistName?: string;
   artistAvatar?: string | null;
@@ -133,7 +175,14 @@ function waitlistRow(
   now: string
 ): WaitlistView {
   const row = baseRow(r, now);
-  if (artist) return { ...row, clientId: r.clientId, clientAvatar: r.avatar };
+  if (artist)
+    return {
+      ...row,
+      clientId: r.clientId,
+      clientAvatar: r.avatar,
+      offerGroupId: r.offerGroupId ?? null,
+      offeredAt: isoUtc(r.offeredAt ?? null),
+    };
   return {
     ...row,
     artistName: r.businessName || r.displayName || r.name || "Your artist",
@@ -158,6 +207,8 @@ export const waitlistRouter = router({
         depositCents: schema.waitlistEntries.depositCents,
         expiresAt: schema.waitlistEntries.expiresAt,
         sessionPlanId: schema.waitlistEntries.sessionPlanId,
+        offerGroupId: schema.waitlistEntries.offerGroupId,
+        offeredAt: schema.waitlistEntries.offeredAt,
         createdAt: schema.waitlistEntries.createdAt,
         serviceName: schema.waitlistEntries.serviceName,
         durationHint: schema.waitlistEntries.durationHint,
@@ -317,103 +368,73 @@ export const waitlistRouter = router({
         return { id: entry.insertId, updated: true };
       })
     ),
-  offer: protectedProcedure
+  /**
+   * One time offered to up to 20 waiting people at once. They share an offer group: each may accept,
+   * the first deposit books it, and the others go back on the waitlist. People who cannot take it now
+   * (not waiting, or with an offer still open) are skipped and reported.
+   */
+  offerMany: protectedProcedure
     .input(
       z.object({
-        id: z.number().int().positive(),
-        startsAt: z.string().datetime(),
-        durationMinutes: z.number().int().min(15).max(1440),
-        estimateCents: z.number().int().min(100).max(10000000),
-        depositCents: z.number().int().min(100),
-        expiresInHours: z.number().int().min(1).max(72),
-        confirmedOutsideHours: confirmedOutsideHoursInput,
-        /** The zone the offer was entered in; business hours are judged there. */
-        timeZone: z.string().max(64).optional(),
+        ids: z
+          .array(z.number().int().positive())
+          .min(1)
+          .max(MAX_OFFER_PEOPLE),
+        ...offerTerms,
       })
     )
     .mutation(({ ctx, input }) =>
       withDatabaseTransaction(async db => {
         requireArtist(ctx.user);
-        await db
-          .select({ id: schema.users.id })
-          .from(schema.users)
-          .where(eq(schema.users.id, ctx.user.id))
-          .for("update");
-        const [entry] = await db
-          .select()
-          .from(schema.waitlistEntries)
-          .where(eq(schema.waitlistEntries.id, input.id))
-          .for("update");
-        if (!entry || entry.artistId !== ctx.user.id)
+        return sendOffer(db, ctx.user.id, input);
+      })
+    ),
+  /**
+   * One time offered to one person: offerMany with one id, refusing instead of skipping. As before
+   * group offers, an offer still open that went to this person alone is replaced by the new one; an
+   * offer shared with others is taken back first.
+   */
+  offer: protectedProcedure
+    .input(z.object({ id: z.number().int().positive(), ...offerTerms }))
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(async db => {
+        requireArtist(ctx.user);
+        const { id, ...terms } = input;
+        const result = await sendOffer(db, ctx.user.id, {
+          ...terms,
+          ids: [id],
+          replaceSingle: true,
+        });
+        const [skip] = result.skipped;
+        if (skip?.reason === "not_found")
           throw new TRPCError({ code: "FORBIDDEN" });
-        if (entry.status === "accepted" || entry.status === "cancelled")
+        if (skip)
           throw new TRPCError({
             code: "CONFLICT",
-            message: "This entry cannot receive another offer.",
+            message: SKIP_WORDS[skip.reason],
           });
-        const settings = await db.query.artistSettings.findFirst({
-          where: eq(schema.artistSettings.userId, ctx.user.id),
-        });
-        requireTierDeposit(await effectivePaymentTier(settings), [input]);
-        const start = new Date(input.startsAt),
-          end = new Date(+start + input.durationMinutes * 60000),
-          expiry = new Date(
-            Math.min(+start, Date.now() + input.expiresInHours * 3600000)
-          );
-        if (+start <= Date.now() || input.depositCents > input.estimateCents)
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message:
-              "Choose a future time and a deposit no greater than the estimate.",
-          });
-        requireHoursConfirmed(
-          settings,
-          [{ start, end }],
-          input.confirmedOutsideHours,
-          input.timeZone
-        );
-        // the checks every write makes: sittings and held move requests
-        const clash = await firstBusyConflict(db, ctx.user.id, start, end, {
-          kinds: WRITER_KINDS,
-          excludeEntryIds: [entry.id],
-        });
-        if (clash)
-          throw new TRPCError({
-            code: "CONFLICT",
-            message: conflictMessage(clash, settings?.timeZone),
-          });
-        await db
-          .update(schema.waitlistEntries)
-          .set({
-            status: "offered",
-            startsAt: mysql(start),
-            durationMinutes: input.durationMinutes,
-            estimateCents: input.estimateCents,
-            depositCents: input.depositCents,
-            expiresAt: mysql(expiry),
-          })
-          .where(eq(schema.waitlistEntries.id, entry.id));
-        await db.insert(schema.messages).values({
-          conversationId: entry.conversationId,
-          senderId: ctx.user.id,
-          messageType: "text",
-          content: `A cancellation slot is available on ${start.toISOString()}. Review your offer in Bookings → Cancellation offers before ${expiry.toISOString()}. The session is confirmed after payment.`,
-        });
-        await db
-          .update(schema.conversations)
-          .set({ lastMessageAt: mysql(new Date()) })
-          .where(eq(schema.conversations.id, entry.conversationId));
-        await db.insert(schema.notificationOutbox).values({
-          eventType: "push_message",
-          payloadJson: JSON.stringify({
-            targetUserId: entry.clientId,
-            title: "A cancellation slot is available",
-            body: "Your artist has offered you a time. Review it before the offer expires.",
-            url: "/waitlist",
-          }),
-          status: "pending",
-        });
-        return { offered: true };
+        return { offered: true, offerGroupId: result.offerGroupId };
+      })
+    ),
+  /**
+   * The artist takes an offer back: one entry, or every entry of one group. Open offers go back to
+   * waiting at once and the time is free; someone who has accepted is left (withdraw their quote).
+   */
+  withdrawOffer: protectedProcedure
+    .input(
+      z
+        .object({
+          id: z.number().int().positive().optional(),
+          offerGroupId: z.string().trim().min(1).max(36).optional(),
+        })
+        .refine(v => (v.id === undefined) !== (v.offerGroupId === undefined), {
+          message: "Name one offer or one group.",
+        })
+    )
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(async db => {
+        requireArtist(ctx.user);
+        return withdrawOffers(db, ctx.user.id, input);
       })
     ),
   accept: protectedProcedure.input(rowId).mutation(({ ctx, input }) =>
@@ -435,7 +456,15 @@ export const waitlistRouter = router({
         .for("update");
       if (entry.status === "accepted" && entry.sessionPlanId)
         return { sessionPlanId: entry.sessionPlanId };
-      assertOfferAvailable(entry);
+      try {
+        assertOfferAvailable(entry);
+      } catch (error) {
+        // a refusal, never an INTERNAL error (those are masked)
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: (error as Error).message,
+        });
+      }
       const startsAt = entry.startsAt!,
         end = mysql(
           new Date(
@@ -448,7 +477,12 @@ export const waitlistRouter = router({
         entry.artistId,
         new Date(startsAt.replace(" ", "T") + "Z"),
         new Date(end.replace(" ", "T") + "Z"),
-        { kinds: WRITER_KINDS, excludeEntryIds: [entry.id] }
+        {
+          kinds: WRITER_KINDS,
+          excludeEntryIds: [entry.id],
+          // siblings of a group offer may all accept: the first deposit wins
+          excludeOfferGroupId: entry.offerGroupId,
+        }
       );
       if (clash)
         throw new TRPCError({
@@ -478,6 +512,8 @@ export const waitlistRouter = router({
         totalEstimateCents: entry.estimateCents!,
         depositTotalCents: entry.depositCents!,
         platformFeeCents: fees.platformFeeCents,
+        // the quote holds the time until the offer would have closed, then lapses
+        expiresAt: quoteExpiry(entry.expiresAt!, startsAt, new Date()),
       });
       const session = {
         sessionIndex: 1,

@@ -18,6 +18,12 @@ const q = vi.hoisted(() => ({
   retrieve: vi.fn(),
   cancel: vi.fn(),
   createIntent: vi.fn(),
+  /** Other clients' quotes over the same time with a checkout started (busyTime.overlappingCheckouts). */
+  overlapping: vi.fn(async (..._args: unknown[]) => [] as any[]),
+}));
+vi.mock("../services/busyTime", async original => ({
+  ...(await original<typeof import("../services/busyTime")>()),
+  overlappingCheckouts: q.overlapping,
 }));
 vi.mock("../services/stripe", () => ({
   stripe: {
@@ -65,6 +71,7 @@ const sessions = [
 ];
 beforeEach(() => {
   vi.clearAllMocks();
+  q.overlapping.mockReset().mockResolvedValue([]);
   m.conflict = false;
   m.hold = null;
   m.settings = { subscriptionTier: "free" };
@@ -324,6 +331,8 @@ function quoteWorld(
   opts: {
     plans?: Row[];
     quotes?: { planId: number; clientId: string; expiresAt: string | null }[];
+    /** Live waitlist offers, as busy time's offer source reads them. */
+    offers?: Row[];
     settings?: Row;
   } = {}
 ) {
@@ -381,6 +390,11 @@ function quoteWorld(
                 expiresAt: h.expiresAt,
                 clientId: h.clientId,
               }));
+          }
+          if (table === s.waitlistEntries) {
+            // the offer source; offerGroupOfPlan asks by sessionPlanId and finds no group here
+            const { sql } = dialect.sqlToQuery(condition);
+            return sql.includes("`sessionPlanId`") ? [] : (opts.offers ?? []);
           }
           return [];
         };
@@ -608,6 +622,173 @@ describe("paying a quote whose hold ran out", () => {
       code: "CONFLICT",
     });
     expect(q.createIntent).not.toHaveBeenCalled();
+  });
+});
+
+describe("paying a quote over a live waitlist offer", () => {
+  beforeEach(() => {
+    q.retrieve.mockReset();
+    q.overlapping.mockReset().mockResolvedValue([]);
+    q.createIntent
+      .mockReset()
+      .mockResolvedValue({ clientSecret: "secret", paymentIntentId: "pi_new" });
+  });
+  /** Ben is offered the time of Kai's quote, which holds nothing (holds off, the default). */
+  const offer = (startsAt: string) => ({
+    id: 3,
+    clientId: "ben",
+    startsAt,
+    durationMinutes: 60,
+    expiresAt: "2099-01-01 00:00:00",
+    offerGroupId: null,
+  });
+
+  it("lets the client pay an unheld quote: the first deposit wins, the offer does not lock them out", async () => {
+    quoteWorld({
+      plans: [waiting(5, { items: [{ ...waiting(5).items[0], id: 1 }] })],
+      offers: [offer("2027-03-01 00:00:00")],
+      settings: { stripeConnectAccountId: "acct_1" },
+    });
+    await expect(client().accept({ sessionPlanId: 5 })).resolves.toMatchObject({
+      clientSecret: "secret",
+    });
+    expect(q.createIntent).toHaveBeenCalled();
+  });
+
+  it("still refuses the artist a new quote over the live offer", async () => {
+    const w = quoteWorld({
+      offers: [offer("2027-02-01 00:00:00")],
+      settings: { subscriptionTier: "free", timeZone: "Australia/Brisbane" },
+    });
+    await expect(quote()).rejects.toMatchObject({
+      code: "CONFLICT",
+      message:
+        "This time has been offered to someone on your waitlist until Thu 1 Jan, 10:00 am.",
+    });
+    expect(w.writes).toEqual([]);
+  });
+});
+
+describe("declining a quote accepted from a waitlist offer", () => {
+  it("puts its client back on the waitlist, with the offer cleared", async () => {
+    const { memoryDb } = await import("../services/testing/memoryDb");
+    const mem = memoryDb({
+      sessionPlans: [
+        {
+          id: 5,
+          artistId: "artist",
+          clientId: "ben",
+          conversationId: 1,
+          status: "pending",
+          stripeSessionId: null,
+        },
+      ],
+      waitlist_entries: [
+        {
+          id: 3,
+          artistId: "artist",
+          clientId: "ben",
+          conversationId: 1,
+          status: "accepted",
+          sessionPlanId: 5,
+          startsAt: "2027-03-01 00:00:00",
+          durationMinutes: 60,
+          estimateCents: 10000,
+          depositCents: 2500,
+          expiresAt: "2027-02-01 00:00:00",
+          offerGroupId: "g1",
+          offeredAt: "2027-01-30 00:00:00",
+        },
+      ],
+    });
+    q.tx = mem.db;
+    await expect(client("ben").decline({ sessionPlanId: 5 })).resolves.toEqual({
+      success: true,
+    });
+    expect(mem.tables.sessionPlans[0].status).toBe("declined");
+    expect(mem.tables.waitlist_entries[0]).toMatchObject({
+      status: "waiting",
+      sessionPlanId: null,
+      startsAt: null,
+      expiresAt: null,
+      offerGroupId: null,
+    });
+  });
+});
+
+describe("first deposit wins", () => {
+  beforeEach(() => {
+    q.retrieve.mockReset();
+    q.overlapping.mockReset().mockResolvedValue([]);
+    q.createIntent
+      .mockReset()
+      .mockResolvedValue({ clientSecret: "secret", paymentIntentId: "pi_new" });
+  });
+  const world = () =>
+    quoteWorld({
+      plans: [waiting(5, { items: [{ ...waiting(5).items[0], id: 1 }] })],
+      settings: { stripeConnectAccountId: "acct_1" },
+    });
+
+  it.each(["processing", "succeeded", "requires_capture"])(
+    "refuses while another client's payment for the same time is %s, before any checkout",
+    async status => {
+      const w = world();
+      q.overlapping.mockResolvedValue([
+        { id: 9, clientId: "other", conversationId: 2, stripeSessionId: "pi_other" },
+      ]);
+      q.retrieve.mockResolvedValue({ id: "pi_other", status });
+      await expect(client().accept({ sessionPlanId: 5 })).rejects.toMatchObject({
+        code: "CONFLICT",
+        message:
+          "Someone else is paying for this time right now. Ask your artist for another time.",
+      });
+      expect(q.retrieve).toHaveBeenCalledWith("pi_other");
+      expect(q.createIntent).not.toHaveBeenCalled();
+      expect(w.updates).toEqual([]);
+      // asked under the plan and artist locks, for this quote's own sittings, leaving itself out
+      expect(w.locks.slice(0, 2)).toEqual(["plan", "artist"]);
+      const [, artistId, ranges, exclude] = q.overlapping.mock.calls[0];
+      expect(artistId).toBe("artist");
+      expect(ranges).toEqual([
+        {
+          start: new Date("2027-03-01T00:00:00Z"),
+          end: new Date("2027-03-01T01:00:00Z"),
+        },
+      ]);
+      expect(exclude).toEqual([5]);
+    }
+  );
+
+  it.each(["requires_payment_method", "requires_action", "canceled"])(
+    "lets a client pay while another only has a checkout open (%s)",
+    async status => {
+      world();
+      q.overlapping.mockResolvedValue([
+        { id: 9, clientId: "other", conversationId: 2, stripeSessionId: "pi_other" },
+      ]);
+      q.retrieve.mockResolvedValue({ id: "pi_other", status });
+      await expect(client().accept({ sessionPlanId: 5 })).resolves.toMatchObject({
+        clientSecret: "secret",
+      });
+    }
+  );
+
+  it("passes over a checkout Stripe no longer has, and refuses calmly when Stripe cannot answer", async () => {
+    world();
+    q.overlapping.mockResolvedValue([
+      { id: 9, clientId: "other", conversationId: 2, stripeSessionId: "pi_gone" },
+    ]);
+    q.retrieve.mockRejectedValueOnce({ code: "resource_missing" });
+    await expect(client().accept({ sessionPlanId: 5 })).resolves.toMatchObject({
+      clientSecret: "secret",
+    });
+    world();
+    q.retrieve.mockRejectedValueOnce(new Error("Stripe is down"));
+    await expect(client().accept({ sessionPlanId: 5 })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "We could not check this time just now. Try again in a minute.",
+    });
   });
 });
 

@@ -72,10 +72,13 @@ vi.mock("../db", () => ({
 }));
 
 import {
+  bundledRefusal,
   CANCEL_REASON_MAX,
+  cancelledRefundedLine,
   cancelProjectSittings,
   cancelSitting,
   cleanReason,
+  refundMoney,
   sittingsToCancel,
 } from "./sittingCancellation";
 import { resolveReschedule } from "./rescheduleApproval";
@@ -918,5 +921,42 @@ describe("sittingsToCancel", () => {
       row(3, "2027-02-03 00:00:00"),
     ];
     expect(sittingsToCancel(rows, rows[0], NOW).map(r => r.id)).toEqual([3]);
+  });
+});
+
+describe("cancelSitting with a refund", () => {
+  it("names the refund in the thread, the push and the log, on the sitting's clock", async () => {
+    const fake = world();
+    await cancel(fake, { refund: { amountCents: 15050, currency: "aud" } });
+    expect(fake.tables.messages[0].content).toBe(
+      "Half sleeve on Tue 22 Dec, 10:30 pm has been cancelled and refunded A$150.50."
+    );
+    expect(pushes(fake)[0]).toMatchObject({
+      body: "Your sitting on Tue 22 Dec, 10:30 pm has been cancelled and A$150.50 refunded.",
+      data: {
+        type: "appointment_cancelled",
+        appointmentId: 1,
+        refundCents: 15050,
+      },
+    });
+    expect(
+      JSON.parse(String(fake.tables.appointment_logs[0].newValue))
+    ).toMatchObject({ refundCents: 15050, refundCurrency: "aud" });
+  });
+
+  it("writes money in its own currency and the bundled refusal in plain words", () => {
+    expect(refundMoney(15000, "aud")).toBe("A$150.00");
+    expect(refundMoney(15000, "nzd")).toBe("150.00 NZD");
+    expect(
+      cancelledRefundedLine(null, "Tue 22 Dec, 10:30 pm", {
+        amountCents: 900,
+        currency: "aud",
+      })
+    ).toBe(
+      "Sitting on Tue 22 Dec, 10:30 pm has been cancelled and refunded A$9.00."
+    );
+    expect(bundledRefusal(3)).toBe(
+      "This deposit covers 3 sittings. Cancel the rest too, or refund in Payments."
+    );
   });
 });

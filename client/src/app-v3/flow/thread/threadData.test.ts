@@ -7,6 +7,7 @@ import {
   layoutStream,
   listFigure,
   listTime,
+  moveRequestView,
   pillTone,
   pinnedLine,
   quickReplies,
@@ -398,5 +399,135 @@ describe("a saved quote as the proposal drawing", () => {
         items: [],
       })
     ).toBeNull();
+  });
+});
+
+describe("move requests", () => {
+  it("reads who asked from the message", () => {
+    expect(
+      kindOf({
+        messageType: "system",
+        content: "Sam asked to move sitting 2",
+        metadata:
+          '{"type":"reschedule_request","requestId":32,"initiator":"client"}',
+      })
+    ).toEqual({ kind: "reschedule", requestId: 32, initiator: "client" });
+    expect(
+      kindOf({
+        messageType: "system",
+        content: "x",
+        metadata: '{"type":"reschedule_request","requestId":31}',
+      })
+    ).toStrictEqual({ kind: "reschedule", requestId: 31 });
+    // a later line about the same request is a pill, not a second card
+    expect(
+      kindOf({
+        messageType: "system",
+        content: "Move agreed. Sitting 2 is now Wed 13 Jan, 10:00 am.",
+        metadata: '{"type":"reschedule_update","requestId":32}',
+      }).kind
+    ).toBe("pill");
+  });
+
+  it("gives the artist Agree and Decline on a client's ask", () => {
+    expect(
+      moveRequestView({
+        status: "pending",
+        initiator: "client",
+        isClient: false,
+        canAnswer: true,
+        canWithdraw: false,
+      })
+    ).toEqual({
+      over: "Move request",
+      words: "Waiting for your answer",
+      tone: "waiting",
+      actions: ["accept", "decline"],
+      fromLabel: "Now",
+      toLabel: "Asked for",
+      struck: "from",
+    });
+  });
+
+  it("gives the client only Withdraw on their own ask", () => {
+    const view = moveRequestView({
+      status: "pending",
+      initiator: "client",
+      isClient: true,
+      canAnswer: false,
+      canWithdraw: true,
+    });
+    expect(view).toMatchObject({
+      over: "Your move request",
+      words: "Waiting for your artist’s answer",
+      actions: ["withdraw"],
+    });
+  });
+
+  it("keeps the artist's proposal as before", () => {
+    expect(
+      moveRequestView({ status: "pending", isClient: true })
+    ).toMatchObject({
+      over: "Reschedule proposal",
+      words: "Waiting for your answer",
+      actions: ["accept", "decline"],
+      fromLabel: "From",
+      toLabel: "To",
+    });
+    expect(
+      moveRequestView({ status: "pending", isClient: false })
+    ).toMatchObject({
+      words: "Waiting for the client’s answer",
+      actions: ["withdraw"],
+    });
+    expect(
+      moveRequestView({ status: "expired", isClient: true })
+    ).toMatchObject({
+      words: "Expired, the original booking is unchanged",
+      fromLabel: "Stays",
+      struck: "to",
+      actions: [],
+    });
+    expect(moveRequestView({ status: "accepted", isClient: true }).words).toBe(
+      "Accepted, the date and balance are updated"
+    );
+  });
+
+  it("closes a client's ask in plain words, with no buttons", () => {
+    const view = (status: string) =>
+      moveRequestView({ status, initiator: "client", isClient: false });
+    expect(view("accepted")).toMatchObject({
+      words: "Agreed, the sitting has moved",
+      tone: "paid",
+      fromLabel: "From",
+      struck: "from",
+      actions: [],
+    });
+    expect(view("declined").words).toBe("Declined, the sitting stays as it is");
+    expect(view("withdrawn").words).toBe(
+      "Withdrawn, the sitting stays as it is"
+    );
+    expect(view("expired")).toMatchObject({
+      words: "Ran out, the sitting stays as it is",
+      tone: "attention",
+      struck: "to",
+    });
+  });
+
+  it("works out the buttons from who asked when the server sends none", () => {
+    expect(
+      moveRequestView({
+        status: "pending",
+        initiator: "client",
+        isClient: false,
+      }).actions
+    ).toEqual(["accept", "decline"]);
+    expect(
+      moveRequestView({
+        status: "pending",
+        initiator: "client",
+        isClient: true,
+      }).actions
+    ).toEqual(["withdraw"]);
   });
 });

@@ -20,14 +20,18 @@ import {
   fmtDate,
   fmtDuration,
   sittingHref,
+  moveNeeds,
   type HomeSitting,
   type MiniDay,
+  type MoveAsk,
+  type MoveNeed,
   type Need,
   type QuoteCard,
 } from "./homeData";
 import { openQuote } from "../quote";
 import { nb, type Load } from "./HomeTop";
 import { RemindForms } from "../sitting/RemindForms";
+import { usePractice } from "@/features/practice/PracticeContext";
 
 export type GroupId =
   | "needs"
@@ -206,12 +210,7 @@ export function Groups({
 }
 
 /* ---------------------------------------------------------------- needs you */
-export function NeedsBody({
-  needs,
-  checkedProjects,
-  onOpen,
-  quotes,
-}: {
+interface NeedsBodyProps {
   needs: Need[];
   /** Set when only this many projects' forms were checked. */
   checkedProjects?: number;
@@ -222,30 +221,82 @@ export function NeedsBody({
    * listed under the needs. Optional: without it Needs you is as before.
    */
   quotes?: QuoteCard[];
-}) {
+  /**
+   * Clients waiting for an answer to a move they asked for (moveNeeds of reschedules.list). Left out,
+   * Needs you reads reschedules.list itself; pass it when the group's count should include them.
+   */
+  moves?: MoveNeed[];
+}
+
+/** Whether this build's API has the move list (it always does; a stand-in API in a test may not). */
+const canListMoves = () =>
+  typeof (trpc as { reschedules?: { list?: { useQuery?: unknown } } })
+    .reschedules?.list?.useQuery === "function";
+
+export function NeedsBody(props: NeedsBodyProps) {
+  if (props.moves === undefined && canListMoves())
+    return <NeedsWithMoves {...props} />;
+  return <NeedsList {...props} moves={props.moves ?? []} />;
+}
+
+/** reschedules.list read for Home, once a minute; never in practice, which has no live requests. */
+function useMoveList(): MoveNeed[] {
+  const practice = usePractice();
+  const list = trpc.reschedules.list.useQuery(undefined, {
+    enabled: !practice,
+    refetchInterval: 60000,
+  });
+  return moveNeeds(list.data as MoveAsk[] | undefined, Date.now());
+}
+const noMoves = (): MoveNeed[] => [];
+
+/**
+ * The clients waiting for the artist's answer to a move they asked for, for Home. Read it once on the
+ * screen that shows Needs you, then pass it to NeedsBody's `moves` and count it with needsTally in the
+ * group's count, summary and tone and in the ring, so a waiting client never shows as "All clear".
+ * Without the move list in this build's API (a stand-in API in a test) it is always empty.
+ */
+export const useMoveNeeds: () => MoveNeed[] = canListMoves()
+  ? useMoveList
+  : noMoves;
+
+/** Needs you with the clients' move requests read here. Practice has no live requests to read. */
+function NeedsWithMoves(props: NeedsBodyProps) {
+  const moves = useMoveList();
+  return <NeedsList {...props} moves={moves} />;
+}
+
+function NeedsList({
+  needs,
+  checkedProjects,
+  onOpen,
+  quotes,
+  moves,
+}: NeedsBodyProps & { moves: MoveNeed[] }) {
   const pressing = (quotes ?? []).filter(
     q => q.phase === "lapsed" || q.phase === "ending"
   );
   if (pressing.length)
     return (
       <>
-        {needs.length ? (
-          <NeedsBody
+        {needs.length || moves.length ? (
+          <NeedsList
             needs={needs}
             checkedProjects={checkedProjects}
             onOpen={onOpen}
+            moves={moves}
           />
         ) : null}
         <QuotesBody quotes={pressing} />
       </>
     );
-  if (!needs.length && checkedProjects != null)
+  if (!needs.length && !moves.length && checkedProjects != null)
     return (
       <p className="tf-home-line">
         {`No one is late and no balance is overdue. Forms are checked for the next ${checkedProjects} projects.`}
       </p>
     );
-  if (!needs.length)
+  if (!needs.length && !moves.length)
     return (
       <p className="tf-home-line">
         <StatusLine tone="paid">
@@ -272,6 +323,23 @@ export function NeedsBody({
           ) : (
             <OpenNeed need={need} onOpen={onOpen} />
           )}
+        </li>
+      ))}
+      {moves.map(move => (
+        <li className="tf-home-need" key={move.id}>
+          <StatusDot tone={move.tone} />
+          <div className="tf-home-need-main">
+            <span className="tf-home-need-title">{nb(move.title)}</span>
+            <span className="tf-home-need-detail">{nb(move.detail)}</span>
+          </div>
+          {/* Agree and Decline are on the request's card in the conversation */}
+          <Button
+            small
+            href={`/chat/${move.conversationId}`}
+            aria-label={`Answer: ${move.title}`}
+          >
+            Answer
+          </Button>
         </li>
       ))}
     </ul>

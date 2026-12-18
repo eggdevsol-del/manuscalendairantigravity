@@ -6,6 +6,16 @@ import { paymentRequestTokenMatches } from "../services/paymentRequestToken";
 import { withDatabaseTransaction } from "../services/core";
 import { getAuthSecret } from "../_core/auth-secret";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
+import { assertTakingRequests } from "../services/bookingRequestsOpen";
+import {
+  currentOpening,
+  openingStillFree,
+  openingsOn,
+} from "../services/publicOpenings";
+import { requireWithinArtistHours } from "../services/businessHoursGuard";
+import { OPENING_GONE } from "../../shared/publicOpenings";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
+import { formatInTimeZone } from "date-fns-tz";
 /**
  * Funnel Router
  *
@@ -30,6 +40,39 @@ import {
   getPriorityTier,
   estimateLeadValue,
 } from "../services/tagDerivationEngine";
+
+/**
+ * A public request's picked time, checked against the artist's openings outside any transaction (the
+ * read may wait on their connected calendar). The artist it was checked for and the service's length,
+ * or null when there is no picked time, the artist shows no openings, or the time is not one of them.
+ */
+async function pickedOpening(input: {
+  artistSlug: string;
+  requestedStart?: string;
+  requestedService?: string;
+}): Promise<{ artistId: string; minutes: number } | null> {
+  if (input.requestedStart === undefined || !input.requestedService)
+    return null;
+  const database = await getDb();
+  if (!database) return null;
+  const settings = await database.query.artistSettings.findFirst({
+    where: eq(
+      schema.artistSettings.publicSlug,
+      input.artistSlug.toLowerCase()
+    ),
+  });
+  // a paused page or openings switched off: refused in the transaction, without reading the diary
+  if (!settings || !openingsOn(settings)) return null;
+  const opening = await currentOpening(
+    database,
+    settings,
+    input.requestedService,
+    new Date(input.requestedStart)
+  );
+  return opening
+    ? { artistId: settings.userId, minutes: opening.minutes }
+    : null;
+}
 
 /** A stored database time ("YYYY-MM-DD HH:MM:SS", UTC) as an ISO instant ending in Z. */
 function isoInstant(value: string | null | undefined): string | null {
@@ -1632,10 +1675,19 @@ export const funnelRouter = router({
         timeframe: z.string().optional(),
         referenceUrls: z.array(z.string()).optional(),
         placementUrls: z.array(z.string()).optional(),
+        // A preferred time from the artist's public openings, for one of their services. Checked
+        // against the openings again here; it holds nothing and takes no money.
+        requestedStart: z.string().datetime({ offset: true }).optional(),
+        requestedService: z.string().trim().min(1).max(255).optional(),
       })
     )
-    .mutation(async ({ input }) =>
-      withDatabaseTransaction(async db => {
+    .mutation(async ({ input }) => {
+      // A picked time is checked against the page's openings before the transaction: that read may
+      // wait on the artist's connected calendar, which must never hold the artist's lock (every
+      // booking and payment write takes it) or a pooled connection. Refused only after the replay
+      // branch below, so a retry of a request already sent still gets its answer.
+      const picked = await pickedOpening(input);
+      return withDatabaseTransaction(async db => {
         const { calendarDateInTimeZone, isAdult, UNDERAGE_MESSAGE } =
           await import("../../shared/age");
         const { TRPCError } = await import("@trpc/server");
@@ -1711,6 +1763,31 @@ export const funnelRouter = router({
           }
         }
 
+        // A paused booking page takes no new request; a retry of one already sent was answered above.
+        assertTakingRequests(settings);
+
+        // A picked time must have been one of the artist's openings for that service, still be free
+        // in the database under the artist's lock (no connected calendar here), and sit inside their hours.
+        let requestedStart: Date | null = null;
+        if (input.requestedStart !== undefined) {
+          const start = new Date(input.requestedStart);
+          const opening =
+            picked && picked.artistId === artistId && input.requestedService
+              ? await openingStillFree(
+                  db,
+                  settings,
+                  input.requestedService,
+                  start
+                )
+              : null;
+          if (!opening || opening.minutes !== picked?.minutes)
+            throw new TRPCError({ code: "CONFLICT", message: OPENING_GONE });
+          requireWithinArtistHours(settings, [
+            { start, end: new Date(+start + opening.minutes * 60000) },
+          ]);
+          requestedStart = start;
+        }
+
         // 2. Check if email already has an account
         const existingUser = await db.query.users.findFirst({
           where: eq(schema.users.email, input.email.toLowerCase()),
@@ -1775,6 +1852,9 @@ export const funnelRouter = router({
           priorityScore,
           priorityTier,
           estimatedValue,
+          requestedStartsAt: requestedStart
+            ? formatDateForMySQL(requestedStart)
+            : null,
           createdAt: nowFormatted,
           updatedAt: nowFormatted,
         });
@@ -1817,7 +1897,16 @@ export const funnelRouter = router({
           .update(schema.consultations)
           .set({ conversationId })
           .where(eq(schema.consultations.id, consultation.insertId));
-        const summaryText = `New booking request from ${fullName}\n\n${input.description}\nStyle: ${input.styles.join(", ")}\nPlacement: ${input.placement || "To discuss"}\nSize: ${input.size || "To discuss"}\nTimeframe: ${input.timeframe || "Flexible"}`;
+        // The preferred time goes with the description, above the fact lines the thread reads
+        // from the end (readRequestSummary), on the artist's own clock.
+        const preferredLine = requestedStart
+          ? `\nPreferred time: ${input.requestedService}, ${formatInTimeZone(
+              requestedStart,
+              getBusinessTimezone(settings.timeZone || undefined),
+              "EEE d MMM, h:mm a"
+            )} (not held)`
+          : "";
+        const summaryText = `New booking request from ${fullName}\n\n${input.description}${preferredLine}\nStyle: ${input.styles.join(", ")}\nPlacement: ${input.placement || "To discuss"}\nSize: ${input.size || "To discuss"}\nTimeframe: ${input.timeframe || "Flexible"}`;
         await db.insert(schema.messages).values({
           conversationId,
           senderId: artistId,
@@ -1863,8 +1952,8 @@ export const funnelRouter = router({
           leadToken,
           existingUser: !!existingUser,
         };
-      })
-    ),
+      });
+    }),
 
   // ═══════════════════════════════════════════════════════════
   //  PAYMENT REQUEST ENDPOINTS — Artist-initiated Stripe charge

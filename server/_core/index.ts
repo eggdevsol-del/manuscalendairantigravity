@@ -8,6 +8,7 @@ import cors from "cors";
 import rateLimit from "express-rate-limit";
 import {
   authLimiter,
+  publicLimiter,
   trpcProcedureLimiter,
   trpcTooManyRequests,
   trustProxySetting,
@@ -380,6 +381,7 @@ async function startServer() {
   // when batched), so the per-procedure limiters match on names, not on a mount path.
   app.use("/api/trpc", trpcProcedureLimiter(authLimiter));
   app.use("/api/trpc", trpcProcedureLimiter(uploadLimiter));
+  app.use("/api/trpc", trpcProcedureLimiter(publicLimiter));
   app.use("/api/trpc", apiLimiter);
   app.use(
     "/api/trpc",

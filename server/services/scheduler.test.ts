@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({
   lapse: vi.fn(),
   nudge: vi.fn(),
   links: vi.fn(),
+  offers: vi.fn(),
 }));
 vi.mock("./balanceReminder", () => ({
   sendMorningBalanceReminders: m.balance,
@@ -13,6 +14,13 @@ vi.mock("./balanceReminder", () => ({
 vi.mock("./quoteLapse", () => ({ lapseQuotes: m.lapse, nudgeQuotes: m.nudge }));
 vi.mock("./paymentRequestClose", () => ({
   expireLapsedPaymentRequests: m.links,
+}));
+vi.mock("./offerExpiry", () => ({
+  expireOffersStep: {
+    name: "close lapsed waitlist offers",
+    everyMinutes: 5,
+    run: (now: Date) => m.offers(now),
+  },
 }));
 
 import {
@@ -34,6 +42,7 @@ beforeEach(() => {
   m.lapse.mockResolvedValue({});
   m.nudge.mockResolvedValue({});
   m.links.mockResolvedValue({});
+  m.offers.mockResolvedValue({});
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -47,6 +56,7 @@ describe("the tick", () => {
       ["lapse quotes", 5],
       ["nudge quotes", 5],
       ["close lapsed payment links", 60],
+      ["close lapsed waitlist offers", 5],
     ]);
   });
 
@@ -140,6 +150,7 @@ describe("the balance reminder step", () => {
       "lapse quotes": "ran",
       "nudge quotes": "ran",
       "close lapsed payment links": "ran",
+      "close lapsed waitlist offers": "ran",
     });
   });
 });

@@ -386,3 +386,86 @@ describe("a quote that holds its dates", () => {
     expect(screen.queryByText("Withdrawn")).toBeNull();
   });
 });
+
+describe("when two people paid for the same time", () => {
+  const closedAs = (status: string, meta: Record<string, unknown>) => ({
+    ...pending(),
+    status,
+    requiresDeposit: false,
+    message: {
+      metadata: JSON.stringify({
+        scheduling: { timeZone: "Australia/Sydney" },
+        ...meta,
+      }),
+    },
+  });
+
+  it("tells the client their deposit is being refunded because the time was taken", () => {
+    m.plan = closedAs("refunded", {
+      status: "refunded",
+      refundReason: "slot_taken",
+    });
+    show();
+    expect(
+      screen.getByText("Refunded: the time was taken")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Nothing was booked. Everything you paid is on its way back to your card."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Review and/ })).toBeNull();
+    expect(screen.queryByText(/Deposit paid/)).toBeNull();
+  });
+
+  it("tells the artist the same refund in their words", () => {
+    m.plan = closedAs("refunded", {
+      status: "refunded",
+      refundReason: "slot_taken",
+    });
+    show("artist");
+    expect(
+      screen.getByText("Nothing was booked. Sam’s deposit is being refunded in full.")
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remind now" })).toBeNull();
+  });
+
+  it("says a quote closed while being paid was refunded for that reason", () => {
+    m.plan = closedAs("refunded", {
+      status: "refunded",
+      refundReason: "plan_closed",
+    });
+    show();
+    expect(
+      screen.getByText("Refunded: the quote had closed")
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the plain Refunded for a refund after the sittings were booked", () => {
+    m.plan = {
+      ...closedAs("refunded", { status: "refunded" }),
+      items: [{ ...item(1), appointmentId: 70 }],
+    };
+    show();
+    expect(screen.getByText("Refunded")).toBeInTheDocument();
+  });
+
+  it("says Booked by someone else for a quote whose time another deposit took", () => {
+    m.plan = closedAs("withdrawn", { status: "taken" });
+    show();
+    expect(screen.getByText("Booked by someone else")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Nothing was charged. Another client’s deposit booked this time first."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Review and/ })).toBeNull();
+  });
+
+  it("still says Withdrawn when the artist took the quote back", () => {
+    m.plan = closedAs("withdrawn", {});
+    show();
+    expect(screen.getByText("Withdrawn")).toBeInTheDocument();
+  });
+});

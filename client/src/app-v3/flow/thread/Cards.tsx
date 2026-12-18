@@ -3,15 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { bookingDate } from "@/features/workspace/bookingPresentation";
 import { hasReadMessage } from "@/features/chat/readReceipt";
 import { BalanceCheckoutSheet } from "../../pages/Checkout";
-import {
-  Button,
-  Card,
-  KV,
-  Steps,
-  StatusDot,
-  StatusLine,
-  type Tone,
-} from "../controls";
+import { Button, Card, KV, Steps, StatusDot, StatusLine } from "../controls";
 import { cx } from "../cx";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
@@ -20,9 +12,11 @@ import { trackRequest } from "./requestTracker";
 import { LinkTracker, SendAgain } from "./SendAgain";
 import {
   firstName,
+  moveRequestView,
   pillTone,
   plural,
   when,
+  type MoveAction,
   type RequestSummary,
   type Side,
 } from "./threadData";
@@ -592,8 +586,10 @@ export function RescheduleDepositCard({
 }
 
 /**
- * A proposal to move a sitting (reschedules.get). The client agrees or declines; the artist can
- * withdraw it. The words about what changes are the server's terms, as before.
+ * A request to move a sitting (reschedules.get). The artist proposes and the client agrees or declines,
+ * or the client asks and the artist agrees or declines; whoever asked may withdraw it while it waits.
+ * For an artist's proposal the words about what changes are the server's terms, as before; a client's
+ * ask changes only the time.
  */
 export function RescheduleCard({
   id,
@@ -626,94 +622,106 @@ export function RescheduleCard({
         </Button>
       </Card>
     );
-  const kept = data.status !== "pending" && data.status !== "accepted";
-  const tone: Tone | undefined =
-    data.status === "pending"
-      ? "waiting"
-      : data.status === "accepted"
-        ? "paid"
-        : "attention";
-  const words =
-    data.status === "pending"
-      ? data.isClient
-        ? "Waiting for your answer"
-        : "Waiting for the client’s answer"
-      : data.status === "accepted"
-        ? "Accepted, the date and balance are updated"
-        : `${data.status.charAt(0).toUpperCase()}${data.status.slice(1)}, the original booking is unchanged`;
+  const byClient = data.initiator === "client" || t.kind === "client_ask";
+  const view = moveRequestView({
+    status: data.status,
+    initiator: byClient ? "client" : "artist",
+    isClient: data.isClient,
+    canAnswer: data.canAnswer,
+    canWithdraw: data.canWithdraw,
+  });
   const old = bookingDate(t.oldStart, t.timeZone);
   const next = bookingDate(t.newStart, t.timeZone);
+  const until = bookingDate(data.expiresAt, t.timeZone);
+  const act = (action: MoveAction) => resolve.mutate({ id, action });
   return (
-    <Card strong className="tf-thr-card" aria-label="Reschedule proposal">
-      <div className="tf-over">Reschedule proposal</div>
+    <Card strong className="tf-thr-card" aria-label={view.over}>
+      <div className="tf-over">{view.over}</div>
       <h3 className="tf-thr-card-title">
         Sitting {t.sessionIndex}
         {t.offerName ? `, ${t.offerName}` : ""}
       </h3>
       <div className="tf-thr-move">
         <span>
-          <small>{kept ? "Stays" : "From"}</small>
-          <b className={cx(!kept && "tf-strike")}>{old}</b>
+          <small>{view.fromLabel}</small>
+          <b className={cx(view.struck === "from" && "tf-strike")}>{old}</b>
         </span>
         <span className="tf-thr-move-arrow" aria-hidden="true">
           <Icon name="forward" size={18} />
         </span>
         <span>
-          <small>{kept ? "Asked for" : "To"}</small>
-          <b className={cx(kept && "tf-strike")}>{next}</b>
+          <small>{view.toLabel}</small>
+          <b className={cx(view.struck === "to" && "tf-strike")}>{next}</b>
         </span>
       </div>
-      <p className="tf-thr-fine">
-        This date is outside the promotion’s eligible dates.{" "}
-        {t.removedDiscountCents > 0
-          ? `The ${formatAud(t.removedDiscountCents)} discount on this sitting will be removed.`
-          : "Existing voucher credit stays applied."}{" "}
-        Other sittings keep their current terms.
-      </p>
-      <div className="tf-thr-kvs">
-        <KV label="Revised sitting total" value={formatAud(t.estimateCents)} />
-        <KV label="Already credited" value={formatAud(t.paidCents)} />
-        <KV
-          label="Balance still to pay"
-          value={formatAud(t.remainingCents)}
-          total
-        />
-      </div>
-      <StatusLine tone={tone}>{words}</StatusLine>
+      {byClient ? (
+        <p className="tf-thr-fine">
+          Only the time changes. The price and payments stay as they are.
+        </p>
+      ) : (
+        <>
+          <p className="tf-thr-fine">
+            This date is outside the promotion’s eligible dates.{" "}
+            {t.removedDiscountCents > 0
+              ? `The ${formatAud(t.removedDiscountCents)} discount on this sitting will be removed.`
+              : "Existing voucher credit stays applied."}{" "}
+            Other sittings keep their current terms.
+          </p>
+          <div className="tf-thr-kvs">
+            <KV
+              label="Revised sitting total"
+              value={formatAud(t.estimateCents)}
+            />
+            <KV label="Already credited" value={formatAud(t.paidCents)} />
+            <KV
+              label="Balance still to pay"
+              value={formatAud(t.remainingCents)}
+              total
+            />
+          </div>
+        </>
+      )}
+      <StatusLine tone={view.tone}>{view.words}</StatusLine>
       {data.status === "pending" ? (
         <>
           <p className="tf-thr-fine">
-            The original sitting stays booked until it is agreed. The proposed
-            time is held until {bookingDate(data.expiresAt, t.timeZone)}.
-            Agreeing does not charge anything.
+            {byClient
+              ? view.actions.includes("accept")
+                ? `Agreeing moves the sitting to ${next}. Until you answer, the sitting stays where it is and ${next} is held until ${until}.`
+                : `Your sitting stays at ${old} unless your artist agrees. ${next} is held for you until ${until}.`
+              : `The original sitting stays booked until it is agreed. The proposed time is held until ${until}. Agreeing does not charge anything.`}
           </p>
-          <div className="tf-thr-card-actions tf-thr-card-actions--fill">
-            {data.isClient ? (
-              <>
+          {view.actions.length ? (
+            <div className="tf-thr-card-actions tf-thr-card-actions--fill">
+              {view.actions.includes("accept") ? (
                 <Button
                   kind="primary"
                   disabled={resolve.isPending}
                   aria-label={`Agree to move to ${next}`}
-                  onClick={() => resolve.mutate({ id, action: "accept" })}
+                  onClick={() => act("accept")}
                 >
                   Agree
                 </Button>
+              ) : null}
+              {view.actions.includes("decline") ? (
                 <Button
                   disabled={resolve.isPending}
-                  onClick={() => resolve.mutate({ id, action: "decline" })}
+                  aria-label={`Decline the move to ${next}`}
+                  onClick={() => act("decline")}
                 >
                   Decline
                 </Button>
-              </>
-            ) : (
-              <Button
-                disabled={resolve.isPending}
-                onClick={() => resolve.mutate({ id, action: "withdraw" })}
-              >
-                Withdraw the proposal
-              </Button>
-            )}
-          </div>
+              ) : null}
+              {view.actions.includes("withdraw") ? (
+                <Button
+                  disabled={resolve.isPending}
+                  onClick={() => act("withdraw")}
+                >
+                  {byClient ? "Withdraw my request" : "Withdraw the proposal"}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </>
       ) : null}
       {resolve.error ? (

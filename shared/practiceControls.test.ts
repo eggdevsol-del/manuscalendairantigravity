@@ -17,6 +17,25 @@ import { outsideHoursFromError } from "./businessHours";
 import { conversationMedia } from "../client/src/app-v3/data/messagePresentation";
 afterEach(() => vi.useRealTimers());
 describe("production controls connected to private practice state", () => {
+  it("answers the move request reads with nothing live and a full proposal shape", () => {
+    const s = seedPractice();
+    expect(queryPracticeControl(s, "reschedules.list", undefined)).toEqual([]);
+    expect(
+      queryPracticeControl(s, "reschedules.freeStarts", { appointmentId: 1 })
+    ).toMatchObject({ canAsk: false, starts: [] });
+    const r = queryPracticeControl(s, "reschedules.get", { id: 1 });
+    expect(r).toMatchObject({
+      initiator: "artist",
+      isClient: false,
+      canAnswer: false,
+      canWithdraw: false,
+    });
+    expect(r.terms).toMatchObject({
+      kind: "reschedule",
+      sessionIndex: 1,
+      timeZone: "Australia/Brisbane",
+    });
+  });
   it("fails closed for unregistered provider and production operations", () => {
     const s = seedPractice();
     for (const path of [

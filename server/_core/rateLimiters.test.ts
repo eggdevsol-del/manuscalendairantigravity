@@ -8,7 +8,9 @@ import superjson from "superjson";
 import {
   AUTH_LIMITED_PROCEDURES,
   createAuthLimiter,
+  createPublicLimiter,
   createUploadLimiter,
+  PUBLIC_LIMITED_PROCEDURES,
   trpcProcedureLimiter,
   trpcProcedureNames,
   trustProxySetting,
@@ -22,6 +24,7 @@ async function start() {
   app.set("trust proxy", trustProxySetting({}));
   app.use("/api/trpc", trpcProcedureLimiter(createAuthLimiter()));
   app.use("/api/trpc", trpcProcedureLimiter(createUploadLimiter()));
+  app.use("/api/trpc", trpcProcedureLimiter(createPublicLimiter()));
   app.use("/api/trpc", (_req, res) => res.json({ ok: true }));
   server = app.listen(0);
   await new Promise(resolve => server!.once("listening", resolve));
@@ -139,6 +142,57 @@ describe("upload rate limit", () => {
     expect(await call("/api/trpc/upload.uploadImage", "198.51.100.9")).toBe(
       429
     );
+  });
+});
+
+describe("public openings rate limit", () => {
+  it("names booking.publicOpenings", () => {
+    expect(PUBLIC_LIMITED_PROCEDURES).toContain("booking.publicOpenings");
+  });
+
+  it("allows 30 calls a minute per caller, then 429, alone or batched", async () => {
+    const call = await start();
+    let n = 0;
+    const statuses = await repeat(31, () =>
+      call(
+        n++ % 2
+          ? "/api/trpc/booking.publicOpenings"
+          : "/api/trpc/feed.getPublicArtistProfile,booking.publicOpenings?batch=1"
+      )
+    );
+    expect(statuses.slice(0, 30)).toEqual(Array(30).fill(200));
+    expect(statuses[30]).toBe(429);
+    // another caller, and other procedures, are not held back
+    expect(await call("/api/trpc/booking.publicOpenings", "198.51.100.20")).toBe(
+      200
+    );
+    expect(await call("/api/trpc/feed.getPublicArtistProfile")).toBe(200);
+  });
+
+  it("counts every call in a batch", async () => {
+    const call = await start();
+    const batch = (k: number) =>
+      `/api/trpc/${Array(k).fill("booking.publicOpenings").join(",")}?batch=1`;
+    expect(await call(batch(31))).toBe(429);
+    expect(await call(batch(30), "198.51.100.21")).toBe(200);
+    expect(await call("/api/trpc/booking.publicOpenings", "198.51.100.21")).toBe(
+      429
+    );
+  });
+
+  it("answers in words the tRPC client can read", async () => {
+    const call = await start();
+    await repeat(30, () => call("/api/trpc/booking.publicOpenings"));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/api/trpc/booking.publicOpenings`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "x-forwarded-for": "203.0.113.5" },
+    });
+    expect(res.status).toBe(429);
+    expect((await res.json()).error.json).toMatchObject({
+      message: "Too many requests, please try again in a minute.",
+      data: { code: "TOO_MANY_REQUESTS", path: "booking.publicOpenings" },
+    });
   });
 });
 

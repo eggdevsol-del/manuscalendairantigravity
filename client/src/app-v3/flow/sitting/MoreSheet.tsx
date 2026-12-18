@@ -23,7 +23,33 @@ import {
 } from "./sittingData";
 import type { SittingData } from "./useSitting";
 
-export type MoreMode = "noshow" | "cancel" | "refund";
+export type MoreMode = "noshow" | "cancel" | "refund" | "cancelrefund";
+
+/** The refusal the server gives a deposit that paid for sittings still going ahead. */
+export const bundledWords = (count: number) =>
+  `This deposit covers ${count} sittings. Cancel the rest too, or refund in Payments.`;
+
+/**
+ * Whether Cancel and refund can refund this deposit with this sitting alone: the deposit paid for this
+ * sitting only, or every other sitting it paid for is already cancelled. Null when it can; else the
+ * number of sittings it covers, for the refusal. Sittings the summary does not list count as going ahead.
+ */
+export function bundledCount(
+  sittingId: number,
+  deposit: { sittingIds?: readonly number[] } | null | undefined,
+  sessions: readonly { id: number; status: string }[] | undefined,
+  previewCount?: number | null
+): number | null {
+  const ids = [...new Set(deposit?.sittingIds ?? [sittingId])];
+  const covered = Math.max(ids.length, previewCount ?? 0);
+  if (covered <= 1) return null;
+  const others = ids.filter(id => id !== sittingId);
+  if (ids.length < covered) return covered;
+  const open = others.some(
+    id => sessions?.find(x => x.id === id)?.status !== "cancelled"
+  );
+  return open ? covered : null;
+}
 
 /** Why the artist cancelled: kept in the sitting's history for the artist, never sent to the client. */
 export const CANCEL_REASONS = [
@@ -107,12 +133,33 @@ type Done =
       status: string | null;
       amountCents: number;
       currency: string;
+    }
+  | {
+      kind: "cancelrefund";
+      status: string | null;
+      amountCents: number;
+      currency: string;
+      freed: boolean;
     };
 
 interface Held {
   kind: "cancel" | "noshow";
   ids: number[];
   reason?: CancelReason | null;
+}
+
+/** A refusal the server gave on purpose: nothing was sent, so nothing is left to finish. */
+const REFUSED = ["CONFLICT", "BAD_REQUEST", "FORBIDDEN", "NOT_FOUND"];
+function refused(error: unknown) {
+  const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
+  return typeof code === "string" && REFUSED.includes(code);
+}
+
+/** Where Stripe has the refund, in words: never Stripe's own status name. */
+function refundWords(status: string | null, money: string) {
+  return status === "succeeded"
+    ? `${money} refunded`
+    : `The refund of ${money} is on its way at Stripe`;
 }
 
 function amountWords(cents: number, currency: string) {
@@ -158,6 +205,7 @@ function MoreBody({
   const offered: MoreMode[] = [
     ...(canNoShow ? (["noshow"] as const) : []),
     ...(canCancel ? (["cancel"] as const) : []),
+    ...(canCancel && ledger ? (["cancelrefund"] as const) : []),
     ...(ledger ? (["refund"] as const) : []),
   ];
   const [mode, setMode] = useState<MoreMode | null>(
@@ -170,12 +218,18 @@ function MoreBody({
   const [all, setAll] = useState(false);
   const [reason, setReason] = useState<CancelReason | null>(null);
   const [done, setDone] = useState<Done | null>(null);
+  /* The amount of a cancel and refund that failed without a refusal (a lost answer, a save that did
+     not go through): Stripe may have taken the refund while the sitting stayed booked. While it is
+     set and nothing is left to refund, the slide finishes the cancel, and the server cancels without
+     a second refund only if Stripe holds a refund naming this sitting. */
+  const [retryCents, setRetryCents] = useState<number | null>(null);
   const bar = useRef<SlideBarHandle>(null);
 
   const preview = trpc.payouts.refundPreview.useQuery(
     { ledgerId: ledger?.id ?? 0 },
     {
-      enabled: !!ledger && mode === "refund" && !done,
+      enabled:
+        !!ledger && (mode === "refund" || mode === "cancelrefund") && !done,
       retry: false,
       staleTime: 0,
     }
@@ -185,7 +239,8 @@ function MoreBody({
   const update = trpc.appointments.update.useMutation();
   const utils = trpc.useUtils();
 
-  const ids = all ? [v.id, ...later.map(x => x.id)] : [v.id];
+  const ids =
+    all && mode === "cancel" ? [v.id, ...later.map(x => x.id)] : [v.id];
   const held = useConfirmed<Held>({
     run: async x => {
       if (x.kind === "noshow")
@@ -284,6 +339,52 @@ function MoreBody({
     }
   };
 
+  /* Cancel and refund: one step on the server, which sends the refund last and cancels nothing if
+     Stripe does not take it. Sent at once, like a refund, because a refund cannot be taken back. */
+  const sendCancelRefund = async () => {
+    const shown = preview.data?.amountCents ?? 0;
+    const amount = shown > 0 ? shown : (retryCents ?? 0);
+    if (!ledger || amount <= 0 || cancel.isPending)
+      return { ok: false, quiet: true };
+    if (refundsSent.has(ledger.id))
+      return {
+        ok: false,
+        error:
+          "This refund has already been sent. Payments change when Stripe confirms it.",
+      };
+    refundsSent.add(ledger.id);
+    try {
+      const r = await cancel.mutateAsync({
+        appointmentId: v.id,
+        ...(reason ? { reason } : {}),
+        refund: { expectedRefundCents: amount },
+      });
+      setRetryCents(null);
+      setDone({
+        kind: "cancelrefund",
+        status: r.refund?.status ?? null,
+        amountCents: r.refund?.amountCents ?? amount,
+        currency: r.refund?.currency ?? preview.data?.currency ?? "aud",
+        freed: s.end > Date.now(),
+      });
+      void data.refresh();
+      // the payment history and the paid amounts change when Stripe's confirmation arrives
+      [0, 600, 1500].forEach(delay =>
+        setTimeout(() => {
+          void utils.payouts.invalidate();
+          void utils.projects.invalidate();
+        }, delay)
+      );
+      return { ok: true };
+    } catch (error) {
+      refundsSent.delete(ledger.id);
+      setRetryCents(refused(error) ? null : amount);
+      void preview.refetch();
+      void data.refresh();
+      return { ok: false, error: readableError(error) };
+    }
+  };
+
   if (done)
     return (
       <Result
@@ -327,6 +428,17 @@ function MoreBody({
   const pv = preview.data;
   const refundAmount = pv?.amountCents ?? 0;
   const refundCurrency = pv?.currency ?? "aud";
+  // until a deposit can be refunded per sitting, one that paid for sittings still going ahead is not
+  // refunded with this cancel (the server refuses it too)
+  const bundled = bundledCount(
+    v.id,
+    ledger,
+    data.summary?.sessions,
+    pv?.sessionCount
+  );
+  // an earlier try may have sent the refund without saving the cancel: the slide finishes it
+  const finishing =
+    retryCents != null && !!pv && refundAmount <= 0 && bundled == null;
   const what = ids.length > 1 ? `${ids.length} sittings` : "this sitting";
   const choices: {
     id: MoreMode;
@@ -347,8 +459,31 @@ function MoreBody({
         ? `Cancel, keep the ${formatAudShort(paid)} deposit`
         : `Cancel ${what}`,
       sub: paid
-        ? `You keep ${formatAud(kept)} after fees.${ledger ? " To give it back, choose Refund as well." : ""}`
+        ? `You keep ${formatAud(kept)} after fees.${ledger ? (bundled == null ? " To give it back, choose Cancel and refund." : " To give it back, choose Refund as well.") : ""}`
         : "Nothing has been paid, so there is nothing to refund.",
+    });
+  if (canCancel && ledger)
+    choices.push({
+      id: "cancelrefund",
+      title:
+        mode === "cancelrefund" && pv && refundAmount > 0 && bundled == null
+          ? `Cancel and refund ${amountWords(refundAmount, refundCurrency)}`
+          : "Cancel and refund the deposit",
+      sub:
+        bundled != null
+          ? bundledWords(bundled)
+          : mode !== "cancelrefund"
+            ? "One step: the sitting is cancelled and the deposit goes back. See the amount first."
+            : preview.isLoading
+              ? "Checking what can be refunded"
+              : preview.error
+                ? preview.error.message
+                : pv && refundAmount > 0
+                  ? `${first} gets ${amountWords(refundAmount, refundCurrency)} back from the original payment, booking fee included, and the sitting is cancelled. If the refund does not go through, nothing is cancelled.`
+                  : finishing
+                    ? "Stripe has the refund, but the sitting is still booked. Slide to finish cancelling. No second refund is sent."
+                    : "This payment has already been refunded. Cancel the sitting on its own.",
+      disabled: bundled != null,
     });
   if (ledger)
     choices.push({
@@ -384,9 +519,15 @@ function MoreBody({
           ? refundAmount > 0
             ? `Slide to refund ${amountWords(refundAmount, refundCurrency)}`
             : "Nothing to refund"
-          : paid
-            ? "Choose what happens to the deposit"
-            : "Choose what happens";
+          : mode === "cancelrefund"
+            ? refundAmount > 0 && bundled == null
+              ? `Slide to cancel and refund ${amountWords(refundAmount, refundCurrency)}`
+              : finishing
+                ? "Slide to finish cancelling (the refund was sent)"
+                : "Nothing to refund"
+            : paid
+              ? "Choose what happens to the deposit"
+              : "Choose what happens";
   const hint =
     mode === "noshow"
       ? "You can take it back for a few seconds after."
@@ -394,9 +535,11 @@ function MoreBody({
         ? v.conversationId
           ? `${first} sees a message in your thread.`
           : undefined
-        : mode === "refund"
-          ? "Sent once to Stripe. A refund cannot be taken back."
-          : undefined;
+        : mode === "cancelrefund" && finishing
+          ? `Nothing more is sent to Stripe.${v.conversationId ? ` ${first} sees a message in your thread.` : ""}`
+          : mode === "refund" || mode === "cancelrefund"
+            ? `Sent once to Stripe. A refund cannot be taken back.${mode === "cancelrefund" && v.conversationId ? ` ${first} sees a message in your thread.` : ""}`
+            : undefined;
 
   return (
     <>
@@ -416,7 +559,7 @@ function MoreBody({
         <Choices
           choices={choices}
           value={mode}
-          disabled={held.pending || refund.isPending}
+          disabled={held.pending || refund.isPending || cancel.isPending}
           onChange={m => {
             setMode(m);
             if (m !== "cancel") setAll(false);
@@ -442,7 +585,7 @@ function MoreBody({
           </button>
         ) : null}
       </div>
-      {mode === "refund" && preview.error ? (
+      {(mode === "refund" || mode === "cancelrefund") && preview.error ? (
         <Button small onClick={() => void preview.refetch()}>
           Check again
         </Button>
@@ -471,7 +614,7 @@ function MoreBody({
           </div>
         </Card>
       ) : null}
-      {mode === "cancel" ? (
+      {mode === "cancel" || mode === "cancelrefund" ? (
         <div className="tf-stack">
           <p className="tf-cap">Why, for your records. Only you see it.</p>
           <Chips
@@ -492,7 +635,13 @@ function MoreBody({
           danger
           label={label}
           held={held.state === "held"}
-          busyLabel={mode === "refund" ? "Sending the refund" : undefined}
+          busyLabel={
+            mode === "refund"
+              ? "Sending the refund"
+              : mode === "cancelrefund"
+                ? "Cancelling and refunding"
+                : undefined
+          }
           doneLabel={
             held.state === "held"
               ? mode === "noshow"
@@ -500,15 +649,22 @@ function MoreBody({
                 : "Cancelling in a moment"
               : mode === "refund"
                 ? "Sent to Stripe"
-                : "Done"
+                : mode === "cancelrefund"
+                  ? "Cancelled and refunded"
+                  : "Done"
           }
           disabled={
             !mode ||
-            (mode === "refund" && (refundAmount <= 0 || preview.isFetching))
+            (mode === "refund" && (refundAmount <= 0 || preview.isFetching)) ||
+            (mode === "cancelrefund" &&
+              ((refundAmount <= 0 && !finishing) ||
+                preview.isFetching ||
+                bundled != null))
           }
           hint={hint}
           onConfirm={() => {
             if (mode === "refund") return sendRefund();
+            if (mode === "cancelrefund") return sendCancelRefund();
             if (mode === "noshow")
               return held.confirm({ kind: "noshow", ids: [v.id] });
             if (mode === "cancel")
@@ -635,10 +791,14 @@ function Result({
         : "Sitting cancelled.";
     sub =
       `${done.count > 1 ? "Deposits paid on them stay with you. " : done.keptCents ? `You keep ${formatAud(done.keptCents)} of the deposit after fees. ` : ""}${v.conversationId ? `${first} sees a message in your thread.` : ""}`.trim();
+  } else if (done.kind === "cancelrefund") {
+    const money = amountWords(done.amountCents, done.currency);
+    title = `Sitting cancelled${done.status === "succeeded" ? " and" : "."} ${refundWords(done.status, money)}.`;
+    sub = `${v.conversationId ? `${first} sees a message in your thread. ` : ""}Payments change when Stripe confirms the refund. The client’s bank decides when the money arrives.`;
   } else {
     title = done.success
       ? `Stripe accepted the refund of ${amountWords(done.amountCents, done.currency)}.`
-      : `The refund of ${amountWords(done.amountCents, done.currency)} is ${done.status ?? "pending"} at Stripe.`;
+      : `${refundWords(done.status, amountWords(done.amountCents, done.currency))}.`;
     sub =
       "Payments and this booking change when Stripe confirms it. The client’s bank decides when the money arrives." +
       (canCancel ? " The sitting is still booked." : "");
@@ -652,7 +812,8 @@ function Result({
         <p className="tf-sit-result-text">{title}</p>
         {sub ? <p className="tf-sub">{sub}</p> : null}
       </div>
-      {done.kind === "cancel" && done.freed ? (
+      {(done.kind === "cancel" || done.kind === "cancelrefund") &&
+      done.freed ? (
         <Card>
           <div className="tf-stack">
             <p className="tf-over">Free again</p>

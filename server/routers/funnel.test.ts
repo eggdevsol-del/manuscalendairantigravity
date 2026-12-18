@@ -13,11 +13,24 @@ const mocks = vi.hoisted(() => {
     select: () => ({
       from: (table: unknown) => ({
         where: () => ({
-          limit: async () => [],
+          // the artist's row is read under its lock with limit(1).for("update")
+          limit: () =>
+            Object.assign(Promise.resolve([]), {
+              for: async () => {
+                mocks.events.push("lock");
+                return mocks.locked(table);
+              },
+            }),
           // rows read under the sitting's lock
           for: async () => mocks.locked(table),
         }),
       }),
+    }),
+    insert: (table: unknown) => ({
+      values: async (value: any) => {
+        mocks.inserts.push({ table, value });
+        return [{ insertId: mocks.inserts.length }];
+      },
     }),
     update: (table: unknown) => ({
       set: (value: unknown) => ({
@@ -39,6 +52,15 @@ const mocks = vi.hoisted(() => {
     /** Stands in for offerBalance's startOfferBalance when set. */
     startOffer: null as null | ((...args: unknown[]) => Promise<unknown>),
     updates: [] as { table: unknown; value: any; condition: unknown }[],
+    inserts: [] as { table: unknown; value: any }[],
+    /** Stands in for publicOpenings' currentOpening: the picked time is an opening when set. */
+    opening: vi.fn(),
+    /** Stands in for busyTime's firstBusyConflict: what takes a picked time under the lock. */
+    conflict: vi.fn(),
+    /** True while the request's transaction runs. */
+    inTransaction: false,
+    /** What happened, in order, for the lock tests. */
+    events: [] as string[],
     settings,
     db,
   };
@@ -48,8 +70,14 @@ vi.mock("../db", () => ({ getDb: async () => mocks.db() }));
 vi.mock("../services/core", () => ({
   // the request log has no database here, as in the other router tests
   getDb: async () => null,
-  withDatabaseTransaction: async (run: (db: unknown) => unknown) =>
-    run(mocks.db()),
+  withDatabaseTransaction: async (run: (db: unknown) => unknown) => {
+    mocks.inTransaction = true;
+    try {
+      return await run(mocks.db());
+    } finally {
+      mocks.inTransaction = false;
+    }
+  },
 }));
 vi.mock("../services/artistPaymentReadiness", () => ({
   artistCanAcceptPayments: async () => true,
@@ -77,6 +105,22 @@ vi.mock("../services/offerBalance", async importActual => {
         : (actual.startOfferBalance as (...a: unknown[]) => unknown)(...args),
   };
 });
+vi.mock("../services/publicOpenings", async importActual => ({
+  ...(await importActual<object>()),
+  currentOpening: (...args: unknown[]) => {
+    mocks.events.push(
+      mocks.inTransaction ? "opening in transaction" : "opening"
+    );
+    return mocks.opening(...args);
+  },
+}));
+vi.mock("../services/busyTime", async importActual => ({
+  ...(await importActual<object>()),
+  firstBusyConflict: (...args: unknown[]) => {
+    mocks.events.push("conflict");
+    return mocks.conflict(...args);
+  },
+}));
 import { funnelRouter } from "./funnel";
 import {
   createBalanceToken,
@@ -93,6 +137,11 @@ const caller = funnelRouter.createCaller({
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.updates = [];
+  mocks.inserts = [];
+  mocks.opening.mockResolvedValue(null);
+  mocks.conflict.mockResolvedValue(null);
+  mocks.inTransaction = false;
+  mocks.events = [];
   mocks.startOffer = null;
   mocks.locked.mockImplementation(async () => []);
   mocks.settings.mockResolvedValue({
@@ -747,5 +796,260 @@ describe("the payment link's Checkout Session", () => {
       expires_at: Date.parse("2026-12-18T15:04:00Z") / 1000,
     });
     create.mockRestore();
+  });
+});
+
+describe("a public request to a paused booking page", () => {
+  const request = {
+    artistSlug: "mia-rossi",
+    requestId: "8d1c2f4e-5b6a-4c3d-9e8f-7a6b5c4d3e2f",
+    firstName: "Sam",
+    lastName: "Lee",
+    phone: "0400 000 000",
+    email: "sam@example.com",
+    birthdate: "1990-01-01",
+    acceptedTerms: true,
+    description: "A small fern on the forearm",
+    styles: ["fine line"],
+  };
+  const settings = (over: Record<string, unknown> = {}) => ({
+    userId: "artist-a",
+    timeZone: "Australia/Brisbane",
+    funnelEnabled: 1,
+    ...over,
+  });
+  beforeEach(() => {
+    // the artist's row, read under its lock
+    mocks.locked.mockImplementation(async table =>
+      table === schema.users ? [{ id: "artist-a", role: "artist" }] : []
+    );
+    mocks.lead.mockResolvedValue(undefined);
+  });
+
+  it("is refused with CONFLICT in calm words, before anything is written", async () => {
+    for (const funnelEnabled of [0, null]) {
+      mocks.settings.mockResolvedValue(settings({ funnelEnabled }));
+      await expect(caller.submitPublicBooking(request)).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: "This artist isn't taking new requests right now.",
+      });
+    }
+    expect(mocks.inserts).toEqual([]);
+    expect(mocks.updates).toEqual([]);
+  });
+
+  it("still answers a retry of a request sent before the pause with that request", async () => {
+    mocks.settings.mockResolvedValue(settings({ funnelEnabled: 0 }));
+    mocks.lead.mockResolvedValue({
+      id: 71,
+      conversationId: 101,
+      consultationId: 9,
+    });
+    const result = await caller.submitPublicBooking(request);
+    expect(result).toMatchObject({
+      success: true,
+      leadId: 71,
+      conversationId: 101,
+    });
+    expect(result.leadToken).toEqual(expect.any(String));
+    expect(mocks.inserts).toEqual([]);
+  });
+
+  it("is taken while the page is on", async () => {
+    mocks.settings.mockResolvedValue(settings());
+    const result = await caller.submitPublicBooking(request);
+    expect(result.success).toBe(true);
+    const lead = mocks.inserts.find(i => i.table === schema.leads)?.value;
+    expect(lead).toMatchObject({ clientId: null, requestedStartsAt: null });
+  });
+});
+
+describe("a picked time on a public request", () => {
+  // Tuesday 9 to 5 in Brisbane
+  const workSchedule = JSON.stringify({
+    tuesday: { enabled: true, start: "09:00", end: "17:00" },
+  });
+  const request = {
+    artistSlug: "mia-rossi",
+    firstName: "Sam",
+    lastName: "Lee",
+    phone: "0400 000 000",
+    email: "sam@example.com",
+    birthdate: "1990-01-01",
+    acceptedTerms: true,
+    description: "A small fern on the forearm",
+    styles: ["fine line"],
+    requestedService: "Small tattoo",
+    // Tuesday 2 March 2027, 10 am in Brisbane
+    requestedStart: "2027-03-02T00:00:00.000Z",
+  };
+  const settings = {
+    userId: "artist-a",
+    timeZone: "Australia/Brisbane",
+    funnelEnabled: 1,
+    publicOpenings: 1,
+    workSchedule,
+    services: JSON.stringify([{ name: "Small tattoo", duration: 120 }]),
+  };
+  beforeEach(() => {
+    mocks.locked.mockImplementation(async table =>
+      table === schema.users ? [{ id: "artist-a", role: "artist" }] : []
+    );
+    mocks.lead.mockResolvedValue(undefined);
+    mocks.settings.mockResolvedValue(settings);
+  });
+
+  it("is checked against the artist's openings now, then kept on the lead as a preferred time", async () => {
+    mocks.opening.mockResolvedValue({ minutes: 120 });
+    await caller.submitPublicBooking(request);
+    const [, checked, service, start] = mocks.opening.mock.calls[0];
+    expect(checked).toMatchObject({ userId: "artist-a", publicOpenings: 1 });
+    expect(service).toBe("Small tattoo");
+    expect((start as Date).toISOString()).toBe("2027-03-02T00:00:00.000Z");
+    const lead = mocks.inserts.find(i => i.table === schema.leads)?.value;
+    expect(lead.requestedStartsAt).toBe("2027-03-02 00:00:00");
+    expect(lead.clientId).toBeNull();
+    // the artist reads it on their own clock, and that it holds nothing
+    const summary = mocks.inserts.find(i => i.table === schema.messages)?.value;
+    expect(summary.content).toContain(
+      "Preferred time: Small tattoo, Tue 2 Mar, 10:00 AM (not held)"
+    );
+    expect(summary.content).toMatch(/\nTimeframe: Flexible$/);
+    // nothing is held or charged: no sitting, plan or payment rows
+    expect(
+      mocks.inserts
+        .map(i => i.table)
+        .filter(t =>
+          [
+            schema.appointments,
+            schema.sessionPlans,
+            schema.paymentRequests,
+          ].includes(t as never)
+        )
+    ).toEqual([]);
+  });
+
+  it("is refused when it is no longer an opening, before anything is written", async () => {
+    mocks.opening.mockResolvedValue(null);
+    await expect(caller.submitPublicBooking(request)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message:
+        "That time is no longer open. Pick another time, or send your request without one.",
+    });
+    expect(mocks.inserts).toEqual([]);
+  });
+
+  it("is refused without a service, which is what decides its length", async () => {
+    const { requestedService: _, ...noService } = request;
+    await expect(caller.submitPublicBooking(noService)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(mocks.opening).not.toHaveBeenCalled();
+    expect(mocks.inserts).toEqual([]);
+  });
+
+  it("is refused outside the artist's hours even if the openings said yes", async () => {
+    mocks.opening.mockResolvedValue({ minutes: 120 });
+    await expect(
+      caller.submitPublicBooking({
+        ...request,
+        // 4 pm Brisbane: a two hour sitting runs past 5
+        requestedStart: "2027-03-02T06:00:00.000Z",
+      })
+    ).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+      message: "That time is outside your artist's hours",
+    });
+    expect(mocks.inserts).toEqual([]);
+  });
+
+  it("is checked only after the pause: a paused page refuses first", async () => {
+    mocks.settings.mockResolvedValue({ ...settings, funnelEnabled: 0 });
+    await expect(caller.submitPublicBooking(request)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "This artist isn't taking new requests right now.",
+    });
+    expect(mocks.opening).not.toHaveBeenCalled();
+  });
+
+  it("reads the openings before the transaction and the artist's lock, and only the database under it", async () => {
+    mocks.opening.mockResolvedValue({ minutes: 120 });
+    await caller.submitPublicBooking(request);
+    // the openings (which may wait on the connected calendar) are read with no lock and no transaction
+    expect(mocks.events).toEqual(["opening", "lock", "conflict"]);
+    // under the lock: what is booked now, from the database only
+    const [tx, artistId, start, end, options] = mocks.conflict.mock.calls[0];
+    expect(tx).toEqual(
+      expect.objectContaining({ insert: expect.any(Function) })
+    );
+    expect(artistId).toBe("artist-a");
+    expect((start as Date).toISOString()).toBe("2027-03-02T00:00:00.000Z");
+    expect((end as Date).toISOString()).toBe("2027-03-02T02:00:00.000Z");
+    expect((options as { includeExternal?: boolean }).includeExternal).not.toBe(
+      true
+    );
+    expect((options as { kinds?: unknown }).kinds).toBeUndefined();
+  });
+
+  it("is refused when the time was taken since the openings were read, writing nothing", async () => {
+    mocks.opening.mockResolvedValue({ minutes: 120 });
+    mocks.conflict.mockResolvedValue({
+      kind: "sitting",
+      start: new Date("2027-03-02T00:00:00.000Z"),
+      end: new Date("2027-03-02T02:00:00.000Z"),
+    });
+    await expect(caller.submitPublicBooking(request)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message:
+        "That time is no longer open. Pick another time, or send your request without one.",
+    });
+    expect(mocks.inserts).toEqual([]);
+    expect(mocks.updates).toEqual([]);
+  });
+
+  it("is refused when the artist turned openings off or changed the service before the lock", async () => {
+    mocks.opening.mockResolvedValue({ minutes: 120 });
+    for (const locked of [
+      { ...settings, publicOpenings: 0 },
+      {
+        ...settings,
+        services: JSON.stringify([{ name: "Small tattoo", duration: 180 }]),
+      },
+      { ...settings, services: JSON.stringify([]) },
+    ]) {
+      // the first read (before the transaction) saw the openings; the one in it sees the change
+      mocks.settings
+        .mockResolvedValueOnce(settings)
+        .mockResolvedValueOnce(locked);
+      await expect(caller.submitPublicBooking(request)).rejects.toMatchObject({
+        code: "CONFLICT",
+        message:
+          "That time is no longer open. Pick another time, or send your request without one.",
+      });
+    }
+    expect(mocks.inserts).toEqual([]);
+  });
+
+  it("still answers a retry of a request already sent, even once its time is gone", async () => {
+    mocks.opening.mockResolvedValue(null);
+    mocks.lead.mockResolvedValue({
+      id: 71,
+      conversationId: 101,
+      consultationId: 9,
+    });
+    const result = await caller.submitPublicBooking({
+      ...request,
+      requestId: "8d1c2f4e-5b6a-4c3d-9e8f-7a6b5c4d3e2f",
+    });
+    expect(result).toMatchObject({ success: true, leadId: 71 });
+    expect(mocks.inserts).toEqual([]);
+    expect(mocks.conflict).not.toHaveBeenCalled();
+  });
+
+  it("refuses a time that is not an ISO instant", async () => {
+    await expect(
+      caller.submitPublicBooking({ ...request, requestedStart: "tomorrow" })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(mocks.inserts).toEqual([]);
   });
 });

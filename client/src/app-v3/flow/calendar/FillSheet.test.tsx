@@ -29,6 +29,8 @@ vi.mock("@/lib/trpc", () => ({
     },
     waitlist: {
       offer: { useMutation: () => ({ mutateAsync: m.offer }) },
+      offerMany: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      withdrawOffer: { useMutation: () => ({ mutateAsync: vi.fn() }) },
     },
     useQueries: (build: any) =>
       build({

@@ -29,6 +29,7 @@ import {
   type PersonRow,
   type SupplyRow,
   type ThreadRow,
+  useMoveNeeds,
 } from "../flow/home/HomeGroups";
 import {
   HomeFigure,
@@ -44,6 +45,7 @@ import {
   fmtDate,
   fmtDayTime,
   miniDays,
+  needsTally,
   needsYou,
   nowCards,
   plural,
@@ -249,6 +251,9 @@ export default function LockHome() {
   const needsLoad: Load =
     calendarLoad !== "ready" ? calendarLoad : summariesLoad;
   const needs = needsYou(sittings, unsigned, now);
+  // clients waiting for an answer to a move they asked for count as needing the artist too
+  const moves = useMoveNeeds();
+  const tally = needsTally(needs, moves, formsPartial);
 
   const utils = trpc.useUtils();
   const refresh = useCallback(
@@ -417,7 +422,7 @@ export default function LockHome() {
       <HomeRings
         chair={chair}
         booked={booked}
-        needs={needs.length}
+        needs={tally.count}
         load={dayLoad}
         needsLoad={needsLoad}
         needsPartial={formsPartial}
@@ -485,15 +490,9 @@ export default function LockHome() {
           id="needs"
           icon="bell"
           title="Needs you"
-          summary={
-            needs.length
-              ? needs.map(n => n.short).join(", ")
-              : formsPartial
-                ? "No one late, nothing overdue"
-                : "All clear"
-          }
-          tone={needs.length ? "attention" : undefined}
-          count={needs.length}
+          summary={tally.summary}
+          tone={tally.tone}
+          count={tally.count}
           open={open === "needs"}
           onToggle={toggle}
           load={needsLoad}
@@ -502,6 +501,7 @@ export default function LockHome() {
         >
           <NeedsBody
             needs={needs}
+            moves={moves}
             checkedProjects={formsPartial ? CHECK_LIMIT : undefined}
             onOpen={openOne}
           />

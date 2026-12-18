@@ -6,7 +6,8 @@ import {
 } from "./threadData";
 
 export type MessageKind =
-  | { kind: "reschedule"; requestId: number }
+  /** A move request; `initiator` is "client" when the client asked (the artist proposed otherwise). */
+  | { kind: "reschedule"; requestId: number; initiator?: "client" }
   | { kind: "plan"; planId: number }
   | { kind: "promo"; offerId: number }
   | { kind: "invite" }
@@ -41,7 +42,13 @@ export interface KindInput {
 export function kindOf(m: KindInput): MessageKind {
   const meta = objectFromJson(m.metadata);
   if (meta.type === "reschedule_request")
-    return { kind: "reschedule", requestId: Number(meta.requestId) };
+    return meta.initiator === "client"
+      ? {
+          kind: "reschedule",
+          requestId: Number(meta.requestId),
+          initiator: "client",
+        }
+      : { kind: "reschedule", requestId: Number(meta.requestId) };
   if (meta.type === "session_plan" || m.messageType === "session_plan")
     return { kind: "plan", planId: Number(meta.sessionPlanId) };
   if (meta.type === "promotion_interest")

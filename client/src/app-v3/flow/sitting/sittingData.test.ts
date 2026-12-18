@@ -8,6 +8,8 @@ import {
   groupSlots,
   isTakenError,
   laterSittings,
+  linkTracker,
+  rowRequest,
   proposedStart,
   readSitting,
   readiness,
@@ -358,5 +360,89 @@ describe("Move", () => {
     expect(
       isTakenError(new Error("Only confirmed sittings can be rescheduled."))
     ).toBe(false);
+  });
+});
+
+describe("the calendar row's payment link and zone", () => {
+  const link = (o: Record<string, unknown> = {}) => ({
+    id: 9,
+    amountCents: 60000,
+    createdAt: "2027-02-03T23:00:00Z",
+    lastSentAt: "2027-02-03T23:00:00Z",
+    sendCount: 2,
+    seenAt: null,
+    expiresAt: "2027-02-05T23:00:00Z",
+    expired: false,
+    ...o,
+  });
+
+  it("reads the open link the row carries, and none once it has lapsed", () => {
+    expect(rowRequest(row({ pendingRequest: link() }))).toEqual({
+      id: 9,
+      amountCents: 60000,
+      createdAt: "2027-02-03T23:00:00Z",
+      lastSentAt: "2027-02-03T23:00:00Z",
+      sendCount: 2,
+      seenAt: null,
+      expiresAt: "2027-02-05T23:00:00Z",
+    });
+    expect(rowRequest(row({ pendingRequest: link({ expired: true }) }))).toBe(
+      null
+    );
+    expect(rowRequest(row({ pendingRequest: null }))).toBeNull();
+    // a row from before rows carried the link: unknown
+    expect(rowRequest(row())).toBeUndefined();
+  });
+
+  it("uses the row's link until the project summary has loaded, and the summary's after", () => {
+    const now = bne(4, 15);
+    const early = readSitting({
+      id: 1,
+      row: row({ status: "completed", pendingRequest: link() }),
+      now,
+    })!;
+    expect(early.pendingRequest).toMatchObject({ id: 9, sendCount: 2 });
+    const later = readSitting({
+      id: 1,
+      row: row({ status: "completed", pendingRequest: link() }),
+      summary: {
+        conversationId: 11,
+        sessions: [
+          {
+            id: 1,
+            startsAt: new Date(bne(4, 10)).toISOString(),
+            endsAt: new Date(bne(4, 14)).toISOString(),
+            status: "completed",
+            estimateCents: 80000,
+            paidCents: 20000,
+            remainingCents: 60000,
+            pendingRequest: null,
+          },
+        ],
+      },
+      now,
+    })!;
+    expect(later.pendingRequest).toBeNull();
+  });
+
+  it("reads times on the row's own zone, and the tracker counts days on it", () => {
+    // 4 Feb 10:00 am in Brisbane is 8:00 am in Perth
+    const v = readSitting({
+      id: 1,
+      row: row({
+        status: "completed",
+        timeZone: "Australia/Perth",
+        pendingRequest: link({ seenAt: "2027-02-04T15:30:00Z" }),
+      }),
+      artistZone: zone,
+      now: bne(5, 9),
+    })!;
+    expect(v.timeZone).toBe("Australia/Perth");
+    // seen at 11:30 pm on 4 Feb in Perth (already 5 Feb in Brisbane): yesterday on the sitting's clock
+    expect(linkTracker(v, Date.UTC(2027, 1, 5, 2, 0))).toMatchObject({
+      state: "seen",
+      step: 2,
+      label: "Seen yesterday",
+    });
   });
 });

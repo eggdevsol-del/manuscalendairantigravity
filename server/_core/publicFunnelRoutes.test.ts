@@ -103,6 +103,12 @@ const logged = () =>
     .join("\n");
 
 const artist = { id: "artist-1", role: "artist" };
+// the artist's booking page is on unless a test pauses it
+const taking = () => ({
+  userId: "artist-1",
+  timeZone: "Australia/Brisbane",
+  funnelEnabled: 1,
+});
 const owner = {
   id: "user-owner",
   role: "client",
@@ -117,7 +123,7 @@ const written = () =>
   );
 
 beforeEach(() => {
-  state.tables = { users: [{ ...artist }] };
+  state.tables = { users: [{ ...artist }], artist_settings: [taking()] };
   state.updated = [];
   state.queried = [];
   vi.useRealTimers();
@@ -151,7 +157,10 @@ describe("public funnel submission", () => {
   });
   it("answers the same way whether or not the email already has an account", async () => {
     const fresh = await submit(body());
-    state.tables = { users: [{ ...artist }, { ...owner }] };
+    state.tables = {
+      users: [{ ...artist }, { ...owner }],
+      artist_settings: [taking()],
+    };
     const existing = await submit(body());
     expect(existing.body).toEqual(fresh.body);
   });
@@ -232,7 +241,7 @@ describe("public funnel submission", () => {
       contact: { ...body().contact, birthdate: "2008-11-14" },
     };
     state.tables.artist_settings = [
-      { userId: "artist-1", timeZone: "America/New_York" },
+      { ...taking(), timeZone: "America/New_York" },
     ];
     expect((await submit(turning18)).statusCode).toBe(400);
     state.tables.artist_settings[0].timeZone = "Australia/Brisbane";
@@ -247,5 +256,51 @@ describe("public funnel submission", () => {
       expect(res.statusCode).toBe(400);
     }
     expect(written()).toEqual({});
+  });
+});
+
+describe("a paused booking page", () => {
+  for (const [why, settings] of [
+    ["switched off", { ...taking(), funnelEnabled: 0 }],
+    ["never switched on", { ...taking(), funnelEnabled: null }],
+  ] as const)
+    it(`refuses with 409 and writes no session, lead, consultation or conversation when ${why}`, async () => {
+      state.tables.artist_settings = [{ ...settings }];
+      const res = await submit(body());
+      expect(res.statusCode).toBe(409);
+      expect(res.body).toEqual({
+        error: "This artist isn't taking new requests right now.",
+        code: "requests_paused",
+      });
+      expect(written()).toEqual({});
+      expect(state.updated).toEqual([]);
+    });
+
+  it("refuses an artist with no settings at all", async () => {
+    state.tables.artist_settings = [];
+    const res = await submit(body());
+    expect(res.statusCode).toBe(409);
+    expect(written()).toEqual({});
+  });
+
+  it("refuses a resend of an earlier session too, leaving its lead as it was", async () => {
+    await submit(body());
+    const lead = { ...state.tables.leads[0] };
+    state.updated = [];
+    state.tables.artist_settings = [{ ...taking(), funnelEnabled: 0 }];
+    const res = await submit({
+      ...body(),
+      contact: { ...body().contact, phone: "0400333444" },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(state.tables.leads).toEqual([lead]);
+    expect(state.updated).toEqual([]);
+  });
+
+  it("takes the request again once the page is back on", async () => {
+    state.tables.artist_settings = [{ ...taking(), funnelEnabled: 0 }];
+    expect((await submit(body())).statusCode).toBe(409);
+    state.tables.artist_settings = [taking()];
+    expect((await submit(body())).body).toEqual({ success: true, leadId: 1 });
   });
 });

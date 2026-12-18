@@ -8,6 +8,7 @@ import {
   supplierOrders,
 } from "../../drizzle/schema";
 import { getDb } from "./core";
+import type { NotifyDb } from "./notify";
 import { stripe } from "./stripe";
 
 /** Refund states that mean money may still be on its way back to the client. */
@@ -56,9 +57,16 @@ export function artistRefundIdempotencyKey(
   return `artist-refund:${chargeId}:${alreadyRefundedCents}:${lastUnsuccessfulRefundId || "none"}`;
 }
 
-/** Preview the whole original charge, including its fee and every bundled session. */
-export async function previewArtistRefund(artistId: string, ledgerId: number) {
-  const db = await getDb();
+/**
+ * Preview the whole original charge, including its fee and every bundled session. Pass `handle` to read
+ * inside a transaction (a cancel with refund reads under the sitting's lock).
+ */
+export async function previewArtistRefund(
+  artistId: string,
+  ledgerId: number,
+  handle?: NotifyDb
+) {
+  const db = handle ?? (await getDb());
   if (!db) throw new Error("Database connection failed");
   const entry = await db.query.paymentLedger.findFirst({
     where: and(
@@ -183,6 +191,12 @@ export async function previewArtistRefund(artistId: string, ledgerId: number) {
     currency: charge.currency,
     alreadyRefundedCents: charge.amount_refunded,
     sessionCount: entry.bookingId ? 1 : items.length,
+    /** The sittings the charge paid for. */
+    appointmentIds: entry.bookingId
+      ? [entry.bookingId]
+      : items
+          .map(item => item.appointmentId)
+          .filter((id): id is number => typeof id === "number"),
     reverseTransfer: !!charge.transfer,
     refundApplicationFee: !!charge.application_fee,
   };
@@ -234,5 +248,136 @@ export async function requestArtistRefund(
     status: refund.status,
     amountCents: refund.amount,
     currency: refund.currency,
+  };
+}
+
+/* ------------------------------------------------------------------ Cancel and refund */
+
+type ChargeRefund = {
+  id: string;
+  status?: string | null;
+  amount: number;
+  currency?: string;
+  metadata?: Record<string, string> | null;
+};
+
+/** The refund a cancel of this sitting already sent on the charge (on its way or landed), or null.
+ *  One Stripe turned down or cancelled does not count: nothing was sent. */
+export async function cancelRefundSent(
+  chargeId: string,
+  appointmentId: number
+): Promise<ChargeRefund | null> {
+  let startingAfter: string | undefined;
+  for (;;) {
+    const page = await stripe.refunds.list({
+      charge: chargeId,
+      limit: 20,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    for (const refund of page.data as ChargeRefund[])
+      if (
+        refund.metadata?.cancelAppointmentId === String(appointmentId) &&
+        !UNSUCCESSFUL.includes(refund.status || "")
+      )
+        return refund;
+    if (!page.has_more || !page.data.length) return null;
+    startingAfter = page.data[page.data.length - 1].id;
+  }
+}
+
+/** One key per sitting, charge and state: a repeated send makes one refund; a refund Stripe turned
+ *  down moves the key on, so trying again really sends. */
+export function cancelRefundIdempotencyKey(
+  appointmentId: number,
+  chargeId: string,
+  alreadyRefundedCents: number,
+  lastUnsuccessfulRefundId: string | null
+): string {
+  return `cancel-refund:${appointmentId}:${chargeId}:${alreadyRefundedCents}:${lastUnsuccessfulRefundId || "none"}`;
+}
+
+export const CANCEL_REFUND_NOT_SENT =
+  "Stripe could not send the refund, so nothing was cancelled. Try again in a minute.";
+export const CANCEL_REFUND_DECLINED =
+  "Stripe turned the refund down, so nothing was cancelled. Try again, or refund in Payments.";
+
+export interface CancelRefundResult {
+  refundId: string;
+  /** Stripe's status: succeeded, or pending while the bank takes it. Both count as sent. */
+  status: string;
+  amountCents: number;
+  currency: string;
+}
+
+/**
+ * Sends the refund of a cancel, the last step of its transaction: checks again that no refund is on its
+ * way, then asks Stripe for the whole refundable amount with a key tied to this sitting. A Stripe fault
+ * throws (CONFLICT), so the cancel rolls back; when the fault came after Stripe made the refund, the
+ * refund is found by its metadata and counted as sent instead. The charge.refunded webhook writes the
+ * ledger and the paid amounts, as for every refund.
+ */
+export async function sendCancelRefund(input: {
+  artistId: string;
+  ledgerId: number;
+  appointmentId: number;
+  preview: {
+    chargeId: string;
+    amountCents: number;
+    currency: string;
+    alreadyRefundedCents: number;
+    reverseTransfer: boolean;
+    refundApplicationFee: boolean;
+  };
+}): Promise<CancelRefundResult> {
+  const { preview } = input;
+  const { lastUnsuccessfulRefundId } = await assertNoRefundInFlight(
+    preview.chargeId
+  );
+  let refund: ChargeRefund;
+  try {
+    refund = (await stripe.refunds.create(
+      {
+        charge: preview.chargeId,
+        amount: preview.amountCents,
+        ...(preview.reverseTransfer ? { reverse_transfer: true } : {}),
+        ...(preview.refundApplicationFee
+          ? { refund_application_fee: true }
+          : {}),
+        metadata: {
+          artistId: input.artistId,
+          ledgerId: String(input.ledgerId),
+          cancelAppointmentId: String(input.appointmentId),
+        },
+      },
+      {
+        idempotencyKey: cancelRefundIdempotencyKey(
+          input.appointmentId,
+          preview.chargeId,
+          preview.alreadyRefundedCents,
+          lastUnsuccessfulRefundId
+        ),
+      }
+    )) as ChargeRefund;
+  } catch (error) {
+    // the answer may have been lost after Stripe made the refund: look before saying nothing was sent
+    const made = await cancelRefundSent(
+      preview.chargeId,
+      input.appointmentId
+    ).catch(() => null);
+    if (!made)
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: CANCEL_REFUND_NOT_SENT,
+        cause: error,
+      });
+    refund = made;
+  }
+  if (UNSUCCESSFUL.includes(refund.status || ""))
+    throw new TRPCError({ code: "CONFLICT", message: CANCEL_REFUND_DECLINED });
+  return {
+    refundId: refund.id,
+    status: refund.status || "pending",
+    amountCents: refund.amount,
+    currency: refund.currency || preview.currency,
   };
 }

@@ -10,6 +10,7 @@ import {
 import {
   Button,
   Card,
+  Chips,
   IconButton,
   StatusLine,
   Steps,
@@ -50,9 +51,15 @@ import {
   sittingSteps,
   statusWords,
   waitFor,
+  moveRequestFor,
+  moveStage,
+  moveSummary,
+  withdrawnWords,
   type Booking,
   type ClientPlan,
   type ClientSitting,
+  type FreeStartsAnswer,
+  type MoveRequest,
   type WaitEntry,
 } from "./bookingView";
 import { PAYING_EVENT, isBalancePaying, markBalancePaying } from "./payingMark";
@@ -965,7 +972,7 @@ export function MyBooking() {
             </Button>
           </Group>
         ) : null}
-        {b.next && b.conversationId ? (
+        {b.next && b.conversationId && !canAskToMove() ? (
           <Group
             id="move"
             icon="calendar"
@@ -975,22 +982,23 @@ export function MyBooking() {
             onToggle={toggle}
           >
             <p className="tf-sub">
-              Now:{" "}
-              <span className="tf-mb-strong">
-                {fmtWhen(b.next.startsAt, b.next.timeZone)}
-              </span>
-            </p>
-            <p className="tf-sub">
               Ask {artist} in a message and they will send you a new time to
               accept.
-              {notice
-                ? ` ${Artist} asks for ${notice} hours of notice to move a sitting.`
-                : ""}
             </p>
             <Button block icon="message" href={chat}>
               Message {artist}
             </Button>
           </Group>
+        ) : b.next && b.conversationId ? (
+          <MoveGroup
+            booking={b}
+            sitting={b.next}
+            chat={chat}
+            notice={notice}
+            open={open}
+            onToggle={toggle}
+            onMoved={refresh}
+          />
         ) : null}
         {b.conversationId &&
         [
@@ -1108,6 +1116,250 @@ export function MyBooking() {
         />
       ) : null}
     </FlowScreen>
+  );
+}
+
+/* ---------------------------------------------------------------- asking to move */
+/**
+ * Need to move? The client picks a free start (reschedules.freeStarts, on the artist's clock) and asks;
+ * the artist agrees or declines in the thread, and nothing moves until they agree. While the ask waits
+ * it can be withdrawn here. Inside the artist's notice, or for a sitting that is not confirmed, the
+ * server's words say why and the way is a message.
+ */
+/** Whether this build's API can ask to move (it always can; a stand-in API in a test may not). */
+const canAskToMove = () =>
+  typeof (trpc as { reschedules?: { freeStarts?: { useQuery?: unknown } } })
+    .reschedules?.freeStarts?.useQuery === "function";
+
+function MoveGroup({
+  booking: b,
+  sitting,
+  chat,
+  notice,
+  open,
+  onToggle,
+  onMoved,
+}: {
+  booking: Booking;
+  sitting: ClientSitting;
+  chat: string;
+  notice: number | null;
+  open: string | null;
+  onToggle: (id: string) => void;
+  onMoved: () => void;
+}) {
+  const now = useNow();
+  const artist = artistWord(b.artistName);
+  const Artist = capital(artist);
+  const isOpen = open === "move";
+  const requests = trpc.reschedules.list.useQuery(undefined, {
+    refetchInterval: isOpen ? 15000 : 60000,
+  });
+  const waiting = moveRequestFor(
+    requests.data as MoveRequest[] | undefined,
+    sitting.id,
+    now
+  );
+  const free = trpc.reschedules.freeStarts.useQuery(
+    { appointmentId: sitting.id },
+    { enabled: isOpen && !waiting && !isUnconfirmed(sitting) }
+  );
+  const freeData = free.data as FreeStartsAnswer | undefined;
+  const [day, setDay] = useState<string | null>(null);
+  const [pick, setPick] = useState<string | null>(null);
+  useEffect(() => {
+    setDay(null);
+    setPick(null);
+  }, [sitting.id]);
+  const after = () => {
+    setPick(null);
+    void requests.refetch();
+    void free.refetch();
+    onMoved();
+  };
+  const ask = trpc.reschedules.ask.useMutation({
+    onSuccess: () => {
+      toast(`Asked ${artist} to move your sitting`);
+      after();
+    },
+    onError: () => void free.refetch(),
+  });
+  // the ask being withdrawn, as it was when tapped: the answer may say it had already been agreed
+  const withdrawing = useRef<MoveRequest | null>(null);
+  const withdraw = trpc.reschedules.resolve.useMutation({
+    onSuccess: (res: { status?: string } | undefined) => {
+      toast(
+        withdrawnWords(
+          res?.status,
+          b.artistName,
+          withdrawing.current?.startsAt ?? sitting.startsAt,
+          sitting.timeZone
+        ),
+        res?.status === "accepted" ? { tone: "attention" } : undefined
+      );
+      after();
+    },
+  });
+  const stage = moveStage({
+    sitting,
+    requests: requests.data as MoveRequest[] | undefined,
+    free: freeData,
+    now,
+  });
+  const zone = freeData?.timeZone;
+  // the server's own figure, else what the artist's public settings say
+  const hours = freeData?.noticeHours ?? notice;
+  const days = stage.kind === "open" ? stage.days : [];
+  const shownDay = days.find(d => d.key === day) ?? days[0] ?? null;
+  const busy = ask.isPending || withdraw.isPending;
+  const error = ask.error || withdraw.error;
+  const message = (
+    <Button block icon="message" href={chat}>
+      Message {artist}
+    </Button>
+  );
+  return (
+    <Group
+      id="move"
+      icon="calendar"
+      title="Need to move?"
+      dot={
+        stage.kind === "asked" || stage.kind === "proposed" ? "waiting" : null
+      }
+      sub={moveSummary(stage, b.artistName, sitting.timeZone)}
+      open={open}
+      onToggle={onToggle}
+    >
+      <p className="tf-sub">
+        Now:{" "}
+        <span className="tf-mb-strong">
+          {fmtWhen(sitting.startsAt, sitting.timeZone)}
+        </span>
+      </p>
+      {stage.kind === "asked" ? (
+        <>
+          <StatusLine tone="waiting">
+            Asked for {fmtWhen(stage.request.startsAt, sitting.timeZone)}
+          </StatusLine>
+          <p className="tf-sub">
+            {Artist} has until{" "}
+            {fmtWhen(stage.request.expiresAt, sitting.timeZone)} to answer. Your
+            sitting stays at {fmtWhen(sitting.startsAt, sitting.timeZone)}{" "}
+            unless they agree.
+          </p>
+          <Button
+            block
+            disabled={busy}
+            onClick={() => {
+              if (busy) return;
+              withdrawing.current = stage.request;
+              withdraw.mutate({ id: stage.request.id, action: "withdraw" });
+            }}
+          >
+            {withdraw.isPending ? "Withdrawing…" : "Withdraw request"}
+          </Button>
+        </>
+      ) : stage.kind === "proposed" ? (
+        <>
+          <StatusLine tone="waiting">
+            {Artist} proposed{" "}
+            {fmtWhen(stage.request.startsAt, sitting.timeZone)}
+          </StatusLine>
+          <p className="tf-sub">
+            Agree or decline it in your messages. Your sitting stays as it is
+            until you agree.
+          </p>
+          <Button block kind="primary" icon="message" href={chat}>
+            Answer in messages
+          </Button>
+        </>
+      ) : stage.kind === "closed" ? (
+        <>
+          <p className="tf-sub" role="status">
+            {stage.reason}
+          </p>
+          {message}
+        </>
+      ) : free.error ? (
+        <>
+          <p className="tf-sub" role="alert">
+            Free times could not be loaded. {readableError(free.error)}
+          </p>
+          <Button block onClick={() => void free.refetch()}>
+            Try again
+          </Button>
+          {message}
+        </>
+      ) : stage.kind === "loading" ? (
+        <p className="tf-sub" role="status">
+          Finding {artist}’s free times…
+        </p>
+      ) : stage.kind === "full" ? (
+        <>
+          <p className="tf-sub">
+            {Artist} has no free time of this length in the next four weeks.
+            Message them to find another time.
+          </p>
+          {message}
+        </>
+      ) : (
+        <>
+          <p className="tf-sub">
+            Choose a free time and {artist} agrees or declines. Your sitting
+            stays as it is until they agree.
+            {hours
+              ? ` ${Artist} asks for ${hours} hours of notice to move a sitting.`
+              : ""}
+          </p>
+          <Chips
+            label="Day"
+            scroll
+            value={shownDay?.key ?? null}
+            onChange={key => {
+              setDay(key);
+              setPick(null);
+            }}
+            options={days.map(d => ({
+              value: d.key,
+              label: d.label,
+              sub: `${d.times.length} ${d.times.length === 1 ? "time" : "times"}`,
+            }))}
+          />
+          {shownDay ? (
+            <Chips
+              label={`Times on ${shownDay.label}`}
+              value={pick}
+              onChange={setPick}
+              options={shownDay.times.map(t => ({
+                value: t.iso,
+                label: t.label,
+              }))}
+            />
+          ) : null}
+          <Button
+            block
+            kind="primary"
+            disabled={!pick || busy}
+            onClick={() => {
+              if (!pick || busy) return;
+              ask.mutate({ appointmentId: sitting.id, startsAt: pick });
+            }}
+          >
+            {ask.isPending
+              ? "Asking…"
+              : pick
+                ? `Ask for ${fmtWhen(pick, zone)}`
+                : "Choose a time"}
+          </Button>
+          {message}
+        </>
+      )}
+      {error ? (
+        <p className="tf-hint tf-hint--bad" role="alert">
+          {readableError(error)}
+        </p>
+      ) : null}
+    </Group>
   );
 }
 

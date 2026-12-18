@@ -12,7 +12,7 @@ import { trpc } from "@/lib/trpc";
 import { Button, Card, StatusDot } from "../controls";
 import { cx } from "../cx";
 import { Figure, Money } from "../Figure";
-import { NowCard } from "../home/NowCard";
+import { NowCard, rowRequestExtras, type SittingExtras } from "../home/NowCard";
 import { Icon, type IconName } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import { Photo } from "../Photo";
@@ -26,6 +26,7 @@ import { RemindForms } from "./RemindForms";
 import { sittingActions } from "./sessionRules";
 import {
   balanceWords,
+  linkTracker,
   settledLink,
   canRemindForms,
   depositPayment,
@@ -190,16 +191,45 @@ function LatestNoteCard({ clientId, now }: { clientId: string; now: number }) {
   );
 }
 
+/**
+ * What the Now card is told about forms and the balance request. The calendar row carries the open
+ * link (and whether it has lapsed), so the card knows it before the project summary loads, and for a
+ * sitting with no conversation at all; the summary adds the forms.
+ */
+export function nowExtras(
+  v: SittingView,
+  data: Pick<SittingData, "dayRows" | "summaryLoading" | "error">
+): SittingExtras | undefined {
+  const row = data.dayRows?.find(r => r?.id === v.id);
+  const fromRow = rowRequestExtras(row);
+  if (!v.conversationId)
+    return fromRow ? { ...fromRow, requestLoad: "ready" } : undefined;
+  if (data.summaryLoading)
+    return fromRow
+      ? { ...fromRow, requestLoad: "ready" }
+      : { requestLoad: "loading" };
+  return {
+    forms: v.forms?.total,
+    unsignedForms: v.forms?.unsigned,
+    pendingRequest: v.pendingRequest,
+    // the summary leaves a lapsed link out; the row still names it, so the card says it lapsed
+    lapsedRequest: v.pendingRequest ? null : (fromRow?.lapsedRequest ?? null),
+    requestLoad: data.error ? "error" : "ready",
+  };
+}
+
 function Balance({ v, now }: { v: SittingView; now: number }) {
   const b = balanceWords(v, now);
   // the newest payment link once it is no longer open: Paid or Lapsed (the artist's view only;
   // an open one is tracked on the Now card below, with Send again)
-  const settled = settledLink(v, now);
+  // an open link outside the owing card (sent before the day): Sent or Seen, from the calendar row
+  const shown =
+    settledLink(v, now) ?? (v.phase !== "owing" ? linkTracker(v, now) : null);
   return (
     <div className="tf-sit-balance">
-      {settled ? (
+      {shown ? (
         <LinkTracker
-          tracker={{ ...settled, label: `Payment link: ${settled.label}` }}
+          tracker={{ ...shown, label: `Payment link: ${shown.label}` }}
           className="tf-cap"
         />
       ) : null}
@@ -527,18 +557,7 @@ export function SittingBody({
           now={now}
           tier={data.tier}
           header={false}
-          extras={
-            v.conversationId
-              ? data.summaryLoading
-                ? { requestLoad: "loading" }
-                : {
-                    forms: v.forms?.total,
-                    unsignedForms: v.forms?.unsigned,
-                    pendingRequest: v.pendingRequest,
-                    requestLoad: data.error ? "error" : "ready",
-                  }
-              : undefined
-          }
+          extras={nowExtras(v, data)}
           onChanged={data.refresh}
           onPreviewTotal={previewTotal}
           onNoShow={() => setStacked({ kind: "more", mode: "noshow" })}

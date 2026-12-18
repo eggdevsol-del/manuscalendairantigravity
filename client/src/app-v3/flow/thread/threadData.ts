@@ -485,3 +485,91 @@ export function quickReplies(input: {
   if (start) return ["Thanks", "What should I bring?", "Can I move my time?"];
   return ["Thanks", "How much would it cost?", "When is your next opening?"];
 }
+
+/* ---------------------------------------------------------------- a move request */
+export type MoveAction = "accept" | "decline" | "withdraw";
+
+export interface MoveRequestView {
+  /** The small heading over the card. */
+  over: string;
+  /** The status line. */
+  words: string;
+  tone: Tone;
+  /** What the reader may do now, in the order the buttons show. */
+  actions: MoveAction[];
+  /** The labels over the two times, and which of them is crossed out. */
+  fromLabel: string;
+  toLabel: string;
+  struck: "from" | "to";
+}
+
+/**
+ * How a move request reads to one side (reschedules.get). Whoever asked may withdraw it while it waits;
+ * the other person agrees or declines. A client's ask changes only the time, never the money.
+ */
+export function moveRequestView(input: {
+  status: string;
+  initiator?: "artist" | "client" | null;
+  isClient: boolean;
+  /** From the server; worked out from who asked when it is missing. */
+  canAnswer?: boolean;
+  canWithdraw?: boolean;
+}): MoveRequestView {
+  const byClient = input.initiator === "client";
+  const asked = input.isClient === byClient;
+  const canAnswer = input.canAnswer ?? !asked;
+  const canWithdraw = input.canWithdraw ?? asked;
+  const over = byClient
+    ? input.isClient
+      ? "Your move request"
+      : "Move request"
+    : "Reschedule proposal";
+  const moved = input.status === "accepted";
+  const labels = moved
+    ? { fromLabel: "From", toLabel: "To", struck: "from" as const }
+    : input.status === "pending"
+      ? { fromLabel: "Now", toLabel: "Asked for", struck: "from" as const }
+      : { fromLabel: "Stays", toLabel: "Asked for", struck: "to" as const };
+  if (input.status === "pending") {
+    const actions: MoveAction[] = canAnswer
+      ? ["accept", "decline"]
+      : canWithdraw
+        ? ["withdraw"]
+        : [];
+    const words = canAnswer
+      ? "Waiting for your answer"
+      : byClient
+        ? "Waiting for your artist’s answer"
+        : "Waiting for the client’s answer";
+    return {
+      over,
+      words,
+      tone: "waiting",
+      actions,
+      ...(byClient
+        ? labels
+        : { fromLabel: "From", toLabel: "To", struck: "from" as const }),
+    };
+  }
+  if (moved)
+    return {
+      over,
+      words: byClient
+        ? "Agreed, the sitting has moved"
+        : "Accepted, the date and balance are updated",
+      tone: "paid",
+      actions: [],
+      ...labels,
+    };
+  const named = input.status.charAt(0).toUpperCase() + input.status.slice(1);
+  const state = byClient && input.status === "expired" ? "Ran out" : named;
+  return {
+    over,
+    words: byClient
+      ? `${state}, the sitting stays as it is`
+      : `${state}, the original booking is unchanged`,
+    tone: "attention",
+    actions: [],
+    ...labels,
+  };
+}

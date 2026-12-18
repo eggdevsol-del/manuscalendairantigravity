@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +13,17 @@ const m = vi.hoisted(() => ({
   calls: [] as { proc: string; input: unknown }[],
   acceptResult: { sessionPlanId: 777 } as { sessionPlanId: number },
   sheets: [] as string[],
+  errors: {} as Record<string, { message: string }>,
+  /** reschedules.freeStarts, and whether the screen asked for it. */
+  freeAsked: [] as unknown[],
+  /** What a mutation answers with, by procedure (default {}). */
+  results: {} as Record<string, unknown>,
+  toasts: [] as { text: string; tone?: string }[],
+}));
+vi.mock("../Toast", async importOriginal => ({
+  ...(await importOriginal<typeof import("../Toast")>()),
+  toast: (text: string, options?: { tone?: string }) =>
+    m.toasts.push({ text, tone: options?.tone }),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "sam", name: "Sam Carter" } }),
@@ -28,10 +40,12 @@ vi.mock("@/lib/trpc", () => {
   const mut = (proc: string) => ({
     useMutation: (opts?: { onSuccess?: (d: unknown) => void }) => ({
       isPending: false,
-      error: null,
+      error: m.errors[proc] ?? null,
       mutate: (input: unknown, more?: { onSuccess?: (d: unknown) => void }) => {
         m.calls.push({ proc, input });
-        const out = proc === "waitlist.accept" ? m.acceptResult : {};
+        if (m.errors[proc]) return;
+        const out =
+          proc === "waitlist.accept" ? m.acceptResult : (m.results[proc] ?? {});
         opts?.onSuccess?.(out);
         more?.onSuccess?.(out);
       },
@@ -51,6 +65,29 @@ vi.mock("@/lib/trpc", () => {
       clientProfile: { getConsentForms: q("consent") },
       aftercare: { getForBooking: q("aftercare") },
       artistSettings: { getPublicByArtistId: q("settings") },
+      reschedules: {
+        list: q("moves"),
+        freeStarts: {
+          useQuery: (input: unknown, opts?: { enabled?: boolean }) => {
+            if (opts?.enabled === false)
+              return {
+                data: undefined,
+                isLoading: false,
+                error: null,
+                refetch: vi.fn(),
+              };
+            m.freeAsked.push(input);
+            return {
+              data: m.data.free,
+              isLoading: false,
+              error: null,
+              refetch: vi.fn(),
+            };
+          },
+        },
+        ask: mut("reschedules.ask"),
+        resolve: mut("reschedules.resolve"),
+      },
     },
   };
 });
@@ -166,6 +203,10 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   m.calls = [];
   m.sheets = [];
+  m.errors = {};
+  m.freeAsked = [];
+  m.results = {};
+  m.toasts = [];
   sessionStorage.clear();
   window.history.replaceState(null, "", "/home");
 });
@@ -434,5 +475,198 @@ describe("while loading", () => {
     } finally {
       trpc.sessionPlans.getByClient.useQuery = real;
     }
+  });
+});
+
+describe("Need to move?", () => {
+  // Kai's sitting: Wed 23 Dec, 11:00 am in Melbourne
+  const free = (p: Record<string, unknown> = {}) => ({
+    timeZone: "Australia/Melbourne",
+    canAsk: true,
+    reason: null,
+    noticeHours: 72,
+    starts: [day(6), day(6, 2), day(8, 1)],
+    ...p,
+  });
+  const openMove = () =>
+    fireEvent.click(screen.getByRole("button", { name: /Need to move\?/ }));
+  const group = () =>
+    within(document.querySelector('[data-group="move"]') as HTMLElement);
+
+  it("offers the artist's free starts by day and asks for the one chosen", () => {
+    given({ upcoming: [sitting()] });
+    m.data.free = free();
+    m.data.moves = [];
+    render(<MyBooking />);
+    expect(m.freeAsked).toHaveLength(0);
+    openMove();
+    expect(m.freeAsked[0]).toEqual({ appointmentId: 501 });
+    expect(screen.getByText(/Kai asks for 72 hours of notice/)).toBeTruthy();
+    const days = screen.getByRole("group", { name: "Day" });
+    expect(
+      Array.from(days.querySelectorAll("button")).map(b => b.textContent)
+    ).toEqual(["Thu 24 Dec2 times", "Sat 26 Dec1 time"]);
+    const ask = screen.getByRole("button", { name: "Choose a time" });
+    expect((ask as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "1:00 pm" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ask for Thu 24 Dec, 1:00 pm" })
+    );
+    expect(m.calls).toEqual([
+      {
+        proc: "reschedules.ask",
+        input: { appointmentId: 501, startsAt: day(6, 2) },
+      },
+    ]);
+  });
+
+  it("shows the server's refusal when the time was taken meanwhile", () => {
+    given({ upcoming: [sitting()] });
+    m.data.free = free();
+    m.data.moves = [];
+    m.errors["reschedules.ask"] = {
+      message: "That time is no longer free. Choose another.",
+    };
+    render(<MyBooking />);
+    openMove();
+    fireEvent.click(screen.getByRole("button", { name: "11:00 am" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Ask for/ }));
+    expect(screen.getByRole("alert").textContent).toBe(
+      "That time is no longer free. Choose another."
+    );
+  });
+
+  it("says why it cannot be moved inside the artist's notice, with the way to message", () => {
+    given({ upcoming: [sitting()] });
+    m.data.free = free({
+      canAsk: false,
+      starts: [],
+      reason:
+        "Your sitting is less than 72 hours away, so it can no longer be moved here. Message your artist instead.",
+    });
+    m.data.moves = [];
+    render(<MyBooking />);
+    openMove();
+    expect(
+      screen.getByText(/less than 72 hours away, so it can no longer be moved/)
+    ).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Day" })).toBeNull();
+    expect(
+      group().getByRole("link", { name: "Message Kai" }).getAttribute("href")
+    ).toBe("/chat/102");
+  });
+
+  it("waits for the artist with Withdraw while the ask is open", () => {
+    given({ upcoming: [sitting()] });
+    m.data.moves = [
+      {
+        id: 32,
+        appointmentId: 501,
+        initiator: "client",
+        startsAt: day(6, 2),
+        expiresAt: day(1),
+      },
+    ];
+    render(<MyBooking />);
+    expect(
+      screen.getByText(/Asked for Thu 24 Dec, 1:00 pm, waiting for Kai/)
+    ).toBeTruthy();
+    openMove();
+    // no free times are read while an ask waits
+    expect(m.freeAsked).toHaveLength(0);
+    expect(
+      screen.getByText(/Kai has until Sat 19 Dec, 11:00 am to answer/)
+    ).toBeTruthy();
+    m.results["reschedules.resolve"] = { status: "withdrawn" };
+    fireEvent.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(m.calls).toEqual([
+      { proc: "reschedules.resolve", input: { id: 32, action: "withdraw" } },
+    ]);
+    expect(m.toasts).toEqual([
+      { text: "Request withdrawn. Your sitting stays as it is" },
+    ]);
+  });
+
+  it("says the sitting moved when the artist agreed just before Withdraw", () => {
+    given({ upcoming: [sitting()] });
+    m.data.moves = [
+      {
+        id: 32,
+        appointmentId: 501,
+        initiator: "client",
+        startsAt: day(6, 2),
+        expiresAt: day(1),
+      },
+    ];
+    // the artist's Agree took the lock first: the withdraw reads the answer it left
+    m.results["reschedules.resolve"] = { status: "accepted" };
+    render(<MyBooking />);
+    openMove();
+    fireEvent.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(m.toasts).toEqual([
+      {
+        text: "Kai had already agreed. Your sitting is now Thu 24 Dec, 1:00 pm",
+        tone: "attention",
+      },
+    ]);
+    expect(JSON.stringify(m.toasts)).not.toMatch(/stays as it is/);
+  });
+
+  it("says the request had already closed when it ran out or was declined", () => {
+    given({ upcoming: [sitting()] });
+    m.data.moves = [
+      {
+        id: 32,
+        appointmentId: 501,
+        initiator: "client",
+        startsAt: day(6, 2),
+        expiresAt: day(1),
+      },
+    ];
+    m.results["reschedules.resolve"] = { status: "declined" };
+    render(<MyBooking />);
+    openMove();
+    fireEvent.click(screen.getByRole("button", { name: "Withdraw request" }));
+    expect(m.toasts).toEqual([
+      { text: "This request had already closed. Your sitting stays as it is" },
+    ]);
+  });
+
+  it("sends the client to the thread to answer the artist's proposal", () => {
+    given({ upcoming: [sitting()] });
+    m.data.moves = [
+      {
+        id: 33,
+        appointmentId: 501,
+        initiator: "artist",
+        startsAt: day(7),
+        expiresAt: day(1),
+      },
+    ];
+    render(<MyBooking />);
+    openMove();
+    expect(
+      group().getByRole("button", { name: /Need to move/ }).textContent
+    ).toMatch(/Kai proposed Fri 25 Dec, 11:00 am/);
+    expect(
+      group().getByText("Kai proposed Fri 25 Dec, 11:00 am", {
+        selector: ".tf-status-line",
+      })
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Answer in messages" })
+        .getAttribute("href")
+    ).toBe("/chat/102");
+    expect(screen.queryByRole("button", { name: /Withdraw/ })).toBeNull();
+  });
+
+  it("says when there is no free time to choose", () => {
+    given({ upcoming: [sitting()] });
+    m.data.free = free({ starts: [] });
+    m.data.moves = [];
+    render(<MyBooking />);
+    openMove();
+    expect(screen.getByText(/no free time of this length/)).toBeTruthy();
   });
 });

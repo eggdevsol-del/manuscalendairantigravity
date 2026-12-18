@@ -373,20 +373,160 @@ export async function deleteAppointment(id: number, performedBy: string) {
   return true;
 }
 
+/* ---------------------------------------------------------------- calendar row extras */
+
+/** A sitting's open payment link as the artist's calendar row carries it: never its token. */
+export interface CalendarPendingRequest {
+  id: number;
+  amountCents: number;
+  createdAt: string | null;
+  lastSentAt: string | null;
+  sendCount: number;
+  seenAt: string | null;
+  expiresAt: string | null;
+  /** True once expiresAt has passed (the hourly close has not reached it yet). */
+  expired: boolean;
+}
+
+export interface CalendarOptions {
+  /** Also return cancelled sittings whose cancel (updatedAt) is at or after this time, with status
+   *  'cancelled'. Left out: cancelled sittings stay hidden as before. */
+  includeCancelledSince?: Date;
+}
+
+const mysqlUtc = (date: Date) =>
+  date.toISOString().slice(0, 19).replace("T", " ");
+
+/**
+ * The status filter of a calendar query: the hidden statuses stay hidden, except cancelled sittings
+ * cancelled since `since` when it is given.
+ */
+export function calendarStatusCondition(
+  excludeStatuses: string[],
+  since?: Date
+) {
+  const visible = excludeStatuses.length
+    ? notInArray(appointments.status, excludeStatuses as any[])
+    : undefined;
+  if (!since || !visible || !excludeStatuses.includes("cancelled"))
+    return visible;
+  return or(
+    visible,
+    and(
+      eq(appointments.status, "cancelled"),
+      gte(appointments.updatedAt, mysqlUtc(since))
+    )
+  );
+}
+
+/**
+ * The newest pending payment link of each sitting, read in one query by the artists the rows belong
+ * to (a short list: pending links are few), so no calendar row costs its own query. The token is
+ * never selected.
+ */
+export async function pendingRequestsFor(
+  db: MySql2Database<typeof schema>,
+  rows: readonly { id: number; artistId: string }[],
+  now: Date = new Date()
+): Promise<Map<number, CalendarPendingRequest>> {
+  const ids = new Set(rows.filter(r => r.id > 0).map(r => r.id));
+  const artistIds = [
+    ...new Set(rows.filter(r => r.id > 0).map(r => r.artistId)),
+  ];
+  const out = new Map<number, CalendarPendingRequest>();
+  if (!ids.size || !artistIds.length) return out;
+  const found = await db
+    .select({
+      id: paymentRequests.id,
+      appointmentId: paymentRequests.appointmentId,
+      amountCents: paymentRequests.amountCents,
+      createdAt: paymentRequests.createdAt,
+      lastSentAt: paymentRequests.lastSentAt,
+      sendCount: paymentRequests.sendCount,
+      seenAt: paymentRequests.seenAt,
+      expiresAt: paymentRequests.expiresAt,
+    })
+    .from(paymentRequests)
+    .where(
+      and(
+        inArray(paymentRequests.artistId, artistIds),
+        eq(paymentRequests.status, "pending")
+      )
+    );
+  const at = (value: string | null | undefined) =>
+    value ? new Date(toISO(value)).getTime() : 0;
+  for (const request of found) {
+    if (!ids.has(request.appointmentId)) continue;
+    const held = out.get(request.appointmentId);
+    // the newest link wins: by when it was made, then by id
+    if (
+      held &&
+      (at(held.createdAt) > at(request.createdAt) ||
+        (at(held.createdAt) === at(request.createdAt) && held.id > request.id))
+    )
+      continue;
+    const expiresAt = request.expiresAt ? toISO(request.expiresAt) : null;
+    out.set(request.appointmentId, {
+      id: request.id,
+      amountCents: request.amountCents,
+      createdAt: request.createdAt ? toISO(request.createdAt) : null,
+      lastSentAt: request.lastSentAt ? toISO(request.lastSentAt) : null,
+      sendCount: Number(request.sendCount ?? 1),
+      seenAt: request.seenAt ? toISO(request.seenAt) : null,
+      expiresAt,
+      expired: !!expiresAt && new Date(expiresAt).getTime() <= now.getTime(),
+    });
+  }
+  return out;
+}
+
+/**
+ * Adds the calendar extras to normalised rows: zone, open balance flag and the pending link. The link
+ * is an extra: if it cannot be read, the rows go out without it, because the booking checks and the
+ * public busy times read this calendar too and must not fail over it.
+ */
+async function withCalendarExtras<
+  T extends {
+    id: number;
+    artistId: string;
+    timeZone?: string | null;
+    hasOpenBalance?: unknown;
+  },
+>(db: MySql2Database<typeof schema>, rows: T[]) {
+  let pending = new Map<number, CalendarPendingRequest>();
+  try {
+    pending = await pendingRequestsFor(db, rows);
+  } catch (err) {
+    console.warn(
+      "[calendar] Could not read the open payment links; rows go out without them:",
+      err
+    );
+  }
+  return rows.map(row => ({
+    ...row,
+    timeZone: row.timeZone ?? null,
+    hasOpenBalance: Number(row.hasOpenBalance ?? 0) === 1,
+    pendingRequest: pending.get(row.id) ?? null,
+  }));
+}
+
 export async function getArtistCalendar(
   artistId: string,
   startDate?: Date,
   endDate?: Date,
-  excludeStatuses: string[] = ["cancelled"]
+  excludeStatuses: string[] = ["cancelled"],
+  options: CalendarOptions = {}
 ) {
   const db = await getDb();
   if (!db) return [];
 
   let conditions: any[] = [eq(appointments.artistId, artistId)];
 
-  if (excludeStatuses.length > 0) {
-    conditions.push(notInArray(appointments.status, excludeStatuses as any[]));
-  }
+  const status = calendarStatusCondition(
+    excludeStatuses,
+    options.includeCancelledSince
+  );
+  if (status) conditions.push(status);
 
   if (startDate)
     conditions.push(
@@ -436,6 +576,8 @@ export async function getArtistCalendar(
       sessionTotal: appointments.sessionTotal,
       projectName: appointments.projectName,
       depositPaymentId: appointments.depositPaymentId,
+      timeZone: appointments.timeZone,
+      hasOpenBalance: sql<number>`(${appointments.openBalancePaymentId} IS NOT NULL)`,
       createdAt: appointments.createdAt,
       updatedAt: appointments.updatedAt,
       clientName: users.name,
@@ -448,7 +590,10 @@ export async function getArtistCalendar(
     .where(and(...conditions))
     .orderBy(appointments.startTime);
 
-  let mergedResults = results.map(normalizeAppointment);
+  let mergedResults: any[] = await withCalendarExtras(
+    db,
+    results.map(normalizeAppointment)
+  );
 
   // Attempt to fetch and overlay external calendar events
   try {
@@ -491,7 +636,12 @@ export async function getArtistCalendar(
 
       mergedResults = [
         ...mergedResults,
-        ...externalAppts.map(normalizeAppointment),
+        ...externalAppts.map(e => ({
+          ...normalizeAppointment(e),
+          timeZone: null,
+          hasOpenBalance: false,
+          pendingRequest: null,
+        })),
       ];
 
       // Ensure chronological ordering after merge
@@ -587,7 +737,8 @@ export async function getStudioCalendar(
   studioId: string,
   startDate?: Date,
   endDate?: Date,
-  excludeStatuses: string[] = ["cancelled"]
+  excludeStatuses: string[] = ["cancelled"],
+  options: CalendarOptions = {}
 ) {
   const db = await getDb();
   if (!db) return [];
@@ -606,9 +757,11 @@ export async function getStudioCalendar(
     inArray(appointments.artistId, validArtistIds),
   ];
 
-  if (excludeStatuses.length > 0) {
-    conditions.push(notInArray(appointments.status, excludeStatuses as any[]));
-  }
+  const status = calendarStatusCondition(
+    excludeStatuses,
+    options.includeCancelledSince
+  );
+  if (status) conditions.push(status);
 
   if (startDate)
     conditions.push(
@@ -653,6 +806,8 @@ export async function getStudioCalendar(
       totalPaidAmountCents: appointments.totalPaidAmountCents,
       remainingBalanceCents: appointments.remainingBalanceCents,
       paymentStatus: appointments.paymentStatus,
+      timeZone: appointments.timeZone,
+      hasOpenBalance: sql<number>`(${appointments.openBalancePaymentId} IS NOT NULL)`,
       createdAt: appointments.createdAt,
       updatedAt: appointments.updatedAt,
       clientName: users.name,
@@ -665,7 +820,7 @@ export async function getStudioCalendar(
     .where(and(...conditions))
     .orderBy(appointments.startTime);
 
-  return results.map(normalizeAppointment);
+  return withCalendarExtras(db, results.map(normalizeAppointment));
 }
 
 export async function getAppointmentsByConversation(conversationId: number) {
@@ -1340,9 +1495,9 @@ export async function deleteAllClientsForArtist(
 }
 
 /**
- * What takes any of [startTime, endTime) for a write, or null when it is free: the first sitting or
- * held move request (and, once quotes hold time, quote) that overlaps it. The same sources every writer
- * checked before; live waitlist offers and the connected calendar never block a write here.
+ * What takes any of [startTime, endTime) for a write, or null when it is free: the first sitting,
+ * held move request, held quote or live waitlist offer (one per offer group) that overlaps it. The
+ * artist takes an offer back before writing over it. The connected calendar never blocks a write here.
  */
 export async function findAppointmentConflict(
   artistId: string,

@@ -10,17 +10,32 @@
    Sources:
    - sitting   appointments that are not cancelled. A no-show keeps its time unless freeNoShows is set.
    - hold      a pending reschedule request holds its proposed time until it expires.
-   - offer     a live waitlist offer (status offered, not expired, with a time) holds that time.
+   - offer     a live waitlist offer (status offered, not expired, with a time) holds that time. One
+               time offered to several people at once shares an offerGroupId and is one range.
    - quote     a pending quote holds its proposed sittings exactly while its expiresAt is set and in
                the future. expiresAt is only set when the artist holds quoted dates (artistSettings
                quoteHoldHours), so with the setting off an unpaid quote blocks nothing, as before.
    - external  the artist's connected calendar, read with a 3 second limit. Readers only.
 
-   Writers use WRITER_KINDS (sittings, holds and, once they hold time, quotes), exactly what they
-   checked before this module existed. Offers and the connected calendar never block a write here. */
+   Writers use WRITER_KINDS: sittings, holds, quotes that hold time, and live waitlist offers (the
+   artist takes an offer back before booking or quoting over it). The connected calendar never blocks
+   a write here. A client paying a quote already sent is checked against PAYER_KINDS (no offers: the
+   first deposit wins), and a payment that already arrived against the narrower FULFILMENT_KINDS in
+   sessionPlanFulfillment.ts. */
 import { formatInTimeZone } from "date-fns-tz";
 import { TRPCError } from "@trpc/server";
-import { and, eq, gt, isNotNull, lt, ne, notInArray, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import * as s from "../../drizzle/schema";
 import { parseWorkSchedule } from "../../shared/bookingAvailability";
 import {
@@ -49,6 +64,8 @@ export interface BusyRange {
   clientName?: string | null;
   /** When a hold, quote or offer lets the time go. */
   expiresAt?: Date | null;
+  /** An offer sent to several people at once: how many. */
+  groupSize?: number;
 }
 
 export interface BusyOptions {
@@ -58,7 +75,10 @@ export interface BusyOptions {
   excludePlanIds?: readonly number[];
   /** Waitlist offers being replaced. */
   excludeEntryIds?: readonly number[];
-  /** Accepted now; offers are grouped in a later release. */
+  /**
+   * One offer group whose time never blocks: its live offers, and the quotes its members accepted from
+   * it. Siblings of one group offer may all accept; the first deposit wins.
+   */
   excludeOfferGroupId?: string | number | null;
   /** Read the artist's connected calendar too (readers only). */
   includeExternal?: boolean;
@@ -68,6 +88,12 @@ export interface BusyOptions {
   kinds?: readonly BusyKind[];
   /** The present, for expiry. Defaults to the clock. */
   now?: Date;
+  /**
+   * Read sittings and held move requests with FOR SHARE, so the check sees the newest committed rows
+   * whatever snapshot the transaction already has. For a check made after a lock by a caller whose
+   * transaction made a plain read before taking it (fulfilment inside the webhook's transaction).
+   */
+  lock?: boolean;
 }
 
 export const ALL_KINDS: readonly BusyKind[] = [
@@ -78,8 +104,15 @@ export const ALL_KINDS: readonly BusyKind[] = [
   "external",
 ];
 
-/** What a write is checked against: today's sources. Offers and the connected calendar never block a write. */
-export const WRITER_KINDS: BusyKind[] = ["sitting", "hold", "quote"];
+/** What a write is checked against. The connected calendar never blocks a write. */
+export const WRITER_KINDS: BusyKind[] = ["sitting", "hold", "quote", "offer"];
+
+/**
+ * What a client paying a quote they were already sent is checked against: every writer's source but
+ * live waitlist offers. An offer only proposes the time; the first deposit wins, and fulfilment then
+ * sends the offers over it back to waiting.
+ */
+export const PAYER_KINDS: BusyKind[] = ["sitting", "hold", "quote"];
 
 const MIN = 60000;
 /** The connected calendar is read for at most this long; past it, readers go on without it. */
@@ -104,6 +137,10 @@ const wants = (
 ) => (opts.kinds ?? fallback).includes(kind);
 
 type Window = { from: Date; to: Date; limit?: number; names?: boolean };
+
+/** A writer's one-row check, read with FOR SHARE when the caller asks for the newest rows. */
+const shared = (query: any, opts: BusyOptions) =>
+  opts.lock ? query.for("share") : query;
 
 async function sittings(
   db: any,
@@ -134,11 +171,14 @@ async function sittings(
         .from(s.appointments)
         .leftJoin(s.users, eq(s.appointments.clientId, s.users.id))
         .where(and(...conditions))
-    : await db
-        .select(columns)
-        .from(s.appointments)
-        .where(and(...conditions))
-        .limit(w.limit ?? 1);
+    : await shared(
+        db
+          .select(columns)
+          .from(s.appointments)
+          .where(and(...conditions))
+          .limit(w.limit ?? 1),
+        opts
+      );
   return rows.map(row => ({
     kind: "sitting" as const,
     start: read(row.startTime) ?? w.from,
@@ -181,11 +221,14 @@ async function holds(
         .from(s.rescheduleRequests)
         .leftJoin(s.users, eq(s.rescheduleRequests.clientId, s.users.id))
         .where(and(...conditions))
-    : await db
-        .select(columns)
-        .from(s.rescheduleRequests)
-        .where(and(...conditions))
-        .limit(w.limit ?? 1);
+    : await shared(
+        db
+          .select(columns)
+          .from(s.rescheduleRequests)
+          .where(and(...conditions))
+          .limit(w.limit ?? 1),
+        opts
+      );
   return rows.map(row => ({
     kind: "hold" as const,
     start: read(row.startsAt) ?? w.from,
@@ -216,12 +259,18 @@ async function offers(
   ];
   if (opts.excludeEntryIds?.length)
     conditions.push(notInArray(entry.id, [...opts.excludeEntryIds]));
+  const group = groupKey(opts.excludeOfferGroupId);
+  if (group)
+    conditions.push(
+      or(isNull(entry.offerGroupId), ne(entry.offerGroupId, group))!
+    );
   const columns = {
     id: entry.id,
     clientId: entry.clientId,
     startsAt: entry.startsAt,
     durationMinutes: entry.durationMinutes,
     expiresAt: entry.expiresAt,
+    offerGroupId: entry.offerGroupId,
   };
   const rows: any[] = w.names
     ? await db
@@ -234,23 +283,45 @@ async function offers(
         .from(entry)
         .where(and(...conditions))
         .limit(w.limit ?? 1);
-  return rows.flatMap(row => {
+  const ranges: BusyRange[] = [];
+  const groups = new Map<string, BusyRange>();
+  for (const row of rows) {
     const start = read(row.startsAt);
     const minutes = Number(row.durationMinutes);
-    if (!start || !(minutes > 0)) return [];
-    return [
-      {
-        kind: "offer" as const,
-        start,
-        end: new Date(+start + minutes * MIN),
-        entryId: row.id,
-        clientId: row.clientId,
-        expiresAt: read(row.expiresAt),
-        ...(w.names ? { clientName: row.clientName ?? null } : {}),
-      },
-    ];
-  });
+    if (!start || !(minutes > 0)) continue;
+    const range: BusyRange = {
+      kind: "offer",
+      start,
+      end: new Date(+start + minutes * MIN),
+      entryId: row.id,
+      clientId: row.clientId,
+      expiresAt: read(row.expiresAt),
+      ...(row.offerGroupId ? { offerGroupId: row.offerGroupId } : {}),
+      ...(w.names ? { clientName: row.clientName ?? null } : {}),
+    };
+    // one time offered to several people takes it once; an entry with no group counts alone
+    const seen = row.offerGroupId ? groups.get(row.offerGroupId) : undefined;
+    if (!seen) {
+      if (row.offerGroupId) groups.set(row.offerGroupId, range);
+      ranges.push(range);
+      continue;
+    }
+    const size = (seen.groupSize ?? 1) + 1;
+    seen.groupSize = size;
+    if (+range.start < +seen.start) seen.start = range.start;
+    if (+range.end > +seen.end) seen.end = range.end;
+    if (range.expiresAt && (!seen.expiresAt || +range.expiresAt > +seen.expiresAt))
+      seen.expiresAt = range.expiresAt;
+    // a group is never one client: the artist's label counts the people instead
+    delete seen.clientId;
+    if (w.names) seen.clientName = `${size} people`;
+  }
+  return ranges;
 }
+
+/** An offer group id as stored (VARCHAR), or null when none is given. */
+const groupKey = (value: string | number | null | undefined) =>
+  value === null || value === undefined || value === "" ? null : String(value);
 
 async function quotes(
   db: any,
@@ -265,12 +336,18 @@ async function quotes(
   );
   // One table, no join: the holding plans are named by a subquery on the plan's own columns, and the
   // plan's expiry and client are read beside each sitting.
+  const group = groupKey(opts.excludeOfferGroupId);
   const holding = sql`${item.sessionPlanId} IN (SELECT \`id\` FROM \`sessionPlans\` WHERE \`artistId\` = ${artistId} AND \`status\` = 'pending' AND \`expiresAt\` IS NOT NULL AND \`expiresAt\` > ${stamp(now)}${
     exclude.length
       ? sql` AND \`id\` NOT IN (${sql.join(
           exclude.map(id => sql`${id}`),
           sql`, `
         )})`
+      : sql``
+  }${
+    // the quotes the members of one offer group accepted from it never block one another
+    group
+      ? sql` AND \`id\` NOT IN (SELECT \`sessionPlanId\` FROM \`waitlist_entries\` WHERE \`artistId\` = ${artistId} AND \`offerGroupId\` = ${group} AND \`sessionPlanId\` IS NOT NULL)`
       : sql``
   })`;
   const conditions = [
@@ -414,6 +491,103 @@ export async function firstBusyConflict(
     if (hit) return hit;
   }
   return null;
+}
+
+/** A pending quote whose sittings overlap a time, and the checkout it has started, if any. */
+export interface OverlappingPlan {
+  id: number;
+  clientId: string;
+  conversationId: number | null;
+  stripeSessionId: string | null;
+}
+
+/** A sitting of a quote as [start, end). */
+export function itemRange(item: { startsAt: string; durationMinutes: number }) {
+  const start = read(item.startsAt);
+  if (!start) throw new Error("A sitting time could not be read.");
+  return { start, end: new Date(+start + item.durationMinutes * MIN) };
+}
+
+async function overlappingPlans(
+  db: any,
+  artistId: string,
+  ranges: readonly { start: Date; end: Date }[],
+  excludePlanIds: readonly number[],
+  checkoutOnly: boolean
+): Promise<OverlappingPlan[]> {
+  const found = new Map<number, OverlappingPlan>();
+  const exclude = excludePlanIds.filter(id => Number.isInteger(id));
+  for (const range of ranges) {
+    const conditions = [
+      eq(s.sessionPlans.artistId, artistId),
+      eq(s.sessionPlans.status, "pending"),
+      lt(s.sessionPlanItems.startsAt, stamp(range.end)),
+      sql`DATE_ADD(${s.sessionPlanItems.startsAt}, INTERVAL ${s.sessionPlanItems.durationMinutes} MINUTE) > ${stamp(range.start)}`,
+    ];
+    if (checkoutOnly) conditions.push(isNotNull(s.sessionPlans.stripeSessionId));
+    if (exclude.length) conditions.push(notInArray(s.sessionPlans.id, exclude));
+    const rows: OverlappingPlan[] = await db
+      .select({
+        id: s.sessionPlans.id,
+        clientId: s.sessionPlans.clientId,
+        conversationId: s.sessionPlans.conversationId,
+        stripeSessionId: s.sessionPlans.stripeSessionId,
+      })
+      .from(s.sessionPlanItems)
+      .innerJoin(
+        s.sessionPlans,
+        eq(s.sessionPlanItems.sessionPlanId, s.sessionPlans.id)
+      )
+      .where(and(...conditions));
+    for (const row of rows) if (!found.has(row.id)) found.set(row.id, row);
+  }
+  return Array.from(found.values()).sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Other pending quotes of the artist with a checkout started (stripeSessionId set) whose sittings
+ * overlap any of `ranges`: the clients who may be paying for the same time. The query proposeReschedule
+ * uses for "another client is checking out". Plain read; the caller holds the artist lock.
+ */
+export function overlappingCheckouts(
+  db: any,
+  artistId: string,
+  ranges: readonly { start: Date; end: Date }[],
+  excludePlanIds: readonly number[] = []
+) {
+  return overlappingPlans(db, artistId, ranges, excludePlanIds, true);
+}
+
+/** Every other pending quote of the artist whose sittings overlap any of `ranges`, paying or not. */
+export function overlappingPendingPlans(
+  db: any,
+  artistId: string,
+  ranges: readonly { start: Date; end: Date }[],
+  excludePlanIds: readonly number[] = []
+) {
+  return overlappingPlans(db, artistId, ranges, excludePlanIds, false);
+}
+
+/**
+ * The offer group a quote was accepted from, or null for a quote that did not come from one. Narrowed
+ * by the artist, so the waitlist's artist indexes keep it from scanning the table under the artist lock.
+ */
+export async function offerGroupOfPlan(
+  db: any,
+  artistId: string,
+  planId: number
+): Promise<string | null> {
+  const [row] = await db
+    .select({ offerGroupId: s.waitlistEntries.offerGroupId })
+    .from(s.waitlistEntries)
+    .where(
+      and(
+        eq(s.waitlistEntries.artistId, artistId),
+        eq(s.waitlistEntries.sessionPlanId, planId)
+      )
+    )
+    .limit(1);
+  return row?.offerGroupId ?? null;
 }
 
 /** "Thu 14 Jan, 3:00 pm" on the artist's clock. */

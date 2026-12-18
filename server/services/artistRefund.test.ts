@@ -32,8 +32,13 @@ vi.mock("./stripe", () => ({
 }));
 import {
   artistRefundIdempotencyKey,
+  CANCEL_REFUND_DECLINED,
+  CANCEL_REFUND_NOT_SENT,
+  cancelRefundIdempotencyKey,
+  cancelRefundSent,
   previewArtistRefund,
   requestArtistRefund,
+  sendCancelRefund,
 } from "./artistRefund";
 beforeEach(() => {
   vi.clearAllMocks();
@@ -243,5 +248,143 @@ describe("artist refund retries", () => {
       "supplier handles its refunds"
     );
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("cancel and refund", () => {
+  const preview = {
+    chargeId: "ch_fixture",
+    amountCents: 10200,
+    currency: "aud",
+    alreadyRefundedCents: 0,
+    reverseTransfer: true,
+    refundApplicationFee: true,
+  };
+  const send = () =>
+    sendCancelRefund({
+      artistId: "artist",
+      ledgerId: 1,
+      appointmentId: 7,
+      preview,
+    });
+
+  it("names the sittings a charge paid for", async () => {
+    expect(await previewArtistRefund("artist", 1)).toMatchObject({
+      appointmentIds: [1, 2],
+    });
+    mocks.entry = { ...mocks.entry, bookingId: 7 };
+    mocks.originals = [mocks.entry];
+    expect(await previewArtistRefund("artist", 1)).toMatchObject({
+      sessionCount: 1,
+      appointmentIds: [7],
+    });
+  });
+
+  it("reads through the handle it is given (the cancel's transaction)", async () => {
+    const handle = {
+      query: {
+        paymentLedger: {
+          findFirst: async () => ({ ...mocks.entry, bookingId: 7 }),
+          findMany: async () => [{ ...mocks.entry, bookingId: 7 }],
+        },
+        sessionPlans: { findFirst: async () => undefined },
+        sessionPlanItems: { findMany: async () => [] },
+        supplierOrders: { findFirst: async () => null },
+      },
+    };
+    expect(await previewArtistRefund("artist", 1, handle as any)).toMatchObject(
+      { appointmentIds: [7] }
+    );
+  });
+
+  it("sends one refund tied to the sitting, keyed by sitting, charge and state", async () => {
+    const result = await send();
+    expect(mocks.create).toHaveBeenCalledWith(
+      {
+        charge: "ch_fixture",
+        amount: 10200,
+        reverse_transfer: true,
+        refund_application_fee: true,
+        metadata: {
+          artistId: "artist",
+          ledgerId: "1",
+          cancelAppointmentId: "7",
+        },
+      },
+      { idempotencyKey: "cancel-refund:7:ch_fixture:0:none" }
+    );
+    expect(result).toEqual({
+      refundId: "re_fixture",
+      status: "succeeded",
+      amountCents: 10200,
+      currency: "aud",
+    });
+  });
+
+  it("moves the key on after Stripe turned a refund down", () => {
+    expect(cancelRefundIdempotencyKey(7, "ch_1", 0, "re_failed")).toBe(
+      "cancel-refund:7:ch_1:0:re_failed"
+    );
+  });
+
+  it("refuses while a refund is on its way, and sends nothing", async () => {
+    mocks.refunds = [{ id: "re_1", status: "pending" }];
+    await expect(send()).rejects.toThrow("already on its way");
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("throws when Stripe cannot be reached and made nothing", async () => {
+    mocks.create.mockRejectedValueOnce(new Error("Network"));
+    await expect(send()).rejects.toThrow(CANCEL_REFUND_NOT_SENT);
+  });
+
+  it("throws when Stripe turns the refund down at once", async () => {
+    mocks.create.mockResolvedValueOnce({
+      id: "re_x",
+      amount: 10200,
+      currency: "aud",
+      status: "failed",
+    });
+    await expect(send()).rejects.toThrow(CANCEL_REFUND_DECLINED);
+  });
+
+  it("finds the refund a lost answer made, and ignores ones Stripe turned down", async () => {
+    mocks.create.mockImplementationOnce(async () => {
+      mocks.refunds = [
+        {
+          id: "re_made",
+          amount: 10200,
+          currency: "aud",
+          status: "pending",
+          metadata: { cancelAppointmentId: "7" },
+        },
+        {
+          id: "re_old",
+          amount: 10200,
+          status: "failed",
+          metadata: { cancelAppointmentId: "7" },
+        },
+      ];
+      throw new Error("Timed out");
+    });
+    expect(await send()).toMatchObject({
+      refundId: "re_made",
+      status: "pending",
+    });
+    mocks.refunds = [
+      {
+        id: "re_old",
+        amount: 10200,
+        status: "failed",
+        metadata: { cancelAppointmentId: "7" },
+      },
+      {
+        id: "re_other",
+        amount: 10200,
+        status: "succeeded",
+        metadata: { cancelAppointmentId: "8" },
+      },
+    ];
+    expect(await cancelRefundSent("ch_fixture", 7)).toBeNull();
   });
 });

@@ -21,6 +21,11 @@
  * sittings of one project still going ahead, from a sitting onwards (or from now), in the same
  * transaction, then tells the client once. Every sitting is checked, at home and at Stripe, before
  * the first one is changed. Finished, past and under-way sittings are never touched.
+ *
+ * cancelSittingWithRefund(tx, { appointmentId, artistId, expectedRefundCents, reason? }) is the one-step
+ * "Cancel and refund": it finds the sitting's card deposit, checks the charge covers only this sitting
+ * and the amount is the one the artist saw, cancels as above (the thread line names the refund), and
+ * asks Stripe for the refund last, so a refund that does not go through rolls the whole cancel back.
  */
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -33,6 +38,12 @@ import {
   toInstant,
   type NotifyDb,
 } from "./notify";
+import {
+  assertNoRefundInFlight,
+  cancelRefundSent,
+  previewArtistRefund,
+  sendCancelRefund,
+} from "./artistRefund";
 import { closeOpenPaymentLinks, isStripeError } from "./paymentRequestClose";
 import { parseCheckoutSittingIds } from "./proposalConfirmation";
 import { stripe } from "./stripe";
@@ -61,6 +72,9 @@ export interface CancelSittingInput {
   reason?: string | null;
   /** Part of a project cancel: the caller tells the client once for all of them. */
   batch?: boolean;
+  /** The deposit refund this cancel sends (cancelSittingWithRefund): named in the thread line, the
+   *  push and the log. */
+  refund?: { amountCents: number; currency: string } | null;
 }
 
 /** What a cancel did, for the caller to report or extend. */
@@ -109,6 +123,23 @@ export function cancelRefusal(
 /** The thread line for one cancelled sitting, on its own clock. */
 export function cancelledLine(title: string | null | undefined, when: string) {
   return `${title?.trim() || "Sitting"} on ${when} has been cancelled.`;
+}
+
+/** "A$150.00", or "150.00 NZD" for another currency. */
+export function refundMoney(cents: number, currency: string) {
+  const amount = (cents / 100).toFixed(2);
+  return currency.toLowerCase() === "aud"
+    ? `A$${amount}`
+    : `${amount} ${currency.toUpperCase()}`;
+}
+
+/** The thread line for a sitting cancelled with its deposit refunded, on its own clock. */
+export function cancelledRefundedLine(
+  title: string | null | undefined,
+  when: string,
+  refund: { amountCents: number; currency: string }
+) {
+  return `${title?.trim() || "Sitting"} on ${when} has been cancelled and refunded ${refundMoney(refund.amountCents, refund.currency)}.`;
 }
 
 /** The artist's users row, locked first as every booking writer does, so a cancel and a move
@@ -355,7 +386,12 @@ async function tellClient(
 async function cancelLocked(
   tx: NotifyDb,
   row: AppointmentRow,
-  input: { artistId: string; reason: string | null; batch: boolean }
+  input: {
+    artistId: string;
+    reason: string | null;
+    batch: boolean;
+    refund?: { amountCents: number; currency: string } | null;
+  }
 ): Promise<Omit<CancelledSitting, "messageId" | "pushed">> {
   const linksClosed = await asCancel(() => closeOpenPaymentLinks(tx, row.id));
   // With offers on this also cancels the offered balance payment at Stripe.
@@ -396,6 +432,12 @@ async function cancelLocked(
       reason: input.reason,
       batch: input.batch,
       ...(row.sessionPlanId ? { sessionPlanId: row.sessionPlanId } : {}),
+      ...(input.refund
+        ? {
+            refundCents: input.refund.amountCents,
+            refundCurrency: input.refund.currency,
+          }
+        : {}),
     }),
   });
 
@@ -434,6 +476,7 @@ export async function cancelSitting(
     artistId: input.artistId,
     reason: cleanReason(input.reason),
     batch: !!input.batch,
+    refund: input.refund ?? null,
   });
   await cancelDeposits(deposits);
 
@@ -443,10 +486,16 @@ export async function cancelSitting(
         artistId: row.artistId,
         clientId: row.clientId,
         conversationId: row.conversationId ?? null,
-        text: cancelledLine(row.title, done.when),
+        text: input.refund
+          ? cancelledRefundedLine(row.title, done.when, input.refund)
+          : cancelledLine(row.title, done.when),
         pushTitle: "Sitting cancelled",
-        pushBody: `Your sitting on ${done.when} has been cancelled.`,
-        data: { appointmentId: row.id },
+        pushBody: input.refund
+          ? `Your sitting on ${done.when} has been cancelled and ${refundMoney(input.refund.amountCents, input.refund.currency)} refunded.`
+          : `Your sitting on ${done.when} has been cancelled.`,
+        data: input.refund
+          ? { appointmentId: row.id, refundCents: input.refund.amountCents }
+          : { appointmentId: row.id },
       });
   return { ...done, ...told };
 }
@@ -590,4 +639,191 @@ export async function cancelProjectSittings(
     },
   });
   return { cancelled, ...told };
+}
+
+/* ------------------------------------------------------------------ Cancel and refund */
+
+export const NO_CARD_DEPOSIT = "No card deposit to refund.";
+export const REFUND_AMOUNT_CHANGED =
+  "The refundable amount changed. Review the latest amount before continuing.";
+const ALREADY_REFUNDED =
+  "This deposit has already been refunded. Cancel the sitting on its own.";
+const MORE_THAN_ONE_DEPOSIT =
+  "This sitting has more than one deposit payment. Refund them in Payments, then cancel.";
+
+/** The refusal for a deposit that paid for more sittings than the one being cancelled. */
+export function bundledRefusal(count: number) {
+  return `This deposit covers ${count} sittings. Cancel the rest too, or refund in Payments.`;
+}
+
+export interface CancelWithRefundInput {
+  appointmentId: number;
+  artistId: string;
+  reason?: string | null;
+  /** The refundable amount the artist was shown (payouts.refundPreview); anything else refuses. */
+  expectedRefundCents: number;
+}
+
+export interface CancelledWithRefund extends CancelledSitting {
+  refund: {
+    /** succeeded, or pending while the bank takes it: both mean sent. */
+    status: string;
+    amountCents: number;
+    currency: string;
+    /** True when the refund was sent by an earlier try whose cancel did not save. */
+    resumed: boolean;
+  };
+}
+
+/** The ledger row of the card deposit that paid for this sitting: its own, else its project's. */
+async function cardDeposit(tx: NotifyDb, row: AppointmentRow) {
+  const own = await tx
+    .select({ id: s.paymentLedger.id })
+    .from(s.paymentLedger)
+    .where(
+      and(
+        eq(s.paymentLedger.bookingId, row.id),
+        eq(s.paymentLedger.artistId, row.artistId),
+        eq(s.paymentLedger.transactionType, "deposit")
+      )
+    );
+  if (own.length > 1)
+    throw new TRPCError({ code: "CONFLICT", message: MORE_THAN_ONE_DEPOSIT });
+  if (own.length) return own[0].id;
+  if (!row.sessionPlanId) return null;
+  const [plan] = await tx
+    .select({ stripeSessionId: s.sessionPlans.stripeSessionId })
+    .from(s.sessionPlans)
+    .where(
+      and(
+        eq(s.sessionPlans.id, row.sessionPlanId),
+        eq(s.sessionPlans.artistId, row.artistId)
+      )
+    )
+    .limit(1);
+  if (!plan?.stripeSessionId) return null;
+  const planned = await tx
+    .select({ id: s.paymentLedger.id })
+    .from(s.paymentLedger)
+    .where(
+      and(
+        eq(s.paymentLedger.stripePaymentId, plan.stripeSessionId),
+        eq(s.paymentLedger.artistId, row.artistId),
+        eq(s.paymentLedger.transactionType, "deposit")
+      )
+    );
+  if (planned.length > 1)
+    throw new TRPCError({ code: "CONFLICT", message: MORE_THAN_ONE_DEPOSIT });
+  return planned[0]?.id ?? null;
+}
+
+/**
+ * Cancels one sitting and refunds its card deposit, in one transaction (call inside
+ * withDatabaseTransaction):
+ *   1. locks the artist and the sitting and refuses what cancelSitting would (not theirs, not booked,
+ *      under way) before anything else is looked at;
+ *   2. finds the card deposit (the sitting's own, else its project's) and previews its refund under
+ *      the lock. Until a deposit can be refunded per sitting, a deposit that paid for other sittings
+ *      still going ahead (or held) refuses;
+ *   3. a retry whose earlier cancel did not save after Stripe took the refund (nothing left to refund,
+ *      and a refund on the charge names this sitting) cancels without a second refund. Otherwise a
+ *      refund on its way, nothing left, or an amount other than the one the artist saw refuses;
+ *   4. cancels through cancelSitting, which refuses while a card payment is going through;
+ *   5. sends the refund last. If Stripe does not take it, the error rolls the whole cancel back.
+ * Stripe's charge.refunded webhook writes the refund to the ledger and the sitting's paid amounts; it
+ * waits on this sitting's lock.
+ */
+export async function cancelSittingWithRefund(
+  tx: NotifyDb,
+  input: CancelWithRefundInput
+): Promise<CancelledWithRefund> {
+  await lockArtist(tx, input.artistId);
+  const row = await lockSitting(tx, input.appointmentId);
+  if (!row)
+    throw new TRPCError({ code: "NOT_FOUND", message: "Sitting not found." });
+  if (row.artistId !== input.artistId)
+    throw new TRPCError({ code: "FORBIDDEN", message: "Not your sitting." });
+  const refusal = lockedRefusal(row);
+  if (refusal) throw new TRPCError({ code: "CONFLICT", message: refusal });
+
+  const ledgerId = await cardDeposit(tx, row);
+  if (!ledgerId)
+    throw new TRPCError({ code: "BAD_REQUEST", message: NO_CARD_DEPOSIT });
+  const preview = await asCancel(() =>
+    previewArtistRefund(input.artistId, ledgerId, tx)
+  );
+
+  const others = [...new Set(preview.appointmentIds)].filter(
+    id => id !== row.id
+  );
+  if (!preview.appointmentIds.includes(row.id))
+    throw new TRPCError({ code: "BAD_REQUEST", message: NO_CARD_DEPOSIT });
+  if (others.length) {
+    const rest = await tx
+      .select({ id: s.appointments.id, status: s.appointments.status })
+      .from(s.appointments)
+      .where(inArray(s.appointments.id, others));
+    if (
+      rest.length !== others.length ||
+      rest.some(other => other.status !== "cancelled")
+    )
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: bundledRefusal(preview.appointmentIds.length),
+      });
+  }
+
+  const reason = cleanReason(input.reason);
+  if (preview.amountCents <= 0) {
+    // A retry: Stripe took the refund but the cancel did not save. Cancel now, refund nothing.
+    const sent = await asCancel(() =>
+      cancelRefundSent(preview.chargeId, row.id)
+    );
+    if (!sent)
+      throw new TRPCError({ code: "CONFLICT", message: ALREADY_REFUNDED });
+    const refund = {
+      amountCents: sent.amount,
+      currency: sent.currency || preview.currency,
+    };
+    const done = await cancelSitting(tx, {
+      appointmentId: row.id,
+      artistId: input.artistId,
+      reason,
+      refund,
+    });
+    return {
+      ...done,
+      refund: { ...refund, status: sent.status || "pending", resumed: true },
+    };
+  }
+  if (preview.amountCents !== input.expectedRefundCents)
+    throw new TRPCError({ code: "CONFLICT", message: REFUND_AMOUNT_CHANGED });
+  // Asked before any link is closed at Stripe; asked again just before the refund is sent.
+  await asCancel(() => assertNoRefundInFlight(preview.chargeId));
+
+  const done = await cancelSitting(tx, {
+    appointmentId: row.id,
+    artistId: input.artistId,
+    reason,
+    refund: { amountCents: preview.amountCents, currency: preview.currency },
+  });
+  // Last of all: a refund cannot be taken back, so it goes once everything else has been written.
+  const refund = await sendCancelRefund({
+    artistId: input.artistId,
+    ledgerId,
+    appointmentId: row.id,
+    preview,
+  }).catch(error => {
+    if (error instanceof TRPCError) throw error;
+    throw asCancelRefusal(error);
+  });
+  return {
+    ...done,
+    refund: {
+      status: refund.status,
+      amountCents: refund.amountCents,
+      currency: refund.currency,
+      resumed: false,
+    },
+  };
 }
