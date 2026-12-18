@@ -39,6 +39,15 @@ try {
   );
   if (!category.length)
     await db.query("ALTER TABLE products ADD COLUMN category varchar(255) NULL");
+  // The open card balance payment for a sitting (server/migrations/20261218-open-balance-payment.sql),
+  // so recording cash can always find and cancel it. Additive: one nullable column.
+  const [openBalance] = await db.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='openBalancePaymentId'"
+  );
+  if (!openBalance.length)
+    await db.query(
+      "ALTER TABLE appointments ADD COLUMN openBalancePaymentId varchar(255) NULL"
+    );
   const [schema] = await db.query(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='artist_practice_sessions'"
   );
@@ -61,6 +70,11 @@ try {
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='products' AND COLUMN_NAME='category'"
   );
   if (!productColumns.length) throw new Error("Product category column is missing.");
+  const [openBalanceAfter] = await db.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='openBalancePaymentId'"
+  );
+  if (!openBalanceAfter.length)
+    throw new Error("Open balance payment column is missing.");
   console.log(
     "Artist practice, saved days and product category migration verified. Production user and booking records were not modified."
   );
