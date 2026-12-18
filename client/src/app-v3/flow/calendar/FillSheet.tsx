@@ -98,7 +98,7 @@ export interface FillSheetProps {
   onConflict: () => unknown;
 }
 
-type Way = "wait" | "quote" | "book";
+type Way = "wait" | "quote" | "last" | "book";
 
 /**
  * Fill this day: what a free stretch is worth and the ways to fill it that the server can keep. Offer
@@ -160,6 +160,12 @@ function FillBody(p: FillSheetProps) {
   if (block && canWait) ways.push("wait");
   if (block && requests.length) ways.push("quote");
   if (block) ways.push("book");
+  // a last-minute price, posted only when the artist sends it; needs the same lead time as an offer.
+  // Last, so the way shown first is the one it always was. It is offered apart from the usual ways
+  // (a quiet "Or post it" below them) and not counted among them: those fill the time with people
+  // already asking, this posts it out.
+  // (the practice preview answers waitlist.slotAudience and offerSlot from its own sample clients)
+  if (block && offerBlock) ways.push("last");
   const current = way && ways.includes(way) ? way : (ways[0] ?? null);
 
   if (!day)
@@ -174,7 +180,7 @@ function FillBody(p: FillSheetProps) {
 
   const past = day.past;
   const free = day.freeMinutes;
-  const n = ways.length;
+  const n = ways.filter(w => w !== "last").length;
   const caption = past
     ? "This day has been and gone."
     : !day.open
@@ -209,20 +215,34 @@ function FillBody(p: FillSheetProps) {
         )}
       </Figure>
 
-      {p.offers.map(o => (
-        <OfferCard
-          key={o.key}
-          offer={o}
-          zone={zone}
-          now={now}
-          waitlist={p.waitlist}
-          onTakenBack={() => {
-            setFreshAt(Date.now());
-            void p.onOffered();
-            void p.onConflict();
-          }}
-        />
-      ))}
+      {p.offers.map(o =>
+        o.slot ? (
+          <SlotOfferCard
+            key={o.key}
+            offer={o}
+            zone={zone}
+            now={now}
+            onTakenBack={() => {
+              setFreshAt(Date.now());
+              void p.onOffered();
+              void p.onConflict();
+            }}
+          />
+        ) : (
+          <OfferCard
+            key={o.key}
+            offer={o}
+            zone={zone}
+            now={now}
+            waitlist={p.waitlist}
+            onTakenBack={() => {
+              setFreshAt(Date.now());
+              void p.onOffered();
+              void p.onConflict();
+            }}
+          />
+        )
+      )}
 
       {block && !past ? (
         blocks.length > 1 ? (
@@ -260,6 +280,13 @@ function FillBody(p: FillSheetProps) {
                   people={people}
                   freshAt={freshAt}
                 />
+              ) : w === "last" && offerBlock ? (
+                <LastMinuteCard
+                  key={`last${offerBlock.start}`}
+                  {...p}
+                  block={offerBlock}
+                  freshAt={freshAt}
+                />
               ) : w === "quote" ? (
                 <QuoteCard
                   key="quote"
@@ -282,6 +309,16 @@ function FillBody(p: FillSheetProps) {
                   </Button>
                 </Card>
               )
+            ) : w === "last" ? (
+              <Button
+                key={w}
+                kind="quiet"
+                block
+                aria-expanded={false}
+                onClick={() => setWay(w)}
+              >
+                Or {WAY_WORDS[w]}
+              </Button>
             ) : (
               <Card
                 key={w}
@@ -332,6 +369,7 @@ function FillBody(p: FillSheetProps) {
 const WAY_WORDS: Record<Way, string> = {
   wait: "offer it to someone on your waitlist",
   quote: "quote a request for this day",
+  last: "post it at a last-minute price",
   book: "book someone yourself",
 };
 
@@ -609,6 +647,8 @@ export function waitlistRows(
   for (const row of rows) {
     // accepted and cancelled entries cannot be offered again (the server refuses them)
     if (row.status === "accepted" || row.status === "cancelled") continue;
+    // a last-minute slot offer is not someone on the waitlist
+    if (row.source === "slot_offer") continue;
     const name = String(row.name || "Client");
     const first = name.trim().split(/\s+/)[0] || "Client";
     const held = sittings.filter(
@@ -1015,6 +1055,401 @@ function WaitlistCard(
           here.
         </p>
       )}
+    </Card>
+  );
+}
+
+/* ---------------------------------------------------------------- a last-minute time */
+
+/** What can be offered in a free stretch: each priced service that fits, and the stretch itself. */
+export function fillOptions(
+  services: readonly NamedService[],
+  blockMinutes: number
+): { id: string; label: string; minutes: number; cents: number }[] {
+  const list: { id: string; label: string; minutes: number; cents: number }[] =
+    [];
+  services.forEach((s, i) => {
+    if (s.duration >= 15 && s.duration <= blockMinutes && s.price > 0)
+      list.push({
+        id: `s${i}`,
+        label: s.name,
+        minutes: Math.round(s.duration),
+        cents: roundCents(s.price * 100),
+      });
+  });
+  const whole = Math.min(1440, blockMinutes);
+  const worth = scheduling.fillWorth(whole, services);
+  if (worth >= 100 && !list.some(o => o.minutes === whole))
+    list.push({ id: "gap", label: "All of it", minutes: whole, cents: worth });
+  return list;
+}
+
+/** The lowest price a last-minute time may be posted at: half the usual price, in whole dollars. */
+export function lastMinuteFloor(listCents: number): number {
+  return Math.max(100, Math.ceil((listCents * 0.5) / 100) * 100);
+}
+
+/** Who a last-minute time goes to. */
+type SlotAudience = "free" | "everyone";
+const AUDIENCE_FILTERS: Record<SlotAudience, { hasUpcoming?: boolean }> = {
+  free: { hasUpcoming: false },
+  everyone: {},
+};
+
+interface SlotVars {
+  startsAt: string;
+  durationMinutes: number;
+  serviceName: string | null;
+  listEstimateCents: number;
+  estimateCents: number;
+  depositCents: number;
+  audience: SlotAudience;
+  count: number;
+}
+
+/**
+ * Post the free time at a reduced price to the artist's own clients: by default the people with
+ * nothing booked. The price slides down from the usual price (to half at most); the count is the
+ * server's, checked again when it is sent. The first deposit paid books it; nothing goes out until the
+ * artist slides to send.
+ */
+function LastMinuteCard(
+  p: FillSheetProps & {
+    block: DayModel["blocks"][number];
+    freshAt?: number;
+  }
+) {
+  const { block, zone, now } = p;
+  const options = useMemo(
+    () => fillOptions(p.services, block.minutes),
+    [p.services, block.minutes]
+  );
+  const [optionId, setOptionId] = useState<string | null>(null);
+  const option = options.find(o => o.id === optionId) ?? options[0] ?? null;
+  const list = option?.cents ?? 0;
+  const floor = lastMinuteFloor(list);
+  const step = list >= 20000 ? 1000 : 500;
+  const [prices, setPrices] = useState<Record<string, number>>({});
+  const fallback = Math.max(floor, Math.round((list * 0.8) / step) * step);
+  const price = option
+    ? Math.min(list, Math.max(floor, prices[option.id] ?? fallback))
+    : 0;
+  const off = Math.max(0, list - price);
+  const deposit = roundCents((price * p.depositPct) / 100);
+  const clientPays = calculateTransactionFees(deposit, p.tier).clientTotalCents;
+  const [audience, setAudience] = useState<SlotAudience>("free");
+  const reach = trpc.waitlist.slotAudience.useQuery(AUDIENCE_FILTERS[audience]);
+  const count = reach.data?.count ?? null;
+  const max = reach.data?.max ?? 50;
+  const expiresAt = Math.min(
+    block.start,
+    now + offerHours(block.start, now) * HOUR
+  );
+
+  // what the server holds over this time now
+  const minutes = option?.minutes ?? 0;
+  const server = useServerFreeTime({
+    from: block.start,
+    to: Math.max(block.end, block.start + 15 * 60000),
+    minutes: Math.max(15, minutes),
+    enabled: minutes > 0,
+  });
+  const clash = useMemo(() => {
+    const end = block.start + minutes * 60000;
+    return (
+      server.held.find(
+        b =>
+          Date.parse(String(b.start)) < end &&
+          Date.parse(String(b.end)) > block.start
+      ) ?? null
+    );
+  }, [server.held, block.start, minutes]);
+  const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    if (!p.freshAt) return;
+    setRefused(null);
+    void server.refetch();
+    // read again only when an offer was taken back
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.freshAt]);
+  const offerSlot = trpc.waitlist.offerSlot.useMutation();
+  const bar = useRef<SlideBarHandle>(null);
+  const [sending, setSending] = useState<SlotVars | null>(null);
+  const send = useConfirmed<SlotVars>({
+    run: v =>
+      offerSlot.mutateAsync({
+        startsAt: v.startsAt,
+        durationMinutes: v.durationMinutes,
+        serviceName: v.serviceName,
+        listEstimateCents: v.listEstimateCents,
+        estimateCents: v.estimateCents,
+        depositCents: v.depositCents,
+        expiresInHours: offerHours(Date.parse(v.startsAt), Date.now()),
+        audience: AUDIENCE_FILTERS[v.audience],
+        expectedCount: v.count,
+        confirmedOutsideHours: [],
+        timeZone: zone,
+      }),
+    optimistic: v => {
+      setRefused(null);
+      setSending(v);
+      return () => setSending(null);
+    },
+    text: v =>
+      `Posting ${scheduling.timeLabel(v.startsAt, zone)} to ${v.count} ${v.count === 1 ? "person" : "people"}`,
+    doneText: v =>
+      `Posted to ${v.count} ${v.count === 1 ? "person" : "people"}`,
+    undoneText: "Not posted. Nothing was sent",
+    onUndo: () => bar.current?.reset(),
+    onError: error => {
+      bar.current?.reset();
+      const words = String((error as { message?: unknown })?.message ?? "");
+      setRefused(words || "The time could not be posted. Try again.");
+      void reach.refetch();
+      if (
+        /already booked|held for a move request|held for another client|offered to someone on your waitlist/i.test(
+          words
+        )
+      ) {
+        void server.refetch();
+        void p.onConflict();
+      }
+    },
+    onDone: () => {
+      void Promise.resolve(p.onOffered()).finally(() => setSending(null));
+    },
+  });
+
+  if (sending)
+    return (
+      <Card className="tf-fill-card tf-fill-open">
+        <CardHead
+          title={`Posting it to ${sending.count} ${sending.count === 1 ? "person" : "people"}`}
+          sub={`${scheduling.whenLabel(sending.startsAt, zone, now)}, ${fmtDuration(sending.durationMinutes)}`}
+          trail={
+            <StatusLine tone="waiting">
+              {send.state === "held" ? "In a moment" : "Sending"}
+            </StatusLine>
+          }
+        />
+        <p className="tf-sub tf-fill-note">
+          {send.state === "held"
+            ? "Nothing has been sent yet. Undo stops it."
+            : "Sending the time."}
+        </p>
+      </Card>
+    );
+
+  const tooMany = count != null && count > max;
+  const ready =
+    !!option &&
+    price >= 100 &&
+    deposit >= 100 &&
+    count != null &&
+    count > 0 &&
+    !tooMany &&
+    !clash &&
+    !reach.isFetching;
+  return (
+    <Card className="tf-fill-card tf-fill-last">
+      <CardHead
+        title="Post it at a last-minute price"
+        sub="Your own clients hear about it in their messages. The first to pay the deposit books it."
+      />
+      {options.length ? (
+        <>
+          {options.length > 1 ? (
+            <div className="tf-fill-which">
+              <span className="tf-over">What to post</span>
+              <Chips
+                label="What to post"
+                value={option?.id ?? null}
+                onChange={v => v != null && setOptionId(v)}
+                options={options.map(o => ({
+                  value: o.id,
+                  label: o.label,
+                  sub: durNoWrap(o.minutes),
+                }))}
+              />
+            </div>
+          ) : null}
+          {option && list > floor ? (
+            <FillBar
+              label="Last-minute price"
+              value={price}
+              min={floor}
+              max={list}
+              step={step}
+              format={formatAudShort}
+              steps
+              onChange={v => setPrices(x => ({ ...x, [option.id]: v }))}
+            />
+          ) : null}
+          <div className="tf-fill-lines">
+            <KV label="Usually" value={formatAud(list)} />
+            <KV
+              label="Last-minute price"
+              value={
+                off ? `${formatAud(price)}, ${formatAud(off)} off` : formatAud(price)
+              }
+            />
+            <KV label="Deposit to hold it" value={formatAud(deposit)} />
+            <KV
+              label="They pay today, with the booking fee"
+              value={formatAud(clientPays)}
+            />
+          </div>
+          <div className="tf-fill-which">
+            <span className="tf-over">Who hears about it</span>
+            <Chips
+              label="Who hears about it"
+              value={audience}
+              onChange={v => v != null && setAudience(v)}
+              options={[
+                { value: "free" as SlotAudience, label: "People with nothing booked" },
+                { value: "everyone" as SlotAudience, label: "All your clients" },
+              ]}
+            />
+          </div>
+          <p className="tf-sub tf-fill-note" role="status">
+            {reach.error
+              ? "Who it would go to could not be read."
+              : count == null
+                ? "Counting who it would go to"
+                : count === 0
+                  ? "No one matches yet. Only clients you have a conversation with can hear about it."
+                  : tooMany
+                    ? `${count} people match. A last-minute time goes to ${max} at most, so choose people with nothing booked.`
+                    : `Goes to ${count} ${count === 1 ? "person" : "people"}. People who turned offers off or are blocked are left out.`}
+          </p>
+          <p className="tf-sub tf-fill-note">
+            {`${option && option.id !== "gap" ? `${option.label}, ` : ""}${fullRange(block.start, block.start + (option?.minutes ?? 0) * 60000, zone)}. `}
+            Open until {scheduling.whenLabel(expiresAt, zone, now)}. Nothing is
+            charged unless someone takes it.
+          </p>
+          {refused || clash ? (
+            <p className="tf-sub tf-fill-note" role="alert">
+              {refused && !clash
+                ? refused
+                : `${scheduling.busyLabel(clash!, zone, now)}, ${fullRange(
+                    Date.parse(String(clash!.start)),
+                    Date.parse(String(clash!.end)),
+                    zone
+                  )}. Choose a shorter time or another day.`}
+            </p>
+          ) : null}
+          <SlideBar
+            ref={bar}
+            label={
+              count
+                ? `Slide to post to ${count} ${count === 1 ? "person" : "people"}`
+                : "No one to post it to"
+            }
+            disabled={!ready || send.pending}
+            held={send.state === "held"}
+            doneLabel="Posting in a moment"
+            onConfirm={() =>
+              option && count
+                ? send.confirm({
+                    startsAt: new Date(block.start).toISOString(),
+                    durationMinutes: option.minutes,
+                    serviceName: option.id === "gap" ? null : option.label,
+                    listEstimateCents: list,
+                    estimateCents: price,
+                    depositCents: deposit,
+                    audience,
+                    count,
+                  })
+                : { ok: false, quiet: true }
+            }
+          />
+        </>
+      ) : (
+        <p className="tf-sub tf-fill-note">
+          Add a price to one of your services in Settings, and it can be posted
+          here.
+        </p>
+      )}
+    </Card>
+  );
+}
+
+/** A last-minute time already posted: how many it went to, the discount, and taking it back. */
+function SlotOfferCard({
+  offer: o,
+  zone,
+  now,
+  onTakenBack,
+}: {
+  offer: RiverOffer;
+  zone: string;
+  now: number;
+  onTakenBack: () => void;
+}) {
+  const words = offerWords(o, zone, now);
+  const taker = o.people.find(x => x.accepted);
+  const withdraw = trpc.waitlist.withdrawOffer.useMutation();
+  const [refused, setRefused] = useState<string | null>(null);
+  const [gone, setGone] = useState(false);
+  const group = o.slot?.offerGroupId ?? null;
+  const count = o.slot?.count ?? 0;
+  const open = Math.max(0, count - (o.slot?.paying ?? 0));
+  const back = useConfirmed<string>({
+    run: offerGroupId => withdraw.mutateAsync({ offerGroupId }),
+    optimistic: () => {
+      setRefused(null);
+      setGone(true);
+      return () => setGone(false);
+    },
+    text: () => "Taking the last-minute time back",
+    doneText: () => "Taken back. No one else can book it",
+    undoneText: "Kept",
+    onDone: () => onTakenBack(),
+    onError: error => {
+      setGone(false);
+      setRefused(
+        String((error as { message?: unknown })?.message ?? "") ||
+          "It could not be taken back. Try again."
+      );
+      onTakenBack();
+    },
+  });
+  return (
+    <Card className="tf-fill-card tf-fill-open">
+      <CardHead
+        title={words.title}
+        sub={`${scheduling.whenLabel(o.start, zone, now)}, ${fmtDuration(o.minutes)}`}
+        trail={
+          <StatusLine tone="waiting">{taker ? "Paying" : "Posted"}</StatusLine>
+        }
+      />
+      <p className="tf-sub tf-fill-note">
+        {o.slot?.estimateCents
+          ? `${formatAud(o.slot.estimateCents)}${o.slot.discountCents ? `, ${formatAud(o.slot.discountCents)} off the usual price` : ""}. `
+          : ""}
+        {taker
+          ? "The sitting is booked once the deposit is paid. Until then the time stays open on the server, so book nothing else into it."
+          : // the price and discount are named just before, so only when it is open until
+            `${o.slot?.estimateCents && "open" in words ? words.open : words.sub}. The first deposit paid books it.`}
+      </p>
+      {refused ? (
+        <p className="tf-sub tf-fill-note" role="alert">
+          {refused}
+        </p>
+      ) : null}
+      {group && open > 0 && !gone ? (
+        <div className="tf-fill-takeback" role="group" aria-label="Take the time back">
+          <Button
+            small
+            icon="undo"
+            disabled={back.pending}
+            aria-label={`Take the last-minute time back from ${open === 1 ? "1 person" : `all ${open} people`}`}
+            onClick={() => back.confirm(group)}
+          >
+            Take it back
+          </Button>
+        </div>
+      ) : null}
     </Card>
   );
 }

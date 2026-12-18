@@ -102,7 +102,7 @@ describe("BookingCard: the link name", () => {
     expect(cleanSlug("mika-INK_2")).toBe("mika-ink2");
   });
 
-  it("never saves a new name by itself, and says the old link stops working", async () => {
+  it("never saves a new name by itself, and says which old links still work", async () => {
     mount();
     const input = screen.getByLabelText("Your link");
     fireEvent.change(input, { target: { value: "mika-tattoo" } });
@@ -114,7 +114,12 @@ describe("BookingCard: the link name", () => {
     const sheet = await screen.findByRole("dialog", {
       name: "Change your link",
     });
-    expect(sheet).toHaveTextContent(/mika-ink, stops working straight away/);
+    // /shop/ and /events/ follow an old name too (storefront.ts uses findArtistBySlug)
+    expect(sheet).toHaveTextContent(
+      /mika-ink, still opens your page, booking form, shop and events, and no one else can take it/
+    );
+    expect(sheet).not.toHaveTextContent(/keeps bringing people/);
+    expect(sheet).not.toHaveTextContent(/stops working/);
     expect(funnelCalls()).toEqual([]);
     await act(async () => {
       fireEvent.click(
@@ -200,6 +205,94 @@ describe("BookingCard: the link name", () => {
       "Someone else"
     );
     expect(within(sheet).getByRole("alert")).toHaveTextContent(/try again/i);
+  });
+
+  it("reads the saved name as the artist's own link", () => {
+    mount();
+    expect(screen.getByText("This is your link")).toBeVisible();
+  });
+
+  it("says when the server reads a typed name as the artist's own, and offers no change", async () => {
+    mocks.queries["funnel.getFunnelSettings"] = {
+      data: { publicSlug: "Mika-Ink", funnelEnabled: 1 },
+    };
+    mocks.queries["funnel.checkSlugAvailability"] = {
+      data: { available: true, reason: "own" },
+    };
+    mount();
+    fireEvent.change(screen.getByLabelText("Your link"), {
+      target: { value: "mika-ink" },
+    });
+    await waitFor(() =>
+      expect(screen.getByText("This is your link")).toBeVisible()
+    );
+    expect(screen.getByRole("button", { name: "Change link" })).toBeDisabled();
+  });
+
+  it("says why a name cannot be used before asking the server", async () => {
+    mount();
+    const input = screen.getByLabelText("Your link");
+    fireEvent.change(input, { target: { value: "settings" } });
+    expect(
+      screen.getByText("This name is kept for a Tattoi page. Try another")
+    ).toBeVisible();
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Change link" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "mika--ink" } });
+    expect(
+      screen.getByText(
+        "Use 3 to 50 letters, numbers and single hyphens, starting and ending with a letter or number"
+      )
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Change link" })).toBeDisabled();
+  });
+
+  it("says it couldn't check, not that the name is taken, when the check fails", async () => {
+    mocks.queries["funnel.checkSlugAvailability"] = {
+      data: undefined,
+      isError: true,
+    } as never;
+    mount();
+    fireEvent.change(screen.getByLabelText("Your link"), {
+      target: { value: "mika-tattoo" },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText("Couldn’t check this name. Try again in a moment")
+      ).toBeVisible()
+    );
+    expect(screen.queryByText(/already has this link name/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Change link" })).toBeDisabled();
+  });
+
+  it("shows the server's words when someone took the name in the same moment", async () => {
+    mocks.mutate.mockRejectedValue(
+      Object.assign(
+        new Error("Someone just took that link name. Try another."),
+        { data: { code: "CONFLICT" } }
+      )
+    );
+    mount();
+    fireEvent.change(screen.getByLabelText("Your link"), {
+      target: { value: "mika-tattoo" },
+    });
+    await waitFor(() =>
+      expect(screen.getByText("This name is free")).toBeVisible()
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Change link" }));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Change your link",
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(sheet).getByRole("button", { name: "Change my link" })
+      );
+    });
+    expect(within(sheet).getByRole("alert")).toHaveTextContent(
+      "Someone just took that link name. Try another."
+    );
+    // the server said what happened, so the name is not asked about again
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it("says plainly that with bookings off the page stays up, closed", () => {

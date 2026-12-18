@@ -435,6 +435,29 @@ describe("accepting a group offer", () => {
     ]);
   });
 
+  it("takes the artist lock before reading anything in its transaction", async () => {
+    world(group.map(e => ({ ...e })));
+    const reads: string[] = [];
+    const real = h.m.db.transaction.bind(h.m.db);
+    h.m.db.transaction = (work: (tx: any) => Promise<unknown>) =>
+      real((tx: any) =>
+        work(
+          new Proxy(tx, {
+            get(target, key) {
+              if (key === "select" || key === "query")
+                reads.push(`${String(key)}:${h.m.locks.length}`);
+              return target[key];
+            },
+          })
+        )
+      );
+    await caller("ana", "client").accept({ id: 1 });
+    // REPEATABLE READ fixes the snapshot at the first read: the artist lock comes first, so the
+    // busy check after it sees what committed while it waited
+    expect(reads.slice(0, 2)).toEqual(["select:0", "select:1"]);
+    expect(h.m.locks[0]).toBe("users:artist:update");
+  });
+
   it("is refused over another group's live offer or a sitting", async () => {
     world([...group.map(e => ({ ...e })), entry(4, "dee", offeredAs("g2"))]);
     await expect(

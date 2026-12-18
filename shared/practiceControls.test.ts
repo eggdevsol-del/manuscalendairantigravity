@@ -251,6 +251,33 @@ describe("production controls connected to private practice state", () => {
     ).toBe(false);
   });
 });
+describe("practice Add an hour", () => {
+  it("keeps a new end on the sitting, as the server stores it, and refuses an end before the start", () => {
+    const s = startPractice(seedPractice(), "session");
+    const before = practiceSessions(s)[0];
+    const end = new Date(Date.parse(before.endsAt) + 3600000).toISOString();
+    const longer = mutatePracticeControl(s, "appointments.update", {
+      id: 1,
+      endTime: end,
+    }).state;
+    const after = queryPracticeControl(
+      longer,
+      "appointments.getArtistCalendar",
+      {}
+    ).find((a: any) => a.id === 1);
+    expect(Date.parse(after.endTime)).toBe(Date.parse(end));
+    expect(Date.parse(after.startTime)).toBe(Date.parse(before.startsAt));
+    expect(practiceSessions(longer)[0].durationMinutes).toBe(
+      before.durationMinutes + 60
+    );
+    expect(() =>
+      mutatePracticeControl(s, "appointments.update", {
+        id: 1,
+        endTime: before.startsAt,
+      })
+    ).toThrow("Choose an end after the start.");
+  });
+});
 describe("practice arrival reads as the server reports it", () => {
   const sitting = (s: ReturnType<typeof seedPractice>) =>
     queryPracticeControl(s, "appointments.getArtistCalendar", {}).find(

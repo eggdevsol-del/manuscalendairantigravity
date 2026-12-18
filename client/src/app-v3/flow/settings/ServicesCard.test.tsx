@@ -252,3 +252,42 @@ describe("ServicesCard: removing and adding", () => {
     expect(sent()).toEqual([]);
   });
 });
+
+describe("ServicesCard: booking without a quote", () => {
+  it("is off for every saved service, and saves only the switch when turned on", async () => {
+    mount();
+    const toggle = screen.getByRole("switch", {
+      name: "Clients can book this without a quote",
+    });
+    expect(toggle).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "Off: clients send a request and you reply with a quote."
+      )
+    ).toBeVisible();
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+    });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0][0]).toEqual({ ...JSON.parse(stored())[0], bookNow: true });
+    expect(sent()[0][1]).toEqual(JSON.parse(stored())[1]);
+    // the words never promise what clients cannot do yet
+    expect(
+      screen.getByText(/Booking without a quote is not open to clients yet/)
+    ).toBeVisible();
+  });
+
+  it("refuses an edit the server would refuse, and sends nothing", async () => {
+    mount();
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "x".repeat(2001) },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(sent()).toEqual([]);
+  });
+});

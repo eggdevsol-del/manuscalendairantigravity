@@ -43,6 +43,8 @@ export interface ClientSitting {
   conversationId: number | null;
   imageUrl?: string | null;
   rescheduled?: boolean;
+  /** When the client was checked in (Arrived), on the server's clock; null before. */
+  arrivedAt?: string | null;
 }
 export interface ClientPlan {
   id: number;
@@ -93,6 +95,22 @@ export interface WaitEntry {
   sessionPlanId: number | null;
   planStatus: string | null;
   expired: boolean;
+  /** 'slot_offer': a last-minute time the artist posted; 'waitlist' (or left out): they joined. */
+  source?: "waitlist" | "slot_offer" | null;
+  /** A slot offer's usual price, for the discount. */
+  listEstimateCents?: number | null;
+  serviceName?: string | null;
+  /** The sitting an offer moved, when it was taken instead of a booking. */
+  movedAppointmentId?: number | null;
+  /** What last closed an offer in this conversation, in the last two days. */
+  news?: OfferNews | null;
+}
+
+/** waitlist.list's line about an offer that closed lately (client view). */
+export interface OfferNews {
+  kind: "taken" | "refunded" | "closed" | "withdrawn" | "moved";
+  at: string;
+  text: string;
 }
 
 /* ---------------------------------------------------------------- bookings */
@@ -717,7 +735,12 @@ export function statusWords(b: Booking): string {
   }
 }
 
-/** The waitlist entry for a booking's conversation that is still live (waiting, or an offer not yet run out). */
+const isSlot = (e: WaitEntry) => e.source === "slot_offer";
+
+/**
+ * The client's place on the waitlist for a booking's conversation that is still live (waiting, or an
+ * offer not yet run out). A last-minute slot offer is not a place on the waitlist and is never this.
+ */
 export function waitFor(
   entries: WaitEntry[],
   conversationId: number | null
@@ -726,10 +749,130 @@ export function waitFor(
   return (
     entries.find(
       e =>
+        !isSlot(e) &&
         e.conversationId === conversationId &&
         (e.status === "waiting" || (e.status === "offered" && !e.expired))
     ) ?? null
   );
+}
+
+/**
+ * The open offer in a conversation, from the waitlist or a last-minute slot: the one closing soonest.
+ * Null when none is open (taken, closed or run out).
+ */
+export function offerFor(
+  entries: WaitEntry[],
+  conversationId: number | null,
+  now: number
+): WaitEntry | null {
+  if (!conversationId) return null;
+  return (
+    entries
+      .filter(
+        e =>
+          e.conversationId === conversationId &&
+          e.status === "offered" &&
+          !e.expired &&
+          !!e.startsAt &&
+          (!e.expiresAt || ms(e.expiresAt) > now)
+      )
+      .sort((a, b) => ms(a.expiresAt ?? "") - ms(b.expiresAt ?? ""))[0] ?? null
+  );
+}
+
+/**
+ * A booked sitting the offered time could replace: with the same artist's conversation, confirmed, the
+ * same length as the offer and later than it. The soonest such sitting; null when there is none.
+ */
+export function movableSitting(
+  offer: Pick<WaitEntry, "startsAt" | "durationMinutes" | "conversationId">,
+  sittings: readonly ClientSitting[]
+): ClientSitting | null {
+  if (!offer.startsAt || !offer.durationMinutes) return null;
+  const at = ms(offer.startsAt);
+  return (
+    sittings
+      .filter(
+        s =>
+          s.conversationId === offer.conversationId &&
+          s.status === "confirmed" &&
+          ms(s.startsAt) > at &&
+          Math.round((ms(s.endsAt) - ms(s.startsAt)) / 60000) ===
+            offer.durationMinutes
+      )
+      .sort((a, b) => ms(a.startsAt) - ms(b.startsAt))[0] ?? null
+  );
+}
+
+/** How long a closed offer is still mentioned on My booking. */
+export const NEWS_FOR_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * What My booking says about an offer that closed lately in a conversation: someone else took it, the
+ * deposit is being refunded, or it closed. Null when there is nothing recent, or an offer is open again.
+ */
+export function offerNewsWords(
+  entries: WaitEntry[],
+  conversationId: number | null,
+  now: number
+): { tone: "attention" | "waiting"; text: string } | null {
+  if (!conversationId) return null;
+  if (offerFor(entries, conversationId, now)) return null;
+  const news = entries
+    .filter(e => e.conversationId === conversationId && e.news)
+    .map(e => e.news!)
+    .sort((a, b) => ms(b.at) - ms(a.at))[0];
+  if (!news || !(now - ms(news.at) < NEWS_FOR_MS)) return null;
+  const onList = !!waitFor(entries, conversationId);
+  switch (news.kind) {
+    case "taken":
+      return {
+        tone: "waiting",
+        text: onList
+          ? "That time was taken by someone else. You are still on the waitlist."
+          : "That time was taken by someone else.",
+      };
+    case "refunded":
+      // the server's own line says why: the time was taken, or the quote closed, just before payment
+      return {
+        tone: "attention",
+        text:
+          news.text.trim() ||
+          "Your payment came too late to book this time. Your deposit is being refunded in full.",
+      };
+    case "withdrawn":
+    case "closed":
+      return {
+        tone: "waiting",
+        text: onList
+          ? "That offer has closed. You are still on the waitlist."
+          : "That offer has closed.",
+      };
+    default:
+      return null;
+  }
+}
+
+/** The artist's services a client can name when waiting for an earlier time (shown to clients only). */
+export function waitServices(raw: unknown): string[] {
+  let rows = raw;
+  if (typeof rows === "string") {
+    try {
+      rows = JSON.parse(rows);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(rows)) return [];
+  const out: string[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as { name?: unknown; showInFunnel?: unknown };
+    if (r.showInFunnel === false) continue;
+    const name = typeof r.name === "string" ? r.name.trim() : "";
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
 }
 
 /* ---------------------------------------------------------------- asking to move */
@@ -861,4 +1004,20 @@ export function moveSummary(
   if (stage.kind === "proposed")
     return `${Artist} proposed ${fmtWhen(stage.request.startsAt, timeZone)}`;
   return `Ask ${artistWord(artistName)} for another time`;
+}
+
+/* ---------------------------------------------------------------- arriving */
+/**
+ * Whether the client can say they have arrived for a sitting: only on its own day, on the sitting's
+ * clock, while it is booked and before they have. The server checks the same and has the last word.
+ */
+export function canCheckIn(s: ClientSitting, now: number): boolean {
+  if (s.status !== "confirmed" || s.arrivedAt) return false;
+  return dayKey(now, s.timeZone) === dayKey(ms(s.startsAt), s.timeZone);
+}
+
+/** "In the chair since 10:04 am", from the server's arrival time; null before they arrive. */
+export function arrivalWords(s: ClientSitting): string | null {
+  if (!s.arrivedAt || !Number.isFinite(ms(s.arrivedAt))) return null;
+  return `In the chair since ${fmtClock(s.arrivedAt, s.timeZone)}`;
 }

@@ -94,6 +94,30 @@ export function kindOf(m: KindInput): MessageKind {
 }
 
 /**
+ * The waitlist lines the server writes that have cards of their own (Cards.tsx): an offered time or
+ * a last-minute slot (WaitlistOfferCard), and a sitting moved into an offered time (MovedLine). Null
+ * for every other message, and for anything a person wrote. kindOf still reads these lines as pills
+ * until the thread renders the cards, so no line ever falls through to a bare bubble.
+ */
+export type OfferLineKind =
+  | { kind: "waitoffer"; entryId: number; slot: boolean }
+  | { kind: "moved"; appointmentId: number };
+
+export function offerLineKind(m: KindInput): OfferLineKind | null {
+  if (m.messageType !== "system") return null;
+  const meta = objectFromJson(m.metadata);
+  if (meta.type === "waitlist_offer")
+    return {
+      kind: "waitoffer",
+      entryId: Number(meta.entryId) || 0,
+      slot: meta.source === "slot_offer",
+    };
+  if (meta.type === "waitlist_moved")
+    return { kind: "moved", appointmentId: Number(meta.appointmentId) || 0 };
+  return null;
+}
+
+/**
  * Words and photos a person wrote themselves, as opposed to booking and payment cards. Only these
  * can be reported one by one, and only these are folded away after a block. Photos sent with a
  * booking request are part of the request, which the server writes, so they are not.

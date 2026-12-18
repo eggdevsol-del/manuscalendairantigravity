@@ -7,6 +7,7 @@
 
 import { Express } from "express";
 import { getDb } from "../db";
+import { findArtistBySlug } from "../services/publicSlug";
 import * as schema from "../../drizzle/schema";
 import { eq, and } from "drizzle-orm";
 import {
@@ -69,9 +70,9 @@ export function registerPublicFunnelRoutes(app: Express) {
       console.log(
         `[PublicFunnel] GET /api/public/artist/${slug} - Querying artistSettings for slug: ${slug.toLowerCase()}`
       );
-      const settings = await db.query.artistSettings.findFirst({
-        where: eq(schema.artistSettings.publicSlug, slug.toLowerCase()),
-      });
+      // A name the artist moved away from still finds them; the response names the current one.
+      const found = await findArtistBySlug(db, slug);
+      const settings = found?.settings;
 
       if (!settings) {
         console.log(
@@ -346,6 +347,7 @@ export function registerPublicFunnelRoutes(app: Express) {
       const response = {
         id: artist.id,
         slug: settings.publicSlug,
+        movedTo: found?.movedTo ?? null,
         displayName:
           settings.displayName ||
           (artist as any).displayName ||

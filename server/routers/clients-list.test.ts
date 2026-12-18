@@ -188,10 +188,37 @@ describe("the People list", () => {
         // another artist's quote and waitlist never show on artist A's list
         { id: 3, artistId: "artist-b", clientId: "theo", status: "pending" },
       ],
+      // source is NOT NULL DEFAULT 'waitlist' in the database (20261219-slot-offers.sql)
       waitlist_entries: [
-        { id: 1, artistId: "artist-a", clientId: "theo", status: "offered" },
-        { id: 2, artistId: "artist-a", clientId: "mia", status: "declined" },
-        { id: 3, artistId: "artist-b", clientId: "mia", status: "waiting" },
+        {
+          id: 1,
+          artistId: "artist-a",
+          clientId: "theo",
+          status: "offered",
+          source: "waitlist",
+        },
+        {
+          id: 2,
+          artistId: "artist-a",
+          clientId: "mia",
+          status: "declined",
+          source: "waitlist",
+        },
+        {
+          id: 3,
+          artistId: "artist-b",
+          clientId: "mia",
+          status: "waiting",
+          source: "waitlist",
+        },
+        // a last-minute slot offer is a posted time, not a place on the waitlist
+        {
+          id: 4,
+          artistId: "artist-a",
+          clientId: "mia",
+          status: "offered",
+          source: "slot_offer",
+        },
       ],
     });
     expect(await rowOf("mia")).toMatchObject({

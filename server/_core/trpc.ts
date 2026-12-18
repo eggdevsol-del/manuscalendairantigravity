@@ -5,6 +5,7 @@ import superjson from "superjson";
 import type { TrpcContext } from "./context";
 
 import { OutsideHoursError } from "../../shared/businessHours";
+import { SettingsIssuesError } from "../../shared/settingsSchemas";
 import { sysLogger, createLog } from "../services/systemLogService";
 
 const t = initTRPC.context<TrpcContext>().create({
@@ -20,7 +21,9 @@ const t = initTRPC.context<TrpcContext>().create({
       data:
         error.cause instanceof OutsideHoursError
           ? { ...safeData, outsideHours: error.cause.issues }
-          : safeData,
+          : error.cause instanceof SettingsIssuesError
+            ? { ...safeData, settingsIssues: error.cause.issues }
+            : safeData,
     };
   },
 });

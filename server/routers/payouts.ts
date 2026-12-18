@@ -111,6 +111,9 @@ const ledgerEntryColumns = {
   clientId: paymentLedger.clientId,
   tier: paymentLedger.tier,
   metadata: paymentLedger.metadata,
+  stripePayoutId: paymentLedger.stripePayoutId,
+  payoutArrivalDate: paymentLedger.payoutArrivalDate,
+  payoutPaidAt: paymentLedger.payoutPaidAt,
 };
 
 type LedgerEntryRow = {
@@ -129,6 +132,9 @@ type LedgerEntryRow = {
   clientId?: string | null;
   tier?: string | null;
   metadata?: string | null;
+  stripePayoutId?: string | null;
+  payoutArrivalDate?: string | null;
+  payoutPaidAt?: string | null;
 };
 
 /** What payment history adds to a row from other rows: the payment a refund gave back, and the
@@ -151,6 +157,19 @@ function readMetadata(
   } catch {
     return null;
   }
+}
+
+/** A stored UTC DATETIME ("YYYY-MM-DD HH:MM:SS") as an ISO instant; anything unreadable is null. */
+function utcIso(value: unknown): string | null {
+  const text =
+    value instanceof Date
+      ? value.toISOString()
+      : typeof value === "string" &&
+          /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/.test(value)
+        ? `${value.replace(" ", "T").replace(/Z$/, "")}Z`
+        : null;
+  const date = text ? new Date(text) : null;
+  return date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 /** One payment history row as every payments list reads it. Keep new fields here, in one place. */
@@ -182,6 +201,11 @@ export function ledgerEntryView(e: LedgerEntryRow, links: LedgerLinks = {}) {
     metadata: readMetadata(e.metadata),
     // a refund's original payment (the row with the same Stripe payment), when it is on the ledger
     originalLedgerId: links.originalLedgerId ?? null,
+    // the Stripe payout this card payment went out in (payoutReconcile.ts), exact or not at all:
+    // arrival is Stripe's bank date at midnight UTC; paidAt is set once Stripe paid the payout
+    stripePayoutId: e.stripePayoutId ?? null,
+    payoutArrivalDate: e.stripePayoutId ? utcIso(e.payoutArrivalDate) : null,
+    payoutPaidAt: e.stripePayoutId ? utcIso(e.payoutPaidAt) : null,
   };
 }
 

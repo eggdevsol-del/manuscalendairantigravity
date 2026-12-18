@@ -336,31 +336,72 @@ describe("cancelSitting", () => {
     expect(statusOf(fake)).toBe("cancelled");
   });
 
-  it("withdraws the sitting's pending move requests and leaves the rest", async () => {
+  it("withdraws the sitting's pending move requests, says so once in the cancel's line and leaves the rest", async () => {
     const base = {
       artistId: "artist",
       clientId: "client",
+      conversationId: 12,
       resolvedAt: null,
+      startsAt: "2099-01-05 00:00:00",
+      endsAt: "2099-01-05 03:00:00",
+      expiresAt: "2099-01-01 00:00:00",
+      termsJson: "{}",
     };
     const fake = world([sitting()], {
       reschedule_requests: [
         { ...base, id: 3, appointmentId: 1, status: "pending" },
         { ...base, id: 4, appointmentId: 1, status: "declined" },
         { ...base, id: 5, appointmentId: 2, status: "pending" },
+        // run out but not yet closed by the hourly job: closed quietly
+        {
+          ...base,
+          id: 6,
+          appointmentId: 1,
+          status: "pending",
+          expiresAt: "2020-01-01 00:00:00",
+        },
       ],
     });
     const result = await cancel(fake);
     expect(result.movesWithdrawn).toBe(1);
-    const [a, b, c] = fake.tables.reschedule_requests;
+    const [a, b, c, d] = fake.tables.reschedule_requests;
     expect(a).toMatchObject({ status: "withdrawn" });
     expect(String(a.resolvedAt)).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
     expect(b).toMatchObject({ status: "declined", resolvedAt: null });
     expect(c).toMatchObject({ status: "pending", resolvedAt: null });
+    expect(d).toMatchObject({ status: "expired" });
+    // one line and one push: the cancel, naming the closed request
+    expect(fake.tables.messages.map(x => x.content)).toEqual([
+      "Half sleeve on Tue 22 Dec, 10:30 pm has been cancelled. The move request is closed.",
+    ]);
+    expect(pushes(fake)).toEqual([
+      expect.objectContaining({
+        title: "Sitting cancelled",
+        body: "Your sitting on Tue 22 Dec, 10:30 pm has been cancelled. The move request is closed.",
+      }),
+    ]);
   });
 
   it("tells nobody in a batch, or for a personal reminder", async () => {
-    const batch = world();
+    const batch = world([sitting()], {
+      reschedule_requests: [
+        {
+          id: 3,
+          appointmentId: 1,
+          artistId: "artist",
+          clientId: "client",
+          conversationId: 12,
+          status: "pending",
+          resolvedAt: null,
+          expiresAt: "2099-01-01 00:00:00",
+          termsJson: "{}",
+        },
+      ],
+    });
     const result = await cancel(batch, { batch: true });
+    // a waiting move request is closed quietly too: the batch's caller tells the client once
+    expect(result.movesWithdrawn).toBe(1);
+    expect(batch.tables.reschedule_requests[0].status).toBe("withdrawn");
     expect(result).toMatchObject({ messageId: null, pushed: false });
     expect(batch.tables.messages).toEqual([]);
     expect(batch.tables.notification_outbox).toEqual([]);
@@ -435,6 +476,31 @@ describe("cancelSitting: Stripe is looked at before anything is written", () => 
     const fake = world([sitting({ openBalancePaymentId: "pi_bal" })]);
     await expect(cancel(fake)).rejects.toMatchObject({ code: "CONFLICT" });
     expect(m.close).not.toHaveBeenCalled();
+  });
+
+  it("with offers on, refuses while the offered balance payment is going through, before closing anything", async () => {
+    process.env.IVORY_OFFERS_ENABLED = "true";
+    try {
+      m.stripe.paymentIntents.retrieve.mockResolvedValue({
+        id: "pi_offer",
+        status: "processing",
+      });
+      const fake = world([sitting()], {
+        offer_balance_checkouts: [
+          { id: 21, bookingId: 1, activeKey: "1", paymentId: "pi_offer" },
+        ],
+      });
+      await expect(cancel(fake)).rejects.toMatchObject({
+        code: "CONFLICT",
+        message:
+          "A card payment for this sitting is going through. Wait a minute and refresh before cancelling.",
+      });
+      expect(m.close).not.toHaveBeenCalled();
+      expect(m.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+      expect(statusOf(fake)).toBe("confirmed");
+    } finally {
+      delete process.env.IVORY_OFFERS_ENABLED;
+    }
   });
 
   it("goes ahead when the stored balance payment was paid and recorded, or Stripe no longer has it", async () => {
@@ -793,6 +859,38 @@ describe("cancelProjectSittings", () => {
     ).toEqual([
       { cancelledBy: "artist", reason: null, batch: true, sessionPlanId: 5 },
       { cancelledBy: "artist", reason: null, batch: true, sessionPlanId: 5 },
+    ]);
+  });
+
+  it("closes waiting move requests on its sittings quietly and names them once in its one line", async () => {
+    const waiting = (id: number, appointmentId: number) => ({
+      id,
+      appointmentId,
+      artistId: "artist",
+      clientId: "client",
+      conversationId: 12,
+      status: "pending",
+      resolvedAt: null,
+      expiresAt: "2099-01-01 00:00:00",
+      termsJson: "{}",
+    });
+    const fake = world(project(), {
+      reschedule_requests: [waiting(3, 1), waiting(4, 8)],
+    });
+    const result = await cancelProject(fake);
+    expect(result.cancelled.map(c => c.movesWithdrawn)).toEqual([1, 0, 1]);
+    expect(fake.tables.reschedule_requests.map(r => r.status)).toEqual([
+      "withdrawn",
+      "withdrawn",
+    ]);
+    expect(fake.tables.messages.map(x => x.content)).toEqual([
+      "3 sittings cancelled, from Thu 4 Feb. The move requests are closed.",
+    ]);
+    expect(pushes(fake)).toEqual([
+      expect.objectContaining({
+        title: "Sittings cancelled",
+        body: "3 of your sittings have been cancelled, from Thu 4 Feb. The move requests are closed.",
+      }),
     ]);
   });
 

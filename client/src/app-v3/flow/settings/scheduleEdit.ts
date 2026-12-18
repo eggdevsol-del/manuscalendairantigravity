@@ -1,3 +1,4 @@
+import { newSettingsIssues, workScheduleIssues } from "@shared/settingsSchemas";
 import { readSchedule, weekdays, type WorkDay } from "../../data/schedule";
 
 /**
@@ -300,4 +301,21 @@ export function trackRange(days: readonly WorkDay[]): {
     }
   }
   return { from, to };
+}
+
+/**
+ * Why the server would refuse this week, by the checks it uses (shared/settingsSchemas): only a
+ * problem the change brings in counts, as on the server, so an old problem on a day not touched never
+ * blocks a save. Null when the week can be saved.
+ */
+export function weekProblem(
+  storedRaw: unknown,
+  nextRaw: string
+): string | null {
+  if (nextRaw === storedRaw) return null;
+  const added = newSettingsIssues(
+    workScheduleIssues(nextRaw),
+    workScheduleIssues(storedRaw ?? null)
+  );
+  return added[0]?.message ?? null;
 }

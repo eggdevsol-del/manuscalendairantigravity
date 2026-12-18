@@ -357,7 +357,7 @@ export function SessionActions({
               <p>
                 {mode === "cancel"
                   ? "Cancel this session? Payment records remain available. Cancellation does not automatically issue a refund."
-                  : "Record that the client did not attend this session?"}
+                  : "Record that the client did not attend this session? Any deposit is kept, payment links close and the rest of the time opens again. Your client is not sent a message."}
               </p>
               {mode === "cancel" && s.sessionPlanId && (
                 <label className="v3-inline">
@@ -387,7 +387,7 @@ export function SessionActions({
                     ? "Cancel all remaining sessions in this plan. This preserves payment records and does not automatically issue a refund."
                     : "Cancel only this session. This preserves payment records and does not automatically issue a refund."
                   : mode === "no-show"
-                    ? "Record that the client did not attend this session. Confirm only when that is accurate."
+                    ? "Record that the client did not attend this session. Only once it has started; the deposit is kept and your client is not messaged."
                     : s.remainingCents > 0
                       ? "Mark the sitting complete and send the client a payment request for its remaining balance."
                       : "Mark this fully paid session complete and record the current finish time."

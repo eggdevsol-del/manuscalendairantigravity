@@ -5,6 +5,7 @@ import * as schema from "../../drizzle/schema";
 import { eq, and, asc, desc, sql, isNotNull, lt } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
+import { findArtistBySlug } from "../services/publicSlug";
 
 const R2_PUBLIC = (process.env.R2_PUBLIC_URL || "").replace(/\/$/, "");
 
@@ -345,21 +346,17 @@ export const feedRouter = router({
           message: "Database connection failed",
         });
 
-      // 1. Resolve slug → artistSettings row
-      const settingsRows = await db
-        .select()
-        .from(schema.artistSettings)
-        .where(eq(schema.artistSettings.publicSlug, input.slug.toLowerCase()))
-        .limit(1);
-
-      if (settingsRows.length === 0) {
+      // 1. Resolve slug → artistSettings row. A name the artist moved away from finds them too, and
+      // says where the page is now (movedTo), so an old link in a bio still works.
+      const found = await findArtistBySlug(db, input.slug);
+      if (!found) {
         throw new TRPCError({
           code: "NOT_FOUND",
           message: "Artist not found",
         });
       }
 
-      const settings = settingsRows[0];
+      const settings = found.settings;
 
       // 2. Fetch user row
       const userRows = await db
@@ -419,6 +416,7 @@ export const feedRouter = router({
         displayName: settings.displayName || user.name || "Artist",
         avatar: user.avatar,
         slug: settings.publicSlug,
+        ...(found.movedTo ? { movedTo: found.movedTo } : {}),
         city: settings.showCity ? user.city : null,
         bio: user.bio,
         showCity: !!settings.showCity,

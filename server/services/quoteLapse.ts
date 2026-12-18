@@ -31,6 +31,7 @@ import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { offersEnabled } from "./offerAvailability";
 import { releasePlanOffer } from "./offerCheckout";
 import { stripe } from "./stripe";
+import { closedOfferState } from "./waitlistOffers";
 
 /** The holds an artist may choose. Anything else is refused by artistSettings.upsert. */
 export const QUOTE_HOLD_HOURS = [24, 48, 72] as const;
@@ -222,26 +223,17 @@ export async function lapseQuote(
   await releasePlanOffer(tx, plan.id);
   await markProposal(tx, plan.messageId ?? null, "lapsed");
 
-  // a quote made from a waitlist offer puts the client back on the waitlist. Found by a plain read,
-  // then changed by primary key, so the update locks that entry alone (sessionPlanId has no index).
-  const entries: { id: number }[] = await tx
-    .select({ id: s.waitlistEntries.id })
+  // a quote made from a waitlist offer puts the client back on the waitlist; one made from a
+  // last-minute slot offer is cancelled (they never joined it). Found by a plain read, then changed
+  // by primary key, so the update locks that entry alone (sessionPlanId has no index).
+  const entries: { id: number; source: string | null }[] = await tx
+    .select({ id: s.waitlistEntries.id, source: s.waitlistEntries.source })
     .from(s.waitlistEntries)
     .where(eq(s.waitlistEntries.sessionPlanId, plan.id));
   for (const entry of entries)
     await tx
       .update(s.waitlistEntries)
-      .set({
-        status: "waiting",
-        startsAt: null,
-        durationMinutes: null,
-        estimateCents: null,
-        depositCents: null,
-        expiresAt: null,
-        offerGroupId: null,
-        offeredAt: null,
-        sessionPlanId: null,
-      })
+      .set({ ...closedOfferState(entry.source), sessionPlanId: null })
       .where(
         and(
           eq(s.waitlistEntries.id, entry.id),

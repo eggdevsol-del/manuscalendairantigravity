@@ -450,6 +450,54 @@ describe("what a payment history row was for", () => {
   });
 });
 
+describe("the payout each card payment went out in", () => {
+  it("returns the payout, its arrival and when it was paid as ISO, in both histories", async () => {
+    ledger.splice(
+      0,
+      ledger.length,
+      row(1, "2026-12-01 10:00:00", {
+        stripePayoutId: "po_1",
+        payoutArrivalDate: "2026-12-04 00:00:00",
+        payoutPaidAt: "2026-12-04 03:15:00",
+      }),
+      row(2, "2026-12-02 10:00:00", {
+        stripePayoutId: "po_2",
+        payoutArrivalDate: "2026-12-11 00:00:00",
+        payoutPaidAt: null,
+      }),
+      // unlinked: no payout and no date, never an estimate
+      row(3, "2026-12-03 10:00:00"),
+      // a stray date without its payout is not shown
+      row(4, "2026-12-03 11:00:00", {
+        payoutArrivalDate: "2026-12-11 00:00:00",
+      })
+    );
+    m.settings = { userId: "me", stripeConnectAccountId: "acct_1" };
+    m.stripe.payouts.list.mockResolvedValue({ has_more: false, data: [] });
+    const ledgerOut = await caller().ledgerHistory({});
+    const payoutOut = await caller().payoutHistory({});
+    for (const entries of [ledgerOut.entries, payoutOut.entries]) {
+      const byId = new Map(entries.map(e => [e.id, e]));
+      expect(byId.get(1)).toMatchObject({
+        stripePayoutId: "po_1",
+        payoutArrivalDate: "2026-12-04T00:00:00.000Z",
+        payoutPaidAt: "2026-12-04T03:15:00.000Z",
+      });
+      expect(byId.get(2)).toMatchObject({
+        stripePayoutId: "po_2",
+        payoutArrivalDate: "2026-12-11T00:00:00.000Z",
+        payoutPaidAt: null,
+      });
+      for (const id of [3, 4])
+        expect(byId.get(id)).toMatchObject({
+          stripePayoutId: null,
+          payoutArrivalDate: null,
+          payoutPaidAt: null,
+        });
+    }
+  });
+});
+
 describe("cash recorded by the artist", () => {
   const writes: { table: unknown; value: any }[] = [];
   const record = async (settings: Record<string, unknown>) => {

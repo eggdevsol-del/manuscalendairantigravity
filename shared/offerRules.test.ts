@@ -155,3 +155,12 @@ it("starts limited offer availability on issuance and retains an earlier deadlin
  expect(issuedOfferRules(rules,issuedAt).expiresAt).toBe("2026-10-13T00:00:00.000Z");
  expect(issuedOfferRules({...rules,expiresAt:"2026-10-12T00:00:00Z"},issuedAt).expiresAt).toBe("2026-10-12T00:00:00.000Z");
 });
+
+describe("audience filters", () => {
+  it("accepts hasUpcoming and leaves it out by default", async () => {
+    const { audienceSchema } = await import("./offerRules");
+    expect(audienceSchema.parse({}).hasUpcoming).toBeUndefined();
+    expect(audienceSchema.parse({ hasUpcoming: false }).hasUpcoming).toBe(false);
+    expect(() => audienceSchema.parse({ hasUpcoming: "no" })).toThrow();
+  });
+});

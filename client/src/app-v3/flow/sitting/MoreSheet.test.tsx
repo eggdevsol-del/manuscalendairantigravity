@@ -104,7 +104,12 @@ vi.mock("@/lib/trpc", async () => {
 
 import { ToastHost, UNDO_MS, resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
-import { MoreSheet, resetRefundGuard, type MoreMode } from "./MoreSheet";
+import {
+  MoreSheet,
+  noShowCaption,
+  resetRefundGuard,
+  type MoreMode,
+} from "./MoreSheet";
 import { readSitting, type SummaryLike } from "./sittingData";
 import type { SittingData } from "./useSitting";
 
@@ -570,7 +575,12 @@ describe("More, once the sitting has started", () => {
       "true"
     );
     expect(screen.getByRole("radio", { name: /No-show/ })).toHaveTextContent(
-      "You keep A$196.00 of the A$200 paid. Hana is not sent a message."
+      "You keep A$196.00 of the A$200 paid. The rest of the time opens again. Hana is not sent a message unless you choose to."
+    );
+    // telling the client is off until the artist turns it on
+    expect(screen.getByRole("switch", { name: /Tell Hana/ })).toHaveAttribute(
+      "aria-checked",
+      "false"
     );
     slide(/Slide to mark as a no-show/);
     expect(m.calls).toEqual([]);
@@ -578,6 +588,80 @@ describe("More, once the sitting has started", () => {
     expect(sent("appointments.update")).toEqual([{ id: 1, status: "no-show" }]);
     expect(result()).toHaveTextContent("Marked as a no-show.");
     expect(result()).toHaveTextContent("You keep A$196.00 after fees.");
+    expect(result()).toHaveTextContent("The rest of the time is free to book.");
+    expect(result()).toHaveTextContent("Nothing was sent to Hana.");
+  });
+
+  it("tells the client only when the artist turns it on", async () => {
+    mount(bne(4, 10, 20), summary(), "noshow");
+    fireEvent.click(screen.getByRole("switch", { name: /Tell Hana/ }));
+    expect(screen.getByRole("radio", { name: /No-show/ })).toHaveTextContent(
+      "Hana is sent a message."
+    );
+    slide(/Slide to mark as a no-show/);
+    await send();
+    expect(sent("appointments.update")).toEqual([
+      { id: 1, status: "no-show", tellClient: true },
+    ]);
+    expect(result()).toHaveTextContent("Hana sees a message in your thread.");
+  });
+
+  it("says in the Tell caption what the client will read: the deposit, or all that was paid", () => {
+    const row = (depositAmount: number | null) => ({
+      id: 1,
+      conversationId: 11,
+      clientName: "Hana Sato",
+      startTime: "2027-02-04 00:00:00",
+      endTime: "2027-02-04 04:00:00",
+      status: "confirmed",
+      depositAmount,
+    });
+    // A$200 paid on a A$200 deposit
+    const { unmount } = mount(bne(4, 10, 20), summary(), "noshow", row(200));
+    expect(
+      screen.getByText(/in your thread, with a notification/)
+    ).toHaveTextContent(
+      "Sends “Marked as a no-show, deposit kept” in your thread, with a notification."
+    );
+    unmount();
+    // the whole A$800 paid up front: nothing is refunded, so it does not say only the deposit
+    const paidUp = summary();
+    paidUp.sessions = paidUp.sessions!.map(x =>
+      x.id === 1 ? { ...x, paidCents: 80000, remainingCents: 0 } : x
+    );
+    mount(bne(4, 10, 20), paidUp, "noshow", row(200));
+    expect(
+      screen.getByText(/in your thread, with a notification/)
+    ).toHaveTextContent(
+      "Sends “Marked as a no-show. The amount paid is kept” in your thread, with a notification."
+    );
+  });
+
+  it("words the caption from the shared no-show words, and does not guess without a deposit figure", () => {
+    expect(noShowCaption(0)).toBe(
+      "Sends “Marked as a no-show” in your thread, with a notification."
+    );
+    expect(noShowCaption(20000, 20000)).toContain("deposit kept");
+    expect(noShowCaption(60000, 20000)).toContain("The amount paid is kept");
+    expect(noShowCaption(20000)).toBe(
+      "Sends “Marked as a no-show” in your thread, saying what you keep, with a notification."
+    );
+  });
+
+  it("shows the server's refusal before the start on the sheet, and lets it be tried again", async () => {
+    m.fail["appointments.update"] =
+      "You can mark a no-show once the sitting has started.";
+    m.failCode["appointments.update"] = "BAD_REQUEST";
+    mount(bne(4, 10, 20), summary(), "noshow");
+    slide(/Slide to mark as a no-show/);
+    await send();
+    expect(result()).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "You can mark a no-show once the sitting has started."
+    );
+    expect(
+      screen.getByRole("button", { name: /Slide to mark as a no-show/ })
+    ).toBeTruthy();
   });
 
   it("offers no No-show or Cancel once the client has arrived", () => {

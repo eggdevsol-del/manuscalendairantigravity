@@ -226,6 +226,21 @@ export const artistSettings = mysqlTable(
   table => [unique("artistSettings_publicSlug_unique").on(table.publicSlug)]
 );
 
+// lane b4-slug-settings (server/migrations/20261219-slug-history.sql): a link name an artist moved
+// away from keeps pointing to them, so their old links still reach their page and no other artist
+// can take the name.
+export const artistSlugHistory = mysqlTable("artist_slug_history", {
+  slug: varchar({ length: 50 }).notNull().primaryKey(),
+  userId: varchar({ length: 64 })
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  retiredAt: timestamp({ mode: "string" }).default(sql`(now())`),
+});
+export type SelectArtistSlugHistory = InferSelectModel<
+  typeof artistSlugHistory
+>;
+// end lane b4-slug-settings
+
 export const clientContent = mysqlTable(
   "client_content",
   {
@@ -1970,6 +1985,15 @@ export const paymentLedger = mysqlTable(
     paymentMethod: varchar({ length: 30 }), // "card", "afterpay_clearpay", "zip"
     metadata: text(), // JSON for extra context
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
+    // lane b4-payout-dates (server/migrations/20261219-ledger-payout-link.sql): the Stripe payout
+    // this card payment went out in, set only on an exact PaymentIntent match (payoutReconcile.ts).
+    // arrival is Stripe's arrival_date (midnight UTC of the bank date); paidAt is when Tattoi learnt
+    // Stripe paid it. All three are cleared when the payout fails or is cancelled. payoutStatus is
+    // not used for this: accountDeletion treats scheduled/processing as money still in flight.
+    stripePayoutId: varchar({ length: 255 }),
+    payoutArrivalDate: datetime({ mode: "string" }),
+    payoutPaidAt: datetime({ mode: "string" }),
+    // end lane b4-payout-dates
   },
   table => [
     index("ledger_booking_idx").on(table.bookingId),
@@ -1984,6 +2008,10 @@ export const paymentLedger = mysqlTable(
       table.id
     ),
     // end lane b1-money-reports
+    // lane b4-payout-dates (server/migrations/20261219-ledger-payout-link.sql): clears a failed
+    // payout's links
+    index("ledger_payout_idx").on(table.stripePayoutId),
+    // end lane b4-payout-dates
   ]
 );
 
@@ -2972,6 +3000,15 @@ export const waitlistEntries = mysqlTable(
     offerGroupId: varchar({ length: 36 }),
     offeredAt: datetime({ mode: "string" }),
     // end lane b3-waitlist-groups
+    // lane b4-waitlist-offers (server/migrations/20261219-slot-offers.sql,
+    // 20261219-waitlist-moves.sql): source 'slot_offer' marks a last-minute time posted to a chosen
+    // audience (the person never joined the waitlist, so a closed slot offer is cancelled);
+    // listEstimateCents is its usual price, for the discount. movedAppointmentId is the client's own
+    // sitting that an offer moved (waitlist.takeAsMove). Defaults keep every older row a waitlist entry.
+    source: mysqlEnum(["waitlist", "slot_offer"]).notNull().default("waitlist"),
+    listEstimateCents: int(),
+    movedAppointmentId: int(),
+    // end lane b4-waitlist-offers
   },
   table => [
     index("waitlist_artist_status_idx").on(table.artistId, table.status),

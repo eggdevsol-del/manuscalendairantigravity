@@ -16,6 +16,13 @@ import { requireWithinArtistHours } from "../services/businessHoursGuard";
 import { OPENING_GONE } from "../../shared/publicOpenings";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { formatInTimeZone } from "date-fns-tz";
+import type { SlugStatus } from "../../shared/publicSlug";
+import {
+  claimSlug,
+  findArtistBySlug,
+  retryOnDeadlock,
+  slugStatus,
+} from "../services/publicSlug";
 /**
  * Funnel Router
  *
@@ -55,12 +62,9 @@ async function pickedOpening(input: {
     return null;
   const database = await getDb();
   if (!database) return null;
-  const settings = await database.query.artistSettings.findFirst({
-    where: eq(
-      schema.artistSettings.publicSlug,
-      input.artistSlug.toLowerCase()
-    ),
-  });
+  // an old link name reaches the artist who moved away from it, as the submit below does
+  const settings = (await findArtistBySlug(database, input.artistSlug))
+    ?.settings;
   // a paused page or openings switched off: refused in the transaction, without reading the diary
   if (!settings || !openingsOn(settings)) return null;
   const opening = await currentOpening(
@@ -257,16 +261,17 @@ export const funnelRouter = router({
    * PUBLIC - no auth required
    */
   checkSlugAvailability: publicProcedure
-    .input(z.object({ slug: z.string() }))
-    .query(async ({ input }) => {
+    .input(z.object({ slug: z.string().max(200) }))
+    .query(async ({ ctx, input }): Promise<SlugStatus> => {
       const db = await getDb();
-      if (!db) return { available: false };
-
-      const existing = await db.query.artistSettings.findFirst({
-        where: eq(schema.artistSettings.publicSlug, input.slug.toLowerCase()),
-      });
-
-      return { available: !existing };
+      // No database is an outage, not a "taken" name: the page says it couldn't check.
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database connection failed",
+        });
+      // Public, so a signed-in artist's own name reads "own" and anyone else's reads "taken".
+      return slugStatus(db, input.slug, ctx.user?.id);
     }),
 
   /**
@@ -504,7 +509,12 @@ export const funnelRouter = router({
         where: eq(schema.appointments.id, input.bookingId),
       });
 
-      if (!booking || booking.status === "cancelled") {
+      // a no-show keeps what was paid; there is nothing more to pay on it
+      if (
+        !booking ||
+        booking.status === "cancelled" ||
+        booking.status === "no-show"
+      ) {
         return null;
       }
 
@@ -802,6 +812,7 @@ export const funnelRouter = router({
         });
       if (
         booking.status === "cancelled" ||
+        booking.status === "no-show" ||
         (booking.remainingBalanceCents || 0) <= 0
       )
         throw new TRPCError({
@@ -1224,10 +1235,9 @@ export const funnelRouter = router({
       const db = await getDb();
       if (!db) return null;
 
-      // Find artist settings by slug
-      const settings = await db.query.artistSettings.findFirst({
-        where: eq(schema.artistSettings.publicSlug, input.slug.toLowerCase()),
-      });
+      // Find artist settings by slug; a name the artist moved away from still finds them
+      const found = await findArtistBySlug(db, input.slug);
+      const settings = found?.settings;
 
       if (!settings || !settings.funnelEnabled) {
         return null;
@@ -1275,6 +1285,7 @@ export const funnelRouter = router({
         instagramUsername: artist.instagramUsername || null,
         facebookName: artist.facebookName || null,
         slug: settings.publicSlug,
+        ...(found?.movedTo ? { movedTo: found.movedTo } : {}),
         hasProducts: activeProducts.length > 0,
         hasSeminars: activeSeminars.length > 0,
         funnelTheme: settings.funnelTheme || "light",
@@ -1475,79 +1486,66 @@ export const funnelRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database connection failed");
-
       const { user } = ctx;
-      const now = formatDateForMySQL(new Date());
+      // One transaction: the link name is claimed under the artist's settings row lock (format,
+      // reserved words and other artists checked only when it changes), then the rest is written.
+      // Run again once if InnoDB picks it as a deadlock victim: everything in it was rolled back.
+      await retryOnDeadlock(() => withDatabaseTransaction(async db => {
+        const now = formatDateForMySQL(new Date());
+        if (input.publicSlug !== undefined)
+          await claimSlug(user.id, input.publicSlug);
 
-      // Check if slug is taken (if changing)
-      if (input.publicSlug) {
-        const existing = await db.query.artistSettings.findFirst({
-          where: and(
-            eq(schema.artistSettings.publicSlug, input.publicSlug.toLowerCase())
-            // Exclude current user
-          ),
+        // Get or create artist settings
+        const settings = await db.query.artistSettings.findFirst({
+          where: eq(schema.artistSettings.userId, user.id),
         });
 
-        if (existing && existing.userId !== user.id) {
-          throw new Error("This URL is already taken");
-        }
-      }
-
-      // Get or create artist settings
-      let settings = await db.query.artistSettings.findFirst({
-        where: eq(schema.artistSettings.userId, user.id),
-      });
-
-      const updateData: any = {
-        updatedAt: now,
-      };
-
-      if (input.publicSlug !== undefined) {
-        updateData.publicSlug = input.publicSlug.toLowerCase();
-      }
-      if (input.funnelEnabled !== undefined) {
-        updateData.funnelEnabled = input.funnelEnabled;
-      }
-      if (input.funnelTheme !== undefined) {
-        updateData.funnelTheme = input.funnelTheme;
-      }
-      if (input.funnelBannerUrl !== undefined) {
-        updateData.funnelBannerUrl = input.funnelBannerUrl;
-      }
-      if (input.styleOptions !== undefined) {
-        updateData.styleOptions = JSON.stringify(input.styleOptions);
-      }
-      if (input.placementOptions !== undefined) {
-        updateData.placementOptions = JSON.stringify(input.placementOptions);
-      }
-      if (input.budgetRanges !== undefined) {
-        updateData.budgetRanges = JSON.stringify(input.budgetRanges);
-      }
-
-      if (settings) {
-        await db
-          .update(schema.artistSettings)
-          .set(updateData)
-          .where(eq(schema.artistSettings.userId, user.id));
-      } else {
-        // Insert new artistSettings with required fields
-        await db.insert(schema.artistSettings).values({
-          userId: user.id,
-          workSchedule: JSON.stringify([]), // Required field - empty default
-          services: JSON.stringify([]), // Required field - empty default
-          publicSlug: updateData.publicSlug || null,
-          funnelEnabled: updateData.funnelEnabled ?? 0,
-          funnelTheme: updateData.funnelTheme || "light",
-          funnelBannerUrl: updateData.funnelBannerUrl || null,
-          styleOptions: updateData.styleOptions || null,
-          placementOptions: updateData.placementOptions || null,
-          budgetRanges: updateData.budgetRanges || null,
-          createdAt: now,
+        const updateData: any = {
           updatedAt: now,
-        });
-      }
+        };
+
+        if (input.funnelEnabled !== undefined) {
+          updateData.funnelEnabled = input.funnelEnabled;
+        }
+        if (input.funnelTheme !== undefined) {
+          updateData.funnelTheme = input.funnelTheme;
+        }
+        if (input.funnelBannerUrl !== undefined) {
+          updateData.funnelBannerUrl = input.funnelBannerUrl;
+        }
+        if (input.styleOptions !== undefined) {
+          updateData.styleOptions = JSON.stringify(input.styleOptions);
+        }
+        if (input.placementOptions !== undefined) {
+          updateData.placementOptions = JSON.stringify(input.placementOptions);
+        }
+        if (input.budgetRanges !== undefined) {
+          updateData.budgetRanges = JSON.stringify(input.budgetRanges);
+        }
+
+        if (settings) {
+          await db
+            .update(schema.artistSettings)
+            .set(updateData)
+            .where(eq(schema.artistSettings.userId, user.id));
+        } else {
+          // Insert new artistSettings with required fields
+          await db.insert(schema.artistSettings).values({
+            userId: user.id,
+            workSchedule: JSON.stringify([]), // Required field - empty default
+            services: JSON.stringify([]), // Required field - empty default
+            publicSlug: null,
+            funnelEnabled: updateData.funnelEnabled ?? 0,
+            funnelTheme: updateData.funnelTheme || "light",
+            funnelBannerUrl: updateData.funnelBannerUrl || null,
+            styleOptions: updateData.styleOptions || null,
+            placementOptions: updateData.placementOptions || null,
+            budgetRanges: updateData.budgetRanges || null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }));
 
       return { success: true };
     }),
@@ -1701,13 +1699,10 @@ export const funnelRouter = router({
         const jwt = (await import("jsonwebtoken")).default;
         const JWT_SECRET = getAuthSecret();
 
-        // 1. Look up artist by slug
-        const settings = await db.query.artistSettings.findFirst({
-          where: eq(
-            schema.artistSettings.publicSlug,
-            input.artistSlug.toLowerCase()
-          ),
-        });
+        // 1. Look up artist by slug. A name an artist moved away from still reaches that artist (and
+        // only them: no one else can take it), so a form opened from an old link is not lost.
+        const settings = (await findArtistBySlug(db, input.artistSlug))
+          ?.settings;
         if (!settings) {
           throw new TRPCError({
             code: "NOT_FOUND",
@@ -2120,6 +2115,7 @@ export const funnelRouter = router({
 
       if (
         appointment.status === "cancelled" ||
+        appointment.status === "no-show" ||
         request.amountCents >
           Math.max(
             0,
@@ -2206,6 +2202,7 @@ export const funnelRouter = router({
           // a session made across the 48 hour mark is expired, never handed out
           paymentRequestLapsed(fresh) ||
           sitting.status === "cancelled" ||
+          sitting.status === "no-show" ||
           fresh.amountCents >
             Math.max(
               0,

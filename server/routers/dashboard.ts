@@ -616,6 +616,7 @@ export const dashboardRouter = router({
         if (request.status === "paid") throw new TRPCError({ code: "CONFLICT", message: "Already paid." });
         if (request.status === "cancelled") throw new TRPCError({ code: "CONFLICT", message: "This link was closed. Send a new one." });
         if (appointment.status === "cancelled") throw new TRPCError({ code: "CONFLICT", message: "This sitting is cancelled." });
+        if (appointment.status === "no-show") throw new TRPCError({ code: "CONFLICT", message: "This sitting was marked as a no-show, so there is nothing to pay." });
         if (request.amountCents > sittingFinancials(appointment).remainingCents)
           throw new TRPCError({ code: "CONFLICT", message: "The balance changed. Send a new link." });
 

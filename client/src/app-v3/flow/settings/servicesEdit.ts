@@ -5,12 +5,19 @@ import {
   roundCents,
   type PaymentTier,
 } from "@shared/fees";
+import {
+  SERVICE_DURATION_MAX,
+  SERVICE_SITTINGS_MAX,
+  newSettingsIssues,
+  serviceBookNow,
+  servicesIssues,
+} from "@shared/settingsSchemas";
 import { formatAudShort } from "../money";
 
 /**
  * The Services card's edits on the stored list (artistSettings.services, JSON text). Each service is
  * { name, duration (minutes), price (dollars, as the public page and the Quote sheet read it),
- * description, sittings, showInFunnel, ...anything else }. The list is saved whole, so an edit
+ * description, sittings, showInFunnel, bookNow, ...anything else }. The list is saved whole, so an edit
  * changes only the fields touched and every other field of every service goes back as it came.
  */
 export type StoredService = {
@@ -20,11 +27,15 @@ export type StoredService = {
   description?: unknown;
   sittings?: unknown;
   showInFunnel?: unknown;
+  /** Clients may book it without a quote. Absent means off; stored only until booking without a
+   *  quote opens to clients. */
+  bookNow?: unknown;
   [key: string]: unknown;
 };
 
-export const SITTINGS_MAX = 52;
-export const DURATION_MAX = 1440;
+/** The same limits the server checks (shared/settingsSchemas). */
+export const SITTINGS_MAX = SERVICE_SITTINGS_MAX;
+export const DURATION_MAX = SERVICE_DURATION_MAX;
 
 /** The stored list, or null when it is not a list (shown, never replaced). */
 export function readStoredServices(raw: unknown): StoredService[] | null {
@@ -54,6 +65,7 @@ export function serviceView(s: StoredService) {
     description: typeof s.description === "string" ? s.description : "",
     sittings: Math.max(1, Math.round(num(s.sittings, 1)) || 1),
     shown: s.showInFunnel !== false,
+    bookNow: serviceBookNow(s),
   };
 }
 
@@ -88,6 +100,23 @@ export function serviceProblem(s: StoredService): string | null {
   )
     return "Enter a name, positive duration and valid price and session count.";
   return null;
+}
+
+/**
+ * Why the server would refuse this list, by the checks it uses (shared/settingsSchemas): only a
+ * problem the change brings in counts, so a service saved long ago never blocks an edit to another.
+ */
+export function listProblem(
+  storedRaw: unknown,
+  next: readonly StoredService[]
+): string | null {
+  const nextRaw = JSON.stringify(next);
+  if (nextRaw === storedRaw) return null;
+  const added = newSettingsIssues(
+    servicesIssues(nextRaw),
+    servicesIssues(storedRaw ?? null)
+  );
+  return added[0]?.message ?? null;
 }
 
 /** A rate as a percentage without float noise: 0.034 -> "3.4%". */

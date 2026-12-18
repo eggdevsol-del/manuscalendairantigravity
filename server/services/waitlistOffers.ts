@@ -10,6 +10,8 @@
      back to waiting and its client is told they are still on the waitlist.
    - returnPlanEntry: a quote that came from an offer and will never be booked puts its client back on
      the waitlist.
+   A last-minute slot offer (source 'slot_offer', waitlist.offerSlot) is never put back to waiting by
+   any of these: its person never joined the waitlist, so it is cancelled instead (closedOfferState).
 
    Lock order everywhere: (plan row), artist users row, then entries in id order. */
 import { randomUUID } from "node:crypto";
@@ -21,6 +23,7 @@ import { conflictMessage, firstBusyConflict, WRITER_KINDS } from "./busyTime";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { effectivePaymentTier } from "./paymentEntitlements";
 import { requireTierDeposit } from "../domain/fees";
+import { SLOT_TAKEN_TEXT, SLOT_WITHDRAWN_TEXT } from "../domain/waitlist";
 
 /** The most people one offer goes to. */
 export const MAX_OFFER_PEOPLE = 20;
@@ -36,6 +39,17 @@ export const CLEARED_OFFER = {
   offerGroupId: null,
   offeredAt: null,
 };
+
+/**
+ * What an entry becomes when its offer closes without a booking: a waitlist entry goes back to waiting
+ * with the offer cleared; a last-minute slot offer is cancelled, because its person never joined the
+ * waitlist and must not stay on it.
+ */
+export function closedOfferState(source: string | null | undefined) {
+  return source === "slot_offer"
+    ? { ...CLEARED_OFFER, status: "cancelled" as const }
+    : CLEARED_OFFER;
+}
 
 export const TAKEN_TEXT =
   "This time has been taken; you are still on the waitlist";
@@ -88,6 +102,8 @@ export interface OfferResult {
 
 /** True when an entry may be sent a new offer: waiting, or holding an offer whose time has passed. */
 export function canReceiveOffer(entry: Entry, now: Date) {
+  // a last-minute slot offer is not a place on the waitlist: it is never offered another time
+  if (entry.source === "slot_offer") return false;
   if (entry.status === "waiting") return true;
   if (entry.status !== "offered") return false;
   const expires = readStamp(entry.expiresAt);
@@ -313,7 +329,7 @@ export async function withdrawOffers(
   for (const entry of open) {
     const [result] = await db
       .update(s.waitlistEntries)
-      .set(CLEARED_OFFER)
+      .set(closedOfferState(entry.source))
       .where(
         and(
           eq(s.waitlistEntries.id, entry.id),
@@ -325,7 +341,8 @@ export async function withdrawOffers(
     await postSystemMessage(db, {
       conversationId: entry.conversationId,
       senderId: artistId,
-      text: WITHDRAWN_TEXT,
+      text:
+        entry.source === "slot_offer" ? SLOT_WITHDRAWN_TEXT : WITHDRAWN_TEXT,
       metadata: {
         type: "waitlist_offer_withdrawn",
         entryId: entry.id,
@@ -381,7 +398,7 @@ export async function releaseTakenOffers(
     if (entry.status !== "offered") continue;
     const [result] = await db
       .update(s.waitlistEntries)
-      .set(CLEARED_OFFER)
+      .set(closedOfferState(entry.source))
       .where(
         and(
           eq(s.waitlistEntries.id, entry.id),
@@ -395,12 +412,39 @@ export async function releaseTakenOffers(
   return released;
 }
 
-/** Tells a client whose offer or quote lost the time that they are still on the waitlist. */
+/**
+ * Tells a client whose offer or quote lost the time that they are still on the waitlist, or, for a
+ * last-minute slot offer (they never joined it), only that someone else took the time.
+ */
 export async function tellTaken(
   db: any,
-  entry: Pick<Entry, "id" | "conversationId" | "clientId" | "offerGroupId">,
+  entry: Pick<Entry, "id" | "conversationId" | "clientId" | "offerGroupId"> & {
+    source?: string | null;
+  },
   artistId: string
 ) {
+  if (entry.source === "slot_offer") {
+    await postSystemMessage(db, {
+      conversationId: entry.conversationId,
+      senderId: artistId,
+      text: SLOT_TAKEN_TEXT,
+      metadata: {
+        type: "waitlist_offer_taken",
+        entryId: entry.id,
+        offerGroupId: entry.offerGroupId ?? null,
+        source: "slot_offer",
+      },
+    });
+    await queuePush(db, {
+      toUserId: entry.clientId,
+      fromUserId: artistId,
+      title: "This time has been taken",
+      body: "Someone else took this last-minute time first.",
+      url: `/chat/${entry.conversationId}`,
+      data: { type: "waitlist_offer_taken", entryId: entry.id },
+    });
+    return;
+  }
   await postSystemMessage(db, {
     conversationId: entry.conversationId,
     senderId: artistId,
@@ -423,8 +467,9 @@ export async function tellTaken(
 
 /**
  * The waitlist entry a quote was accepted from goes back to waiting (offer fields cleared), so its
- * client stays on the waitlist when that quote will never be booked. Returns the entry, or null when
- * the quote did not come from the waitlist. Found by a plain read narrowed by the artist (so the
+ * client stays on the waitlist when that quote will never be booked; a last-minute slot offer's entry
+ * is cancelled instead (closedOfferState). Returns the entry with its source, or null when the quote
+ * did not come from the waitlist. Found by a plain read narrowed by the artist (so the
  * waitlist's artist indexes serve it), changed by primary key.
  */
 export async function returnPlanEntry(
@@ -433,7 +478,7 @@ export async function returnPlanEntry(
   planId: number
 ): Promise<Pick<
   Entry,
-  "id" | "conversationId" | "clientId" | "offerGroupId"
+  "id" | "conversationId" | "clientId" | "offerGroupId" | "source"
 > | null> {
   const [entry] = await db
     .select({
@@ -442,6 +487,7 @@ export async function returnPlanEntry(
       clientId: s.waitlistEntries.clientId,
       offerGroupId: s.waitlistEntries.offerGroupId,
       status: s.waitlistEntries.status,
+      source: s.waitlistEntries.source,
     })
     .from(s.waitlistEntries)
     .where(
@@ -454,7 +500,7 @@ export async function returnPlanEntry(
   if (!entry || entry.status !== "accepted") return null;
   await db
     .update(s.waitlistEntries)
-    .set({ ...CLEARED_OFFER, sessionPlanId: null })
+    .set({ ...closedOfferState(entry.source), sessionPlanId: null })
     .where(
       and(
         eq(s.waitlistEntries.id, entry.id),

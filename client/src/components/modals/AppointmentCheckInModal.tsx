@@ -446,7 +446,8 @@ export function AppointmentCheckInModal({
               Record as No-Show?
             </h3>
             <p className="text-xs text-muted-foreground">
-              This will cancel the booking and mark them in your records.
+              The deposit is kept, any payment link closes and the rest of the
+              time opens again. Your client is not sent a message.
             </p>
             <div className="w-full space-y-2">
               <ActionButton onClick={handleConfirmNoShow} variant="danger">

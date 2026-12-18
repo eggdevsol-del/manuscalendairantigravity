@@ -6,7 +6,7 @@ import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { getDb } from "../services/core";
 import * as schema from "../../drizzle/schema";
-import { eq, and, or, inArray, desc } from "drizzle-orm";
+import { eq, and, or, inArray, desc, ne } from "drizzle-orm";
 import * as pushService from "../services/pushService";
 import { getClientRelationships, shareStudio } from "../services/userService";
 import { toCounterpartIdentity } from "../services/identityService";
@@ -469,7 +469,9 @@ export const conversationsRouter = router({
               and(
                 eq(schema.waitlistEntries.artistId, ctx.user.id),
                 inArray(schema.waitlistEntries.clientId, clientIds),
-                inArray(schema.waitlistEntries.status, ["waiting", "offered"])
+                inArray(schema.waitlistEntries.status, ["waiting", "offered"]),
+                // a last-minute slot offer is not a place on the waitlist
+                ne(schema.waitlistEntries.source, "slot_offer")
               )
             ),
         ]);

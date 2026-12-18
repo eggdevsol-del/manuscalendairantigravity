@@ -27,6 +27,7 @@ import {
   clockWords,
   copyHours,
   dayProblem,
+  weekProblem,
   dayType,
   hoursWords,
   mergeSchedule,
@@ -174,6 +175,11 @@ export function HoursCard({
     },
     onError: e => {
       toast(readableError(e), { tone: "attention" });
+      // a refusal of the hours themselves stays in view beside them
+      if (
+        (e as { data?: { code?: string } } | null)?.data?.code === "BAD_REQUEST"
+      )
+        setError(readableError(e));
       restore();
       void utils.artistSettings.invalidate();
     },
@@ -219,9 +225,11 @@ export function HoursCard({
   const apply = (next: WorkDay[], soon = false) => {
     const now = daysRef.current;
     if (!now || unreadable) return;
-    const problem = changedDays(now, next)
-      .map(i => dayProblem(next[i]))
-      .find(Boolean);
+    const problem =
+      changedDays(now, next)
+        .map(i => dayProblem(next[i]))
+        .find(Boolean) ||
+      weekProblem(rawRef.current, mergeSchedule(rawRef.current, next));
     if (problem) {
       setError(problem);
       return;
@@ -526,9 +534,11 @@ export function HoursCard({
       toast(`Your working days already have ${LONG[sel]}’s hours`);
       return;
     }
-    const problem = changedDays(days, next)
-      .map(i => dayProblem(next[i]))
-      .find(Boolean);
+    const problem =
+      changedDays(days, next)
+        .map(i => dayProblem(next[i]))
+        .find(Boolean) ||
+      weekProblem(rawRef.current, mergeSchedule(rawRef.current, next));
     if (problem) {
       setError(problem);
       return;
@@ -550,7 +560,9 @@ export function HoursCard({
       setError("Choose at least one working day to continue.");
       return;
     }
-    const problem = days.map(dayProblem).find(Boolean);
+    const problem =
+      days.map(dayProblem).find(Boolean) ||
+      weekProblem(rawRef.current, mergeSchedule(rawRef.current, days));
     if (problem) {
       setError(problem);
       return;

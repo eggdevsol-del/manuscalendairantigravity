@@ -20,6 +20,7 @@ import {
   fmtDate,
   fmtDuration,
   sittingHref,
+  liveRequest,
   moveNeeds,
   type HomeSitting,
   type MiniDay,
@@ -31,6 +32,8 @@ import {
 import { openQuote } from "../quote";
 import { nb, type Load } from "./HomeTop";
 import { RemindForms } from "../sitting/RemindForms";
+import { LinkTracker, SendAgain } from "../thread/SendAgain";
+import { trackRequest } from "../thread/requestTracker";
 import { usePractice } from "@/features/practice/PracticeContext";
 
 export type GroupId =
@@ -313,6 +316,12 @@ function NeedsList({
           <div className="tf-home-need-main">
             <span className="tf-home-need-title">{nb(need.title)}</span>
             <span className="tf-home-need-detail">{nb(need.detail)}</span>
+            {need.kind === "unpaid" ? (
+              <LinkTracker
+                tracker={needTracker(need)}
+                className="tf-home-need-detail"
+              />
+            ) : null}
           </div>
           {/* the server reminds only before the sitting starts */}
           {need.kind === "forms" && need.sitting.start > Date.now() ? (
@@ -320,6 +329,8 @@ function NeedsList({
               <OpenNeed need={need} onOpen={onOpen} />
               <NeedRemind need={need} />
             </div>
+          ) : need.kind === "unpaid" && needTracker(need)?.canSendAgain ? (
+            <NeedLink need={need} onOpen={onOpen} />
           ) : (
             <OpenNeed need={need} onOpen={onOpen} />
           )}
@@ -407,6 +418,43 @@ function NeedRemind({ need }: { need: Need }) {
       small
       onChanged={() => void utils.projects.summary.invalidate()}
     />
+  );
+}
+
+/**
+ * Where the balance link of an owed sitting stands (sent, seen), read from its calendar row, so no
+ * project is asked for it. Null when no live link is out.
+ */
+function needTracker(need: Need) {
+  const link = liveRequest(need.sitting, Date.now());
+  return link
+    ? trackRequest(
+        { pending: link },
+        new Date(),
+        need.sitting.timeZone ?? undefined
+      )
+    : null;
+}
+
+/** Open, and Send again for a balance link that is out. A link is never sent again by itself. */
+function NeedLink({
+  need,
+  onOpen,
+}: {
+  need: Need;
+  onOpen?: (sitting: HomeSitting) => void;
+}) {
+  const utils = trpc.useUtils();
+  return (
+    <div className="tf-need-acts">
+      <OpenNeed need={need} onOpen={onOpen} />
+      <SendAgain
+        tracker={needTracker(need)}
+        first={need.sitting.first}
+        noteClassName="tf-cap"
+        onSent={() => void utils.appointments.getArtistCalendar.invalidate()}
+      />
+    </div>
   );
 }
 

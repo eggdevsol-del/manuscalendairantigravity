@@ -58,6 +58,8 @@
  * | artist_practice_sessions, offer_preferences, offer_sms_challenges, studio_members                 |
  * |                            | DELETE: purely the person's own                                        |
  * | user_blocks                | DELETE: their own blocks, and blocks against an account now unusable   |
+ * | artist_slug_history        | DELETE: link names the artist moved away from, freed with their current |
+ * |                            | one (artistSettings.publicSlug is nulled)                              |
  * | user_reports               | KEEP: safety evidence; its user links are SET NULL                     |
  */
 import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
@@ -137,6 +139,7 @@ export const DELETED_TABLES: MySqlTable[] = [
   schema.paymentMethodSettings,
   schema.instagramImports,
   schema.artistPracticeSessions,
+  schema.artistSlugHistory,
   schema.offerPreferences,
   schema.userBlocks,
   schema.offerSmsChallenges,
@@ -555,6 +558,10 @@ async function erase(db: Database, user: { id: string; role: string }) {
   await db
     .delete(s.artistPracticeSessions)
     .where(eq(s.artistPracticeSessions.artistId, id));
+  // the link names the artist moved away from: free again, like their current one below
+  await db
+    .delete(s.artistSlugHistory)
+    .where(eq(s.artistSlugHistory.userId, id));
   await db
     .update(s.artistSettings)
     .set({

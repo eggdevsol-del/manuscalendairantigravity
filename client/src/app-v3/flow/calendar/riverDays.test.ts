@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as scheduling from "../scheduling";
 import {
+  afterComma,
   buildDay,
   chunkBase,
   chunkOf,
@@ -204,6 +205,15 @@ describe("waitlist offers", () => {
   });
 });
 
+describe("a line carried on after the time", () => {
+  it("lowers a leading word but keeps an amount's capital", () => {
+    expect(afterComma("Open until Tue 22 Dec")).toBe("open until Tue 22 Dec");
+    expect(afterComma("A$200 off. Open until Tue")).toBe(
+      "A$200 off. Open until Tue"
+    );
+  });
+});
+
 describe("a day of the river", () => {
   it("puts sittings, free time, short gaps and the break in time order, on the artist's clock", () => {
     const day = buildDay(
@@ -224,6 +234,36 @@ describe("a day of the river", () => {
     expect(day.blocks.map(b => b.minutes)).toEqual([60, 270]);
     expect(day.bookedMinutes).toBe(120);
     expect(day.workMinutes).toBe(450);
+  });
+
+  it("frees the rest of today's no-show, as the server does, and draws it up to now", () => {
+    const day = buildDay(
+      input({
+        now: at(THU, 11, 5),
+        sittings: sitting({
+          status: "no-show",
+          startTime: iso(THU, 10),
+          endTime: iso(THU, 15),
+        }),
+      })
+    );
+    expect(day.segments.map(g => [g.kind, g.s, g.e])).toEqual([
+      ["sit", 600, 665],
+      ["gap", 690, 780],
+      ["break", 780, 810],
+      ["free", 810, 1080],
+    ]);
+    // a confirmed sitting at the same time keeps all of it
+    const kept = buildDay(
+      input({
+        now: at(THU, 11, 5),
+        sittings: sitting({ startTime: iso(THU, 10), endTime: iso(THU, 15) }),
+      })
+    );
+    expect(kept.segments.map(g => [g.kind, g.s, g.e])).toEqual([
+      ["sit", 600, 900],
+      ["free", 900, 1080],
+    ]);
   });
 
   it("draws an empty working day as one free block with its worth", () => {

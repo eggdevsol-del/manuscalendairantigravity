@@ -5,6 +5,11 @@ import { Redirect, Route, Switch, useLocation, useSearch } from "wouter";
 import { AnimatedSwitch } from "@/components/AnimatedSwitch";
 import { useAppointmentCheckIn } from "@/features/appointments/useAppointmentCheckIn";
 import { ArrivalToast } from "@/components/ArrivalToast";
+import { toast } from "@/app-v3/flow/Toast";
+
+/** The server marks a no-show only once the sitting has started (server/services/noShow.ts). */
+export const NO_SHOW_TOO_EARLY =
+  "You can mark a no-show once the sitting has started.";
 export default function ArtistShell() {
   return (
     <div className="artist-workspace min-h-screen">
@@ -61,6 +66,16 @@ function ArrivalOverlay() {
   }
 
   const appointment = activeCheckIn.appointment;
+  // asks again in 10 minutes, as "In 10 min" does
+  const snooze = () => {
+    setDismissed(appointment.id);
+    if (snoozeTimer.current) clearTimeout(snoozeTimer.current);
+    snoozeTimer.current = setTimeout(
+      () =>
+        setDismissed(current => (current === appointment.id ? null : current)),
+      10 * 60 * 1000
+    );
+  };
   // The sitting's own page asks the same question on its live card, and so does Home on its Now card.
   if (
     path === "/dashboard" ||
@@ -85,23 +100,23 @@ function ArrivalOverlay() {
         setDismissed(appointment.id);
       }}
       onNoShow={() => {
-        updateAppointment.mutate({
-          id: appointment.id,
-          status: "no-show",
-        });
-        setDismissed(appointment.id);
-      }}
-      onDismiss={() => {
-        setDismissed(appointment.id);
-        if (snoozeTimer.current) clearTimeout(snoozeTimer.current);
-        snoozeTimer.current = setTimeout(
-          () =>
-            setDismissed(current =>
-              current === appointment.id ? null : current
-            ),
-          10 * 60 * 1000
+        // the arrival question shows from 15 minutes before the start; a no-show can only be marked
+        // once it has started, so before then it asks again later instead
+        if (Date.now() < new Date(appointment.startTime).getTime()) {
+          toast(NO_SHOW_TOO_EARLY, { tone: "waiting" });
+          snooze();
+          return;
+        }
+        updateAppointment.mutate(
+          { id: appointment.id, status: "no-show" },
+          {
+            onSuccess: () => setDismissed(appointment.id),
+            // the question stays up, so the artist can try again or answer otherwise
+            onError: error => toast(error.message, { tone: "attention" }),
+          }
         );
       }}
+      onDismiss={snooze}
     />
   );
 }

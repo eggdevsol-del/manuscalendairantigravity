@@ -3,6 +3,11 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { PUBLIC_WEB_ORIGIN } from "@/const";
 import { useDebounce } from "@/hooks/useDebounce";
 import { trpc } from "@/lib/trpc";
+import {
+  SLUG_REASON_WORDS,
+  slugProblem,
+  type SlugStatus,
+} from "@shared/publicSlug";
 import { Button, CopyButton, TextField, Toggle } from "../controls";
 import { cx } from "../cx";
 import { Icon } from "../icons";
@@ -15,7 +20,8 @@ import { SavedTick, useSavedTick } from "./SavedTick";
 import { useSerialSave } from "./useSerialSave";
 import "./settings.css";
 
-/** The link name rule the booking link has always used: 3 to 50 lower-case letters, numbers or hyphens. */
+/** The characters a link name is made of: 3 to 50 lower-case letters, numbers or hyphens. A new name
+ *  must also pass shared/publicSlug's rules (single hyphens, not at either end, not a reserved word). */
 export const SLUG_PATTERN = /^[a-z0-9-]{3,50}$/;
 const SLUG_MAX = 50;
 const BIO_MAX = 500;
@@ -51,8 +57,10 @@ type Funnel = {
  * The preview reads the same fields as the page clients open (feed.getPublicArtistProfile). The
  * switch is held for Undo, then saved. Turning it off leaves the page up with its button reading
  * "Bookings are currently closed", so the words here say exactly that. The line about you saves as
- * typing pauses. The link name never saves by itself: a changed name must be confirmed, because the old link
- * stops working the moment it changes.
+ * typing pauses. The link name never saves by itself: a changed name must be confirmed, because the
+ * new one is what the page goes by from then on. The old name keeps opening the page and the booking
+ * request, shop and events (it is kept for the artist, so no one else can take it), and the confirm
+ * says so.
  */
 export function BookingCard({
   className,
@@ -86,10 +94,16 @@ export function BookingCard({
   const link = slug ?? savedSlug;
   const debounced = useDebounce(link, 400);
   const changed = link !== savedSlug;
+  // the rules shared with the server are checked here first; only a name that passes is sent
+  const localProblem = changed && link.length >= 3 ? slugProblem(link) : null;
   const check = trpc.funnel.checkSlugAvailability.useQuery(
     { slug: debounced },
-    { enabled: changed && SLUG_PATTERN.test(debounced) }
+    {
+      enabled: changed && debounced.length >= 3 && !slugProblem(debounced),
+      retry: false,
+    }
   );
+  const status = check.data as SlugStatus | undefined;
   const [confirming, setConfirming] = useState(false);
 
   const [bio, setBio] = useState<string | null>(null);
@@ -204,30 +218,51 @@ export function BookingCard({
     );
   }
 
-  const state: "short" | "checking" | "taken" | "free" | "error" | "same" =
-    !changed
-      ? "same"
-      : link.length < 3
-        ? "short"
+  const state:
+    | "short"
+    | "format"
+    | "reserved"
+    | "checking"
+    | "taken"
+    | "free"
+    | "own"
+    | "error"
+    | "same" = !changed
+    ? "same"
+    : link.length < 3
+      ? "short"
+      : localProblem
+        ? localProblem
         : link !== debounced || check.isFetching
           ? "checking"
           : check.isError
             ? "error"
-            : check.data?.available === false
-              ? "taken"
-              : check.data?.available
-                ? "free"
-                : "checking";
+            : status?.reason === "own"
+              ? "own"
+              : status?.available === false
+                ? status.reason === "format" || status.reason === "reserved"
+                  ? status.reason
+                  : "taken"
+                : status?.available
+                  ? "free"
+                  : "checking";
   const hint = {
-    same: savedSlug
-      ? "Letters, numbers and hyphens"
-      : "Choose a name for your link",
+    same: savedSlug ? SLUG_REASON_WORDS.own : "Choose a name for your link",
     short: "Use at least 3 letters or numbers",
+    format: SLUG_REASON_WORDS.format,
+    reserved: SLUG_REASON_WORDS.reserved,
     checking: "Checking it is free",
-    taken: "Someone already has this link name",
+    taken: SLUG_REASON_WORDS.taken,
     free: "This name is free",
-    error: "Could not check this name. Try again in a moment",
+    own: SLUG_REASON_WORDS.own,
+    error: "Couldn’t check this name. Try again in a moment",
   }[state];
+  const bad =
+    state === "short" ||
+    state === "format" ||
+    state === "reserved" ||
+    state === "taken" ||
+    state === "error";
   const url = savedSlug ? `${PUBLIC_WEB_ORIGIN}/book/${savedSlug}` : "";
 
   return shell(
@@ -367,9 +402,7 @@ export function BookingCard({
             autoComplete="off"
             spellCheck={false}
             aria-describedby={`${titleId}-slug-hint`}
-            aria-invalid={
-              state === "short" || state === "taken" ? true : undefined
-            }
+            aria-invalid={bad && state !== "error" ? true : undefined}
             onChange={e => {
               const raw = e.target.value;
               const clean = cleanSlug(raw);
@@ -398,9 +431,8 @@ export function BookingCard({
           id={`${titleId}-slug-hint`}
           className={cx(
             "tf-hint",
-            (state === "short" || state === "taken" || state === "error") &&
-              "tf-hint--bad",
-            state === "free" && "tf-hint--good"
+            bad && "tf-hint--bad",
+            (state === "free" || state === "own") && "tf-hint--good"
           )}
           role="status"
         >
@@ -555,7 +587,10 @@ function OpeningsRow({
   );
 }
 
-/** The confirm for a new link name: it says the old link stops working, and is sent once. */
+/**
+ * The confirm for a new link name: it says the old page and booking link still work but shop and
+ * event links change, and it is sent once.
+ */
 function SlugSheet({
   open,
   from,
@@ -591,10 +626,15 @@ function SlugSheet({
       await onConfirm();
       onClose();
     } catch (e) {
+      // the server's own refusals (taken in the same moment, a name it will not give) come through
+      // as they are; anything else may hide that the name went, so ask again
+      const code = (e as { data?: { code?: string } } | null)?.data?.code;
       setError(
-        (await isTaken())
-          ? "Someone else has that link name now. Close this and try another."
-          : readableError(e)
+        code === "CONFLICT" || code === "BAD_REQUEST"
+          ? readableError(e)
+          : (await isTaken())
+            ? "Someone else has that link name now. Close this and try another."
+            : readableError(e)
       );
     } finally {
       sending.current = false;
@@ -627,9 +667,9 @@ function SlugSheet({
             <b>
               {host()}/book/{from}
             </b>
-            , stops working straight away. Anyone who opens it sees an error
-            page instead of yours. Change it wherever you have shared it: your
-            Instagram bio, your website, messages.
+            , still opens your page, booking form, shop and events, and no one
+            else can take it. Use the new one from now on wherever you share it:
+            your Instagram bio, your website, messages.
           </p>
         )}
         {error ? (

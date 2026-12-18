@@ -58,6 +58,8 @@ export async function firstBusyConflict(
   if (kinds.includes("sitting"))
     for (const a of m.tables.appointments ?? []) {
       if (a.artistId !== artistId || a.status === "cancelled") continue;
+      // as busyTime.ts: a no-show's time is free unless freeNoShows is false
+      if (a.status === "no-show" && opts.freeNoShows !== false) continue;
       if (opts.excludeAppointmentId && a.id === opts.excludeAppointmentId)
         continue;
       if (overlaps(start, end, at(a.startTime), at(a.endTime)))

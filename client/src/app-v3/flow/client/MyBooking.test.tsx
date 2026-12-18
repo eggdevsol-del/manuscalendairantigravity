@@ -53,7 +53,10 @@ vi.mock("@/lib/trpc", () => {
   });
   return {
     trpc: {
-      appointments: { getClientBookings: q("bookings") },
+      appointments: {
+        getClientBookings: q("bookings"),
+        update: mut("appointments.update"),
+      },
       sessionPlans: { getByClient: q("plans") },
       conversations: { list: q("conversations") },
       waitlist: {
@@ -61,6 +64,7 @@ vi.mock("@/lib/trpc", () => {
         join: mut("waitlist.join"),
         leave: mut("waitlist.leave"),
         accept: mut("waitlist.accept"),
+        takeAsMove: mut("waitlist.takeAsMove"),
       },
       clientProfile: { getConsentForms: q("consent") },
       aftercare: { getForBooking: q("aftercare") },
@@ -668,5 +672,356 @@ describe("Need to move?", () => {
     render(<MyBooking />);
     openMove();
     expect(screen.getByText(/no free time of this length/)).toBeTruthy();
+  });
+});
+
+/* ---------------------------------------------------------------- batch 4: offers, moves, arriving */
+const offeredEntry = (p: Record<string, unknown> = {}) => ({
+  id: 45,
+  conversationId: 102,
+  note: null,
+  status: "offered",
+  startsAt: day(2),
+  durationMinutes: 240,
+  estimateCents: 60000,
+  depositCents: 15000,
+  expiresAt: day(1),
+  sessionPlanId: null,
+  planStatus: null,
+  expired: false,
+  ...p,
+});
+
+describe("a last-minute time", () => {
+  it("shows the reduced price against the usual one and takes it like any offer", () => {
+    given({
+      upcoming: [sitting({ endsAt: day(5, 3) })],
+      waitlist: [
+        offeredEntry({
+          source: "slot_offer",
+          serviceName: "Flash",
+          estimateCents: 45000,
+          listEstimateCents: 60000,
+        }),
+      ],
+    });
+    render(<MyBooking />);
+    const card = screen.getByRole("region", { name: "A last-minute time" });
+    expect(card.textContent).toMatch(/Flash/);
+    expect(card.textContent).toMatch(/usually/);
+    act(() => {
+      fireEvent.click(
+        within(card).getByRole("button", {
+          name: "Take it, review the deposit",
+        })
+      );
+    });
+    expect(m.calls).toEqual([{ proc: "waitlist.accept", input: { id: 45 } }]);
+  });
+
+  it("is never shown as a place on the waitlist", () => {
+    given({
+      upcoming: [sitting({ balanceDueCents: 0 })],
+      waitlist: [offeredEntry({ source: "slot_offer" })],
+    });
+    render(<MyBooking />);
+    fireEvent.click(screen.getByRole("button", { name: /Earlier time/ }));
+    expect(
+      screen
+        .getByRole("switch", { name: "Tell me if an earlier time opens" })
+        .getAttribute("aria-checked")
+    ).toBe("false");
+  });
+});
+
+describe("taking an earlier time instead of a booking", () => {
+  it("offers the move when a later sitting is the same length, with no deposit to pay", () => {
+    m.results["waitlist.takeAsMove"] = {
+      moved: true,
+      appointmentId: 501,
+      startsAt: day(2),
+    };
+    given({
+      upcoming: [sitting()],
+      waitlist: [offeredEntry()],
+    });
+    render(<MyBooking />);
+    const card = screen.getByRole("region", {
+      name: "An earlier time has opened",
+    });
+    expect(card.textContent).toMatch(/nothing to pay now/);
+    act(() => {
+      fireEvent.click(
+        within(card).getByRole("button", {
+          name: "Take it instead of my booking",
+        })
+      );
+    });
+    expect(m.calls).toEqual([
+      {
+        proc: "waitlist.takeAsMove",
+        input: { id: 45, appointmentId: 501 },
+      },
+    ]);
+    expect(m.toasts[0].text).toMatch(/^Your booking moved to/);
+    // the new-booking way is still there
+    expect(
+      within(card).getByRole("button", {
+        name: "Take it as a new booking, review the deposit",
+      })
+    ).toBeTruthy();
+  });
+
+  it("does not offer the move for a sitting of another length", () => {
+    given({
+      upcoming: [sitting()],
+      waitlist: [offeredEntry({ durationMinutes: 180 })],
+    });
+    render(<MyBooking />);
+    expect(
+      screen.queryByRole("button", { name: "Take it instead of my booking" })
+    ).toBeNull();
+  });
+
+  it("shows the server's refusal and reads the offers again", () => {
+    m.errors["waitlist.takeAsMove"] = {
+      message: "This offer is for a different length; ask your artist",
+    };
+    given({ upcoming: [sitting()], waitlist: [offeredEntry()] });
+    render(<MyBooking />);
+    act(() => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Take it instead of my booking" })
+      );
+    });
+    expect(m.calls.map(c => c.proc)).toEqual(["waitlist.takeAsMove"]);
+  });
+});
+
+describe("an offer that closed", () => {
+  it("says the time was taken by someone else, and that they are still waiting", () => {
+    given({
+      upcoming: [sitting()],
+      waitlist: [
+        offeredEntry({
+          status: "waiting",
+          startsAt: null,
+          expiresAt: null,
+          news: {
+            kind: "taken",
+            at: day(0, -1),
+            text: "This time has been taken; you are still on the waitlist",
+          },
+        }),
+      ],
+    });
+    render(<MyBooking />);
+    const card = screen.getByRole("region", {
+      name: "An offered time has closed",
+    });
+    expect(card.textContent).toMatch(
+      /taken by someone else\. You are still on the waitlist/
+    );
+  });
+
+  it("says a deposit paid too late is being refunded in full, in the server's words", () => {
+    for (const text of [
+      "This time was taken just before your payment. Your deposit is being refunded in full.",
+      "This quote was closed just before your payment. Your deposit is being refunded in full.",
+    ]) {
+      given({
+        upcoming: [sitting()],
+        waitlist: [
+          offeredEntry({
+            status: "waiting",
+            news: { kind: "refunded", at: day(0, -2), text },
+          }),
+        ],
+      });
+      const { unmount } = render(<MyBooking />);
+      // a quote closed just before payment is never told the time was taken
+      expect(
+        screen.getByRole("region", { name: "An offered time has closed" })
+          .textContent
+      ).toContain(text);
+      unmount();
+    }
+  });
+
+  it("forgets it after two days", () => {
+    given({
+      upcoming: [sitting()],
+      waitlist: [
+        offeredEntry({
+          status: "waiting",
+          news: { kind: "taken", at: day(-3), text: "taken" },
+        }),
+      ],
+    });
+    render(<MyBooking />);
+    expect(
+      screen.queryByRole("region", { name: "An offered time has closed" })
+    ).toBeNull();
+  });
+});
+
+describe("changing what they wait for", () => {
+  it("saves a new note and service through join", () => {
+    given({
+      upcoming: [sitting({ balanceDueCents: 0 })],
+      waitlist: [
+        offeredEntry({
+          id: 44,
+          status: "waiting",
+          note: "Mornings",
+          serviceName: "Flash",
+          startsAt: null,
+        }),
+      ],
+    });
+    m.data.settings = {
+      services: JSON.stringify([
+        { name: "Flash", duration: 120 },
+        { name: "Day session", duration: 360 },
+        { name: "Hidden", duration: 60, showInFunnel: false },
+      ]),
+    };
+    render(<MyBooking />);
+    fireEvent.click(screen.getByRole("button", { name: /Earlier time/ }));
+    expect(screen.getByText("Waiting for: Flash")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change note or service" })
+    );
+    const chips = screen.getByRole("group", {
+      name: "What you are waiting for",
+    });
+    expect(within(chips).queryByText("Hidden")).toBeNull();
+    fireEvent.click(within(chips).getByText("Day session"));
+    fireEvent.change(screen.getByLabelText("Your note for Kai"), {
+      target: { value: " Any weekday " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.calls).toEqual([
+      {
+        proc: "waitlist.join",
+        input: {
+          conversationId: 102,
+          note: "Any weekday",
+          serviceName: "Day session",
+        },
+      },
+    ]);
+  });
+});
+
+describe("changing only the note", () => {
+  const waiting = (serviceName: string) =>
+    given({
+      upcoming: [sitting({ balanceDueCents: 0 })],
+      waitlist: [
+        offeredEntry({
+          id: 44,
+          status: "waiting",
+          note: "Mornings",
+          serviceName,
+          startsAt: null,
+        }),
+      ],
+    });
+  const editNote = () => {
+    render(<MyBooking />);
+    fireEvent.click(screen.getByRole("button", { name: /Earlier time/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change note or service" })
+    );
+    fireEvent.change(screen.getByLabelText("Your note for Kai"), {
+      target: { value: "Afternoons" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  };
+  const saved = () => [
+    {
+      proc: "waitlist.join",
+      input: { conversationId: 102, note: "Afternoons" },
+    },
+  ];
+
+  it("keeps the service when the artist's services have not loaded", () => {
+    waiting("Fine line");
+    m.data.settings = undefined;
+    editNote();
+    expect(m.calls).toEqual(saved());
+  });
+
+  it("keeps a saved service the artist no longer lists", () => {
+    waiting("Fine line");
+    m.data.settings = {
+      services: JSON.stringify([{ name: "Flash", duration: 120 }]),
+    };
+    editNote();
+    expect(m.calls).toEqual(saved());
+  });
+
+  it("clears the service only when the client chooses Anything", () => {
+    waiting("Flash");
+    m.data.settings = {
+      services: JSON.stringify([{ name: "Flash", duration: 120 }]),
+    };
+    render(<MyBooking />);
+    fireEvent.click(screen.getByRole("button", { name: /Earlier time/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change note or service" })
+    );
+    const chips = screen.getByRole("group", {
+      name: "What you are waiting for",
+    });
+    fireEvent.click(within(chips).getByText("Anything"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.calls).toEqual([
+      {
+        proc: "waitlist.join",
+        input: { conversationId: 102, note: "Mornings", serviceName: null },
+      },
+    ]);
+  });
+});
+
+describe("arriving", () => {
+  it("checks in on the sitting's day and shows the server's refusal", () => {
+    given({ upcoming: [sitting({ startsAt: day(0, 1), endsAt: day(0, 4) })] });
+    m.errors["appointments.update"] = {
+      message: "You can check in on the day of your sitting.",
+    };
+    render(<MyBooking />);
+    fireEvent.click(screen.getByRole("button", { name: "I have arrived" }));
+    expect(m.calls).toEqual([
+      { proc: "appointments.update", input: { id: 501, clientArrived: 1 } },
+    ]);
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /check in on the day of your sitting/
+    );
+  });
+
+  it("is not offered on another day", () => {
+    given({ upcoming: [sitting()] });
+    render(<MyBooking />);
+    expect(screen.queryByRole("button", { name: "I have arrived" })).toBeNull();
+  });
+
+  it("says since when they have been in the chair", () => {
+    given({
+      upcoming: [
+        sitting({
+          startsAt: day(0, 1),
+          endsAt: day(0, 4),
+          arrivedAt: "2026-12-18T00:04:00.000Z",
+        }),
+      ],
+    });
+    render(<MyBooking />);
+    expect(screen.getByRole("region", { name: "Arrived" }).textContent).toMatch(
+      /In the chair since 11:04 am/
+    );
+    expect(screen.queryByRole("button", { name: "I have arrived" })).toBeNull();
   });
 });

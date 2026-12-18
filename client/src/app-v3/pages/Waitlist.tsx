@@ -32,6 +32,11 @@ export default function Waitlist() {
   const query = trpc.waitlist.list.useQuery(undefined, {
     refetchInterval: 30000,
   });
+  // the artist's last-minute slot offers are a posted time, not people waiting: the calendar shows
+  // them, with their count and discount, so this list shows only who joined the waitlist
+  const shown = query.data?.filter(
+    row => !(artist && row.source === "slot_offer")
+  );
   const [offering, setOffering] = useState<number | null>(null);
   const [checkout, setCheckout] = useState<{
     id: number;
@@ -125,8 +130,8 @@ export default function Waitlist() {
         onRetry={() => query.refetch()}
       />
       {error && <p role="alert">{error.message}</p>}
-      {artist && <WaitingRow rows={query.data || []} />}
-      {query.data?.length === 0 && (
+      {artist && <WaitingRow rows={shown || []} />}
+      {shown?.length === 0 && (
         <Panel>
           <p>
             {artist
@@ -135,7 +140,7 @@ export default function Waitlist() {
           </p>
         </Panel>
       )}
-      {query.data?.map(row => (
+      {shown?.map(row => (
         <Panel key={row.id}>
           <div className="v3-inline">
             <h2>{row.name || (artist ? "Client" : "Artist")}</h2>

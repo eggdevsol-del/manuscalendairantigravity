@@ -257,6 +257,77 @@ try {
   for (const [table, index] of batchThreeIndexes)
     if (!(await indexExists(table, index)))
       throw new Error(`${table}.${index} is missing after the batch 3 migration.`);
+  // Server batch 4, in deploy order: server/migrations/20261219-slot-offers.sql (last-minute times
+  // offered to a chosen audience; every existing entry is a waitlist entry), 20261219-waitlist-moves.sql
+  // (the sitting an offer moved), 20261219-ledger-payout-link.sql (the Stripe payout each card payment
+  // went out in) and 20261219-slug-history.sql (link names an artist moved away from keep pointing to
+  // them). Additive: defaulted or nullable columns, one index and one new empty table, each added only
+  // when missing. No records are changed.
+  const batchFourColumns = [
+    ["waitlist_entries", "source", "ENUM('waitlist','slot_offer') NOT NULL DEFAULT 'waitlist'"],
+    ["waitlist_entries", "listEstimateCents", "INT NULL"],
+    ["waitlist_entries", "movedAppointmentId", "INT NULL"],
+    ["payment_ledger", "stripePayoutId", "VARCHAR(255) NULL"],
+    ["payment_ledger", "payoutArrivalDate", "DATETIME NULL"],
+    ["payment_ledger", "payoutPaidAt", "DATETIME NULL"],
+  ];
+  for (const [table, column, definition] of batchFourColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  // waitlist_entries.source must offer 'slot_offer'. Appended after the values already there only
+  // when it is missing, so MySQL changes only the column's definition.
+  const sourceValues = async () => {
+    const [rows] = await db.query(
+      "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='waitlist_entries' AND COLUMN_NAME='source'"
+    );
+    const match = /^enum\((.*)\)$/i.exec(rows[0]?.COLUMN_TYPE ?? "");
+    if (!match)
+      throw new Error(
+        "Unexpected waitlist_entries.source definition. Review the migration before deployment."
+      );
+    return [...match[1].matchAll(/'((?:[^']|'')*)'/g)].map(m => m[1].replace(/''/g, "'"));
+  };
+  const currentSources = await sourceValues();
+  if (!currentSources.includes("slot_offer")) {
+    if (!currentSources.includes("waitlist"))
+      throw new Error(
+        "waitlist_entries.source has no 'waitlist' value. Review the migration before deployment."
+      );
+    const values = [...currentSources, "slot_offer"]
+      .map(value => `'${value.replace(/'/g, "''")}'`)
+      .join(",");
+    await db.query(
+      `ALTER TABLE waitlist_entries MODIFY COLUMN source ENUM(${values}) NOT NULL DEFAULT 'waitlist'`
+    );
+  }
+  const batchFourIndexes = [
+    ["payment_ledger", "ledger_payout_idx", "(stripePayoutId)"],
+  ];
+  for (const [table, index, columns] of batchFourIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD INDEX \`${index}\` ${columns}`);
+  }
+  await db.query(`CREATE TABLE IF NOT EXISTS artist_slug_history (
+ slug varchar(50) NOT NULL,
+ userId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ retiredAt timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (slug),
+ CONSTRAINT slug_history_user_fk FOREIGN KEY (userId) REFERENCES users (id) ON DELETE CASCADE
+ )`);
+  for (const [table, column] of batchFourColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 4 migration.`);
+  if (!(await sourceValues()).includes("slot_offer"))
+    throw new Error("waitlist_entries.source has no 'slot_offer' value after the batch 4 migration.");
+  for (const [table, index] of batchFourIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 4 migration.`);
+  for (const column of ["slug", "userId", "retiredAt"])
+    if (!(await columnExists("artist_slug_history", column)))
+      throw new Error(`artist_slug_history.${column} is missing after the batch 4 migration.`);
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

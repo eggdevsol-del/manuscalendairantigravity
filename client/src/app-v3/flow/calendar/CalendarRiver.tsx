@@ -21,6 +21,7 @@ import { Ring, hueOf } from "../Ring";
 import * as scheduling from "../scheduling";
 import {
   CANCELLED_WORDS,
+  afterComma,
   dayLong,
   dayShort,
   dayStart,
@@ -360,11 +361,12 @@ function segmentNode(
           <span className="tf-cal-free-text">
             <span className="tf-cal-free-main">
               <i className="tf-dot tf-dot--waiting" aria-hidden="true" />
+              {g.offer.slot ? <Icon name="tag" size={14} /> : null}
               <b>{words.title}</b>
             </span>
             <span className="tf-cal-free-sub">
               {shortRange(g.offer.start, g.offer.end, zone)},{" "}
-              {words.sub.charAt(0).toLowerCase() + words.sub.slice(1)}
+              {afterComma(words.sub)}
             </span>
           </span>
           <span className="tf-chip">View</span>
@@ -593,6 +595,8 @@ export function daySignature(day: DayModel): string {
               g.e,
               g.offer.people.map(x => [x.id, x.accepted]),
               g.offer.expiresAt,
+              g.offer.slot?.count ?? null,
+              g.offer.slot?.discountCents ?? null,
             ]
           : g.kind === "busy"
             ? [g.kind, g.s, g.e, g.busy.title]

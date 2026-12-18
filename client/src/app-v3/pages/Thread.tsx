@@ -43,6 +43,8 @@ import {
   Composer,
   FormsReminderLine,
   InfoSheet,
+  MovedLine,
+  WaitlistOfferCard,
   InviteCard,
   LegacyBookingCard,
   PaymentRequestCard,
@@ -59,6 +61,7 @@ import {
   isWritten,
   kindOf,
   layoutStream,
+  offerLineKind,
   pinnedLine,
   quickReplies,
   when,
@@ -295,6 +298,14 @@ export function Thread({
   function body(m: (typeof messages)[number], k: MessageKind, own: boolean) {
     const metadata = objectFromJson(m.metadata);
     const text = m.messageType === "text" ? m.content : messageText(m.content);
+    // waitlist lines with cards of their own (kindOf reads them as pills)
+    const line = offerLineKind(m);
+    if (line?.kind === "waitoffer")
+      return (
+        <WaitlistOfferCard metadata={metadata} side={side} onChange={refresh} />
+      );
+    if (line?.kind === "moved")
+      return <MovedLine text={text} metadata={metadata} conversationId={id} />;
     switch (k.kind) {
       case "reschedule":
         return <RescheduleCard id={k.requestId} onChange={refresh} />;
@@ -670,10 +681,12 @@ export function Thread({
             k.kind === "promo" &&
             k.offerId !== activeOffer?.id &&
             offers.some(o => o.id === k.offerId);
+          const offerLine = offerLineKind(m)?.kind;
           const pill =
-            k.kind === "pill" ||
-            k.kind === "forms" ||
-            (k.kind === "promo" && !promoCard);
+            offerLine !== "waitoffer" &&
+            (k.kind === "pill" ||
+              k.kind === "forms" ||
+              (k.kind === "promo" && !promoCard));
           const card = !written && !pill;
           return (
             <Fragment key={entry.key}>

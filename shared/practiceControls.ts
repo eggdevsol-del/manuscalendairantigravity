@@ -161,8 +161,16 @@ export function practiceSessions(s: PracticeState) {
     items.reduce((sum: number, item: any) => sum + item.depositCents, 0) ===
       s.booking.deposit;
   return s.booking.dates.map((date, i) => {
+    // a sitting whose times appointments.update changed (Add an hour) keeps them
+    const changed = s.sandbox?.sittingTimes?.[i + 1];
     const startsAt =
-      s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`;
+      changed?.startsAt ??
+      s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ??
+      `${date}T09:00:00+10:00`;
+    const endsAt =
+      changed?.endsAt ??
+      s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ??
+      `${date}T17:00:00+10:00`;
     const arrival = arrivalOf(s, i + 1, startsAt);
     return {
       id: i + 1,
@@ -174,14 +182,10 @@ export function practiceSessions(s: PracticeState) {
       sessionTotal: count,
       projectName: s.sandbox?.projectName ?? "Botanical forearm",
       title: s.sandbox?.projectName ?? "Full-day tattoo",
-      startsAt:
-        s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`,
-      endsAt:
-        s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ?? `${date}T17:00:00+10:00`,
-      startTime:
-        s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ?? `${date}T09:00:00+10:00`,
-      endTime:
-        s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ?? `${date}T17:00:00+10:00`,
+      startsAt,
+      endsAt,
+      startTime: startsAt,
+      endTime: endsAt,
       timeZone: s.sandbox?.timeZone ?? "Australia/Brisbane",
       status: arrival.done
         ? "completed"
@@ -212,8 +216,9 @@ export function practiceSessions(s: PracticeState) {
       depositCents: preserveDeposits
         ? items[i].depositCents
         : splitCents(s.booking.deposit, count, i),
-      durationMinutes:
-        s.sandbox?.plans?.[0]?.items?.[i]?.durationMinutes ?? 480,
+      durationMinutes: changed
+        ? Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60000)
+        : (s.sandbox?.plans?.[0]?.items?.[i]?.durationMinutes ?? 480),
       formsStatus: s.booking.forms,
       pendingRequest:
         s.booking.status === "awaiting final payment"
@@ -1021,6 +1026,30 @@ export function mutatePracticeControl(
     }
     case "appointments.update": {
       const id = Number(raw.id) || 1;
+      if (raw.startTime || raw.endTime) {
+        // a new start or end (Add an hour), checked as the server does: still after the start, and
+        // clear of the practice's other sittings
+        const sitting = practiceSessions(s).find(a => a.id === id);
+        if (!sitting) throw new Error("Practice sitting not found.");
+        const start = new Date(raw.startTime ?? sitting.startsAt);
+        const end = new Date(raw.endTime ?? sitting.endsAt);
+        if (!(+end > +start))
+          throw new Error("Choose an end after the start.");
+        if (
+          practiceSessions(s).some(
+            a =>
+              a.id !== id &&
+              a.status !== "cancelled" &&
+              +new Date(a.startsAt) < +end &&
+              +new Date(a.endsAt) > +start
+          )
+        )
+          throw new Error("This time is already booked.");
+        b.sittingTimes = {
+          ...b.sittingTimes,
+          [id]: { startsAt: start.toISOString(), endsAt: end.toISOString() },
+        };
+      }
       if (raw.status) s.booking.status = raw.status;
       if (raw.clientArrived) {
         // the server stores clientArrived = 1 and the arrival time; status stays confirmed

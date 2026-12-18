@@ -8,7 +8,9 @@
    a sitting that began before the window still blocks the part of it that it covers.
 
    Sources:
-   - sitting   appointments that are not cancelled. A no-show keeps its time unless freeNoShows is set.
+   - sitting   appointments that are not cancelled or a no-show. A no-show can only be marked once its
+               sitting has started (noShow.ts), so freeing it opens only the rest of that sitting's
+               time. Pass freeNoShows: false to count no-shows as busy (history, not booking).
    - hold      a pending reschedule request holds its proposed time until it expires.
    - offer     a live waitlist offer (status offered, not expired, with a time) holds that time. One
                time offered to several people at once shares an offerGroupId and is one range.
@@ -82,7 +84,7 @@ export interface BusyOptions {
   excludeOfferGroupId?: string | number | null;
   /** Read the artist's connected calendar too (readers only). */
   includeExternal?: boolean;
-  /** Let a no-show's time be booked again. Off: a no-show keeps its time, as today. */
+  /** Let a no-show's time be booked again. On unless set to false, which keeps a no-show busy. */
   freeNoShows?: boolean;
   /** Only these sources. Defaults: every source for busyRanges, WRITER_KINDS for firstBusyConflict. */
   kinds?: readonly BusyKind[];
@@ -152,7 +154,7 @@ async function sittings(
     eq(s.appointments.artistId, artistId),
     notInArray(
       s.appointments.status,
-      opts.freeNoShows ? ["cancelled", "no-show"] : ["cancelled"]
+      opts.freeNoShows === false ? ["cancelled"] : ["cancelled", "no-show"]
     ),
     lt(s.appointments.startTime, stamp(w.to)),
     gt(s.appointments.endTime, stamp(w.from)),

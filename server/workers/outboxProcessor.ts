@@ -78,6 +78,12 @@ export async function deliverOutboxItem(
     await fulfilSupplierOrder(db, payload.orderId);
     return;
   }
+  if (item.eventType === "payout_reconcile") {
+    // links a Connect payout's card payments to it ("Lands Fri"); a Stripe error throws for retry
+    const { reconcilePayout } = await import("../services/payoutReconcile");
+    await reconcilePayout(db, payload.account, payload.payoutId);
+    return;
+  }
   if (
     ["balance.requested", "additional.requested", "proposal.accepted"].includes(
       item.eventType

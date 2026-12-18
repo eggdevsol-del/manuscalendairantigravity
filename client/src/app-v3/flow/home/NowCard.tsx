@@ -41,11 +41,16 @@ import {
   nowPhase,
   sittingHref,
   type HomeSitting,
+  type RowPendingRequest,
 } from "./homeData";
 import { nb, type Load } from "./HomeTop";
 import { trackRequest, type TrackedPending } from "../thread/requestTracker";
 import { LinkTracker, SendAgain } from "../thread/SendAgain";
 import { dayKeyOf, scheduleZone } from "../scheduling";
+import {
+  describeOutsideHours,
+  outsideHoursFromError,
+} from "@shared/businessHours";
 
 /** What Home knows about a sitting beyond its calendar row. `undefined` means not known yet. */
 export interface SittingExtras {
@@ -71,20 +76,7 @@ export interface SittingExtras {
   requestLoad?: Load;
 }
 
-/**
- * A sitting's open payment link as its calendar row carries it (appointments.getArtistCalendar):
- * the artist's tracking fields and whether it has lapsed. Never its token.
- */
-export interface RowPendingRequest {
-  id: number;
-  amountCents: number;
-  createdAt?: string | null;
-  lastSentAt?: string | null;
-  sendCount?: number | null;
-  seenAt?: string | null;
-  expiresAt?: string | null;
-  expired?: boolean;
-}
+export type { RowPendingRequest };
 
 /**
  * The balance request of a sitting read from its calendar row, in the shape the Now card takes, so
@@ -139,6 +131,8 @@ function storedTime(value: string): number {
     ? new Date(text).getTime()
     : new Date(text.replace(" ", "T") + "Z").getTime();
 }
+
+const HOUR_MS = 3600000;
 
 /** A CONFLICT is the server saying no in words written for the artist; show them as given. */
 const conflictWords = (error: unknown): string | null =>
@@ -269,7 +263,7 @@ export function NowCard({
   sitting: s,
   now,
   tier,
-  extras,
+  extras: given,
   onChanged,
   onPreviewTotal,
   header = true,
@@ -277,12 +271,27 @@ export function NowCard({
   onNoShow,
 }: NowCardProps) {
   const phase = nowPhase(s, now);
+  // the calendar row says which link is out, so no project needs asking for it
+  const fromRow =
+    s.request === undefined
+      ? undefined
+      : rowRequestExtras({ pendingRequest: s.request });
+  const extras: SittingExtras | undefined = fromRow
+    ? { ...given, ...fromRow, requestLoad: "ready" }
+    : given;
   const [panel, setPanel] = useState<Panel>(null);
   const [noShow, setNoShow] = useState(false);
   // the server's words when it refused to send the balance request, until the next try
   const [refusal, setRefusal] = useState<string | null>(null);
   // the server's words when it refused Arrived (not the sitting's day, no longer booked)
   const [arriveRefusal, setArriveRefusal] = useState<string | null>(null);
+  // why Add an hour was refused: the time is taken, or it runs past the working day (which the
+  // artist may confirm for this one time)
+  const [extendRefusal, setExtendRefusal] = useState<{
+    words: string;
+    confirmKey?: string;
+    end: number;
+  } | null>(null);
   const finishBar = useRef<SlideBarHandle>(null);
   const cashBar = useRef<SlideBarHandle>(null);
   const requestBar = useRef<SlideBarHandle>(null);
@@ -293,6 +302,7 @@ export function NowCard({
     setPanel(null);
     setRefusal(null);
     setArriveRefusal(null);
+    setExtendRefusal(null);
   }, [phase]);
 
   const update = trpc.appointments.update.useMutation();
@@ -457,7 +467,40 @@ export function NowCard({
   const changeTotal = (cents: number) =>
     adjust.confirm({ cents, turn: ++latestAdjust.current });
 
-  const busy = finish.pending || ask.pending || cash.pending;
+  /* Add an hour: only the end moves, so the price stays as it is. The server checks the hour is free
+     and inside the working day, and tells the client the new end. */
+  const extend = useConfirmed<{ end: number; confirmed: string[] }>({
+    run: v =>
+      update.mutateAsync({
+        id: s.id,
+        endTime: new Date(v.end).toISOString(),
+        ...(v.confirmed.length ? { confirmedOutsideHours: v.confirmed } : {}),
+      }),
+    optimistic: () => {
+      setExtendRefusal(null);
+    },
+    text: v => `Adding an hour, to ${fmtTime(v.end)}`,
+    doneText: v => `${s.first}’s sitting now ends at ${fmtTime(v.end)}`,
+    undoneText: "No hour added. Nothing was sent",
+    onError: (error, v) => {
+      const issue = outsideHoursFromError(error)?.[0];
+      setExtendRefusal(
+        issue
+          ? {
+              words: `${describeOutsideHours(issue)}.`,
+              // the server's key covers exactly this start and the new end
+              confirmKey: issue.key,
+              end: v.end,
+            }
+          : { words: readableError(error), end: v.end }
+      );
+    },
+    onDone: () => changed(),
+  });
+  const addHour = (confirmed: string[] = []) =>
+    extend.confirm({ end: s.end + HOUR_MS, confirmed });
+
+  const busy = finish.pending || ask.pending || cash.pending || extend.pending;
   const toggle = (id: Exclude<Panel, null>) =>
     setPanel(open => (open === id ? null : id));
   /* Escape closes an open Adjust or cash panel before it closes anything else */
@@ -637,6 +680,38 @@ export function NowCard({
             </StatusLine>
           )}
         </div>
+        <div className="tf-now-chips">
+          <Button
+            small
+            icon="clock"
+            disabled={busy || adjust.pending}
+            aria-label={`Add an hour: ${s.first} finishes at ${fmtTime(s.end + HOUR_MS)}`}
+            onClick={() => addHour()}
+          >
+            Add an hour
+          </Button>
+          <span className="tf-cap">
+            {nb(`Ends ${fmtTime(s.end)}. The price stays the same`)}
+          </span>
+        </div>
+        {extendRefusal ? (
+          <div className="tf-now-chips" role="alert">
+            <span className="tf-cap">
+              {extendRefusal.confirmKey
+                ? `Until ${fmtTime(extendRefusal.end)} is outside your hours. ${extendRefusal.words}`
+                : extendRefusal.words}
+            </span>
+            {extendRefusal.confirmKey ? (
+              <Button
+                small
+                disabled={busy}
+                onClick={() => addHour([extendRefusal.confirmKey!])}
+              >
+                Add it anyway
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {panel === "adjust" ? (
           <div className="tf-now-panel">
             <KV label="Total now" value={formatAud(s.estimateCents)} />

@@ -10,11 +10,21 @@ const m = vi.hoisted(() => ({
   insert: vi.fn(),
   settings: {} as any,
   offer: {} as any,
+  closeMoves: vi.fn(),
+  order: [] as string[],
+}));
+// the artist's own move answers a waiting move request; the closing itself is rescheduleApproval's
+vi.mock("../services/rescheduleApproval", async importOriginal => ({
+  ...(await importOriginal<typeof import("../services/rescheduleApproval")>()),
+  closePendingMoveRequests: m.closeMoves,
 }));
 vi.mock("../db", () => ({
   getAppointment: async () => m.appointment,
   getArtistSettings: async () => m.settings,
-  updateAppointment: m.update,
+  updateAppointment: (...args: unknown[]) => {
+    m.order.push("update");
+    return m.update(...args);
+  },
   createMessage: m.message,
   checkAppointmentOverlap: m.overlap,
   findAppointmentConflict: m.conflict,
@@ -56,6 +66,11 @@ const caller = () =>
   } as any);
 beforeEach(() => {
   vi.clearAllMocks();
+  m.order = [];
+  m.closeMoves.mockImplementation(async () => {
+    m.order.push("close");
+    return 1;
+  });
   m.appointment = {
     id: 4,
     artistId: "artist",
@@ -246,4 +261,77 @@ it("rejects an unchanged sitting without recording or notifying a reschedule", a
   expect(m.update).not.toHaveBeenCalled();
   expect(m.message).not.toHaveBeenCalled();
   expect(m.insert).not.toHaveBeenCalled();
+});
+
+describe("a plain move and the move request waiting on the sitting", () => {
+  it("closes the waiting request in the same transaction, after the move is saved, and names it once in the move's line", async () => {
+    await caller().reschedule({ ...input, allowOutsideOfferDates: true });
+    // quietly: the move's own line and push say it, so the client hears once
+    expect(m.closeMoves).toHaveBeenCalledWith(
+      expect.anything(),
+      4,
+      "artist",
+      undefined,
+      { quiet: true }
+    );
+    expect(m.order).toEqual(["update", "close"]);
+    expect(m.message).toHaveBeenCalledOnce();
+    expect(m.message.mock.calls[0][0].content).toMatch(
+      / The move request is closed\.$/
+    );
+    expect(m.insert).toHaveBeenCalledOnce();
+    expect(JSON.parse(m.insert.mock.calls[0][0].payloadJson).body).toMatch(
+      / The move request is closed\.$/
+    );
+  });
+
+  it("says nothing of a move request when none was waiting", async () => {
+    m.closeMoves.mockResolvedValue(0);
+    await caller().reschedule({ ...input, allowOutsideOfferDates: true });
+    expect(m.message.mock.calls[0][0].content).not.toContain("move request");
+  });
+
+  it("moves into the time its own request held: the sitting's request never blocks it", async () => {
+    await caller().reschedule({ ...input, allowOutsideOfferDates: true });
+    // the check excludes the sitting itself, and with it the hold of its own request
+    expect(m.overlap).toHaveBeenCalledWith(
+      "artist",
+      new Date(input.newStartTime),
+      new Date(input.newEndTime),
+      4
+    );
+  });
+
+  it("closes nothing when the move is refused or only proposed to the client", async () => {
+    m.overlap.mockResolvedValue(true);
+    await expect(
+      caller().reschedule({ ...input, allowOutsideOfferDates: true })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    m.overlap.mockResolvedValue(false);
+    // outside the promotion's dates: terms go to the client, the sitting stays
+    await caller().reschedule(input);
+    expect(m.closeMoves).not.toHaveBeenCalled();
+  });
+
+  it("still refuses an unpaid (pending) sitting, so Move stays for booked ones", async () => {
+    m.appointment.status = "pending";
+    await expect(
+      caller().reschedule({ ...input, allowOutsideOfferDates: true })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Only confirmed sittings can be rescheduled.",
+    });
+    expect(m.update).not.toHaveBeenCalled();
+    expect(m.closeMoves).not.toHaveBeenCalled();
+  });
+
+  it("rolls the move back when closing the request fails", async () => {
+    m.closeMoves.mockRejectedValueOnce(new Error("lost connection"));
+    await expect(
+      caller().reschedule({ ...input, allowOutsideOfferDates: true })
+    ).rejects.toThrow("lost connection");
+    // nothing is told to the client for a move that did not commit
+    expect(m.message).not.toHaveBeenCalled();
+    expect(m.insert).not.toHaveBeenCalled();
+  });
 });

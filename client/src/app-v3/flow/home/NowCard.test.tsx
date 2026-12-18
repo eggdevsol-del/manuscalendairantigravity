@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   fail: null as string | null,
   failWords: "This sitting is cancelled.",
   failCode: "CONFLICT",
+  /** More of the error's data, as a refusal's detail comes. */
+  failData: {} as Record<string, unknown>,
   invalidated: 0,
   result: { success: true, requestId: 7 } as Record<string, unknown>,
 }));
@@ -35,7 +37,7 @@ vi.mock("@/lib/trpc", () => {
         m.calls.push({ path, input });
         if (m.fail === path)
           throw Object.assign(new Error(m.failWords), {
-            data: { code: m.failCode },
+            data: { code: m.failCode, ...m.failData },
           });
         return m.result;
       },
@@ -143,6 +145,7 @@ beforeEach(() => {
   m.fail = null;
   m.failWords = "This sitting is cancelled.";
   m.failCode = "CONFLICT";
+  m.failData = {};
   m.invalidated = 0;
   m.result = { success: true, requestId: 7 };
   onChanged.mockClear();
@@ -794,5 +797,121 @@ describe("Now card, the balance request from the calendar row", () => {
     expect(
       screen.getByRole("button", { name: /Slide to send a new request/ })
     ).toBeTruthy();
+  });
+});
+
+describe("Now card, Add an hour", () => {
+  const inChair = (o: Record<string, unknown> = {}) =>
+    hana({ clientArrived: 1, actualStartTime: iso(10, 2), ...o });
+  const addHour = () =>
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Add an hour: Hana finishes at 3:00 pm",
+      })
+    );
+  const send = async () => {
+    await act(async () => {
+      vi.advanceTimersByTime(UNDO_MS + 50);
+    });
+    await settle();
+  };
+
+  it("holds the new end for the Undo window, then sends only the end", async () => {
+    mount(inChair(), at(11, 30));
+    expect(
+      screen.getByText("Ends 2:00 pm. The price stays the same")
+    ).toBeTruthy();
+    addHour();
+    expect(pill()).toBe("Adding an hour, to 3:00 pm");
+    expect(m.calls).toEqual([]);
+    await send();
+    expect(m.calls).toEqual([
+      { path: "appointments.update", input: { id: 1, endTime: iso(15) } },
+    ]);
+    expect(pill()).toBe("Hana’s sitting now ends at 3:00 pm");
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("sends nothing when it is undone", async () => {
+    mount(inChair(), at(11, 30));
+    addHour();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await send();
+    expect(m.calls).toEqual([]);
+  });
+
+  it("shows the server's words when the next hour is already booked", async () => {
+    m.fail = "appointments.update";
+    m.failWords = "This time is already booked.";
+    mount(inChair(), at(11, 30));
+    addHour();
+    await send();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This time is already booked."
+    );
+    expect(screen.queryByRole("button", { name: "Add it anyway" })).toBeNull();
+  });
+
+  it("past the working day, says so and sends the server's confirmation key when asked", async () => {
+    m.fail = "appointments.update";
+    m.failCode = "PRECONDITION_FAILED";
+    const key = `${iso(10)}/${iso(15)}`;
+    mount(inChair(), at(11, 30));
+    addHour();
+    // the refusal carries the issue the server judged, as a TRPCError's cause does
+    const issue = {
+      key,
+      startsAt: iso(10),
+      endsAt: iso(15),
+      timeZone: "Australia/Brisbane",
+      day: "Tuesday",
+      reason: "hours",
+      dayType: null,
+      minutesBefore: 0,
+      minutesAfter: 60,
+      opensAt: 540,
+      closesAt: 840,
+      breakStart: null,
+      breakEnd: null,
+      pastMidnight: false,
+    };
+    m.failData = { outsideHours: [issue] };
+    await send();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Until 3:00 pm is outside your hours. Ends 1 h after you close at 2:00 pm."
+    );
+    m.fail = null;
+    fireEvent.click(screen.getByRole("button", { name: "Add it anyway" }));
+    await send();
+    expect(sent("appointments.update").at(-1)!.input).toEqual({
+      id: 1,
+      endTime: iso(15),
+      confirmedOutsideHours: [key],
+    });
+  });
+
+  it("reads the balance link from the calendar row, with no summary", () => {
+    const link = {
+      id: 9,
+      amountCents: 60000,
+      createdAt: iso(14),
+      lastSentAt: iso(14),
+      sendCount: 1,
+      seenAt: null,
+      expiresAt: new Date(at(14) + 48 * 3600000).toISOString(),
+      expired: false,
+    };
+    mount(
+      hana({ status: "completed", clientArrived: 1, pendingRequest: link }),
+      at(14, 30)
+    );
+    expect(
+      screen.getByRole("list", {
+        name: "Balance request: sent, not seen yet",
+      })
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Slide to request/ })
+    ).toBeNull();
   });
 });

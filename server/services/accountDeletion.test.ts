@@ -477,6 +477,19 @@ describe("deleteAccount", () => {
       ]);
     });
 
+    it("frees the link names the artist moved away from, and only theirs", async () => {
+      fixture.user = person("artist");
+      await deleteAccount(u);
+      expect(
+        writesTo(schema.artistSlugHistory).map(w => [w.op, w.where])
+      ).toEqual([
+        [
+          "delete",
+          { sql: `${col(schema.artistSlugHistory.userId)} = ?`, params: [u] },
+        ],
+      ]);
+    });
+
     it("scrubs leads about the person held by others and deletes only the person's own", async () => {
       fixture.user = person("artist");
       fixture.rows.set(schema.leads, [{ id: 9 }]);

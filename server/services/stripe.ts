@@ -68,9 +68,12 @@ export const REQUIRED_WEBHOOK_EVENTS = [
   // ── Connect Events ──
   "account.updated", // Artist Connect onboarding/status changes
 
-  // ── Payout Events (Custom Connect) ──
-  "payout.paid", // Custom artist payout deposited → email notification
-  "payout.failed", // Custom artist payout failed → email notification
+  // ── Payout Events (Connect endpoint: they carry event.account) ──
+  "payout.created", // Payout made → payout_reconcile links its card payments ("Lands Fri")
+  "payout.updated", // Payout arrival or status changed → payout_reconcile
+  "payout.reconciliation_completed", // Payout's transaction list is complete → payout_reconcile links it
+  "payout.paid", // Payout deposited → email (Custom) + payout_reconcile ("Paid out Fri")
+  "payout.failed", // Payout failed → email (Custom) + payout_reconcile clears its links
 
   // ── Refund Events ──
   "charge.refunded", // Refund issued → negative ledger entry
@@ -712,6 +715,27 @@ export async function disputeAttribution(
 /**
  * Express middleware to handle Stripe Webhook events.
  */
+/**
+ * Queues the payout_reconcile job for a Connect payout event, inside the webhook's processWebhookOnce
+ * transaction so each event queues exactly once (a replayed event is skipped before it gets here).
+ * The job reads the payout afresh from Stripe, so events arriving out of order cannot leave a stale
+ * date. A platform payout (no event.account) is not an artist's and queues nothing.
+ */
+async function queuePayoutReconcile(
+  db: { insert: (table: typeof notificationOutbox) => any },
+  event: Stripe.Event
+) {
+  const account = event.account;
+  const payoutId = (event.data.object as { id?: unknown }).id;
+  if (!account || typeof payoutId !== "string" || !payoutId.startsWith("po_"))
+    return;
+  await db.insert(notificationOutbox).values({
+    eventType: "payout_reconcile",
+    payloadJson: JSON.stringify({ account, payoutId }),
+    status: "pending",
+  });
+}
+
 export async function handleStripeWebhook(req: Request, res: Response) {
   const signature = req.headers["stripe-signature"];
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -2019,11 +2043,20 @@ export async function handleStripeWebhook(req: Request, res: Response) {
           break;
         }
 
+        // ── Per-payment payout dates (every Connect account) ─────
+        case "payout.created":
+        case "payout.updated":
+        case "payout.reconciliation_completed": {
+          await queuePayoutReconcile(db, event);
+          break;
+        }
+
         // ── Payout Notifications (Custom accounts) ──────────────
         case "payout.paid": {
           const payout = event.data.object as Stripe.Payout;
           const connectAccountId = event.account;
           if (!connectAccountId) break;
+          await queuePayoutReconcile(db, event);
 
           // Send email for Custom accounts (they have no Stripe dashboard)
           const payoutArtist = await db
@@ -2066,6 +2099,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
           const payout = event.data.object as Stripe.Payout;
           const connectAccountId = event.account;
           if (!connectAccountId) break;
+          await queuePayoutReconcile(db, event);
 
           const payoutArtist = await db
             .select({

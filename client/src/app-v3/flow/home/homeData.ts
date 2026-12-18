@@ -109,11 +109,66 @@ export interface HomeSitting {
   estimateCents: number;
   paidCents: number;
   remainingCents: number;
+  /** The deposit asked for, in cents, when the calendar row says; what a no-show's message calls
+   *  "deposit kept". */
+  depositCents?: number;
   /** The balance was taken by hand. */
   cash: boolean;
   imageUrl: string | null;
   sessionPlanId: number | null;
   timeZone: string | null;
+  /**
+   * The balance link that is out, as the calendar row carries it (with the artist's tracking, never
+   * its token), or null when none is. Left out when the row does not say: the project is asked then.
+   */
+  request?: RowPendingRequest | null;
+}
+
+/**
+ * A sitting's open payment link as its calendar row carries it (appointments.getArtistCalendar):
+ * the artist's tracking fields and whether it has lapsed. Never its token.
+ */
+export interface RowPendingRequest {
+  id: number;
+  amountCents: number;
+  createdAt?: string | null;
+  lastSentAt?: string | null;
+  sendCount?: number | null;
+  seenAt?: string | null;
+  expiresAt?: string | null;
+  expired?: boolean;
+}
+
+/** The row's open link, or null; undefined when the row does not carry one at all. */
+function rowRequest(value: unknown): RowPendingRequest | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object") return null;
+  const link = value as Record<string, unknown>;
+  if (typeof link.id !== "number" || typeof link.amountCents !== "number")
+    return null;
+  const text = (key: string) =>
+    typeof link[key] === "string" ? (link[key] as string) : null;
+  return {
+    id: link.id,
+    amountCents: link.amountCents,
+    createdAt: text("createdAt"),
+    lastSentAt: text("lastSentAt"),
+    sendCount: typeof link.sendCount === "number" ? link.sendCount : null,
+    seenAt: text("seenAt"),
+    expiresAt: text("expiresAt"),
+    expired: link.expired === true,
+  };
+}
+
+/** The sitting's balance link while it can still be paid, from its calendar row; null otherwise. */
+export function liveRequest(
+  s: Pick<HomeSitting, "request">,
+  now: number
+): RowPendingRequest | null {
+  const link = s.request;
+  if (!link || link.expired) return null;
+  const ends = link.expiresAt ? timeOf(link.expiresAt) : null;
+  return ends != null && ends <= now ? null : link;
 }
 
 /** Blocked time from a connected calendar: it takes room in the day but is nobody's sitting. */
@@ -152,6 +207,19 @@ export function toSitting(row: Row): HomeSitting {
     imageUrl: row.imageUrl || null,
     sessionPlanId: row.sessionPlanId ?? null,
     timeZone: row.timeZone ?? null,
+    // only when the row says: a sitting read from the project summary has no deposit figure
+    ...(row.depositAmount != null && Number.isFinite(Number(row.depositAmount))
+      ? {
+          depositCents: Math.max(
+            0,
+            Math.round(Number(row.depositAmount) * 100)
+          ),
+        }
+      : {}),
+    // only when the row says: an older server's rows leave it to the project summary
+    ...(row.pendingRequest !== undefined
+      ? { request: rowRequest(row.pendingRequest) }
+      : {}),
   };
 }
 

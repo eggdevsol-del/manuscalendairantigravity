@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { calculateBookingPaymentSplit } from "@shared/fees";
 import {
+  SITTINGS_MAX,
   lengthMax,
+  listProblem,
   patchService,
   readStoredServices,
   serviceProblem,
@@ -74,5 +76,35 @@ describe("servicesEdit", () => {
     expect(lengthMax(600)).toBe(720);
     expect(lengthMax(480)).toBe(720);
     expect(lengthMax(790)).toBe(840);
+  });
+});
+
+describe("servicesEdit: the server's checks", () => {
+  it("reads book-now as off unless it was turned on", () => {
+    expect(serviceView({ name: "Flash" }).bookNow).toBe(false);
+    expect(serviceView({ name: "Flash", bookNow: true }).bookNow).toBe(true);
+    expect(serviceView({ name: "Flash", bookNow: "true" }).bookNow).toBe(false);
+  });
+
+  it("allows as many sittings as the server", () => {
+    expect(SITTINGS_MAX).toBe(52);
+  });
+
+  it("says what the server would refuse, and only what the change brings in", () => {
+    const stored = JSON.stringify([
+      { name: "Custom", duration: 0, price: 0 },
+      { name: "Flash", duration: 60, price: 150 },
+    ]);
+    const list = readStoredServices(stored)!;
+    expect(listProblem(stored, patchService(list, 1, { price: 175 }))).toBe(
+      null
+    );
+    expect(listProblem(stored, patchService(list, 1, { bookNow: true }))).toBe(
+      null
+    );
+    expect(listProblem(stored, patchService(list, 1, { price: -1 }))).toBe(
+      "Enter a price of A$0 or more for Flash."
+    );
+    expect(listProblem(stored, list)).toBe(null);
   });
 });

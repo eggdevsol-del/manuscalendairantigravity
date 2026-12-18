@@ -5,6 +5,7 @@ import { z } from "zod";
 import { router, publicProcedure, protectedProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 import { withDatabaseTransaction } from "../services/core";
+import { findArtistBySlug } from "../services/publicSlug";
 import {
   changeOrderInventory,
   releaseExpiredStoreOrder,
@@ -289,10 +290,9 @@ export const storefrontRouter = router({
           currency: merchant.country === "NZ" ? "NZD" : "AUD",
         };
       }
-      // 1. Find artist by slug
-      const settings = await db.query.artistSettings.findFirst({
-        where: eq(schema.artistSettings.publicSlug, input.slug.toLowerCase()),
-      });
+      // 1. Find artist by slug; a link name the artist moved away from still reaches them
+      const settings = (await findArtistBySlug(db as any, input.slug))
+        ?.settings;
 
       if (!settings) return null;
 
@@ -783,9 +783,9 @@ export const storefrontRouter = router({
       const db = await getDb();
       if (!db) return [];
 
-      const settings = await db.query.artistSettings.findFirst({
-        where: eq(schema.artistSettings.publicSlug, input.slug.toLowerCase()),
-      });
+      // a link name the artist moved away from still reaches them
+      const settings = (await findArtistBySlug(db as any, input.slug))
+        ?.settings;
 
       if (!settings) return [];
 

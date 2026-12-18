@@ -10,17 +10,18 @@
  *      a card payment is going through, so Stripe is only written to once the cancel can finish;
  *   4. closes those ways (closeOpenPaymentLinks), sets the status through updateAppointment, which
  *      joins this transaction, cancels any offered balance, restores offer credit and logs the change;
- *   5. withdraws the sitting's pending move requests and logs who cancelled and why (the reason stays
- *      in appointment_logs, never shown to the client);
+ *   5. closes the sitting's waiting move requests quietly (closePendingMoveRequests) and logs who
+ *      cancelled and why (the reason stays in appointment_logs, never shown to the client);
  *   6. cancels the unpaid deposit payment the client may still hold for a pending sitting, last of
  *      all Stripe writes because a cancelled deposit payment cannot be brought back;
  *   7. unless batch: writes one system line in the thread, with the date on the sitting's own clock,
- *      and queues one push to the client (queuePush skips a blocked pair).
+ *      and queues one push to the client (queuePush skips a blocked pair). A closed move request is
+ *      named in that same line, so the client hears once.
  *
  * cancelProjectSittings(tx, { sessionPlanId, artistId, fromAppointmentId?, reason? }) cancels the
  * sittings of one project still going ahead, from a sitting onwards (or from now), in the same
- * transaction, then tells the client once. Every sitting is checked, at home and at Stripe, before
- * the first one is changed. Finished, past and under-way sittings are never touched.
+ * transaction, then tells the client once, closed move requests included. Every sitting is checked,
+ * at home and at Stripe, before the first one is changed. Finished, past and under-way sittings are never touched.
  *
  * cancelSittingWithRefund(tx, { appointmentId, artistId, expectedRefundCents, reason? }) is the one-step
  * "Cancel and refund": it finds the sitting's card deposit, checks the charge covers only this sitting
@@ -44,7 +45,12 @@ import {
   previewArtistRefund,
   sendCancelRefund,
 } from "./artistRefund";
+import { offersEnabled } from "./offerAvailability";
 import { closeOpenPaymentLinks, isStripeError } from "./paymentRequestClose";
+import {
+  closePendingMoveRequests,
+  MOVE_CLOSED_CLAUSE,
+} from "./rescheduleApproval";
 import { parseCheckoutSittingIds } from "./proposalConfirmation";
 import { stripe } from "./stripe";
 
@@ -92,16 +98,13 @@ export interface CancelledSitting {
   when: string;
   /** Payment links and offered balance payments that were closed. */
   linksClosed: number;
-  /** Pending move requests that were withdrawn. */
+  /** Live move requests that were closed (withdrawn). */
   movesWithdrawn: number;
   /** The system line written in the thread; null for a batch or a sitting with no thread. */
   messageId: number | null;
   /** True when a push to the client was queued. */
   pushed: boolean;
 }
-
-const mysqlTime = (date: Date) =>
-  date.toISOString().slice(0, 19).replace("T", " ");
 
 /** A cancel reason as stored: trimmed, at most CANCEL_REASON_MAX characters, or null. */
 export function cleanReason(reason: string | null | undefined): string | null {
@@ -118,6 +121,14 @@ export function cancelRefusal(
   if (status === "completed") return FINISHED;
   if (status === "no-show") return NO_SHOW;
   return "This sitting cannot be cancelled.";
+}
+
+/** Adds "The move request is closed." (or "requests are") to a line when any were closed with it. */
+export function withMoveClosed(count: number) {
+  return (line: string) =>
+    count <= 0
+      ? line
+      : `${line} ${count === 1 ? MOVE_CLOSED_CLAUSE : "The move requests are closed."}`;
 }
 
 /** The thread line for one cancelled sitting, on its own clock. */
@@ -236,16 +247,17 @@ async function retrieveIntent(id: string) {
 }
 
 /**
- * Looks at every way the client could still pay the sitting, and changes nothing: the pending payment
- * links, the balance payment stored on the sitting and older ones found by their metadata, and, for a
- * pending sitting whose deposit is unpaid, the deposit payments that cover it. Refuses (CONFLICT) while
- * a card payment is going through or a link is not one this server made, so a cancel that cannot
- * finish never writes to Stripe. Returns the unpaid deposit payments to cancel once the sitting is.
+ * Looks at every way the client could still pay the sitting by card, and changes nothing: the pending
+ * payment links, the balance payment stored on the sitting and older ones found by their metadata, and
+ * (with offers on) the offered balance payment the client may have open. Refuses (CONFLICT, in words
+ * that say a payment is going through or a link needs checking) while a card payment is being taken,
+ * or has been taken and not yet recorded, or a link is not one this server made. Call it under the
+ * sitting's lock before the first Stripe write, so a change that cannot finish never writes to Stripe.
  */
-async function lookAtPaymentWays(
+export async function lookAtCardPayments(
   tx: NotifyDb,
   row: AppointmentRow
-): Promise<string[]> {
+): Promise<void> {
   const requests = await tx
     .select({
       stripeCheckoutSessionId: s.paymentRequests.stripeCheckoutSessionId,
@@ -281,6 +293,31 @@ async function lookAtPaymentWays(
   })) {
     if (intent.metadata?.type === "balance") await refuseIfPaying(tx, intent);
   }
+  if (offersEnabled()) {
+    // cancelOfferBalance refuses this too, but only after the links above are closed at Stripe
+    const offered = await tx.query.offerBalanceCheckouts.findFirst({
+      where: eq(s.offerBalanceCheckouts.activeKey, String(row.id)),
+    });
+    if (offered?.paymentId) {
+      const intent = await retrieveIntent(offered.paymentId);
+      if (
+        intent &&
+        ["processing", "succeeded", "requires_capture"].includes(intent.status)
+      )
+        throw busy();
+    }
+  }
+}
+
+/**
+ * lookAtCardPayments, and for a pending sitting whose deposit is unpaid, the deposit payments that
+ * cover it. Returns the unpaid deposit payments to cancel once the sitting is.
+ */
+async function lookAtPaymentWays(
+  tx: NotifyDb,
+  row: AppointmentRow
+): Promise<string[]> {
+  await lookAtCardPayments(tx, row);
   return unpaidDeposits(tx, row);
 }
 
@@ -399,29 +436,15 @@ async function cancelLocked(
     updateAppointment(row.id, { status: "cancelled" }, input.artistId)
   );
 
-  const moves = await tx
-    .select({ id: s.rescheduleRequests.id })
-    .from(s.rescheduleRequests)
-    .where(
-      and(
-        eq(s.rescheduleRequests.appointmentId, row.id),
-        eq(s.rescheduleRequests.status, "pending")
-      )
-    )
-    .for("update");
-  if (moves.length)
-    await tx
-      .update(s.rescheduleRequests)
-      .set({ status: "withdrawn", resolvedAt: mysqlTime(new Date()) })
-      .where(
-        and(
-          inArray(
-            s.rescheduleRequests.id,
-            moves.map(m => m.id)
-          ),
-          eq(s.rescheduleRequests.status, "pending")
-        )
-      );
+  // the sitting is no longer going ahead: a move request waiting on it is closed, so its held time is
+  // free again at once. Quietly: the cancel's own line names it, once (a project's once for all).
+  const movesWithdrawn = await closePendingMoveRequests(
+    tx,
+    row.id,
+    input.artistId,
+    undefined,
+    { quiet: true }
+  );
 
   await logAppointmentAction({
     appointmentId: row.id,
@@ -452,7 +475,7 @@ async function cancelLocked(
     timeZone: row.timeZone,
     when: formatWhen(row.startTime, row.timeZone, "dayTime"),
     linksClosed,
-    movesWithdrawn: moves.length,
+    movesWithdrawn,
   };
 }
 
@@ -480,19 +503,24 @@ export async function cancelSitting(
   });
   await cancelDeposits(deposits);
 
+  const moved = withMoveClosed(done.movesWithdrawn);
   const told = input.batch
     ? { messageId: null, pushed: false }
     : await tellClient(tx, {
         artistId: row.artistId,
         clientId: row.clientId,
         conversationId: row.conversationId ?? null,
-        text: input.refund
-          ? cancelledRefundedLine(row.title, done.when, input.refund)
-          : cancelledLine(row.title, done.when),
+        text: moved(
+          input.refund
+            ? cancelledRefundedLine(row.title, done.when, input.refund)
+            : cancelledLine(row.title, done.when)
+        ),
         pushTitle: "Sitting cancelled",
-        pushBody: input.refund
-          ? `Your sitting on ${done.when} has been cancelled and ${refundMoney(input.refund.amountCents, input.refund.currency)} refunded.`
-          : `Your sitting on ${done.when} has been cancelled.`,
+        pushBody: moved(
+          input.refund
+            ? `Your sitting on ${done.when} has been cancelled and ${refundMoney(input.refund.amountCents, input.refund.currency)} refunded.`
+            : `Your sitting on ${done.when} has been cancelled.`
+        ),
         data: input.refund
           ? { appointmentId: row.id, refundCents: input.refund.amountCents }
           : { appointmentId: row.id },
@@ -618,20 +646,25 @@ export async function cancelProjectSittings(
   const first = cancelled[0];
   const count = cancelled.length;
   const day = formatWhen(first.startTime, first.timeZone, "day");
+  const moved = withMoveClosed(
+    cancelled.reduce((sum, c) => sum + c.movesWithdrawn, 0)
+  );
   const told = await tellClient(tx, {
     artistId: first.artistId,
     clientId: first.clientId,
     conversationId:
       cancelled.find(c => c.conversationId)?.conversationId ?? null,
-    text:
+    text: moved(
       count === 1
         ? cancelledLine(first.title, first.when)
-        : `${count} sittings cancelled, from ${day}.`,
+        : `${count} sittings cancelled, from ${day}.`
+    ),
     pushTitle: count === 1 ? "Sitting cancelled" : "Sittings cancelled",
-    pushBody:
+    pushBody: moved(
       count === 1
         ? `Your sitting on ${first.when} has been cancelled.`
-        : `${count} of your sittings have been cancelled, from ${day}.`,
+        : `${count} of your sittings have been cancelled, from ${day}.`
+    ),
     data: {
       appointmentId: first.appointmentId,
       appointmentIds: cancelled.map(c => c.appointmentId),

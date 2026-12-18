@@ -19,6 +19,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   gte,
   lte,
   sql,
@@ -55,6 +56,7 @@ import {
   leads,
   orders,
   waitlistEntries,
+  rescheduleRequests,
 } from "../../drizzle/schema";
 import { getDb } from "./core";
 import { parseExternalCalendar } from "./icalParser";
@@ -191,10 +193,18 @@ export async function updateAppointment(
   return withDatabaseTransaction(async db => {
     let oldAppt = await getAppointment(id);
     if (!oldAppt) throw new Error("Appointment not found");
+    // A no-show's time is free to book (busyTime), so any way back to a sitting that holds its time
+    // (undone, finished after all) is checked against what was booked in it meanwhile.
+    const backFromNoShow =
+      oldAppt.status === "no-show" &&
+      !!updates.status &&
+      updates.status !== "no-show" &&
+      updates.status !== "cancelled";
     if (
       updates.startTime ||
       updates.endTime ||
-      updates.status === "confirmed"
+      updates.status === "confirmed" ||
+      backFromNoShow
     ) {
       await db
         .select({ id: users.id })
@@ -250,6 +260,10 @@ export async function updateAppointment(
 
     // Sanitize any incoming date fields for MySQL
     const sanitizedUpdates: any = { ...updates };
+    // A sitting that moves is reminded again at its new time: the reminder job only sends while
+    // reminderSent is 0, so the flag goes back whenever the start really changes.
+    if (startMoved(oldAppt.startTime, updates.startTime))
+      sanitizedUpdates.reminderSent = 0;
     const dateFields = [
       "startTime",
       "endTime",
@@ -339,6 +353,25 @@ export async function updateAppointment(
   });
 }
 
+/** True when an update gives a start that is a different moment from the stored one. */
+export function startMoved(
+  stored: string | Date | null | undefined,
+  next: string | Date | null | undefined
+): boolean {
+  if (!next) return false;
+  const at = (value: string | Date) => {
+    if (value instanceof Date) return value.getTime();
+    const text = String(value).trim();
+    return new Date(
+      /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(" ", "T")}Z`
+    ).getTime();
+  };
+  const after = at(next);
+  if (!Number.isFinite(after)) return false;
+  const before = stored ? at(stored) : NaN;
+  return !Number.isFinite(before) || before !== after;
+}
+
 export async function deleteAppointment(id: number, performedBy: string) {
   const db = await getDb();
   if (!db) return false;
@@ -386,6 +419,16 @@ export interface CalendarPendingRequest {
   expiresAt: string | null;
   /** True once expiresAt has passed (the hourly close has not reached it yet). */
   expired: boolean;
+}
+
+/** A sitting's waiting move request as the artist's calendar row carries it. */
+export interface CalendarPendingMove {
+  id: number;
+  /** Who asked: the artist proposed a time, or the client asked for one. */
+  initiator: "artist" | "client";
+  startsAt: string;
+  endsAt: string;
+  expiresAt: string;
 }
 
 export interface CalendarOptions {
@@ -481,9 +524,53 @@ export async function pendingRequestsFor(
 }
 
 /**
- * Adds the calendar extras to normalised rows: zone, open balance flag and the pending link. The link
- * is an extra: if it cannot be read, the rows go out without it, because the booking checks and the
- * public busy times read this calendar too and must not fail over it.
+ * The live move request waiting on each sitting (pending and not yet run out), read in one query per
+ * 500 sittings, so no calendar row costs its own query. The newest wins if there were ever two.
+ */
+export async function pendingMovesFor(
+  db: MySql2Database<typeof schema>,
+  rows: readonly { id: number }[],
+  now: Date = new Date()
+): Promise<Map<number, CalendarPendingMove>> {
+  const ids = [...new Set(rows.filter(r => r.id > 0).map(r => r.id))];
+  const out = new Map<number, CalendarPendingMove>();
+  for (const part of chunks(ids)) {
+    const found = await db
+      .select({
+        id: rescheduleRequests.id,
+        appointmentId: rescheduleRequests.appointmentId,
+        initiator: rescheduleRequests.initiator,
+        startsAt: rescheduleRequests.startsAt,
+        endsAt: rescheduleRequests.endsAt,
+        expiresAt: rescheduleRequests.expiresAt,
+      })
+      .from(rescheduleRequests)
+      .where(
+        and(
+          inArray(rescheduleRequests.appointmentId, part),
+          eq(rescheduleRequests.status, "pending"),
+          gt(rescheduleRequests.expiresAt, mysqlUtc(now))
+        )
+      );
+    for (const move of found) {
+      const held = out.get(move.appointmentId);
+      if (held && held.id > move.id) continue;
+      out.set(move.appointmentId, {
+        id: move.id,
+        initiator: move.initiator === "client" ? "client" : "artist",
+        startsAt: toISO(move.startsAt),
+        endsAt: toISO(move.endsAt),
+        expiresAt: toISO(move.expiresAt),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Adds the calendar extras to normalised rows: zone, open balance flag, the pending link and the
+ * waiting move request. Each is an extra: if one cannot be read, the rows go out without it, because
+ * the booking checks and the public busy times read this calendar too and must not fail over it.
  */
 async function withCalendarExtras<
   T extends {
@@ -493,7 +580,9 @@ async function withCalendarExtras<
     hasOpenBalance?: unknown;
   },
 >(db: MySql2Database<typeof schema>, rows: T[]) {
-  let pending = new Map<number, CalendarPendingRequest>();
+  // A read that failed leaves its field off the rows (undefined), never null: null says "none is out",
+  // and Home trusts it over the project summary, so a failed read must not look like an empty one.
+  let pending: Map<number, CalendarPendingRequest> | null = null;
   try {
     pending = await pendingRequestsFor(db, rows);
   } catch (err) {
@@ -502,12 +591,29 @@ async function withCalendarExtras<
       err
     );
   }
-  return rows.map(row => ({
-    ...row,
-    timeZone: row.timeZone ?? null,
-    hasOpenBalance: Number(row.hasOpenBalance ?? 0) === 1,
-    pendingRequest: pending.get(row.id) ?? null,
-  }));
+  let moves: Map<number, CalendarPendingMove> | null = null;
+  try {
+    moves = await pendingMovesFor(db, rows);
+  } catch (err) {
+    console.warn(
+      "[calendar] Could not read the waiting move requests; rows go out without them:",
+      err
+    );
+  }
+  return rows.map(row => {
+    const extras: {
+      pendingRequest?: CalendarPendingRequest | null;
+      pendingMove?: CalendarPendingMove | null;
+    } = {};
+    if (pending) extras.pendingRequest = pending.get(row.id) ?? null;
+    if (moves) extras.pendingMove = moves.get(row.id) ?? null;
+    return {
+      ...row,
+      timeZone: row.timeZone ?? null,
+      hasOpenBalance: Number(row.hasOpenBalance ?? 0) === 1,
+      ...extras,
+    };
+  });
 }
 
 export async function getArtistCalendar(
@@ -641,6 +747,7 @@ export async function getArtistCalendar(
           timeZone: null,
           hasOpenBalance: false,
           pendingRequest: null,
+          pendingMove: null,
         })),
       ];
 

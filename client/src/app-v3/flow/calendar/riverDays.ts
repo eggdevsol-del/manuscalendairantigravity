@@ -365,6 +365,21 @@ export interface WaitlistRow {
   planStatus?: string | null;
   /** The quote made when the person accepted, while its deposit is unpaid. */
   sessionPlanId?: number | null;
+  /** 'slot_offer': a last-minute time posted to many people, one row for all of them. */
+  source?: "waitlist" | "slot_offer" | null;
+  offerGroupId?: string | null;
+  /** A slot offer's count and discount, as waitlist.list groups it. */
+  slot?: SlotRow | null;
+}
+
+/** What waitlist.list says about one last-minute slot offer. */
+export interface SlotRow {
+  /** People it is still open to, plus anyone paying for it. */
+  count: number;
+  /** People who accepted and have not paid yet. */
+  paying: number;
+  listEstimateCents: number | null;
+  discountCents: number;
 }
 
 /** A time offered from the waitlist and not yet paid for, as the river draws it. */
@@ -384,6 +399,11 @@ export interface RiverOffer {
   }[];
   /** The soonest any of them lapses, or null once someone has accepted. */
   expiresAt: number | null;
+  /** A last-minute slot offer: how many it went to and the discount. Left out for waitlist offers. */
+  slot?: SlotRow & {
+    offerGroupId: string | null;
+    estimateCents: number | null;
+  };
 }
 
 /**
@@ -395,6 +415,7 @@ export function readOffers(
   now: number
 ): RiverOffer[] {
   const byStart = new Map<number, RiverOffer>();
+  const slots: RiverOffer[] = [];
   for (const w of rows ?? []) {
     const offered =
       w.status === "offered" && !w.expired && ms(w.expiresAt ?? "") > now;
@@ -405,6 +426,31 @@ export function readOffers(
     if (!Number.isFinite(start) || minutes <= 0 || start + minutes * MIN <= now)
       continue;
     const name = String(w.name || "Client");
+    if (w.source === "slot_offer" && w.slot) {
+      // one row per slot, apart from waitlist offers for the same time
+      slots.push({
+        key: `slot:${w.offerGroupId ?? w.id}`,
+        start,
+        end: start + minutes * MIN,
+        minutes,
+        people: [
+          {
+            id: w.id,
+            name,
+            first: accepted ? firstName(name) : name,
+            accepted,
+            planId: accepted ? (w.sessionPlanId ?? null) : null,
+          },
+        ],
+        expiresAt: offered ? ms(w.expiresAt ?? "") : null,
+        slot: {
+          ...w.slot,
+          offerGroupId: w.offerGroupId ?? null,
+          estimateCents: w.estimateCents ?? null,
+        },
+      });
+      continue;
+    }
     const entry = byStart.get(start) ?? {
       key: `offer:${start}`,
       start,
@@ -431,12 +477,37 @@ export function readOffers(
   }
   for (const o of byStart.values())
     if (o.people.some(p => p.accepted)) o.expiresAt = null;
-  return [...byStart.values()].sort((a, b) => a.start - b.start);
+  return [...byStart.values(), ...slots].sort((a, b) => a.start - b.start);
 }
 
 /** "Waiting for Olivia to pay the deposit", "Offered to Olivia and Ben". */
+/**
+ * A sentence carried on after a comma ("9:00 am to 5:00 pm, open until ..."): a leading word is put in
+ * lower case, but an amount ("A$200 off") or a name keeps its capital.
+ */
+export function afterComma(text: string): string {
+  return /^[A-Z][a-z]/.test(text)
+    ? text.charAt(0).toLowerCase() + text.slice(1)
+    : text;
+}
+
 export function offerWords(o: RiverOffer, zone: string, now: number) {
   const taker = o.people.find(p => p.accepted);
+  if (o.slot) {
+    const off = o.slot.discountCents
+      ? `${formatAudShort(o.slot.discountCents)} off. `
+      : "";
+    const many = `${o.slot.count} ${o.slot.count === 1 ? "person" : "people"}`;
+    const open = o.expiresAt
+      ? `Open until ${scheduling.whenLabel(o.expiresAt, zone, now)}`
+      : "Waiting for a reply";
+    return {
+      title: taker ? `${taker.first} said yes` : `Last-minute, sent to ${many}`,
+      sub: taker ? `${off}Waiting for the deposit` : `${off}${open}`,
+      /** The sub without the discount, for a card that names the price and discount itself. */
+      open,
+    };
+  }
   const names = o.people.map(p => p.first);
   const list =
     names.length <= 2
@@ -542,7 +613,11 @@ export function withoutOfferedPlans(
   );
 }
 
-/** Busy ranges for a day's free time: sittings, blocked time and offered times. */
+/**
+ * Busy ranges for a day's free time: sittings, blocked time and offered times. A no-show's time is free,
+ * as on the server (busyTime.ts frees it; a no-show is only marked once the sitting has started), so
+ * the rest of its time can be filled.
+ */
 export function busyFor(
   sittings: readonly RiverSitting[],
   busy: readonly RiverBusy[],
@@ -550,7 +625,7 @@ export function busyFor(
 ): scheduling.BusyRange[] {
   return [
     ...sittings
-      .filter(s => s.status !== "cancelled")
+      .filter(s => s.status !== "cancelled" && s.status !== "no-show")
       .map(s => ({
         id: s.id,
         appointmentId: s.id,
@@ -630,13 +705,18 @@ export function buildDay(given: DayInput): DayModel {
   }
 
   const segs: Segment[] = [];
-  for (const s of input.sittings)
-    segs.push({
-      kind: "sit",
-      s: minuteOf(s.start),
-      e: minuteOf(s.start) + s.minutes,
-      sitting: s,
-    });
+  for (const s of input.sittings) {
+    const from = minuteOf(s.start);
+    let to = from + s.minutes;
+    // today's no-show is drawn up to now: the rest of its time is free (busyFor) and drawn as such
+    if (
+      s.status === "no-show" &&
+      key === today &&
+      now < s.start + s.minutes * MIN
+    )
+      to = Math.min(to, Math.max(from + 1, minuteOf(now)));
+    segs.push({ kind: "sit", s: from, e: to, sitting: s });
+  }
   const midnight = dayStart(key, zone);
   for (const b of input.busy)
     segs.push({

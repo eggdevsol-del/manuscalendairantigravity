@@ -184,6 +184,58 @@ describe("connected artist practice outcomes", () => {
       mutate(back.state, "waitlist.withdrawOffer", { id: 1 })
     ).toThrow("already closed");
   });
+  it("posts a last-minute time to the sample clients as one row, and takes it back for everyone", () => {
+    const state = seedPractice();
+    const everyone = query(state, "waitlist.slotAudience", {});
+    expect(everyone.max).toBe(50);
+    expect(everyone.count).toBeGreaterThan(0);
+    const free = query(state, "waitlist.slotAudience", { hasUpcoming: false });
+    const booked = query(state, "waitlist.slotAudience", { hasUpcoming: true });
+    expect(free.count + booked.count).toBe(everyone.count);
+    const sent = mutate(state, "waitlist.offerSlot", {
+      startsAt: "2099-01-12T00:00:00.000Z",
+      durationMinutes: 120,
+      serviceName: "Half day",
+      listEstimateCents: 50000,
+      estimateCents: 40000,
+      depositCents: 10000,
+      expiresInHours: 24,
+      audience: {},
+      confirmedOutsideHours: [],
+      timeZone: "Australia/Brisbane",
+    });
+    expect(sent.data).toEqual({
+      offerGroupId: expect.any(String),
+      count: everyone.count,
+    });
+    const slot = query(sent.state, "waitlist.list", {}).find(
+      (r: any) => r.source === "slot_offer"
+    );
+    expect(slot).toMatchObject({
+      status: "offered",
+      offerGroupId: sent.data.offerGroupId,
+      slot: { count: everyone.count, paying: 0, discountCents: 10000 },
+    });
+    const back = mutate(sent.state, "waitlist.withdrawOffer", {
+      offerGroupId: sent.data.offerGroupId,
+    });
+    expect(back.data.withdrawn).toEqual([slot.id]);
+    expect(
+      query(back.state, "waitlist.list", {}).some(
+        (r: any) => r.source === "slot_offer"
+      )
+    ).toBe(false);
+  });
+  it("checks a link name as the server does: own, reserved, bad format, taken or free", () => {
+    const state = seedPractice();
+    const check = (slug: string) =>
+      query(state, "funnel.checkSlugAvailability", { slug });
+    expect(check("Practice-Artist")).toEqual({ available: true, reason: "own" });
+    expect(check("settings")).toEqual({ available: false, reason: "reserved" });
+    expect(check("a--b")).toEqual({ available: false, reason: "format" });
+    expect(check("taken")).toEqual({ available: false, reason: "taken" });
+    expect(check("fresh-name")).toEqual({ available: true });
+  });
   it("enforces studio permission branches and keeps invitations fictional", () => {
     let state = mutate(seedPractice(), "studios.createStudio", {
       name: "Practice studio",

@@ -133,24 +133,49 @@ describe("busyRanges", () => {
     );
   });
 
-  it("ignores cancelled sittings, keeps a no-show busy by default and frees it only when asked", async () => {
+  it("ignores cancelled sittings, frees a no-show by default and keeps it busy only when asked", async () => {
     const plain = fakeDb(new Map());
     await busyRanges(plain.db, "artist", FROM, TO, { now: NOW });
     const [a] = plain.of(s.appointments);
-    expect(a.where.sql).toContain("`appointments`.`status` not in (?)");
-    expect(a.where.params).toContain("cancelled");
-    expect(a.where.params).not.toContain("no-show");
-
-    const freed = fakeDb(new Map());
-    await busyRanges(freed.db, "artist", FROM, TO, {
-      now: NOW,
-      freeNoShows: true,
-    });
-    const [b] = freed.of(s.appointments);
-    expect(b.where.sql).toContain("`appointments`.`status` not in (?, ?)");
-    expect(b.where.params).toEqual(
+    expect(a.where.sql).toContain("`appointments`.`status` not in (?, ?)");
+    expect(a.where.params).toEqual(
       expect.arrayContaining(["cancelled", "no-show"])
     );
+
+    const kept = fakeDb(new Map());
+    await busyRanges(kept.db, "artist", FROM, TO, {
+      now: NOW,
+      freeNoShows: false,
+    });
+    const [b] = kept.of(s.appointments);
+    expect(b.where.sql).toContain("`appointments`.`status` not in (?)");
+    expect(b.where.params).toContain("cancelled");
+    expect(b.where.params).not.toContain("no-show");
+  });
+
+  it("lets a writer book the rest of a no-show's time by default", async () => {
+    const plain = fakeDb(new Map());
+    await firstBusyConflict(
+      plain.db,
+      "artist",
+      new Date("2027-03-02T01:00:00Z"),
+      new Date("2027-03-02T02:00:00Z"),
+      { now: NOW, kinds: ["sitting"] }
+    );
+    const [a] = plain.of(s.appointments);
+    expect(a.where.params).toEqual(
+      expect.arrayContaining(["cancelled", "no-show"])
+    );
+    const kept = fakeDb(new Map());
+    await firstBusyConflict(
+      kept.db,
+      "artist",
+      new Date("2027-03-02T01:00:00Z"),
+      new Date("2027-03-02T02:00:00Z"),
+      { now: NOW, kinds: ["sitting"], freeNoShows: false }
+    );
+    const [b] = kept.of(s.appointments);
+    expect(b.where.params).not.toContain("no-show");
   });
 
   it("counts only pending, unexpired move requests, by overlap", async () => {

@@ -19,6 +19,7 @@ import { hoursWords } from "./scheduleEdit";
 import {
   SITTINGS_MAX,
   lengthMax,
+  listProblem,
   patchService,
   readStoredServices,
   serviceProblem,
@@ -156,6 +157,11 @@ export function ServicesCard({
       return;
     }
     const next = patchService(now, at, fields);
+    const refused = listProblem(storedRawRef.current, next);
+    if (refused) {
+      toast(refused, { tone: "attention" });
+      return;
+    }
     send(next, soon);
   };
 
@@ -455,6 +461,23 @@ export function ServicesCard({
           checked={view.shown}
           labelledBy={`${titleId}-list`}
           onChange={on => patch({ showInFunnel: on })}
+        />
+      </div>
+      <div className="tf-line tf-line--between tf-set-ctl">
+        <span className="tf-grow">
+          <span className="tf-set-lab" id={`${titleId}-now`}>
+            Clients can book this without a quote
+          </span>
+          <span className="tf-cap tf-set-block">
+            {view.bookNow
+              ? "On. Booking without a quote is not open to clients yet, so for now they still send a request and you reply with a quote."
+              : "Off: clients send a request and you reply with a quote."}
+          </span>
+        </span>
+        <Toggle
+          checked={view.bookNow}
+          labelledBy={`${titleId}-now`}
+          onChange={on => patch({ bookNow: on })}
         />
       </div>
       <div className="tf-set-svc-foot">

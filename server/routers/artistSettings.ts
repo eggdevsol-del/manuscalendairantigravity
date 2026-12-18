@@ -10,6 +10,14 @@ import { getDb } from "../services/core";
 import * as schema from "../../drizzle/schema";
 import { eq, and, or, like, inArray } from "drizzle-orm";
 import { geocodeAddress } from "../services/geocode";
+import { claimSlug, retryOnDeadlock } from "../services/publicSlug";
+import {
+  SettingsIssuesError,
+  newSettingsIssues,
+  servicesIssues,
+  settingsRefusalMessage,
+  workScheduleIssues,
+} from "../../shared/settingsSchemas";
 
 export const artistSettingsRouter = router({
   get: artistProcedure.query(async ({ ctx }) => {
@@ -141,7 +149,7 @@ export const artistSettingsRouter = router({
           .max(64)
           .refine(isValidTimezone, "Choose a valid time zone.")
           .optional(),
-        depositAmount: z.number().optional(),
+        depositAmount: z.number().finite().min(0).max(100000).optional(),
         depositPercentage: z.number().int().min(5).max(100).optional(),
         autoSendDepositInfo: z.boolean().optional(),
         sendAutomatedReminders: z.boolean().optional(),
@@ -177,11 +185,31 @@ export const artistSettingsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      // The saved row, read once and only when a check needs it.
+      let stored: Promise<Awaited<ReturnType<typeof db.getArtistSettings>>>;
+      const storedRow = () => (stored ??= db.getArtistSettings(ctx.user.id));
+      // Working hours and services are checked only when they change, and only for problems the
+      // change brings in: a value saved before these checks never blocks a save.
+      const checks = [
+        ["workSchedule", workScheduleIssues],
+        ["services", servicesIssues],
+      ] as const;
+      for (const [field, issuesOf] of checks) {
+        const next = input[field];
+        if (next === undefined) continue;
+        const before = (await storedRow())?.[field] ?? null;
+        if (next === before) continue;
+        const added = newSettingsIssues(issuesOf(next), issuesOf(before));
+        if (added.length)
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: settingsRefusalMessage(added),
+            cause: new SettingsIssuesError(added),
+          });
+      }
       // Only plans with a customisable deposit may change it; Free stays at its fixed percentage.
       if (input.depositPercentage !== undefined) {
-        const tier = await effectivePaymentTier(
-          await db.getArtistSettings(ctx.user.id)
-        );
+        const tier = await effectivePaymentTier(await storedRow());
         if (!PAYMENT_TIERS[tier].depositCustomisable)
           throw new TRPCError({
             code: "FORBIDDEN",
@@ -191,7 +219,7 @@ export const artistSettingsRouter = router({
       // Auto-geocode businessAddress → lat/lng using OpenStreetMap Nominatim
       let geoUpdate: { lat?: string; lng?: string } = {};
       if (input.businessAddress) {
-        const existing = await db.getArtistSettings(ctx.user.id);
+        const existing = await storedRow();
         const addressChanged =
           input.businessAddress !== existing?.businessAddress;
 
@@ -203,9 +231,15 @@ export const artistSettingsRouter = router({
         }
       }
 
+      // The link name goes through its own checks under the artist's row lock (unchanged: nothing
+      // happens); it is never written by the general save below. A blank name changes nothing.
+      const { publicSlug, ...fields } = input;
+      if (publicSlug !== undefined && publicSlug.trim())
+        await retryOnDeadlock(() => claimSlug(ctx.user.id, publicSlug));
+
       return db.upsertArtistSettings({
         userId: ctx.user.id,
-        ...input,
+        ...fields,
         ...geoUpdate,
         autoSendDepositInfo:
           input.autoSendDepositInfo !== undefined

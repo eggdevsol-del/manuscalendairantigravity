@@ -51,6 +51,12 @@ import {
   sittingSteps,
   statusWords,
   waitFor,
+  offerFor,
+  offerNewsWords,
+  movableSitting,
+  waitServices,
+  canCheckIn,
+  arrivalWords,
   moveRequestFor,
   moveStage,
   moveSummary,
@@ -63,6 +69,7 @@ import {
   type WaitEntry,
 } from "./bookingView";
 import { PAYING_EVENT, isBalancePaying, markBalancePaying } from "./payingMark";
+import { OfferTakeWays } from "../pay/OfferPick";
 import "./client.css";
 
 type Sheet =
@@ -473,6 +480,11 @@ export function MyBooking() {
   const notice = settings.data?.rescheduleNoticePeriodHours ?? null;
   const entries = (waitlist.data ?? []) as WaitEntry[];
   const wait = waitFor(entries, b.conversationId);
+  const openOffer = offerFor(entries, b.conversationId, now);
+  const offerNews = offerNewsWords(entries, b.conversationId, now);
+  const allSittings = [
+    ...((upcoming.data?.appointments ?? []) as ClientSitting[]),
+  ];
   const pendingPlan = !!(b.plan?.requiresDeposit || b.plan?.paymentState);
   const acceptedOffer = entries.find(
     e =>
@@ -923,14 +935,21 @@ export function MyBooking() {
         </Button>
       </section>
 
+      {b.sitting && (b.stage === "today" || b.sitting.arrivedAt) ? (
+        <ArriveLine sitting={b.sitting} now={now} onArrived={refresh} />
+      ) : null}
+
       <OfferCard
         booking={b}
-        entry={wait}
+        entry={openOffer}
         accepted={acceptedOffer ?? null}
+        news={offerNews}
+        sittings={allSittings}
         onReview={(planId, conversationId) =>
           setSheet({ kind: "deposit", planId, conversationId })
         }
         onChanged={() => void waitlist.refetch()}
+        onMoved={refresh}
       />
 
       <div className={cx("tf-mb-groups", open && "has-open")}>
@@ -1013,6 +1032,7 @@ export function MyBooking() {
           <WaitGroup
             booking={b}
             entry={wait}
+            services={waitServices(settings.data?.services)}
             open={open}
             onToggle={toggle}
             onChanged={() => void waitlist.refetch()}
@@ -1363,23 +1383,93 @@ function MoveGroup({
   );
 }
 
+/* ---------------------------------------------------------------- arriving */
+/**
+ * On the sitting's day: "I have arrived" checks the client in (appointments.update, clientArrived),
+ * and once in, "In the chair since 10:04 am" from the server's own arrival time. The server allows it
+ * only on the sitting's day; its refusal is shown as it is.
+ */
+function ArriveLine({
+  sitting,
+  now,
+  onArrived,
+}: {
+  sitting: ClientSitting;
+  now: number;
+  onArrived: () => void;
+}) {
+  const arrive = trpc.appointments.update.useMutation({
+    onSuccess: () => onArrived(),
+  });
+  const words = arrivalWords(sitting);
+  if (words)
+    return (
+      <section className="tf-card tf-mb-arrive" aria-label="Arrived">
+        <StatusLine tone="paid">{words}</StatusLine>
+      </section>
+    );
+  if (!canCheckIn(sitting, now)) return null;
+  return (
+    <section className="tf-card tf-mb-arrive" aria-label="Arriving">
+      <p className="tf-sub">
+        At the studio? Let {firstName(sitting.artist.name)} know you are here.
+      </p>
+      <Button
+        block
+        disabled={arrive.isPending}
+        onClick={() => {
+          if (arrive.isPending) return;
+          arrive.mutate({ id: sitting.id, clientArrived: 1 });
+        }}
+      >
+        {arrive.isPending ? "Checking you in…" : "I have arrived"}
+      </Button>
+      {arrive.error ? (
+        <p className="tf-hint tf-hint--bad" role="alert">
+          {readableError(arrive.error)}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 /* ---------------------------------------------------------------- earlier time */
 function WaitGroup({
   booking: b,
   entry,
+  services,
   open,
   onToggle,
   onChanged,
 }: {
   booking: Booking;
   entry: WaitEntry | null;
+  /** The artist's services a client can name; empty hides the choice. */
+  services: string[];
   open: string | null;
   onToggle: (id: string) => void;
   onChanged: () => void;
 }) {
   const artist = artistWord(b.artistName);
   const [note, setNote] = useState("");
+  const [service, setService] = useState<string | null>(null);
+  // whether the client chose a service in this edit: only then is it sent, so a service list that
+  // has not loaded, or no longer names the saved service, never clears it
+  const [serviceChosen, setServiceChosen] = useState(false);
+  // editing the note and service of a place already held
+  const [editing, setEditing] = useState(false);
   const join = trpc.waitlist.join.useMutation({ onSuccess: onChanged });
+  const save = trpc.waitlist.join.useMutation({
+    onSuccess: (res: { updated?: boolean } | undefined) => {
+      setEditing(false);
+      toast(
+        res?.updated === false
+          ? "Nothing changed: an offer is waiting for your answer"
+          : "Saved"
+      );
+      onChanged();
+    },
+  });
   const leave = trpc.waitlist.leave.useMutation({
     onSuccess: () => {
       toast("Taken off the earlier-time list");
@@ -1387,9 +1477,25 @@ function WaitGroup({
     },
   });
   const on = !!entry;
-  const busy = join.isPending || leave.isPending;
+  const busy = join.isPending || leave.isPending || save.isPending;
   const held = !!b.next && !(b.plan?.requiresDeposit || b.plan?.paymentState);
-  const error = join.error || leave.error;
+  const error = join.error || leave.error || save.error;
+  const known = (name: string | null | undefined) =>
+    name && services.includes(name) ? name : null;
+  const serviceChips = services.length ? (
+    <Chips
+      label="What you are waiting for"
+      value={service ?? ""}
+      onChange={v => {
+        setService(v ? v : null);
+        setServiceChosen(true);
+      }}
+      options={[
+        { value: "", label: "Anything" },
+        ...services.map(n => ({ value: n, label: n })),
+      ]}
+    />
+  ) : null;
   return (
     <Group
       id="wait"
@@ -1423,20 +1529,57 @@ function WaitGroup({
               join.mutate({
                 conversationId: b.conversationId,
                 note: note.trim(),
+                ...(service ? { serviceName: service } : {}),
               });
             else if (entry) leave.mutate({ id: entry.id });
           }}
         />
       </div>
       {!on ? (
-        <TextField
-          label={`A note for ${artist} (optional)`}
-          value={note}
-          onChange={setNote}
-          maxLength={500}
-          placeholder="Mornings suit me best"
-          hint="Sent with your request to join. To change it later, message them."
-        />
+        <>
+          {serviceChips}
+          <TextField
+            label={`A note for ${artist} (optional)`}
+            value={note}
+            onChange={setNote}
+            maxLength={500}
+            placeholder="Mornings suit me best"
+            hint="Sent with your request to join. You can change it later here."
+          />
+        </>
+      ) : editing && entry!.status === "waiting" ? (
+        <>
+          {serviceChips}
+          <TextField
+            label={`Your note for ${artist}`}
+            value={note}
+            onChange={setNote}
+            maxLength={500}
+            placeholder="Mornings suit me best"
+          />
+          <div className="tf-line">
+            <Button
+              kind="primary"
+              disabled={busy || !b.conversationId}
+              onClick={() => {
+                if (busy || !b.conversationId) return;
+                save.mutate({
+                  conversationId: b.conversationId,
+                  note: note.trim(),
+                  // left out, the server keeps the service already saved
+                  ...(services.length && serviceChosen
+                    ? { serviceName: service }
+                    : {}),
+                });
+              }}
+            >
+              {save.isPending ? "Saving…" : "Save"}
+            </Button>
+            <Button disabled={busy} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+          </div>
+        </>
       ) : (
         <>
           <StatusLine tone="paid">
@@ -1444,8 +1587,26 @@ function WaitGroup({
               ? "A time has opened for you"
               : "On the list"}
           </StatusLine>
+          {entry!.serviceName ? (
+            <p className="tf-sub">Waiting for: {entry!.serviceName}</p>
+          ) : null}
           {entry!.note ? (
             <p className="tf-sub">Your note: {entry!.note}</p>
+          ) : null}
+          {entry!.status === "waiting" ? (
+            <Button
+              small
+              icon="edit"
+              disabled={busy}
+              onClick={() => {
+                setNote(entry!.note ?? "");
+                setService(known(entry!.serviceName));
+                setServiceChosen(false);
+                setEditing(true);
+              }}
+            >
+              Change note or service
+            </Button>
           ) : null}
           <p className="tf-cap">
             If a time opens, {artist} offers it to the people waiting. The first
@@ -1466,17 +1627,23 @@ function OfferCard({
   booking: b,
   entry,
   accepted,
+  news,
+  sittings,
   onReview,
   onChanged,
+  onMoved,
 }: {
   booking: Booking;
   entry: WaitEntry | null;
   accepted: WaitEntry | null;
+  /** What closed an offer here lately: taken by someone else, refunded, closed. */
+  news: { tone: "attention" | "waiting"; text: string } | null;
+  /** The client's sittings still to come, for taking the time instead of one. */
+  sittings: readonly ClientSitting[];
   onReview: (planId: number, conversationId: number) => void;
   onChanged: () => void;
+  onMoved: () => void;
 }) {
-  const accept = trpc.waitlist.accept.useMutation();
-  const artist = artistWord(b.artistName);
   if (accepted?.sessionPlanId)
     return (
       <section
@@ -1484,7 +1651,9 @@ function OfferCard({
         aria-label="Earlier time you took"
       >
         <StatusLine tone="waiting">
-          Earlier time waiting for its deposit
+          {accepted.source === "slot_offer"
+            ? "Last-minute time waiting for its deposit"
+            : "Earlier time waiting for its deposit"}
         </StatusLine>
         {accepted.startsAt ? (
           <div className="tf-mb-offer-when">{fmtWhen(accepted.startsAt)}</div>
@@ -1499,46 +1668,107 @@ function OfferCard({
         >
           Review the deposit
         </Button>
+        <p className="tf-cap tf-mb-centre">
+          Others were offered this time too. The first deposit paid books it.
+        </p>
       </section>
     );
   if (!entry || entry.status !== "offered" || entry.expired || !entry.startsAt)
-    return null;
+    return news ? (
+      <section
+        className="tf-card tf-mb-offer"
+        aria-label="An offered time has closed"
+      >
+        <StatusLine tone={news.tone}>{news.text}</StatusLine>
+      </section>
+    ) : null;
+  return (
+    <OpenOffer
+      booking={b}
+      entry={{ ...entry, startsAt: entry.startsAt }}
+      sittings={sittings}
+      onReview={onReview}
+      onChanged={onChanged}
+      onMoved={onMoved}
+    />
+  );
+}
+
+/**
+ * An offer still open: take it as a new booking (accept, then the deposit), or instead of a later
+ * sitting of the same length (takeAsMove). Its own component, so the screens that never show an open
+ * offer never reach for these calls.
+ */
+function OpenOffer({
+  booking: b,
+  entry,
+  sittings,
+  onReview,
+  onChanged,
+  onMoved,
+}: {
+  booking: Booking;
+  entry: WaitEntry & { startsAt: string };
+  sittings: readonly ClientSitting[];
+  onReview: (planId: number, conversationId: number) => void;
+  onChanged: () => void;
+  onMoved: () => void;
+}) {
+  const accept = trpc.waitlist.accept.useMutation();
+  const move = trpc.waitlist.takeAsMove.useMutation();
+  const artist = artistWord(b.artistName);
+  const slot = entry.source === "slot_offer";
   const deposit = entry.depositCents ?? 0;
   const fee = bookingFee(deposit);
   const until = entry.expiresAt ? fmtWhen(entry.expiresAt) : null;
   const held = !!b.next && !(b.plan?.requiresDeposit || b.plan?.paymentState);
+  const from = movableSitting(entry, sittings);
+  const list = entry.listEstimateCents ?? 0;
+  const off =
+    slot && entry.estimateCents && list > entry.estimateCents
+      ? list - entry.estimateCents
+      : 0;
+  const busy = accept.isPending || move.isPending;
+  const offerId = entry.id;
+  const conversationId = entry.conversationId;
   return (
     <section
       className="tf-card tf-card--strong tf-mb-offer"
-      aria-label="An earlier time has opened"
+      aria-label={slot ? "A last-minute time" : "An earlier time has opened"}
     >
       <div className="tf-line tf-line--between">
-        <StatusLine tone="waiting">An earlier time opened</StatusLine>
+        <StatusLine tone="waiting">
+          {slot ? "A last-minute time" : "An earlier time opened"}
+        </StatusLine>
         {until ? <span className="tf-cap">Open until {until}</span> : null}
       </div>
       <div className="tf-mb-offer-when">{fmtWhen(entry.startsAt)}</div>
       <p className="tf-sub">
+        {entry.serviceName && slot ? `${entry.serviceName}, ` : ""}
         {entry.durationMinutes
           ? `${Math.round((entry.durationMinutes / 60) * 10) / 10} h, `
           : ""}
-        {entry.estimateCents ? `${amount(entry.estimateCents)}. ` : ""}
+        {entry.estimateCents
+          ? off
+            ? `${amount(entry.estimateCents)} (usually ${amount(list)}). `
+            : `${amount(entry.estimateCents)}. `
+          : ""}
         {deposit
           ? `Deposit ${formatAud(deposit)} plus ${formatAud(fee)} booking fee.`
           : ""}
       </p>
-      <Button
-        kind="primary"
-        big
-        block
-        disabled={accept.isPending}
-        onClick={() => {
-          if (accept.isPending) return;
+      <OfferTakeWays
+        moveFrom={from ? fmtWhen(from.startsAt, from.timeZone) : null}
+        busy={busy}
+        pending={accept.isPending ? "deposit" : move.isPending ? "move" : null}
+        onDeposit={() => {
+          if (busy) return;
           accept.mutate(
-            { id: entry.id },
+            { id: offerId },
             {
               onSuccess: d => {
                 onChanged();
-                onReview(d.sessionPlanId, entry.conversationId);
+                onReview(d.sessionPlanId, conversationId);
               },
               onError: e => {
                 toast(readableError(e), { tone: "attention" });
@@ -1547,15 +1777,33 @@ function OfferCard({
             }
           );
         }}
-      >
-        {accept.isPending
-          ? "Checking the time…"
-          : "Take it, review the deposit"}
-      </Button>
+        onMove={() => {
+          if (busy || !from) return;
+          move.mutate(
+            { id: offerId, appointmentId: from.id },
+            {
+              onSuccess: d => {
+                toast(
+                  `Your booking moved to ${fmtWhen(d?.startsAt ?? entry.startsAt!, from.timeZone)}`
+                );
+                onMoved();
+              },
+              onError: e => {
+                toast(readableError(e), { tone: "attention" });
+                onChanged();
+              },
+            }
+          );
+        }}
+      />
       <p className="tf-cap tf-mb-centre">
-        {held
-          ? `This is a separate booking. Your ${fmtDay(b.next!.startsAt, b.next!.timeZone)} sitting stays as it is unless you change it with ${artist}.`
-          : "Nothing is held until the deposit is paid."}
+        {from
+          ? `Or book it as well: your ${fmtDay(from.startsAt, from.timeZone)} sitting stays unless you choose to move it.`
+          : held
+            ? `This is a separate booking. Your ${fmtDay(b.next!.startsAt, b.next!.timeZone)} sitting stays as it is unless you change it with ${artist}.`
+            : slot
+              ? "Others were offered this time too. Nothing is held until a deposit is paid; the first one books it."
+              : "Nothing is held until the deposit is paid."}
       </p>
     </section>
   );

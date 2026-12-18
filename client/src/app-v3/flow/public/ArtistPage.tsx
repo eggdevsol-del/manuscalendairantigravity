@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { MIN_PLATFORM_FEE_CENTS, PAYMENT_TIERS } from "@shared/fees";
 import { trpc } from "@/lib/trpc";
@@ -35,6 +35,17 @@ export interface PublicArtistProfile {
   services: { name: string; description: string }[];
   keywords: string[];
   portfolio: WorkItem[];
+  /** Set when the page was opened by a link name the artist moved away from: their link now. */
+  movedTo?: string | null;
+}
+
+/** The address with its last part (the old link name) swapped for the artist's link now. */
+export function movedPath(path: string, movedTo: string): string {
+  const parts = path.split("/");
+  const last = parts.length - 1 - [...parts].reverse().findIndex(Boolean);
+  if (last >= parts.length) return `/${encodeURIComponent(movedTo)}`;
+  parts[last] = encodeURIComponent(movedTo);
+  return parts.join("/");
 }
 
 export interface PublicViewer {
@@ -91,7 +102,28 @@ export function ArtistPage({
   /** /book/:slug and /start/:slug open the request at once. */
   openRequest?: boolean;
 }) {
-  const [, navigate] = useLocation();
+  const [location, navigate] = useLocation();
+  const utils = trpc.useUtils();
+  // an old link name: the address follows the artist to their link now, without a new history entry.
+  // The page loaded for the old name is first given to the new one, so the host's query for the new
+  // address already has it: the page (and a request sheet already open) stays up, with no reload.
+  useEffect(() => {
+    const movedTo = artist.movedTo;
+    if (!movedTo || !location) return;
+    const next = movedPath(location, movedTo);
+    if (next === location) return;
+    const loaded = utils.feed.getPublicArtistProfile.getData({ slug });
+    if (loaded) {
+      const { movedTo: _old, ...page } = loaded;
+      utils.feed.getPublicArtistProfile.setData(
+        { slug: movedTo },
+        current => current ?? page
+      );
+    }
+    navigate(`${next}${window.location.search}${window.location.hash}`, {
+      replace: true,
+    });
+  }, [artist.movedTo, location, navigate, slug, utils]);
   const open = artist.bookingEnabled !== false;
   const first = firstName(artist.displayName);
   const handle = artist.slug || slug;

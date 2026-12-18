@@ -461,6 +461,9 @@ async function answerClientAsk(
   };
 }
 
+/** The clause a caller that closes move requests quietly adds to the one line it sends. */
+export const MOVE_CLOSED_CLAUSE = "The move request is closed.";
+
 /** The words closePendingMoveRequests writes when the caller gives none. */
 export const MOVE_CLOSED_NOTE =
   "Your artist moved this sitting, so the move request is closed";
@@ -473,12 +476,17 @@ export const MOVE_CLOSED_NOTE =
  * request answered or expired meanwhile is left alone and a second call does nothing. Call it inside
  * the caller's transaction, holding the artist's users row lock as every booking writer does. Returns
  * how many live requests it closed.
+ *
+ * With quiet, the rows are claimed the same way but nobody is told: for a caller that tells the client
+ * itself in one line (a cancel, a move, a no-show), or that must not tell them at all (a no-show the
+ * artist chose not to send, one sitting of a project cancel).
  */
 export async function closePendingMoveRequests(
   tx: any,
   appointmentId: number,
   byUserId: string,
-  note: string = MOVE_CLOSED_NOTE
+  note: string = MOVE_CLOSED_NOTE,
+  options: { quiet?: boolean } = {}
 ): Promise<number> {
   const now = new Date();
   const rows: any[] = await tx
@@ -504,7 +512,7 @@ export async function closePendingMoveRequests(
       );
     if (live && Number(claim?.affectedRows) === 1) closed.push(row);
   }
-  if (!closed.length) return 0;
+  if (!closed.length || options.quiet) return closed.length;
   const first = closed[0];
   const text = /[.!?]$/.test(note.trim()) ? note.trim() : `${note.trim()}.`;
   await postSystemMessage(tx, {

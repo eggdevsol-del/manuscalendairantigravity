@@ -60,6 +60,11 @@ export const audienceSchema = z.object({
   minSpendCents: z.number().int().nonnegative().default(0),
   minBookings: z.number().int().nonnegative().default(0),
   inactiveDays: z.number().int().nonnegative().max(3650).default(0),
+  /**
+   * true: only clients with a confirmed or pending sitting still to come; false: only clients with
+   * none ("people with nothing booked"). Left out: both.
+   */
+  hasUpcoming: z.boolean().optional(),
 });
 export type OfferAudience = z.infer<typeof audienceSchema>;
 export function offerEligibility(

@@ -36,6 +36,7 @@ import { DepositSheet } from "./pages/funnel/DepositSheet";
 import { BalanceSheet } from "./pages/funnel/BalanceSheet";
 import { PaymentRequestPage as PaymentRequestSheet } from "./app-v3/pages/PaymentLinks";
 import { PublicStorefront, PublicEvents } from "./app-v3/pages/PublicCommerce";
+import { APP_ROUTE_SEGMENTS } from "@shared/publicSlug";
 
 const ArtistShell = React.lazy(() => import("./shells/ArtistShell"));
 const ClientShell = React.lazy(() => import("./shells/ClientShell"));
@@ -117,50 +118,10 @@ function GuardedShell() {
   );
 }
 
-// Known first-segment app routes used by the shells.
-// Any path starting with one of these is an authenticated app route, not an artist slug.
-const KNOWN_APP_ROUTES = new Set([
-  "artist-setup",
-  "practice",
-  "business",
-  "products",
-  "artist-events",
-  "store-orders",
-  "supplies",
-  "money",
-  "artist-profile",
-  "calendar",
-  "conversations",
-  "chat",
-  "dashboard",
-  "settings",
-  "account-settings",
-  "work-hours",
-  "clients",
-  "bank-payouts",
-  "payout-history",
-  "notifications-management",
-  "subscriptions",
-  "lead",
-  "admin",
-  "profile",
-  "merchant",
-  "discover",
-  "complete-profile",
-  "bookings",
-  "purchases",
-  "studio",
-  "waitlist",
-  "projects",
-  "supply-orders",
-  "home",
-  "today",
-  "shopfront",
-  "onboarding",
-  "offers",
-  "privacy",
-  "terms",
-]);
+// Known first-segment app routes used by the shells (shared/publicSlug.ts APP_ROUTE_SEGMENTS).
+// Any path starting with one of these is an authenticated app route, not an artist slug; no artist
+// can take one as a link name (RESERVED_SLUGS holds every one of them).
+const KNOWN_APP_ROUTES = APP_ROUTE_SEGMENTS;
 
 /**
  * Smart catch-all that disambiguates between app routes and public slug pages.

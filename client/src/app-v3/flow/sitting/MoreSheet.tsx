@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { calculateTransactionFees, type PaymentTier } from "@shared/fees";
+import { noShowKept, noShowLine } from "@shared/noShowWords";
 import { trpc } from "@/lib/trpc";
 import { getAssetUrl } from "@/lib/assets";
 import { Button, Card, Chips, Toggle } from "../controls";
@@ -91,6 +92,18 @@ export function keptCents(paidCents: number, tier: PaymentTier): number {
     : 0;
 }
 
+/**
+ * What Tell sends, in the server's own words (shared/noShowWords): "deposit kept" only when no more
+ * than the deposit was paid. Without the deposit figure (a sitting read only from its project), it
+ * says what the line covers rather than guess.
+ */
+export function noShowCaption(paidCents: number, depositCents?: number) {
+  if (paidCents > 0 && depositCents === undefined)
+    return "Sends “Marked as a no-show” in your thread, saying what you keep, with a notification.";
+  const line = noShowLine(noShowKept(paidCents, depositCents ?? 0));
+  return `Sends “${line.replace(/\.$/, "")}” in your thread, with a notification.`;
+}
+
 /** Cancel, no-show and refund for one sitting. */
 export function MoreSheet({
   open,
@@ -126,7 +139,7 @@ export function MoreSheet({
 
 type Done =
   | { kind: "cancel"; count: number; keptCents: number; freed: boolean }
-  | { kind: "noshow"; keptCents: number }
+  | { kind: "noshow"; keptCents: number; told: boolean }
   | {
       kind: "refund";
       success: boolean;
@@ -146,6 +159,8 @@ interface Held {
   kind: "cancel" | "noshow";
   ids: number[];
   reason?: CancelReason | null;
+  /** No-show: send the client a line in the thread and a push. */
+  tell?: boolean;
 }
 
 /** A refusal the server gave on purpose: nothing was sent, so nothing is left to finish. */
@@ -217,6 +232,10 @@ function MoreBody({
   );
   const [all, setAll] = useState(false);
   const [reason, setReason] = useState<CancelReason | null>(null);
+  // a no-show tells the client nothing unless the artist turns this on
+  const [tell, setTell] = useState(false);
+  // the server's words when it refused the no-show (the sitting has not started, it changed)
+  const [noShowRefusal, setNoShowRefusal] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   /* The amount of a cancel and refund that failed without a refusal (a lost answer, a save that did
      not go through): Stripe may have taken the refund while the sitting stayed booked. While it is
@@ -244,7 +263,11 @@ function MoreBody({
   const held = useConfirmed<Held>({
     run: async x => {
       if (x.kind === "noshow")
-        return update.mutateAsync({ id: v.id, status: "no-show" });
+        return update.mutateAsync({
+          id: v.id,
+          status: "no-show",
+          ...(x.tell ? { tellClient: true } : {}),
+        });
       const why = x.reason ? { reason: x.reason } : {};
       // the rest of the project in one step on the server: all of them, or none if one is refused
       if (x.ids.length > 1 && s.sessionPlanId) {
@@ -284,11 +307,17 @@ function MoreBody({
         ? "Not marked. Nothing was sent"
         : "Not cancelled. Nothing was sent",
     onUndo: () => bar.current?.reset(),
-    onError: () => bar.current?.reset(),
+    onError: (error, x) => {
+      bar.current?.reset();
+      if (x.kind === "noshow") {
+        setNoShowRefusal(readableError(error));
+        void data.refresh();
+      }
+    },
     onDone: (r, x) => {
       setDone(
         x.kind === "noshow"
-          ? { kind: "noshow", keptCents: kept }
+          ? { kind: "noshow", keptCents: kept, told: !!x.tell }
           : {
               kind: "cancel",
               count: typeof r === "number" && r > 0 ? r : x.ids.length,
@@ -450,7 +479,7 @@ function MoreBody({
     choices.push({
       id: "noshow",
       title: "No-show",
-      sub: `${paid ? `You keep ${formatAud(kept)} of the ${formatAudShort(paid)} paid.` : "Nothing has been paid."} ${first} is not sent a message.`,
+      sub: `${paid ? `You keep ${formatAud(kept)} of the ${formatAudShort(paid)} paid.` : "Nothing has been paid."} The rest of the time opens again. ${first} is ${mode === "noshow" && tell ? "sent a message." : "not sent a message unless you choose to."}`,
     });
   if (canCancel)
     choices.push({
@@ -530,7 +559,9 @@ function MoreBody({
               : "Choose what happens";
   const hint =
     mode === "noshow"
-      ? "You can take it back for a few seconds after."
+      ? tell
+        ? `${first} sees a message in your thread. You can take it back for a few seconds after.`
+        : "You can take it back for a few seconds after."
       : mode === "cancel"
         ? v.conversationId
           ? `${first} sees a message in your thread.`
@@ -562,6 +593,7 @@ function MoreBody({
           disabled={held.pending || refund.isPending || cancel.isPending}
           onChange={m => {
             setMode(m);
+            setNoShowRefusal(null);
             if (m !== "cancel") setAll(false);
           }}
         />
@@ -589,6 +621,29 @@ function MoreBody({
         <Button small onClick={() => void preview.refetch()}>
           Check again
         </Button>
+      ) : null}
+      {mode === "noshow" ? (
+        <Card tight>
+          <div className="tf-line tf-line--between">
+            <span className="tf-grow" id="tf-sit-tell">
+              <span className="tf-sit-panel-title">Tell {first}</span>
+              <span className="tf-cap tf-sit-block">
+                {noShowCaption(paid, s.depositCents)}
+              </span>
+            </span>
+            <Toggle
+              checked={tell}
+              labelledBy="tf-sit-tell"
+              disabled={held.pending}
+              onChange={setTell}
+            />
+          </div>
+        </Card>
+      ) : null}
+      {mode === "noshow" && noShowRefusal ? (
+        <p className="tf-sit-warn" role="alert">
+          <span>{noShowRefusal}</span>
+        </p>
       ) : null}
       {mode === "cancel" && later.length ? (
         <Card tight>
@@ -665,8 +720,10 @@ function MoreBody({
           onConfirm={() => {
             if (mode === "refund") return sendRefund();
             if (mode === "cancelrefund") return sendCancelRefund();
-            if (mode === "noshow")
-              return held.confirm({ kind: "noshow", ids: [v.id] });
+            if (mode === "noshow") {
+              setNoShowRefusal(null);
+              return held.confirm({ kind: "noshow", ids: [v.id], tell });
+            }
             if (mode === "cancel")
               return held.confirm({ kind: "cancel", ids, reason });
             return { ok: false, quiet: true };
@@ -783,7 +840,7 @@ function Result({
   let sub: string | null = null;
   if (done.kind === "noshow") {
     title = "Marked as a no-show.";
-    sub = `${done.keptCents ? `You keep ${formatAud(done.keptCents)} after fees. ` : ""}Nothing was sent to ${first}.`;
+    sub = `${done.keptCents ? `You keep ${formatAud(done.keptCents)} after fees. ` : ""}The rest of the time is free to book. ${done.told ? `${first} sees a message in your thread.` : `Nothing was sent to ${first}.`}`;
   } else if (done.kind === "cancel") {
     title =
       done.count > 1

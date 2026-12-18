@@ -14,8 +14,10 @@ import {
   planFeeLine,
   paymentById,
   quotesWaiting,
+  payoutDay,
   readPayment,
   readPayments,
+  weekPayout,
   weekWords,
 } from "./moneyData";
 
@@ -426,5 +428,161 @@ describe("quotes waiting for a deposit", () => {
   it("is none while the board has not loaded", () => {
     expect(quotesWaiting(undefined, now)).toBe(0);
     expect(quotesWaiting([], now)).toBe(0);
+  });
+});
+
+describe("when a card payment reaches the bank", () => {
+  // Wed 16 Dec 2026; Stripe sends a bank date as midnight UTC of that date
+  const card = (id: number, o: Record<string, unknown> = {}) => ({
+    id,
+    type: "deposit",
+    amountCents: 20000,
+    platformFeeCents: 680,
+    artistFeeCents: 400,
+    payoutStatus: "pending",
+    paymentMethod: "card",
+    createdAt: "2026-12-08 03:00:00",
+    stripePaymentId: `pi_${id}`,
+    clientName: "Priya Nair",
+    ...o,
+  });
+  const linked = (day: number, paid = false) => ({
+    stripePayoutId: "po_1",
+    payoutArrivalDate: `2026-12-${String(day).padStart(2, "0")}T00:00:00.000Z`,
+    payoutPaidAt: paid ? "2026-12-11T03:00:00.000Z" : null,
+  });
+  const state = (o: Record<string, unknown>) => readPayment(card(1, o), now)!;
+
+  it("reads Stripe's bank date as that calendar day, whatever the zone", () => {
+    const t = payoutDay("2026-12-18T00:00:00.000Z")!;
+    expect([
+      new Date(t).getFullYear(),
+      new Date(t).getMonth(),
+      new Date(t).getDate(),
+    ]).toEqual([2026, 11, 18]);
+    expect(payoutDay(null)).toBeNull();
+    expect(payoutDay("not a date")).toBeNull();
+  });
+
+  it("says when it lands, from Stripe's date", () => {
+    expect(state(linked(18))).toMatchObject({
+      state: "Lands Fri",
+      tone: "waiting",
+    });
+    expect(state(linked(16)).state).toBe("Lands today");
+    expect(state(linked(17)).state).toBe("Lands tomorrow");
+    expect(state(linked(29)).state).toBe("Lands Tue 29 Dec");
+    // dated but not confirmed paid yet
+    expect(state(linked(15)).state).toBe("Due yesterday");
+  });
+
+  it("says when it was paid out once Stripe paid the payout", () => {
+    expect(state(linked(11, true))).toMatchObject({
+      state: "Paid out Fri",
+      tone: "paid",
+    });
+    expect(state(linked(15, true)).state).toBe("Paid out yesterday");
+    expect(state(linked(4, true)).state).toBe("Paid out Fri 4 Dec");
+  });
+
+  it("says not paid out yet while it is in no payout, and never guesses a date", () => {
+    expect(state({}).state).toBe("Not paid out yet");
+    // a date with no payout, or a payout with no readable date, is not shown
+    expect(
+      state({ payoutArrivalDate: linked(18).payoutArrivalDate }).state
+    ).toBe("Not paid out yet");
+    expect(
+      state({ stripePayoutId: "po_1", payoutArrivalDate: "soon" }).state
+    ).toBe("Not paid out yet");
+    expect(state({}).payout).toBeNull();
+  });
+
+  it("keeps Stripe's hold, cash, refunds and shop orders as they were", () => {
+    expect(state({ ...linked(18), payoutStatus: "held" }).state).toBe(
+      "Held by Stripe"
+    );
+    expect(state({ ...linked(18), paymentMethod: "cash" }).state).toBe(
+      "In hand"
+    );
+    expect(
+      state({ ...linked(18), type: "refund", amountCents: -20000 }).state
+    ).toBe("Sent back");
+    expect(state({ ...linked(18), type: "store_order" }).state).toBe(
+      "Not paid out yet"
+    );
+  });
+
+  it("dates a week only when every card payment in it is in a payout", () => {
+    const all = readPayments(
+      [card(1, linked(11, true)), card(2, linked(11, true))],
+      now
+    );
+    expect(weekPayout(all)).toMatchObject({ paid: true, oneDay: true });
+    const mixed = readPayments(
+      [card(1, linked(11, true)), card(2, linked(18))],
+      now
+    );
+    expect(weekPayout(mixed)).toMatchObject({
+      arrival: payoutDay("2026-12-18T00:00:00.000Z"),
+      paid: false,
+      oneDay: false,
+    });
+    expect(
+      weekPayout(readPayments([card(1, linked(11)), card(2)], now))
+    ).toBeNull();
+    // a shop order is never in a dated payout, so its week shows no date
+    expect(
+      weekPayout(
+        readPayments(
+          [card(1, linked(11)), card(3, { type: "store_order" })],
+          now
+        )
+      )
+    ).toBeNull();
+    // cash in hand does not need a payout; with no card payment there is nothing to date
+    expect(
+      weekPayout(readPayments([card(1, { paymentMethod: "cash" })], now))
+    ).toBeNull();
+  });
+
+  it("puts the payout date in last week's words, and leaves it out of a partial week", () => {
+    const payments = readPayments(
+      [card(1, linked(11, true)), card(2, linked(11, true))],
+      now
+    );
+    const weeks = moneyWeeks({
+      daily: [{ date: "2026-12-08", netCents: 39200 }],
+      sittings: [],
+      payments,
+      tier: "free",
+      now,
+    });
+    const last = weeks.find(w => w.offset === -1)!;
+    expect(weekWords(last, { tier: "free", now }).caption).toBe(
+      "Earned after fees, card and wallet. Paid out Fri."
+    );
+    expect(weekWords(last, { tier: "free", now, partial: true }).caption).toBe(
+      "Earned after fees, card and wallet."
+    );
+    const waiting = moneyWeeks({
+      daily: [{ date: "2026-12-08", netCents: 39200 }],
+      sittings: [],
+      payments: readPayments([card(1, linked(11)), card(2, linked(18))], now),
+      tier: "free",
+      now,
+    }).find(w => w.offset === -1)!;
+    expect(weekWords(waiting, { tier: "free", now }).caption).toBe(
+      "Earned after fees, card and wallet. Pays out by Fri."
+    );
+    const unlinked = moneyWeeks({
+      daily: [{ date: "2026-12-08", netCents: 39200 }],
+      sittings: [],
+      payments: readPayments([card(1, linked(11)), card(2)], now),
+      tier: "free",
+      now,
+    }).find(w => w.offset === -1)!;
+    expect(weekWords(unlinked, { tier: "free", now }).caption).toBe(
+      "Earned after fees, card and wallet."
+    );
   });
 });

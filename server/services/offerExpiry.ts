@@ -8,6 +8,9 @@
    day. Offers left open from before this release, or that closed long ago, go back to waiting
    silently: a note about a forgotten offer would only lift an old thread to the top of both inboxes.
 
+   A last-minute slot offer (source 'slot_offer') is cancelled instead of going back to waiting, and
+   its line says only that the time has closed: its person never joined the waitlist.
+
    Each entry is claimed with a conditional UPDATE (status still 'offered' and still expired) checked by
    affectedRows, in its own transaction, so two server instances, a restart, or an accept that won the
    row a moment earlier never produce a second message. */
@@ -16,7 +19,7 @@ import * as s from "../../drizzle/schema";
 import { getDb, withDatabaseTransaction } from "./core";
 import { formatWhen, postSystemMessage } from "./notify";
 import type { SchedulerStep } from "./scheduler";
-import { CLEARED_OFFER, readStamp, stamp } from "./waitlistOffers";
+import { closedOfferState, readStamp, stamp } from "./waitlistOffers";
 
 /** How many lapsed offers one run reads. The next tick picks up the rest. */
 export const EXPIRY_BATCH = 100;
@@ -39,6 +42,7 @@ export async function expireOffer(
       offerGroupId: s.waitlistEntries.offerGroupId,
       offeredAt: s.waitlistEntries.offeredAt,
       expiresAt: s.waitlistEntries.expiresAt,
+      source: s.waitlistEntries.source,
     })
     .from(s.waitlistEntries)
     .where(eq(s.waitlistEntries.id, entryId))
@@ -46,7 +50,7 @@ export async function expireOffer(
   if (!entry) return false;
   const [result] = await tx
     .update(s.waitlistEntries)
-    .set(CLEARED_OFFER)
+    .set(closedOfferState(entry.source))
     .where(
       and(
         eq(s.waitlistEntries.id, entryId),
@@ -66,12 +70,14 @@ export async function expireOffer(
   const when = entry.startsAt
     ? formatWhen(entry.startsAt, settings?.timeZone ?? null)
     : null;
+  const slot = entry.source === "slot_offer";
+  const closed = when
+    ? `The offer for ${when} has closed.`
+    : "The offer has closed.";
   await postSystemMessage(tx, {
     conversationId: entry.conversationId,
     senderId: entry.artistId,
-    text: when
-      ? `The offer for ${when} has closed. You are still on the waitlist.`
-      : "The offer has closed. You are still on the waitlist.",
+    text: slot ? closed : `${closed} You are still on the waitlist.`,
     metadata: {
       type: "waitlist_offer_closed",
       entryId: entry.id,

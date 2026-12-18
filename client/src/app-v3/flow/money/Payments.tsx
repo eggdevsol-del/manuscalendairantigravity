@@ -17,6 +17,7 @@ import {
   paymentById,
   planFeeLine,
   type PaymentView,
+  type PayoutLink,
 } from "./moneyData";
 
 /** The amount, with its state under it: "A$588.00 / Not paid out yet". */
@@ -158,6 +159,31 @@ export function PaymentSheet({
         />
       ) : null}
     </FlowSheet>
+  );
+}
+
+/**
+ * When the payment reaches the artist's bank, from Stripe's own payout date. Shown only for a payment
+ * Stripe has put in a payout: an unlinked one (no Connect, a manual payout, or one older than the
+ * backfill) keeps its usual status line and gains no card, as no date may ever come for it.
+ */
+export function PayoutLine({ link }: { link: PayoutLink }) {
+  return (
+    <Card className="tf-money-card" aria-label="Payout to your bank">
+      <Row
+        lead={
+          <span className="tf-money-ico">
+            <Icon name="wallet" size={20} />
+          </span>
+        }
+        title={`${link.paid ? "Paid out" : "Lands"} ${fmtDate(link.arrival)}`}
+        sub={
+          link.paid
+            ? "Stripe paid it into your bank"
+            : "Stripe’s date for your bank"
+        }
+      />
+    </Card>
   );
 }
 
@@ -455,6 +481,7 @@ function PaymentBody({
           />
         </div>
       </Card>
+      {p.payout ? <PayoutLine link={p.payout} /> : null}
       <Card className="tf-money-card">
         <Row
           lead={

@@ -95,3 +95,42 @@ describe("preset and manual audiences", () => {
     expect((await caller("artist").audience({ birthdayMonth: 10, city: "Sydney" })).count).toBe(0);
   });
 });
+
+describe("audience by what is booked", () => {
+  const future = new Date(Date.now() + 7 * 86400000)
+    .toISOString()
+    .slice(0, 19)
+    .replace("T", " ");
+  const past = "2020-01-01 10:00:00";
+  beforeEach(() => {
+    state.db = {
+      select: () => ({
+        from: (table: any) => ({
+          where: async () => {
+            if (table === schema.conversations)
+              return [{ id: "booked" }, { id: "pending" }, { id: "done" }, { id: "new" }];
+            if (table === schema.appointments)
+              return [
+                { clientId: "booked", status: "confirmed", startTime: future },
+                { clientId: "pending", status: "pending", startTime: future },
+                { clientId: "done", status: "completed", startTime: past },
+                { clientId: "done", status: "confirmed", startTime: past },
+              ];
+            return [];
+          },
+        }),
+      }),
+    };
+  });
+  it("keeps only people with nothing booked when hasUpcoming is false", async () => {
+    const result = await caller("artist").audience({ hasUpcoming: false });
+    expect(result.clientIds).toEqual(["done", "new"]);
+  });
+  it("keeps only people with a confirmed or pending sitting still to come when true", async () => {
+    const result = await caller("artist").audience({ hasUpcoming: true });
+    expect(result.clientIds).toEqual(["booked", "pending"]);
+  });
+  it("leaves the audience unchanged when left out", async () => {
+    expect((await caller("artist").audience({})).count).toBe(4);
+  });
+});

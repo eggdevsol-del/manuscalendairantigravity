@@ -10,6 +10,7 @@ import {
   tattooMinutes,
   toClock,
   trackRange,
+  weekProblem,
   withHours,
   withType,
 } from "./scheduleEdit";
@@ -156,5 +157,56 @@ describe("times as saved", () => {
       start: "9:00",
       end: "23:00",
     });
+  });
+});
+
+describe("scheduleEdit: the server's checks", () => {
+  it("passes the weeks the card saves, overnight and to the end of the day", () => {
+    const days = readStoredWeek(stored)!;
+    const next = mergeSchedule(stored, [
+      withHours(days[0], 600, 1440).day,
+      ...days.slice(1),
+    ]);
+    expect(weekProblem(stored, next)).toBe(null);
+    const night = JSON.stringify({
+      friday: { enabled: true, start: "18:00", end: "02:00", type: "work" },
+    });
+    expect(weekProblem("{}", night)).toBe(null);
+  });
+
+  it("says what the server would refuse, in its words", () => {
+    const days = readStoredWeek(stored)!;
+    const clash = mergeSchedule(stored, [
+      {
+        ...days[0],
+        breaks: [
+          { start: "12:00", end: "13:00" },
+          { start: "12:30", end: "13:30" },
+        ],
+      },
+      ...days.slice(1),
+    ]);
+    expect(weekProblem(stored, clash)).toBe(
+      "Two breaks on Monday overlap. Move one."
+    );
+  });
+
+  it("never blames a change for a problem the saved week already had", () => {
+    const old = JSON.stringify({
+      monday: {
+        enabled: true,
+        start: "09:00",
+        end: "17:00",
+        type: "work",
+        breaks: [{ start: "08:00", end: "08:30" }],
+      },
+      tuesday: { enabled: true, start: "09:00", end: "17:00", type: "work" },
+    });
+    const next = JSON.stringify({
+      ...JSON.parse(old),
+      tuesday: { enabled: true, start: "10:00", end: "17:00", type: "work" },
+    });
+    expect(weekProblem(old, next)).toBe(null);
+    expect(weekProblem(old, old)).toBe(null);
   });
 });

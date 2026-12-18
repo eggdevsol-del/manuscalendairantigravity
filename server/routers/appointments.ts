@@ -3,7 +3,12 @@ import {
   requireHoursConfirmed,
 } from "../services/businessHoursGuard";
 import { artistCanAcceptPayments } from "../services/artistPaymentReadiness";
-import { proposeReschedule } from "../services/rescheduleApproval";
+import {
+  closePendingMoveRequests,
+  MOVE_CLOSED_CLAUSE,
+  proposeReschedule,
+} from "../services/rescheduleApproval";
+import { markNoShow } from "../services/noShow";
 import { offerEligibility, offerRulesSchema } from "../../shared/offerRules";
 import { offersEnabled } from "../services/offerAvailability";
 import {
@@ -39,7 +44,7 @@ import {
   cancelSittingWithRefund,
 } from "../services/sittingCancellation";
 import { dayKeyOf } from "../../shared/freeTime";
-import { toInstant } from "../services/notify";
+import { formatWhen, queuePush, toInstant } from "../services/notify";
 import {
   busyRanges,
   conflictMessage,
@@ -287,7 +292,8 @@ export const appointmentsRouter = router({
         input.endDate,
         input.includePending ? ["cancelled"] : ["cancelled", "pending"]
       );
-      // a plain member sees only their own payment links' tracking, not the other artists'
+      // a plain member sees only their own payment links' tracking and move requests, not the other
+      // artists'
       return studioCalendarFor(rows, ctx.user.id, member.role);
     }),
 
@@ -590,6 +596,9 @@ export const appointmentsRouter = router({
         amountPaid: z.number().optional(),
         paymentMethod: z.enum(["stripe", "paypal", "bank", "cash"]).optional(),
         confirmedOutsideHours: confirmedOutsideHoursInput,
+        /** With status 'no-show': also send the client a line in the thread and a push. Off: the
+         *  client is not told, as before. */
+        tellClient: z.boolean().optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -627,12 +636,36 @@ export const appointmentsRouter = router({
               "Contact your artist to change booking or payment details.",
           });
       }
-      const { id, confirmedOutsideHours, ...updates } = input;
+      const { id, confirmedOutsideHours, tellClient, ...updates } = input;
       if (updates.depositPaid !== undefined)
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: DEPOSIT_FLAG_REFUSAL,
         });
+      const isArtist = appointment.artistId === ctx.user.id;
+
+      // A no-show has its own guarded path: only once the sitting has started, its payment links
+      // closed, and the client told only when the artist asks.
+      if (isArtist && updates.status === "no-show") {
+        const others = Object.entries(updates).filter(
+          ([key, value]) => key !== "status" && value !== undefined
+        );
+        if (others.length)
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Mark the no-show on its own.",
+          });
+        return priceTransaction(async tx => {
+          const marked = await markNoShow(tx, {
+            appointmentId: id,
+            artistId: ctx.user.id,
+            tellClient: tellClient === true,
+          });
+          return marked.appointment as Awaited<
+            ReturnType<typeof db.updateAppointment>
+          >;
+        });
+      }
 
       // Convert times if provided
       const processedUpdates: any = { ...updates };
@@ -692,17 +725,18 @@ export const appointmentsRouter = router({
             message: await clashMessage(appointment.artistId, start, end, id),
           });
       }
-      const isArtist = appointment.artistId === ctx.user.id;
       const arriving =
         updates.clientArrived === undefined
           ? undefined
           : Number(updates.clientArrived) === 1;
       if (arriving !== undefined)
         processedUpdates.clientArrived = arriving ? 1 : 0;
-      if (arriving === undefined && !(isArtist && updates.status))
+      const retimed = !!(updates.startTime || updates.endTime);
+      if (arriving === undefined && !(isArtist && updates.status) && !retimed)
         return db.updateAppointment(id, processedUpdates, ctx.user.id);
 
-      // A status or arrival change is judged on the locked row, in the order other booking writers lock.
+      // A status, arrival or time change is judged on the locked row, in the order other booking
+      // writers lock. updateAppointment checks the new time again under the same locks.
       return priceTransaction(async tx => {
         await tx
           .select({ id: schema.users.id })
@@ -726,7 +760,70 @@ export const appointmentsRouter = router({
         }
         if (arriving !== undefined)
           applyArrival(locked, processedUpdates, arriving, new Date());
-        return db.updateAppointment(id, processedUpdates, ctx.user.id);
+        const was = {
+          start: toInstant(locked.startTime),
+          end: toInstant(locked.endTime),
+        };
+        const next = {
+          start: processedUpdates.startTime
+            ? new Date(processedUpdates.startTime)
+            : was.start,
+          end: processedUpdates.endTime
+            ? new Date(processedUpdates.endTime)
+            : was.end,
+        };
+        const startMoved = +next.start !== +was.start;
+        const endMoved = +next.end !== +was.end;
+        const saved = await db.updateAppointment(
+          id,
+          processedUpdates,
+          ctx.user.id
+        );
+        // Personal reminders have nobody on the other side.
+        if (
+          isArtist &&
+          (startMoved || endMoved) &&
+          locked.clientId !== locked.artistId
+        ) {
+          // 'Add an hour' and other end-only changes: the client learns the new end, on the sitting's
+          // clock. A retry with the same end changes nothing and sends nothing.
+          const endOnly = !startMoved && locked.status === "confirmed";
+          // the artist's own change answers any move request still waiting, and frees its held time.
+          // Told once: in the end-time push when there is one, else in the request's own line.
+          const movesClosed = await closePendingMoveRequests(
+            tx,
+            id,
+            ctx.user.id,
+            undefined,
+            { quiet: endOnly }
+          );
+          if (endOnly) {
+            const zone = locked.timeZone;
+            const sameDay =
+              formatWhen(next.end, zone, "day") ===
+              formatWhen(new Date(), zone, "day");
+            const ends = formatWhen(next.end, zone, "time");
+            await queuePush(tx, {
+              toUserId: locked.clientId,
+              fromUserId: locked.artistId,
+              title: "Sitting time changed",
+              body: `${
+                sameDay
+                  ? `Your sitting now ends at ${ends}.`
+                  : `Your sitting on ${formatWhen(next.start, zone, "day")} now ends at ${ends}.`
+              }${movesClosed ? ` ${MOVE_CLOSED_CLAUSE}` : ""}`,
+              url: locked.conversationId
+                ? `/projects/${locked.conversationId}?session=${id}`
+                : "/bookings",
+              data: {
+                type: "appointment_retimed",
+                appointmentId: id,
+                conversationId: locked.conversationId ?? null,
+              },
+            });
+          }
+        }
+        return saved;
       });
     }),
 
@@ -884,6 +981,15 @@ export const appointmentsRouter = router({
           { startTime: input.newStartTime, endTime: input.newEndTime },
           ctx.user.id
         );
+        // the artist's own move answers any move request still waiting, so its held time is free. The
+        // client hears of it once, in the move's own line below.
+        const movesClosed = await closePendingMoveRequests(
+          tx,
+          current.id,
+          ctx.user.id,
+          undefined,
+          { quiet: true }
+        );
         const format = (date: Date) =>
           date.toLocaleString("en-AU", {
             timeZone,
@@ -894,7 +1000,7 @@ export const appointmentsRouter = router({
             hour: "numeric",
             minute: "2-digit",
           });
-        const body = `Sitting ${current.sessionIndex || 1} rescheduled from ${format(new Date(current.startTime))} to ${format(start)} (${timeZone}). Existing payments and pricing are unchanged.${overridden ? " Your artist approved keeping the promotion outside its original sitting dates." : ""}`;
+        const body = `Sitting ${current.sessionIndex || 1} rescheduled from ${format(new Date(current.startTime))} to ${format(start)} (${timeZone}). Existing payments and pricing are unchanged.${overridden ? " Your artist approved keeping the promotion outside its original sitting dates." : ""}${movesClosed ? ` ${MOVE_CLOSED_CLAUSE}` : ""}`;
         if (current.conversationId)
           await db.createMessage({
             conversationId: current.conversationId,
@@ -1695,6 +1801,18 @@ export const appointmentsRouter = router({
       if (appointment.clientId !== ctx.user.id) {
         throw new TRPCError({ code: "FORBIDDEN" });
       }
+      // Nothing is left to pay on a sitting that is cancelled or did not happen.
+      if (
+        appointment.status === "cancelled" ||
+        appointment.status === "no-show"
+      )
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            appointment.status === "no-show"
+              ? "This sitting was marked as a no-show, so there is nothing to pay."
+              : "This booking cannot accept a card payment yet.",
+        });
 
       if (offersEnabled()) {
         const result = await priceTransaction(tx =>
@@ -1751,7 +1869,6 @@ export const appointmentsRouter = router({
         await import("../services/paymentIntents");
 
       if (
-        appointment.status === "cancelled" ||
         !artistSettings?.stripeConnectAccountId ||
         !(await artistCanAcceptPayments(artistSettings))
       )

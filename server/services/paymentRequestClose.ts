@@ -371,6 +371,8 @@ export async function openBalanceIntent(
       if (
         !sitting ||
         sitting.status === "cancelled" ||
+        // a no-show keeps what was paid; nothing more is payable on it
+        sitting.status === "no-show" ||
         sitting.paymentStatus === "fully_paid" ||
         (sitting.remainingBalanceCents ?? 0) !== chargedCents
       )

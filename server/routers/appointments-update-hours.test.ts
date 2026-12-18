@@ -7,6 +7,8 @@ import { fakeDatabase, type FakeDatabase } from "../services/whereTestKit";
 const m = vi.hoisted(() => ({
   update: vi.fn(),
   close: vi.fn(),
+  overlap: vi.fn(),
+  conflict: vi.fn(),
   /** When set, the database the guarded writes read and lock; otherwise the one sitting below. */
   fake: null as FakeDatabase | null,
   scope: null as unknown as AsyncLocalStorage<any>,
@@ -30,7 +32,9 @@ vi.mock("../db", () => ({
       tuesday: { enabled: true, start: "09:00", end: "17:00", type: "work" },
     }),
   }),
-  checkAppointmentOverlap: async () => false,
+  getDb: async () => m.fake?.db ?? null,
+  checkAppointmentOverlap: (...args: unknown[]) => m.overlap(...args),
+  findAppointmentConflict: (...args: unknown[]) => m.conflict(...args),
   updateAppointment: async (id: number, updates: object, by: string) => {
     const result = await m.update(id, updates, by);
     if (m.fake)
@@ -78,8 +82,18 @@ const caller = (id = "artist") =>
 beforeEach(() => {
   m.update.mockReset().mockResolvedValue({ success: true });
   m.close.mockReset().mockResolvedValue(0);
+  m.overlap.mockReset().mockResolvedValue(false);
+  m.conflict.mockReset().mockResolvedValue(null);
   m.fake = null;
 });
+/** A time change is saved under the row locks, so these sittings live in a fake database too. */
+const retimed = () =>
+  use([
+    row({
+      startTime: "2026-11-09T23:00:00.000Z",
+      endTime: "2026-11-10T01:00:00.000Z",
+    }),
+  ]);
 afterEach(() => vi.useRealTimers());
 
 // The edit sheet sends instants. Re-reading them as wall-clock time in the appointment's zone moved them
@@ -90,6 +104,7 @@ it("judges and stores the instant the client sent, whatever zone the server runs
     for (const tz of ["UTC", "America/New_York", "Australia/Brisbane"]) {
       process.env.TZ = tz;
       m.update.mockClear();
+      retimed();
       // Tuesday 9:00–11:00 am in Brisbane: inside hours.
       await caller().update({
         id: 5,
@@ -113,6 +128,7 @@ it("refuses a move outside hours under the key of the instants the client sent",
     endTime: "2026-11-17T08:00:00.000Z",
   };
   const key = `${input.startTime}/${input.endTime}`;
+  retimed();
   const error = await caller()
     .update(input)
     .catch(e => e);
@@ -124,6 +140,7 @@ it("refuses a move outside hours under the key of the instants the client sent",
   expect(m.update).toHaveBeenCalledOnce();
 });
 it("still reads a time without an offset as wall-clock time in the appointment's zone", async () => {
+  retimed();
   await caller().update({
     id: 5,
     startTime: "2026-11-17T09:00",
@@ -419,5 +436,234 @@ describe("appointments.cancelProjectSessions", () => {
     await expect(
       caller().cancelProjectSessions({ sessionPlanId: 7 })
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});
+
+/* The artist's own time change: it answers a waiting move request, and Add an hour tells the client. */
+describe("appointments.update times", () => {
+  const waiting = (o: Record<string, unknown> = {}) => ({
+    id: 3,
+    appointmentId: 5,
+    artistId: "artist",
+    clientId: "client",
+    conversationId: 12,
+    status: "pending",
+    initiator: "client",
+    startsAt: "2026-11-16 23:00:00",
+    endsAt: "2026-11-17 01:00:00",
+    expiresAt: "2099-01-01 00:00:00",
+    termsJson: "{}",
+    resolvedAt: null,
+    ...o,
+  });
+  const today = (
+    appointments = [
+      row({
+        startTime: "2026-11-09T23:00:00.000Z",
+        endTime: "2026-11-10T01:00:00.000Z",
+      }),
+    ]
+  ) => {
+    use(appointments);
+    m.fake!.tables.reschedule_requests.push(waiting());
+    // 9:40 am Tue 10 Nov in Brisbane, in the chair
+    at("2026-11-09T23:40:00Z");
+  };
+  const pushes = () =>
+    m.fake!.tables.notification_outbox.map(r =>
+      JSON.parse(String(r.payloadJson))
+    );
+
+  it("Add an hour: saves the new end under the locks, closes the waiting request and tells the client", async () => {
+    today();
+    await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
+    expect(m.fake!.locks.slice(0, 2)).toEqual([
+      "users:update",
+      "appointments:update",
+    ]);
+    expect(m.update.mock.calls[0][1]).toMatchObject({
+      endTime: "2026-11-10T02:00:00.000Z",
+    });
+    // the price is not touched
+    expect(m.update.mock.calls[0][1]).not.toHaveProperty("price");
+    expect(stored().endTime).toBe("2026-11-10T02:00:00.000Z");
+    expect(m.fake!.tables.reschedule_requests[0].status).toBe("withdrawn");
+    // one push, naming the closed request, not two
+    expect(m.fake!.tables.messages).toEqual([]);
+    expect(pushes()).toEqual([
+      {
+        targetUserId: "client",
+        title: "Sitting time changed",
+        body: "Your sitting now ends at 12:00 pm. The move request is closed.",
+        url: "/projects/12?session=5",
+        data: {
+          type: "appointment_retimed",
+          appointmentId: 5,
+          conversationId: 12,
+        },
+      },
+    ]);
+  });
+
+  it("names the day when the sitting is not today", async () => {
+    today();
+    at("2026-11-08T00:00:00Z");
+    await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
+    expect(pushes().at(-1).body).toBe(
+      "Your sitting on Tue 10 Nov now ends at 12:00 pm. The move request is closed."
+    );
+  });
+
+  it("says nothing of a move request when none was waiting", async () => {
+    today();
+    m.fake!.tables.reschedule_requests.length = 0;
+    await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
+    expect(pushes().map(p => p.body)).toEqual([
+      "Your sitting now ends at 12:00 pm.",
+    ]);
+  });
+
+  it("sends nothing again when the same end is sent twice", async () => {
+    today();
+    await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
+    const count = m.fake!.tables.notification_outbox.length;
+    expect(count).toBe(1);
+    await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
+    expect(m.fake!.tables.notification_outbox).toHaveLength(count);
+    expect(m.fake!.tables.messages).toHaveLength(0);
+  });
+
+  it("refuses an end that runs into the next booking, and changes nothing", async () => {
+    today();
+    m.overlap.mockResolvedValue(true);
+    m.conflict.mockResolvedValue({ kind: "sitting" });
+    await expect(
+      caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "This time is already booked.",
+    });
+    expect(m.update).not.toHaveBeenCalled();
+    expect(m.fake!.tables.reschedule_requests[0].status).toBe("pending");
+    expect(m.fake!.tables.notification_outbox).toEqual([]);
+    // the sitting never clashes with itself or its own move request
+    expect(m.overlap).toHaveBeenCalledWith(
+      "artist",
+      new Date("2026-11-09T23:00:00.000Z"),
+      new Date("2026-11-10T02:00:00.000Z"),
+      5
+    );
+  });
+
+  it("refuses an end past the working day unless the artist confirms that time", async () => {
+    today();
+    const input = { id: 5, endTime: "2026-11-10T08:00:00.000Z" };
+    await expect(caller().update(input)).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+    });
+    expect(m.update).not.toHaveBeenCalled();
+    await caller().update({
+      ...input,
+      confirmedOutsideHours: [
+        "2026-11-09T23:00:00.000Z/2026-11-10T08:00:00.000Z",
+      ],
+    });
+    expect(stored().endTime).toBe("2026-11-10T08:00:00.000Z");
+  });
+
+  it("a moved start closes the waiting request but sends no end-time push", async () => {
+    today();
+    await caller().update({
+      id: 5,
+      startTime: "2026-11-16T23:00:00.000Z",
+      endTime: "2026-11-17T01:00:00.000Z",
+    });
+    expect(m.fake!.tables.reschedule_requests[0].status).toBe("withdrawn");
+    expect(pushes().map(p => p.title)).toEqual(["Move request closed"]);
+  });
+
+  it("a personal reminder has nobody to tell", async () => {
+    today([
+      row({
+        clientId: "artist",
+        startTime: "2026-11-09T23:00:00.000Z",
+        endTime: "2026-11-10T01:00:00.000Z",
+      }),
+    ]);
+    m.fake!.tables.reschedule_requests.length = 0;
+    await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
+    expect(m.fake!.tables.notification_outbox).toEqual([]);
+  });
+});
+
+describe("appointments.update no-show", () => {
+  it("refuses before the sitting has started", async () => {
+    use([row()]);
+    at("2026-11-09T22:50:00Z");
+    await expect(
+      caller().update({ id: 5, status: "no-show" })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "You can mark a no-show once the sitting has started.",
+    });
+    expect(stored().status).toBe("confirmed");
+    expect(m.close).not.toHaveBeenCalled();
+  });
+
+  it("marks it once started, closes the links and tells the client only when asked", async () => {
+    use([row(), row({ id: 6 })]);
+    at("2026-11-09T23:40:00Z");
+    await caller().update({ id: 5, status: "no-show" });
+    expect(stored().status).toBe("no-show");
+    expect(m.close).toHaveBeenCalledWith(expect.anything(), 5);
+    expect(m.fake!.tables.messages).toEqual([]);
+    expect(m.fake!.tables.notification_outbox).toEqual([]);
+
+    await caller().update({ id: 6, status: "no-show", tellClient: true });
+    expect(stored(6).status).toBe("no-show");
+    expect(m.fake!.tables.messages.map(x => x.content)).toEqual([
+      "Marked as a no-show, deposit kept.",
+    ]);
+    expect(m.fake!.tables.notification_outbox).toHaveLength(1);
+  });
+
+  it("takes the no-show on its own, never with times or money", async () => {
+    use([row()]);
+    at("2026-11-09T23:40:00Z");
+    await expect(
+      caller().update({ id: 5, status: "no-show", amountPaid: 300 })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Mark the no-show on its own.",
+    });
+    expect(stored().status).toBe("confirmed");
+  });
+
+  it("leaves nothing to pay: the client's balance payment refuses a no-show, with offers on or off", async () => {
+    use([row({ status: "no-show", remainingBalanceCents: 40000 })]);
+    for (const offers of [undefined, "true"]) {
+      if (offers) process.env.IVORY_OFFERS_ENABLED = offers;
+      else delete process.env.IVORY_OFFERS_ENABLED;
+      await expect(
+        caller("client").createBalancePaymentIntent({ appointmentId: 5 })
+      ).rejects.toMatchObject({
+        code: "PRECONDITION_FAILED",
+        message:
+          "This sitting was marked as a no-show, so there is nothing to pay.",
+      });
+    }
+    delete process.env.IVORY_OFFERS_ENABLED;
+  });
+
+  it("a client cannot mark one or ask for the message", async () => {
+    use([row()]);
+    at("2026-11-09T23:40:00Z");
+    await expect(
+      caller("client").update({ id: 5, status: "no-show" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      caller("client").update({ id: 5, clientArrived: 1, tellClient: true })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(stored().status).toBe("confirmed");
   });
 });

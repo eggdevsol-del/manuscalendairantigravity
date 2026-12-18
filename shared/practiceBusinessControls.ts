@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { PracticeState } from "./practice";
 import { PRACTICE_REFERENCE } from "./practiceMedia";
 import { practiceArtistBoard, practiceFreeSlots } from "./practiceFreeTime";
+import { normalisePublicSlug, slugProblem } from "./publicSlug";
 export const BUSINESS_QUERIES = [
   "dashboard.getArtistOverview",
   "dashboard.getUpcomingWeek",
@@ -60,6 +61,7 @@ export const BUSINESS_QUERIES = [
   "instagram.getImportStatus",
   "instagram.verifyUsername",
   "waitlist.list",
+  "waitlist.slotAudience",
   "artistSettings.matchClientsByLocation",
   "clientProfile.getClientProfile",
   "clientProfile.getClientNotes",
@@ -128,6 +130,7 @@ export const BUSINESS_MUTATIONS = [
   "supplierOrders.createSupplierCheckout",
   "waitlist.offer",
   "waitlist.offerMany",
+  "waitlist.offerSlot",
   "waitlist.withdrawOffer",
   "waitlist.leave",
   "waitlist.accept",
@@ -144,6 +147,30 @@ export const BUSINESS_MUTATIONS = [
   "practice.setStudioRole",
   "practice.saveCart",
 ] as const;
+/** The most people one last-minute slot goes to (server/domain/waitlist.ts MAX_SLOT_PEOPLE). */
+const MAX_SLOT_PEOPLE = 50;
+/**
+ * The practice clients a last-minute slot would go to, as waitlist.slotAudience filters them:
+ * hasUpcoming true keeps people with a confirmed or pending sitting still to come, false those with
+ * none, left out everyone.
+ */
+const slotAudienceOf = (c: Context, input: any) => {
+  const now = Date.now();
+  const booked = new Set(
+    c.sessions
+      .filter(
+        a =>
+          ["confirmed", "pending"].includes(a.status) &&
+          Date.parse(a.startsAt ?? a.startTime) > now
+      )
+      .map(a => a.clientId)
+  );
+  return c.clients.filter(p =>
+    input?.hasUpcoming === undefined
+      ? true
+      : input.hasUpcoming === booked.has(p.id)
+  );
+};
 /** When a practice waitlist offer closes, as the server works it out. */
 const offerExpiry = (raw: any) => {
   const start = Date.parse(raw?.startsAt ?? "");
@@ -532,11 +559,19 @@ export function queryBusinessControl(
       };
     case "funnel.getFunnelSettings":
       return { publicSlug: "practice-artist", funnelEnabled: 1, ...b.funnel };
-    case "funnel.checkSlugAvailability":
-      return {
-        available: input?.slug !== "taken",
-        suggestions: ["practice-artist-2"],
-      };
+    case "funnel.checkSlugAvailability": {
+      // as the server (server/services/publicSlug.ts slugStatus): the artist's own name first, then
+      // the format and reserved words; "taken" stands in for another artist's name
+      const slug = normalisePublicSlug(String(input?.slug ?? ""));
+      const own = normalisePublicSlug(
+        String(b.funnel?.publicSlug ?? "practice-artist")
+      );
+      if (slug === own) return { available: true, reason: "own" };
+      const problem = slugProblem(slug);
+      if (problem) return { available: false, reason: problem };
+      if (slug === "taken") return { available: false, reason: "taken" };
+      return { available: true };
+    }
     case "portfolio.list":
       return (
         b.portfolio ?? [
@@ -790,6 +825,11 @@ export function queryBusinessControl(
           },
         ]
       );
+    case "waitlist.slotAudience":
+      return {
+        count: slotAudienceOf(c, input).length,
+        max: MAX_SLOT_PEOPLE,
+      };
     case "artistSettings.matchClientsByLocation":
       return {
         clients: c.clients.filter(p => !input.city || p.city === input.city),
@@ -1458,9 +1498,56 @@ export function mutateBusinessControl(
         );
       return { offerGroupId, offered, skipped };
     }
+    case "waitlist.offerSlot": {
+      // as the server: one group, one entry per person, shown to the artist as one row with its count
+      // and discount (waitlist.list's slotGroupRows). Nothing reaches anyone.
+      const people = slotAudienceOf(c, raw?.audience);
+      if (!people.length)
+        throw new Error("No one matches this audience. Choose another.");
+      if (people.length > MAX_SLOT_PEOPLE)
+        throw new Error(
+          `This goes to more than ${MAX_SLOT_PEOPLE} people. Narrow who it goes to.`
+        );
+      const rows: any[] = queryBusinessControl(s, "waitlist.list", {}, c);
+      const offerGroupId = `practice-slot-${Date.now()}`;
+      const list = Number(raw?.listEstimateCents) || 0;
+      const estimate = Number(raw?.estimateCents) || 0;
+      b.waitlist = [
+        ...rows,
+        {
+          id: Math.max(0, ...rows.map(r => Number(r.id) || 0)) + 1,
+          conversationId: 1,
+          name: `${people.length} ${people.length === 1 ? "person" : "people"}`,
+          note: "",
+          status: "offered",
+          source: "slot_offer",
+          startsAt: raw?.startsAt,
+          durationMinutes: raw?.durationMinutes,
+          estimateCents: estimate,
+          depositCents: raw?.depositCents,
+          listEstimateCents: list,
+          serviceName: raw?.serviceName ?? null,
+          expiresAt: offerExpiry(raw),
+          expired: false,
+          offerGroupId,
+          offeredAt: new Date().toISOString(),
+          slot: {
+            count: people.length,
+            paying: 0,
+            listEstimateCents: list,
+            discountCents: Math.max(0, list - estimate),
+          },
+        },
+      ];
+      s.notifications.push(
+        `Practice last-minute time to ${people.length} people · No message sent`
+      );
+      return { offerGroupId, count: people.length };
+    }
     case "waitlist.withdrawOffer": {
       // as the server: offered entries go back to waiting with their offer cleared; one already
-      // paying is refused, and the thread is where its quote is withdrawn
+      // paying is refused, and the thread is where its quote is withdrawn. A last-minute slot is
+      // cancelled instead (its people never joined the waitlist), so it leaves the list.
       const rows: any[] = queryBusinessControl(s, "waitlist.list", {}, c);
       const mine = rows.filter(r =>
         raw?.offerGroupId
@@ -1476,7 +1563,10 @@ export function mutateBusinessControl(
             : "This offer has already closed."
         );
       const withdrawn = open.map(r => r.id);
-      b.waitlist = rows.map(r =>
+      b.waitlist = rows.filter(
+        r => !(withdrawn.includes(r.id) && r.source === "slot_offer")
+      );
+      b.waitlist = b.waitlist.map((r: any) =>
         withdrawn.includes(r.id)
           ? {
               ...r,

@@ -15,6 +15,8 @@ const m = vi.hoisted(() => ({
   serverError: null as any,
   freeInputs: [] as any[],
   freeRefetch: vi.fn(),
+  /** What reschedules.resolve answers with; a thrown error refuses. */
+  resolveAnswer: null as null | (() => unknown),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "mara", role: "artist" } }),
@@ -55,6 +57,18 @@ vi.mock("@/lib/trpc", () => ({
           refetch: m.freeRefetch,
         };
       }),
+    reschedules: {
+      resolve: {
+        useMutation: () => ({
+          mutateAsync: async (input: unknown) => {
+            m.calls.push({ path: "reschedules.resolve", input });
+            return m.resolveAnswer
+              ? m.resolveAnswer()
+              : { status: "withdrawn" };
+          },
+        }),
+      },
+    },
     appointments: {
       getArtistCalendar: {
         useQuery: () => ({
@@ -95,7 +109,7 @@ vi.mock("../calendar/CalendarPick", () => ({
 
 import { ToastHost, UNDO_MS, resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
-import { MoveSheet } from "./MoveSheet";
+import { MoveSheet, pendingMoveOf } from "./MoveSheet";
 import { readSitting } from "./sittingData";
 import type { SittingData } from "./useSitting";
 
@@ -235,6 +249,7 @@ beforeEach(() => {
   m.serverError = null;
   m.freeInputs = [];
   m.freeRefetch.mockClear();
+  m.resolveAnswer = null;
   retry.mockClear();
   refresh.mockClear();
   onClose.mockClear();
@@ -703,5 +718,128 @@ describe("Move, around breaks and time zones", () => {
         confirmedOutsideHours: [],
       });
     });
+  });
+});
+
+describe("Move, with a move request waiting", () => {
+  const waiting = (o: Record<string, unknown> = {}) => ({
+    ...hana,
+    pendingMove: {
+      id: 9,
+      initiator: "client",
+      startsAt: iso(bne(9, 13)),
+      endsAt: iso(bne(9, 16)),
+      expiresAt: iso(bne(3, 9)),
+      ...o,
+    },
+  });
+  const notice = () =>
+    screen
+      .getByText("A move request is waiting")
+      .closest(".tf-sit-notice") as HTMLElement;
+
+  it("reads the request from the calendar row and leaves out one that ran out", () => {
+    expect(pendingMoveOf(waiting(), now)).toMatchObject({
+      id: 9,
+      initiator: "client",
+      startsAt: bne(9, 13),
+    });
+    expect(
+      pendingMoveOf(waiting({ expiresAt: iso(bne(2, 8)) }), now)
+    ).toBeNull();
+    expect(pendingMoveOf(hana, now)).toBeNull();
+    expect(pendingMoveOf({ ...hana, pendingMove: null }, now)).toBeNull();
+  });
+
+  it("says the client asked for a time, and declines it after the hold", async () => {
+    m.rows = [waiting()];
+    mount();
+    expect(notice()).toHaveTextContent(
+      "Hana asked to move to Tue 9 Feb, 1:00 pm to 4:00 pm"
+    );
+    expect(notice()).toHaveTextContent(
+      "Moving the sitting here closes the request."
+    );
+    fireEvent.click(
+      within(notice()).getByRole("button", {
+        name: "Decline Hana’s move request",
+      })
+    );
+    expect(m.calls).toEqual([]);
+    await send();
+    expect(m.calls).toEqual([
+      { path: "reschedules.resolve", input: { id: 9, action: "decline" } },
+    ]);
+    // the held time is free again: everything is read again and the notice goes
+    expect(refresh).toHaveBeenCalled();
+    expect(m.freeRefetch).toHaveBeenCalled();
+    expect(screen.queryByText("A move request is waiting")).toBeNull();
+  });
+
+  it("withdraws the artist's own proposal", async () => {
+    m.rows = [waiting({ initiator: "artist" })];
+    mount();
+    expect(notice()).toHaveTextContent(
+      "You proposed Tue 9 Feb, 1:00 pm to 4:00 pm. Hana has until"
+    );
+    fireEvent.click(
+      within(notice()).getByRole("button", {
+        name: "Withdraw your move request",
+      })
+    );
+    await send();
+    expect(m.calls).toEqual([
+      { path: "reschedules.resolve", input: { id: 9, action: "withdraw" } },
+    ]);
+  });
+
+  it("shows the server's words when the request was answered meanwhile, and keeps the notice", async () => {
+    m.rows = [waiting()];
+    m.resolveAnswer = () => {
+      throw new Error("This request has already been answered.");
+    };
+    mount();
+    fireEvent.click(
+      within(notice()).getByRole("button", {
+        name: "Decline Hana’s move request",
+      })
+    );
+    await send();
+    expect(within(notice()).getByRole("alert")).toHaveTextContent(
+      "This request has already been answered."
+    );
+  });
+
+  it("reads the request from the sitting's own day when the move window does not reach it", () => {
+    m.rows = [];
+    const location = memoryLocation({ path: "/calendar" });
+    render(
+      <Router hook={location.hook} searchHook={location.searchHook}>
+        <div className="tf-root">
+          <MoveSheet
+            open
+            data={{ ...data(), dayRows: [waiting()] } as SittingData}
+            onClose={onClose}
+          />
+        </div>
+      </Router>
+    );
+    expect(screen.getByText("A move request is waiting")).toBeTruthy();
+  });
+
+  it("moving the sitting itself says the waiting request is closed", async () => {
+    m.rows = [waiting()];
+    mount();
+    slide(/Slide to move to/);
+    await send();
+    expect(m.calls.map(c => c.path)).toEqual(["appointments.reschedule"]);
+    expect(result()).toHaveTextContent(
+      "The move request that was waiting is closed."
+    );
+  });
+
+  it("says nothing about a request when none is waiting", () => {
+    mount();
+    expect(screen.queryByText("A move request is waiting")).toBeNull();
   });
 });

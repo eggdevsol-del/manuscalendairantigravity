@@ -37,6 +37,7 @@ import {
 } from "./sessionPlanFulfillment";
 import { memoryDb } from "./testing/memoryDb";
 import { TAKEN_TEXT } from "./waitlistOffers";
+import { SLOT_TAKEN_TEXT as SLOT_OFFER_TAKEN_TEXT } from "../domain/waitlist";
 const payment = {
   id: "pi_plan",
   status: "succeeded",
@@ -616,6 +617,31 @@ describe("first deposit wins", () => {
     expect(stripeMock.refunds.create).not.toHaveBeenCalled();
   });
 
+  it("cancels the other checkout only once the booking has committed", async () => {
+    const m = world();
+    intents({ pi_9: "requires_payment_method" });
+    // the commit fails after every write ran (a deadlock, a dropped connection)
+    const real = m.db.transaction.bind(m.db);
+    m.db.transaction = (work: (tx: any) => Promise<unknown>) =>
+      real(async (tx: any) => {
+        await work(tx);
+        throw new Error("Lock wait timeout exceeded");
+      });
+    await expect(fulfillSessionPlan(m.db, 8, pi("pi_8"))).rejects.toThrow(
+      /Lock wait/
+    );
+    // nothing booked, and Ben's checkout was never cancelled: his quote is still payable
+    expect(stripeMock.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(m.tables.sessionPlans.map(p => p.status)).toEqual([
+      "pending",
+      "pending",
+    ]);
+    // Stripe's retry then books it and cancels Ben's checkout after that commit
+    m.db.transaction = real;
+    await fulfillSessionPlan(m.db, 8, pi("pi_8"));
+    expect(stripeMock.paymentIntents.cancel).toHaveBeenCalledWith("pi_9");
+  });
+
   it("leaves a client who is already paying for their own webhook to refund", async () => {
     const m = world();
     intents({ pi_9: "processing" });
@@ -708,6 +734,47 @@ describe("first deposit wins", () => {
     expect(order.indexOf("users")).toBeLessThan(
       order.indexOf("waitlist_entries")
     );
+  });
+
+  it("closes the rest of a last-minute slot instead of putting them on a waitlist", async () => {
+    const offered = {
+      artistId: "artist",
+      source: "slot_offer",
+      startsAt: AT,
+      durationMinutes: 90,
+      estimateCents: 40000,
+      listEstimateCents: 50000,
+      depositCents: 20000,
+      expiresAt: "2099-09-30 00:00:00",
+      offerGroupId: "slot-1",
+      offeredAt: "2099-09-29 00:00:00",
+    };
+    const m = world({
+      sessionPlans: [
+        plan(8, "ana", { expiresAt: "2099-09-30 00:00:00" }),
+        plan(9, "ben", { expiresAt: "2099-09-30 00:00:00" }),
+      ],
+      waitlist_entries: [
+        { id: 1, clientId: "ana", conversationId: 108, status: "accepted", sessionPlanId: 8, ...offered },
+        { id: 2, clientId: "ben", conversationId: 109, status: "accepted", sessionPlanId: 9, ...offered },
+        { id: 3, clientId: "cy", conversationId: 110, status: "offered", sessionPlanId: null, ...offered },
+      ],
+    });
+    intents({ pi_9: "requires_payment_method" });
+    await fulfillSessionPlan(m.db, 8, pi("pi_8"));
+    const [ana, ben, cy] = m.tables.waitlist_entries;
+    expect(ana).toMatchObject({ status: "accepted", sessionPlanId: 8 });
+    expect(ben).toMatchObject({ status: "cancelled", sessionPlanId: null });
+    expect(cy).toMatchObject({ status: "cancelled" });
+    expect(m.tables.sessionPlans[1].status).toBe("withdrawn");
+    expect(stripeMock.paymentIntents.cancel).toHaveBeenCalledWith("pi_9");
+    // they are told the time was taken, never that they are still on a waitlist
+    const said = systemLines(m).map(x => [x.conversationId, x.content]);
+    expect(said).toEqual([
+      [109, SLOT_OFFER_TAKEN_TEXT],
+      [110, SLOT_OFFER_TAKEN_TEXT],
+    ]);
+    expect(pushes(m).map(p => p.targetUserId)).toEqual(["ben", "cy"]);
   });
 
   it("two siblings paying at once: one booking, one refund", async () => {

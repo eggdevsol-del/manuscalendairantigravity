@@ -14,6 +14,8 @@ const m = vi.hoisted(() => ({
   where: null as SQL | undefined | null,
   /** The payment links query fails, as a lost connection or a missing column would. */
   failLinks: false,
+  /** The move requests query fails. */
+  failMoves: false,
 }));
 
 /** The fake database, with the calendar's joined appointments query answered from m.rows. */
@@ -32,6 +34,8 @@ const calendarDb = () => {
       from: (table: any) => {
         if (m.failLinks && getTableName(table) === "payment_requests")
           throw new Error("Unknown column 'seenAt' in 'field list'");
+        if (m.failMoves && getTableName(table) === "reschedule_requests")
+          throw new Error("Unknown column 'initiator' in 'field list'");
         if (getTableName(table) !== "appointments")
           return base.select(fields).from(table);
         const chain: any = {
@@ -92,7 +96,9 @@ import {
   calendarStatusCondition,
   getArtistCalendar,
   getStudioCalendar,
+  pendingMovesFor,
   pendingRequestsFor,
+  startMoved,
 } from "./appointmentService";
 import { appointmentsRouter } from "../routers/appointments";
 
@@ -135,6 +141,7 @@ function world(tables: Record<string, Record<string, unknown>[]> = {}) {
   return (m.fake = fakeDatabase(
     {
       payment_requests: [],
+      reschedule_requests: [],
       studio_members: [],
       ...tables,
     },
@@ -146,6 +153,7 @@ beforeEach(() => {
   m.rows = [];
   m.where = null;
   m.failLinks = false;
+  m.failMoves = false;
   world();
 });
 
@@ -292,11 +300,11 @@ describe("calendar extras that cannot be read", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const rows = await getArtistCalendar("artist");
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      id: 5,
-      timeZone: "Australia/Perth",
-      pendingRequest: null,
-    });
+    expect(rows[0]).toMatchObject({ id: 5, timeZone: "Australia/Perth" });
+    // left off, never null: null says no link is out, and Home trusts it over the project summary
+    expect(rows[0]).not.toHaveProperty("pendingRequest");
+    // the move requests were read, so they still say so
+    expect(rows[0]).toHaveProperty("pendingMove", null);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -312,7 +320,8 @@ describe("calendar extras that cannot be read", () => {
     m.failLinks = true;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const rows = await getStudioCalendar("s1");
-    expect(rows[0]).toMatchObject({ id: 5, pendingRequest: null });
+    expect(rows[0]).toMatchObject({ id: 5 });
+    expect(rows[0]).not.toHaveProperty("pendingRequest");
     warn.mockRestore();
   });
 });
@@ -414,5 +423,144 @@ describe("getClientBookings", () => {
     const byId = new Map(result.appointments.map(a => [a.id, a]));
     expect(byId.get(5)?.arrivedAt).toBe("2027-01-05T00:07:00Z");
     expect(byId.get(6)?.arrivedAt).toBeNull();
+  });
+});
+
+/* Calendar rows say when a move request is waiting, so Move can offer to withdraw or decline it. */
+const moveRow = (o: Record<string, unknown> = {}) => ({
+  id: 3,
+  appointmentId: 5,
+  artistId: "artist",
+  clientId: "client",
+  conversationId: 12,
+  status: "pending",
+  initiator: "client",
+  startsAt: "2026-12-29 00:00:00",
+  endsAt: "2026-12-29 04:00:00",
+  expiresAt: "2099-01-01 00:00:00",
+  createdAt: "2026-12-17 00:00:00",
+  termsJson: "{}",
+  ...o,
+});
+
+describe("pendingMovesFor", () => {
+  it("gives each sitting its live waiting request, in one query, and skips the rest", async () => {
+    const fake = world({
+      reschedule_requests: [
+        moveRow(),
+        moveRow({ id: 4, appointmentId: 6, initiator: "artist" }),
+        // run out, answered, or on a sitting not in these rows
+        moveRow({ id: 5, appointmentId: 7, expiresAt: "2026-12-18 01:00:00" }),
+        moveRow({ id: 6, appointmentId: 8, status: "declined" }),
+        moveRow({ id: 7, appointmentId: 99 }),
+      ],
+    });
+    const spy = vi.spyOn(fake.db, "select");
+    const found = await pendingMovesFor(
+      fake.db,
+      [{ id: 5 }, { id: 6 }, { id: 7 }, { id: 8 }, { id: -2 }],
+      NOW
+    );
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(found.get(5)).toEqual({
+      id: 3,
+      initiator: "client",
+      startsAt: "2026-12-29T00:00:00Z",
+      endsAt: "2026-12-29T04:00:00Z",
+      expiresAt: "2099-01-01T00:00:00Z",
+    });
+    expect(found.get(6)).toMatchObject({ id: 4, initiator: "artist" });
+    expect([...found.keys()].sort()).toEqual([5, 6]);
+  });
+
+  it("asks nothing when there are no sittings", async () => {
+    const spy = vi.spyOn(m.fake.db, "select");
+    expect((await pendingMovesFor(m.fake.db, [{ id: -1 }])).size).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("calendar rows and waiting move requests", () => {
+  it("carry pendingMove beside pendingRequest, null when nothing waits", async () => {
+    world({ reschedule_requests: [moveRow()] });
+    m.rows = [row(), row({ id: 6 })];
+    const rows = await getArtistCalendar("artist");
+    expect(rows[0]).toMatchObject({
+      id: 5,
+      pendingMove: { id: 3, initiator: "client" },
+    });
+    expect(rows[1]).toMatchObject({ id: 6, pendingMove: null });
+    expect(JSON.stringify(rows[0].pendingMove)).not.toContain("termsJson");
+  });
+
+  it("the studio calendar too", async () => {
+    world({
+      reschedule_requests: [moveRow()],
+      studio_members: [
+        { id: 1, studioId: "s1", userId: "artist", status: "active" },
+      ],
+    });
+    m.rows = [row()];
+    const rows = await getStudioCalendar("s1");
+    expect(rows[0]).toMatchObject({ pendingMove: { id: 3 } });
+  });
+
+  it("go out without it when the requests cannot be read", async () => {
+    world({ reschedule_requests: [moveRow()] });
+    m.rows = [row()];
+    m.failMoves = true;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const rows = await getArtistCalendar("artist");
+    expect(rows[0]).toMatchObject({ id: 5 });
+    expect(rows[0]).not.toHaveProperty("pendingMove");
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("a plain studio member does not see another artist's waiting request", async () => {
+    const studio = (role: string) => {
+      world({
+        reschedule_requests: [
+          moveRow(),
+          moveRow({ id: 4, appointmentId: 6, artistId: "other" }),
+        ],
+        studio_members: [
+          { id: 1, studioId: "s1", userId: "artist", status: "active", role },
+          {
+            id: 2,
+            studioId: "s1",
+            userId: "other",
+            status: "active",
+            role: "artist",
+          },
+        ],
+      });
+      m.rows = [row(), row({ id: 6, artistId: "other", clientId: "c2" })];
+      return appointmentsRouter
+        .createCaller({
+          user: { id: "artist", role: "artist" },
+          req: {},
+          res: {},
+        } as any)
+        .getStudioCalendar({ studioId: "s1" });
+    };
+    const plain = new Map((await studio("artist")).map(r => [r.id, r]));
+    expect(plain.get(5)?.pendingMove).toMatchObject({ id: 3 });
+    expect(plain.get(6)?.pendingMove).toBeNull();
+    const owner = new Map((await studio("owner")).map(r => [r.id, r]));
+    expect(owner.get(6)?.pendingMove).toMatchObject({ id: 4 });
+  });
+});
+
+describe("startMoved: when a moved sitting is reminded again", () => {
+  it("is true only for a different moment, whatever form the time is written in", () => {
+    const stored = "2026-12-18T00:00:00Z";
+    expect(startMoved(stored, undefined)).toBe(false);
+    expect(startMoved(stored, "2026-12-18 00:00:00")).toBe(false);
+    expect(startMoved(stored, "2026-12-18T10:00:00+10:00")).toBe(false);
+    expect(startMoved(stored, new Date("2026-12-18T00:00:00Z"))).toBe(false);
+    expect(startMoved(stored, "2026-12-18T01:00:00.000Z")).toBe(true);
+    expect(startMoved(stored, "not a time")).toBe(false);
+    expect(startMoved(null, "2026-12-18T01:00:00.000Z")).toBe(true);
   });
 });

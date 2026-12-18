@@ -230,3 +230,58 @@ export function BalanceOffers({ offers }: { offers: OfferBalance }) {
     </section>
   );
 }
+
+/* ---------------------------------------------------------------- an offered earlier time */
+
+/**
+ * The ways to take an offered time (a waitlist offer or a last-minute slot). As a new booking it goes
+ * to the deposit, like any quote; instead of a booked sitting of the same length it moves that sitting
+ * (waitlist.takeAsMove) and asks for no deposit, because the one already paid stays with the sitting.
+ * The move is shown only when there is such a sitting, and only the client chooses it.
+ */
+export function OfferTakeWays({
+  moveFrom,
+  busy,
+  pending,
+  onDeposit,
+  onMove,
+}: {
+  /** The booked sitting this time could replace ("Thu 24 Dec, 10:00 am"); null when none. */
+  moveFrom: string | null;
+  busy: boolean;
+  /** Which way is being sent, for the button's words. */
+  pending: "deposit" | "move" | null;
+  onDeposit: () => void;
+  onMove: () => void;
+}) {
+  return (
+    <div className="tf-stack" role="group" aria-label="Ways to take this time">
+      {moveFrom ? (
+        <>
+          <Button kind="primary" big block disabled={busy} onClick={onMove}>
+            {pending === "move"
+              ? "Moving your booking…"
+              : "Take it instead of my booking"}
+          </Button>
+          <p className="tf-pay-small tf-pay-small--left">
+            Your {moveFrom} sitting moves to this time. The deposit and payments
+            you have made stay with it, so there is nothing to pay now.
+          </p>
+        </>
+      ) : null}
+      <Button
+        kind={moveFrom ? undefined : "primary"}
+        big
+        block
+        disabled={busy}
+        onClick={onDeposit}
+      >
+        {pending === "deposit"
+          ? "Checking the time…"
+          : moveFrom
+            ? "Take it as a new booking, review the deposit"
+            : "Take it, review the deposit"}
+      </Button>
+    </div>
+  );
+}

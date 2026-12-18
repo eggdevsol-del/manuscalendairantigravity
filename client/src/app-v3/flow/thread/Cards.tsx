@@ -809,3 +809,182 @@ export function CardFrame({
     </div>
   );
 }
+
+/** "Thu 24 Dec, 10:00 am" on the reader's own clock. */
+function localWhen(value: unknown): string {
+  const date = typeof value === "string" ? when(value) : null;
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-AU", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  })
+    .format(date)
+    .replace(",", "")
+    .replace(/\s?(am|pm)$/i, m => ` ${m.trim().toLowerCase()}`);
+}
+
+/** One entry of waitlist.list as the card reads it (client view). */
+interface OfferRow {
+  id: number;
+  status: string;
+  expired?: boolean;
+  sessionPlanId?: number | null;
+  movedAppointmentId?: number | null;
+}
+
+/**
+ * A time offered to the client, from the waitlist or as a last-minute slot (metadata written by the
+ * server: entryId, startsAt, durationMinutes, estimateCents, listEstimateCents, depositCents, expiresAt).
+ * Times are drawn on the reader's own clock. The client can take it here as a new booking: the quote
+ * then appears below in the thread with its deposit. Taking it instead of a booking is on My booking,
+ * where their sittings are. The artist sees what was sent.
+ */
+export function WaitlistOfferCard({
+  metadata,
+  side,
+  onChange,
+}: {
+  metadata: Meta;
+  side: Side;
+  onChange: () => void;
+}) {
+  const slot = metadata.source === "slot_offer";
+  const entryId = Number(metadata.entryId) || 0;
+  const list = trpc.waitlist.list.useQuery(undefined, {
+    enabled: side === "client" && entryId > 0,
+  });
+  const accept = trpc.waitlist.accept.useMutation({ onSuccess: onChange });
+  const row = ((list.data ?? []) as OfferRow[]).find(r => r.id === entryId);
+  const estimate = Number(metadata.estimateCents) || 0;
+  const usual = Number(metadata.listEstimateCents) || 0;
+  const deposit = Number(metadata.depositCents) || 0;
+  const minutes = Number(metadata.durationMinutes) || 0;
+  const expires = when(metadata.expiresAt);
+  const lapsed = !!expires && +expires <= Date.now();
+  const open =
+    side === "client" && row?.status === "offered" && !row.expired && !lapsed;
+  const state =
+    side === "artist"
+      ? lapsed
+        ? { tone: "waiting" as const, text: "Closed" }
+        : { tone: "waiting" as const, text: "Sent" }
+      : !row
+        ? lapsed
+          ? { tone: "waiting" as const, text: "This offer has closed" }
+          : null
+        : row.status === "accepted" && row.movedAppointmentId
+          ? { tone: "paid" as const, text: "Your booking moved to this time" }
+          : row.status === "accepted"
+            ? {
+                tone: "waiting" as const,
+                text: "Taken. Pay the deposit in the quote below",
+              }
+            : open
+              ? null
+              : { tone: "waiting" as const, text: "This offer has closed" };
+  return (
+    <Card
+      strong
+      className="tf-thr-card"
+      role="group"
+      aria-label={slot ? "A last-minute time" : "An earlier time"}
+    >
+      <div className="tf-over">
+        {slot ? "A last-minute time" : "An earlier time"}
+      </div>
+      <h3 className="tf-thr-card-title">{localWhen(metadata.startsAt)}</h3>
+      <div className="tf-thr-card-text">
+        {metadata.serviceName ? (
+          <KV label="Service" value={String(metadata.serviceName)} />
+        ) : null}
+        {minutes ? (
+          <KV
+            label="Length"
+            value={
+              minutes % 60
+                ? `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+                : `${minutes / 60} h`
+            }
+          />
+        ) : null}
+        {estimate ? (
+          <KV
+            label="Price"
+            value={
+              slot && usual > estimate
+                ? `${formatAud(estimate)}, usually ${formatAud(usual)}`
+                : formatAud(estimate)
+            }
+          />
+        ) : null}
+        {/* a booking moved here keeps its own deposit: there is none to pay for this */}
+        {deposit && !row?.movedAppointmentId ? (
+          <KV label="Deposit to book it" value={formatAud(deposit)} />
+        ) : null}
+        {/* while it can still be taken: once moved, accepted or closed, the client sees its state */}
+        {expires && !lapsed && (side === "artist" || open) ? (
+          <KV label="Open until" value={localWhen(metadata.expiresAt)} />
+        ) : null}
+      </div>
+      {state ? <StatusLine tone={state.tone}>{state.text}</StatusLine> : null}
+      {open ? (
+        <div className="tf-thr-card-actions tf-thr-card-actions--fill">
+          <Button
+            kind="primary"
+            disabled={accept.isPending}
+            onClick={() => {
+              if (!accept.isPending) accept.mutate({ id: entryId });
+            }}
+          >
+            {accept.isPending
+              ? "Checking the time…"
+              : "Take it, review the deposit"}
+          </Button>
+        </div>
+      ) : null}
+      {open ? (
+        <p className="tf-thr-fine">
+          {slot
+            ? "Others were offered this time too. The first deposit paid books it."
+            : "The sitting is booked once the deposit is paid."}
+        </p>
+      ) : null}
+      {accept.error ? (
+        <p className="tf-thr-fine" role="alert">
+          {accept.error.message}
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
+/** A client took an offered time instead of their booking: the line, and the way to the booking. */
+export function MovedLine({
+  text,
+  metadata,
+  conversationId,
+}: {
+  text: string;
+  metadata: Meta;
+  conversationId: number;
+}) {
+  const sittingId = Number(metadata.appointmentId) || 0;
+  return (
+    <div className="tf-thr-pill" role="note" aria-label="Booking moved">
+      <Icon name="calendar" size={16} />
+      <span>{text}</span>
+      {sittingId && conversationId ? (
+        <Button
+          small
+          href={`/projects/${conversationId}?session=${sittingId}`}
+          aria-label="Open the moved booking"
+        >
+          Open the booking
+        </Button>
+      ) : null}
+    </div>
+  );
+}

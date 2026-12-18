@@ -11,7 +11,7 @@ import { prefersReducedMotion } from "../motion";
 import { FlowSheet, SheetFoot } from "../Sheet";
 import { SlideBar, type SlideBarHandle } from "../SlideBar";
 import * as scheduling from "../scheduling";
-import { useConfirmed } from "../useConfirmed";
+import { readableError, useConfirmed } from "../useConfirmed";
 import {
   MOVE_LOOK_AHEAD_DAYS,
   firstOf,
@@ -72,6 +72,49 @@ export function clashWords(error: unknown): string {
   return /[.!?]$/.test(words) ? words : `${words}.`;
 }
 
+/** A move request waiting on the sitting, as its calendar row carries it. */
+export interface PendingMove {
+  id: number;
+  /** The artist proposed a time, or the client asked for one. */
+  initiator: "artist" | "client";
+  startsAt: number;
+  endsAt: number;
+  expiresAt: number;
+}
+
+const timeOfValue = (value: unknown): number | null => {
+  if (typeof value !== "string" || !value) return null;
+  const text = value.trim();
+  const t = new Date(
+    /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(" ", "T")}Z`
+  ).getTime();
+  return Number.isFinite(t) ? t : null;
+};
+
+/**
+ * The waiting move request a calendar row carries (getArtistCalendar's pendingMove), or null. One that
+ * has run out holds nothing any more and is left out.
+ */
+export function pendingMoveOf(
+  row: Record<string, unknown> | null | undefined,
+  now: number
+): PendingMove | null {
+  const raw = row?.pendingMove as Record<string, unknown> | null | undefined;
+  if (!raw || typeof raw.id !== "number") return null;
+  const startsAt = timeOfValue(raw.startsAt);
+  const endsAt = timeOfValue(raw.endsAt);
+  const expiresAt = timeOfValue(raw.expiresAt);
+  if (startsAt == null || endsAt == null || expiresAt == null) return null;
+  if (expiresAt <= now) return null;
+  return {
+    id: raw.id,
+    initiator: raw.initiator === "client" ? "client" : "artist",
+    startsAt,
+    endsAt,
+    expiresAt,
+  };
+}
+
 export interface MoveSheetProps {
   open: boolean;
   data: SittingData;
@@ -129,6 +172,7 @@ function MoveBody({
     excludeAppointmentId: v.id,
   });
   const reschedule = trpc.appointments.reschedule.useMutation();
+  const resolve = trpc.reschedules.resolve.useMutation();
   const workSchedule = data.settings?.workSchedule;
   const ctx = useMemo<scheduling.ScheduleContext>(
     () => ({
@@ -152,6 +196,18 @@ function MoveBody({
     }),
     [workSchedule, zone, now, calendar.data, server.busy, v.id]
   );
+  // a move request waiting on this sitting, from its own calendar row: no other query is needed
+  const rowOf = (rows: unknown) =>
+    (rows as Record<string, unknown>[] | null | undefined)?.find(
+      r => r?.id === v.id
+    );
+  const [closedMove, setClosedMove] = useState<number | null>(null);
+  const foundMove = pendingMoveOf(
+    rowOf(calendar.data) ?? rowOf(data.dayRows),
+    now
+  );
+  const waitingMove =
+    foundMove && foundMove.id !== closedMove ? foundMove : null;
   // the server could not say which starts it would take: the times come from the calendar and the
   // hours alone, and the move is still checked by the server when it is sent
   const serverDown = !!server.error && !server.noHours;
@@ -218,6 +274,36 @@ function MoveBody({
     | null
   >(null);
   const bar = useRef<SlideBarHandle>(null);
+  const [moveRefusal, setMoveRefusal] = useState<string | null>(null);
+  /** Whether this move also closed a request that was waiting, for the words after it. */
+  const [closedByMove, setClosedByMove] = useState(false);
+
+  /* Withdraw the artist's own proposal, or decline the client's ask. Held for Undo like every action
+     that reaches the client; the held time is free again once it goes. */
+  const answer = useConfirmed<PendingMove>({
+    run: p =>
+      resolve.mutateAsync({
+        id: p.id,
+        action: p.initiator === "client" ? "decline" : "withdraw",
+      }),
+    optimistic: () => setMoveRefusal(null),
+    text: p =>
+      p.initiator === "client"
+        ? `Declining ${first}’s move request`
+        : "Withdrawing your move request",
+    doneText: p =>
+      p.initiator === "client"
+        ? `${first}’s move request declined`
+        : "Move request withdrawn",
+    undoneText: "Nothing was sent",
+    onError: error => setMoveRefusal(readableError(error)),
+    onDone: (_r, p) => {
+      setClosedMove(p.id);
+      void data.refresh();
+      void calendar.refetch();
+      void server.refetch();
+    },
+  });
 
   const start = chosen === undefined ? proposedStart(later, now) : chosen;
   const hours = useOutsideHours(
@@ -274,6 +360,11 @@ function MoveBody({
         return;
       }
       setAwaiting(false);
+      if (!r.requiresApproval && waitingMove) {
+        // the server closed the waiting request with the move
+        setClosedByMove(true);
+        setClosedMove(waitingMove.id);
+      }
       setResult(
         r.requiresApproval
           ? { kind: "asked", to: x.start }
@@ -337,7 +428,9 @@ function MoveBody({
         </p>
         <p className="tf-sub">
           {result.kind === "moved"
-            ? "Payments stay as they are."
+            ? closedByMove
+              ? "Payments stay as they are. The move request that was waiting is closed."
+              : "Payments stay as they are."
             : `The sitting stays where it is until ${first} accepts. The new time is held for up to ${RESCHEDULE_HOLD_HOURS} hours, and nothing is charged.`}
         </p>
         {result.kind === "asked" ? (
@@ -411,6 +504,35 @@ function MoveBody({
           <StatusDot tone="waiting" />
           <span>{notice}</span>
         </p>
+      ) : null}
+      {waitingMove ? (
+        <Card className="tf-sit-notice" role="status">
+          <p className="tf-h">A move request is waiting</p>
+          <p className="tf-sub">
+            {waitingMove.initiator === "client"
+              ? `${first} asked to move to ${range(waitingMove.startsAt)}. That time is held for them until ${when(waitingMove.expiresAt)}.`
+              : `You proposed ${range(waitingMove.startsAt)}. ${first} has until ${when(waitingMove.expiresAt)} to answer.`}{" "}
+            Moving the sitting here closes the request.
+          </p>
+          {moveRefusal ? (
+            <p className="tf-sit-warn" role="alert">
+              <StatusDot tone="waiting" />
+              <span>{moveRefusal}</span>
+            </p>
+          ) : null}
+          <Button
+            block
+            disabled={answer.pending || move.pending}
+            aria-label={
+              waitingMove.initiator === "client"
+                ? `Decline ${first}’s move request`
+                : "Withdraw your move request"
+            }
+            onClick={() => answer.confirm(waitingMove)}
+          >
+            {waitingMove.initiator === "client" ? "Decline" : "Withdraw"}
+          </Button>
+        </Card>
       ) : null}
       {awaiting ? (
         <Card className="tf-sit-notice" role="alert">

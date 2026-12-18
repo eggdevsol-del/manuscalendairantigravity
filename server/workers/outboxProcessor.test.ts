@@ -58,3 +58,29 @@ describe("outbox delivery", () => {
     ).rejects.toThrow("did not succeed");
   });
 });
+const payouts = vi.hoisted(() => ({ reconcile: vi.fn() }));
+vi.mock("../services/payoutReconcile", () => ({
+  reconcilePayout: payouts.reconcile,
+}));
+describe("payout dates", () => {
+  it("runs the payout reconcile job with the account and payout it names", async () => {
+    payouts.reconcile.mockResolvedValue({ outcome: "linked" });
+    const db = { marker: true };
+    await deliverOutboxItem(
+      item("payout_reconcile", { account: "acct_a", payoutId: "po_1" }),
+      db
+    );
+    expect(payouts.reconcile).toHaveBeenCalledWith(db, "acct_a", "po_1");
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(mocks.email).not.toHaveBeenCalled();
+  });
+  it("lets a Stripe failure reach the outbox so the job is retried", async () => {
+    payouts.reconcile.mockRejectedValue(new Error("Stripe is unavailable"));
+    await expect(
+      deliverOutboxItem(
+        item("payout_reconcile", { account: "acct_a", payoutId: "po_1" }),
+        {}
+      )
+    ).rejects.toThrow("Stripe is unavailable");
+  });
+});

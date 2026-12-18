@@ -386,6 +386,7 @@ export async function settleOfferBalance(
     locked.status !== "reserved" ||
     !b ||
     b.status === "cancelled" ||
+    b.status === "no-show" ||
     (payment
       ? payment.id !== locked.paymentId ||
         payment.status !== "succeeded" ||

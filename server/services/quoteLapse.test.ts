@@ -427,6 +427,34 @@ describe("lapseQuotes", () => {
     expect(entryUpdate.where).toContain("`waitlist_entries`.`id` = ?");
   });
 
+  it("cancels a last-minute slot offer's entry instead: its client never joined the waitlist", async () => {
+    const w = world([plan(1)], {
+      entries: [
+        {
+          id: 63,
+          sessionPlanId: 1,
+          source: "slot_offer",
+          status: "accepted",
+          startsAt: "2027-05-20 00:00:00",
+          durationMinutes: 120,
+          estimateCents: 40000,
+          listEstimateCents: 50000,
+          depositCents: 10000,
+          expiresAt: "2027-05-10 11:00:00",
+          offerGroupId: "slot-1",
+          offeredAt: "2027-05-09 11:00:00",
+        },
+      ],
+    });
+    await lapseQuotes(NOW);
+    expect(w.rows.entries[0]).toMatchObject({
+      id: 63,
+      sessionPlanId: null,
+      status: "cancelled",
+      offerGroupId: null,
+    });
+  });
+
   it("does nothing on a second run", async () => {
     world([plan(1)]);
     expect(await lapseQuotes(NOW)).toMatchObject({ lapsed: 1 });

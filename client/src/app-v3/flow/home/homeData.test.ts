@@ -10,6 +10,7 @@ import {
   fmtAgo,
   fmtDayTime,
   fmtDuration,
+  liveRequest,
   miniDays,
   moveNeeds,
   needsTally,
@@ -687,5 +688,52 @@ describe("needsTally", () => {
     expect(needsTally([], [], true).summary).toBe(
       "No one late, nothing overdue"
     );
+  });
+});
+
+describe("the balance link from the calendar row", () => {
+  const link = (o: Record<string, unknown> = {}) => ({
+    id: 9,
+    amountCents: 60000,
+    createdAt: "2026-12-15 03:00:00",
+    lastSentAt: "2026-12-15 03:00:00",
+    sendCount: 2,
+    seenAt: null,
+    expiresAt: iso(14, 0, 17),
+    expired: false,
+    // anything else the row carries is left behind
+    token: "never-here",
+    ...o,
+  });
+
+  it("is read from the row when the row carries it, and left out when it does not", () => {
+    expect(hana({ pendingRequest: link() }).request).toEqual({
+      id: 9,
+      amountCents: 60000,
+      createdAt: "2026-12-15 03:00:00",
+      lastSentAt: "2026-12-15 03:00:00",
+      sendCount: 2,
+      seenAt: null,
+      expiresAt: iso(14, 0, 17),
+      expired: false,
+    });
+    expect(hana({ pendingRequest: null }).request).toBeNull();
+    // a row from a server that does not say: the project summary is asked instead
+    expect("request" in hana()).toBe(false);
+  });
+
+  it("is live only until it lapses, by the row's flag or its time", () => {
+    const now = at(15);
+    expect(liveRequest(hana({ pendingRequest: link() }), now)).toMatchObject({
+      id: 9,
+    });
+    expect(
+      liveRequest(hana({ pendingRequest: link({ expired: true }) }), now)
+    ).toBeNull();
+    expect(
+      liveRequest(hana({ pendingRequest: link({ expiresAt: iso(14) }) }), now)
+    ).toBeNull();
+    expect(liveRequest(hana({ pendingRequest: null }), now)).toBeNull();
+    expect(liveRequest(hana(), now)).toBeNull();
   });
 });

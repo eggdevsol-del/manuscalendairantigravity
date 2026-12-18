@@ -39,7 +39,11 @@ const parse = (v: string) => offerRulesSchema.parse(JSON.parse(v));
 function fail(message: string): never {
   throw new TRPCError({ code: "BAD_REQUEST", message });
 }
-async function audience(
+/**
+ * The artist's clients (everyone with a conversation with them) that match the filters. Used by
+ * promotions and by last-minute slot offers (waitlist.offerSlot).
+ */
+export async function audience(
   db: any,
   artistId: string,
   filters: z.infer<typeof audienceSchema>
@@ -91,6 +95,14 @@ async function audience(
       return false;
     if (filters.clientId && id !== filters.clientId) return false;
     const rows = appointments.filter((a: any) => a.clientId === id);
+    if (filters.hasUpcoming !== undefined) {
+      const upcoming = rows.some(
+        (a: any) =>
+          (a.status === "confirmed" || a.status === "pending") &&
+          +new Date(String(a.startTime).replace(" ", "T") + "Z") > Date.now()
+      );
+      if (upcoming !== filters.hasUpcoming) return false;
+    }
     const completed = rows.filter((a: any) => a.status === "completed");
     const spend = Math.max(
       0,

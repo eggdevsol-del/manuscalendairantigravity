@@ -18,7 +18,9 @@ const mocks = vi.hoisted(() => ({
   updates: [] as { values: any; where: unknown }[],
   listRows: [] as any[],
   artistNames: [] as any[],
-  list: { fields: null as any, where: null as unknown },
+  list: { fields: null as any, where: null as unknown, last: null as unknown },
+  /** The thread's recent system lines, for a client's list. */
+  newsRows: [] as any[],
 }));
 vi.mock("../services/artistPaymentReadiness", () => ({
   artistCanAcceptPayments: vi.fn(async () => true),
@@ -42,8 +44,12 @@ vi.mock("../services/core", () => {
         innerJoin: () => listing,
         leftJoin: () => listing,
         where: (where: unknown) => {
-          mocks.list.fields = fields;
-          mocks.list.where = where;
+          // the first read of a list is the entries themselves; later reads add to them
+          if (mocks.list.where == null) {
+            mocks.list.fields = fields;
+            mocks.list.where = where;
+          }
+          mocks.list.last = where;
           return listing;
         },
         orderBy: () => listing,
@@ -63,7 +69,11 @@ vi.mock("../services/core", () => {
                 : [mocks.entry],
             limit: async () => mocks.conflicts,
             // an offer locks its entries in id order
-            orderBy: () => ({ for: async () => [mocks.entry] }),
+            orderBy: () => ({
+              for: async () => [mocks.entry],
+              limit: async () =>
+                fields && "content" in fields ? mocks.newsRows : mocks.listRows,
+            }),
           }),
         }),
       };
@@ -118,6 +128,8 @@ beforeEach(() => {
   mocks.affectedRows = 1;
   mocks.updates = [];
   mocks.listRows = [];
+  mocks.list.where = null;
+  mocks.newsRows = [];
   mocks.artistNames = [
     { userId: "artist-a", businessName: "Kai Ink", displayName: "Kai" },
     { userId: "artist-a", businessName: "Second row", displayName: null },
@@ -416,7 +428,7 @@ describe("joining the waitlist with a service", () => {
   describe("racing another write for the artist lock", () => {
     it("reads the client's entries with a lock, in this conversation only", async () => {
       await caller().join({ conversationId: 3, note: "Hi" });
-      const read = new MySqlDialect().sqlToQuery(mocks.list.where as SQL);
+      const read = new MySqlDialect().sqlToQuery(mocks.list.last as SQL);
       expect(read.sql).toContain("`conversationId`");
       expect(read.sql).toContain("`clientId`");
       expect(read.params).toEqual([3, "client-a"]);
@@ -550,7 +562,8 @@ describe("the waitlist list", () => {
     });
     expect(row).not.toHaveProperty("artistName");
     expect(scope().sql).toMatch(/`artistId` = \?/);
-    expect(scope().params).toEqual(["artist-a"]);
+    // the waitlist itself: last-minute slot offers are grouped apart
+    expect(scope().params).toEqual(["artist-a", "slot_offer"]);
   });
 
   it("shows a client only their own entries, with the artist and no client id", async () => {
