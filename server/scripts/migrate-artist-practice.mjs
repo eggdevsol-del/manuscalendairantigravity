@@ -39,6 +39,53 @@ try {
   );
   if (!category.length)
     await db.query("ALTER TABLE products ADD COLUMN category varchar(255) NULL");
+  // Report and block (drizzle/0035_user_reports_blocks.sql) and the artist's time zone. These
+  // shipped before this pre-deploy step existed, so a database that predates them gets them here.
+  // Additive: new tables and one column with a default; no records are changed.
+  const cs = userId.CHARACTER_SET_NAME, co = userId.COLLATION_NAME;
+  await db.query(`CREATE TABLE IF NOT EXISTS user_reports (
+ id int AUTO_INCREMENT NOT NULL,
+ reporterId varchar(64) CHARACTER SET ${cs} COLLATE ${co},
+ reportedUserId varchar(64) CHARACTER SET ${cs} COLLATE ${co},
+ conversationId int, messageId int, artistSlug varchar(100),
+ reason enum('harassment','sexual_content','hate','scam','underage','other') NOT NULL,
+ details text,
+ status enum('open','reviewed','actioned') NOT NULL DEFAULT 'open',
+ createdAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (id),
+ INDEX user_reports_reporter (reporterId, createdAt),
+ INDEX user_reports_status (status, createdAt),
+ CONSTRAINT user_reports_reporter_fk FOREIGN KEY (reporterId) REFERENCES users (id) ON DELETE SET NULL,
+ CONSTRAINT user_reports_reported_fk FOREIGN KEY (reportedUserId) REFERENCES users (id) ON DELETE SET NULL
+ )`);
+  await db.query(`CREATE TABLE IF NOT EXISTS user_blocks (
+ blockerId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ blockedId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ createdAt timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (blockerId, blockedId),
+ INDEX user_blocks_blocked (blockedId),
+ CONSTRAINT user_blocks_blocker_fk FOREIGN KEY (blockerId) REFERENCES users (id) ON DELETE CASCADE,
+ CONSTRAINT user_blocks_blocked_fk FOREIGN KEY (blockedId) REFERENCES users (id) ON DELETE CASCADE
+ )`);
+  // Columns from earlier releases' "apply before deploying" files, added only when missing:
+  // drizzle/0034_artist_timezone.sql and server/migrations/20260922-*.sql.
+  const earlierColumns = [
+    ["artistSettings", "timeZone", "varchar(64) NOT NULL DEFAULT 'Australia/Brisbane'"],
+    ["suppliers", "isActive", "TINYINT NOT NULL DEFAULT 1"],
+    ["sessionPlans", "projectName", "VARCHAR(60) NULL"],
+    ["sessionPlans", "projectNameAttempts", "INT NOT NULL DEFAULT 0"],
+    ["sessionPlans", "projectNameRetryAt", "DATETIME NULL"],
+  ];
+  for (const [table, column, definition] of earlierColumns) {
+    const [found] = await db.query(
+      "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",
+      [table, column]
+    );
+    if (!found.length)
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
   // The open card balance payment for a sitting (server/migrations/20261218-open-balance-payment.sql),
   // so recording cash can always find and cancel it. Additive: one nullable column.
   const [openBalance] = await db.query(
@@ -75,6 +122,11 @@ try {
   );
   if (!openBalanceAfter.length)
     throw new Error("Open balance payment column is missing.");
+  const [reportTables] = await db.query(
+    "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
+  );
+  if (reportTables.length !== 2)
+    throw new Error("Report and block tables are missing.");
   console.log(
     "Artist practice, saved days and product category migration verified. Production user and booking records were not modified."
   );
