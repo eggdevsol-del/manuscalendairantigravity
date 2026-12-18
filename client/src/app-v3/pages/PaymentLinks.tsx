@@ -117,7 +117,7 @@ export function PaymentRequestPage() {
             {query.data?.error === "expired"
               ? "The link has expired. Ask your artist for a new link."
               : query.data?.error === "cancelled"
-                ? "Your artist cancelled this payment request."
+                ? "Your artist closed this link, so nothing will be charged. Ask them if you think you still owe something."
                 : "Ask your artist to check the request or try again."}
           </p>
           <Action onClick={() => query.refetch()}>Check again</Action>

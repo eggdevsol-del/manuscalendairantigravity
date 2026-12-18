@@ -1502,22 +1502,38 @@ export const appointmentsRouter = router({
           message: "This booking cannot accept a card payment yet.",
         });
       const balanceToken = `bal_${appointment.id}`;
-      const paymentResult = await createBalancePaymentIntent({
-        bookingId: appointment.id,
-        balanceAmountCents: remaining,
-        platformFeeCents: fees.platformFeeCents,
-        artistFeeCents: fees.artistFeeCents,
-        clientTotalCents: fees.clientTotalCents,
-        clientEmail: client?.email || "",
-        artistName:
-          artistSettings?.businessName ||
-          artistSettings?.displayName ||
-          artist?.name ||
-          "Artist",
-        stripeConnectAccountId: artistSettings?.stripeConnectAccountId,
-        tier,
-        balanceToken,
-      });
+      // Made under the sitting's lock so it cannot cross with cash being recorded.
+      const { openBalanceIntent } =
+        await import("../services/paymentRequestClose");
+      const paymentResult = await openBalanceIntent(
+        appointment.id,
+        remaining,
+        fees.clientTotalCents,
+        idempotencyKey =>
+          createBalancePaymentIntent({
+            bookingId: appointment.id,
+            balanceAmountCents: remaining,
+            platformFeeCents: fees.platformFeeCents,
+            artistFeeCents: fees.artistFeeCents,
+            clientTotalCents: fees.clientTotalCents,
+            clientEmail: client?.email || "",
+            artistName:
+              artistSettings?.businessName ||
+              artistSettings?.displayName ||
+              artist?.name ||
+              "Artist",
+            stripeConnectAccountId: artistSettings?.stripeConnectAccountId,
+            tier,
+            balanceToken,
+            idempotencyKey,
+          })
+      );
+      if (!paymentResult)
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "This balance has just changed. Refresh to see what is still owed.",
+        });
 
       return {
         clientSecret: paymentResult.clientSecret,

@@ -163,9 +163,7 @@ describe("Still to collect", () => {
     expect(
       screen.queryByRole("button", { name: /payment link for/ })
     ).toBeNull();
-    expect(
-      screen.getByText(/could still pay it and be charged twice/)
-    ).toBeTruthy();
+    expect(screen.getByText(/may be paying by it right now/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Message Liam" })).toBeTruthy();
   });
 
@@ -258,16 +256,15 @@ describe("Still to collect", () => {
     ).toBeNull();
   });
 
-  it("says no link is open, not that none was sent, and warns that cash does not close one", () => {
+  it("says no link is open, not that none was sent, and that cash closes any link", () => {
     mount([owed(1, "Ava Rossi")]);
     expect(screen.getByText("No open payment link")).toBeTruthy();
     fireEvent.click(
       screen.getByRole("button", { name: /Mark A\$450\.00 from Ava/ })
     );
     expect(
-      screen.getByText(/Recording cash does not close a payment link/)
+      screen.getByText(/and any payment link still open for it/)
     ).toBeTruthy();
-    expect(screen.getByText(/in the last 48 hours/)).toBeTruthy();
   });
 
   it("does not say everything is paid while the sittings are loading or could not load", () => {

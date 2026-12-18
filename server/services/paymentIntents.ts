@@ -86,7 +86,10 @@ export async function createBalancePaymentIntent(opts: {
   stripeConnectAccountId?: string | null;
   tier: string;
   balanceToken?: string;
-}): Promise<{ clientSecret: string; paymentIntentId: string }> {
+  /** Unique per attempt: the caller dedupes by the intent stored on the sitting, so a repeated
+   *  request never replays an intent that has since been cancelled. */
+  idempotencyKey: string;
+}): Promise<{ clientSecret: string; paymentIntentId: string; status: string }> {
   const applicationFeeCents = opts.platformFeeCents + opts.artistFeeCents;
 
   const piConfig: Stripe.PaymentIntentCreateParams = {
@@ -115,9 +118,13 @@ export async function createBalancePaymentIntent(opts: {
   }
 
   const pi = await stripe.paymentIntents.create(piConfig, {
-    idempotencyKey: `booking-${opts.bookingId}-balance-${opts.clientTotalCents}`,
+    idempotencyKey: opts.idempotencyKey,
   });
-  return { clientSecret: pi.client_secret!, paymentIntentId: pi.id };
+  return {
+    clientSecret: pi.client_secret!,
+    paymentIntentId: pi.id,
+    status: pi.status,
+  };
 }
 
 // ── Storefront Order PaymentIntent ───────────────────────────────────────────

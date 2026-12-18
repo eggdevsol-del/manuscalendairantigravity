@@ -63,3 +63,23 @@ export function revisedBookingPrice(
     clientPaid: remaining === 0 ? 1 : 0,
   };
 }
+
+/**
+ * True when a payment that Stripe has taken for a payment link was not owed any more: the link
+ * had been closed, or the sitting needed less than it paid. The money is still recorded, because
+ * it was really received, and the artist is told so they can refund the extra.
+ */
+export function paidMoreThanOwed(
+  request: { status: string | null } | undefined,
+  booking: {
+    totalPaidAmountCents: number | null;
+    totalExpectedAmountCents: number | null;
+    price?: number | null;
+  },
+  baseAmountCents: number
+): boolean {
+  const expected =
+    booking.totalExpectedAmountCents ?? (booking.price || 0) * 100;
+  const owed = Math.max(0, expected - (booking.totalPaidAmountCents || 0));
+  return request?.status !== "pending" || baseAmountCents > owed;
+}

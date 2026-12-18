@@ -66,8 +66,9 @@ type Look =
 
 /**
  * Finished sittings that still owe. Each row can message the client, ask for the balance by link when
- * no link is open, or record cash when no link is open. Cash is never offered while a link is open:
- * recording cash does not close the link, and a client who already had it open could still pay it.
+ * no link is open, or record cash when no link is open. Cash is not offered while a link is open,
+ * because the client may be paying by it at that moment. When cash is recorded, the server closes
+ * every open link for the sitting, and refuses while a card payment is going through.
  */
 export function StillToCollect({
   owed,
@@ -326,9 +327,9 @@ export function StillToCollect({
               </p>
               {pending ? (
                 <p className="tf-money-owed-why">
-                  Mark cash is off while this link is open: recording cash does
-                  not close the link, so {s.first} could still pay it and be
-                  charged twice. Ask {s.first} to pay by the link.
+                  Mark cash is off while this link is open, because {s.first}{" "}
+                  may be paying by it right now. Ask {s.first} to pay by the
+                  link.
                 </p>
               ) : stuck ? (
                 <p className="tf-money-owed-why">
@@ -349,9 +350,8 @@ export function StillToCollect({
                 <div className="tf-money-cash">
                   <p className="tf-money-note">
                     Cash goes straight to you, with no fees. This closes{" "}
-                    {s.first}’s balance of {formatAud(due)}. Recording cash does
-                    not close a payment link. If you sent {s.first} one in the
-                    last 48 hours, ask them not to pay it.
+                    {s.first}’s balance of {formatAud(due)} and any payment link
+                    still open for it.
                   </p>
                   <SlideBar
                     ref={cashBar}

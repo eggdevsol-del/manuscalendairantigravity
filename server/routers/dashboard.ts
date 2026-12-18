@@ -1,5 +1,6 @@
 import { withDatabaseTransaction } from "../services/core";
 import { cancelOfferBalance } from "../services/offerBalance";
+import { closeOpenPaymentLinks } from "../services/paymentRequestClose";
 import { router, protectedProcedure } from "../_core/trpc";
 import { z } from "zod";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
@@ -412,6 +413,8 @@ export const dashboardRouter = router({
       const expected = appointment.totalExpectedAmountCents || (appointment.price ? appointment.price * 100 : 0);
       const currentPaid = appointment.totalPaidAmountCents || 0;
       if(input.amountCents>expected-currentPaid)throw new TRPCError({code:"CONFLICT",message:"The payment exceeds the remaining balance. Refresh the sitting."});
+      // Cash settles what a sent link asked for, so every way to pay it by card must close first.
+      const closedPaymentLinks = await closeOpenPaymentLinks(db, appointment.id);
       const newPaid = currentPaid + input.amountCents;
       const remaining = Math.max(0, expected - newPaid);
       const isFullyPaid = remaining <= 0;
@@ -450,6 +453,7 @@ export const dashboardRouter = router({
         newPaidCents: newPaid,
         remainingCents: remaining,
         isFullyPaid,
+        closedPaymentLinks,
       };
     })),
 

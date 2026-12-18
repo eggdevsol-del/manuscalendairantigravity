@@ -9,7 +9,8 @@ import { or } from "drizzle-orm";
 import { inArray } from "drizzle-orm";
 import { reconcileChargeRefund } from "./refundReconciliation";
 import { notificationOutbox } from "../../drizzle/schema";
-import { settledBalance } from "../domain/paymentState";
+import { paidMoreThanOwed, settledBalance } from "../domain/paymentState";
+import { closeOtherPaymentWays } from "./paymentRequestClose";
 import { processWebhookOnce } from "./webhookProcessing";
 import { fulfillSessionPlan } from "./sessionPlanFulfillment";
 import {
@@ -758,6 +759,23 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
+                if (paidMoreThanOwed({ status: "pending" }, booking, baseAmountCents))
+                  await db.insert(notificationOutbox).values({
+                    eventType: "push_message",
+                    payloadJson: JSON.stringify({
+                      targetUserId: booking.artistId,
+                      title: "Check this payment",
+                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} by card for a sitting that did not need it. Refund the extra from Money.`,
+                      url: "/money",
+                      data: { type: "payment_overpaid", appointmentId: bookingId },
+                    }),
+                  });
+                await closeOtherPaymentWays(
+                  db,
+                  bookingId,
+                  (session.payment_intent as string) || null,
+                  settledBalance(booking, baseAmountCents).remainingBalanceCents
+                );
                 const newPaid =
                   (booking.totalPaidAmountCents || 0) + baseAmountCents;
                 const remaining =
@@ -1036,6 +1054,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
 
               // 1. Mark payment request as paid
               const { paymentRequests } = await import("../../drizzle/schema");
+              const requestBefore = await db.query.paymentRequests.findFirst({
+                where: eq(paymentRequests.id, requestId),
+              });
               await db
                 .update(paymentRequests)
                 .set({
@@ -1051,6 +1072,23 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
+                if (paidMoreThanOwed(requestBefore, booking, baseAmountCents))
+                  await db.insert(notificationOutbox).values({
+                    eventType: "push_message",
+                    payloadJson: JSON.stringify({
+                      targetUserId: booking.artistId,
+                      title: "Check this payment",
+                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} on a payment link for a sitting that did not need it. Refund the extra from Money.`,
+                      url: "/money",
+                      data: { type: "payment_overpaid", appointmentId: appointmentId },
+                    }),
+                  });
+                await closeOtherPaymentWays(
+                  db,
+                  appointmentId,
+                  (session.payment_intent as string) || session.id,
+                  settledBalance(booking, baseAmountCents).remainingBalanceCents
+                );
                 const newPaid =
                   (booking.totalPaidAmountCents || 0) + baseAmountCents;
                 const expected =
@@ -1326,6 +1364,23 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
+                if (paidMoreThanOwed({ status: "pending" }, booking, baseAmountCents))
+                  await db.insert(notificationOutbox).values({
+                    eventType: "push_message",
+                    payloadJson: JSON.stringify({
+                      targetUserId: booking.artistId,
+                      title: "Check this payment",
+                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} by card for a sitting that did not need it. Refund the extra from Money.`,
+                      url: "/money",
+                      data: { type: "payment_overpaid", appointmentId: bookingId },
+                    }),
+                  });
+                await closeOtherPaymentWays(
+                  db,
+                  bookingId,
+                  pi.id,
+                  settledBalance(booking, baseAmountCents).remainingBalanceCents
+                );
                 const newPaid =
                   (booking.totalPaidAmountCents || 0) + baseAmountCents;
                 const remaining =
@@ -1336,6 +1391,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   .update(appointments)
                   .set({
                     balancePaymentId: pi.id,
+                    ...(booking.openBalancePaymentId === pi.id
+                      ? { openBalancePaymentId: null }
+                      : {}),
                     ...settledBalance(booking, baseAmountCents),
                     updatedAt: now,
                   })
@@ -1507,6 +1565,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                 .slice(0, 19)
                 .replace("T", " ");
               const { paymentRequests } = await import("../../drizzle/schema");
+              const requestBefore = await db.query.paymentRequests.findFirst({
+                where: eq(paymentRequests.id, requestId),
+              });
               await db
                 .update(paymentRequests)
                 .set({
@@ -1521,6 +1582,23 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
+                if (paidMoreThanOwed(requestBefore, booking, baseAmountCents))
+                  await db.insert(notificationOutbox).values({
+                    eventType: "push_message",
+                    payloadJson: JSON.stringify({
+                      targetUserId: booking.artistId,
+                      title: "Check this payment",
+                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} on a payment link for a sitting that did not need it. Refund the extra from Money.`,
+                      url: "/money",
+                      data: { type: "payment_overpaid", appointmentId: appointmentId },
+                    }),
+                  });
+                await closeOtherPaymentWays(
+                  db,
+                  appointmentId,
+                  pi.id,
+                  settledBalance(booking, baseAmountCents).remainingBalanceCents
+                );
                 const newPaid =
                   (booking.totalPaidAmountCents || 0) + baseAmountCents;
                 const expected =

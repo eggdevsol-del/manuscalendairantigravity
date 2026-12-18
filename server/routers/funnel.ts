@@ -601,22 +601,36 @@ export const funnelRouter = router({
         !(await artistCanAcceptPayments(artistSettingsRow))
       )
         throw new Error("Your artist needs to finish payment setup.");
-      const checkoutResult = await createBalancePaymentIntent({
-        bookingId: booking.id,
-        balanceAmountCents: remaining,
-        platformFeeCents: fees.platformFeeCents,
-        artistFeeCents: fees.artistFeeCents,
-        clientTotalCents: fees.clientTotalCents,
-        clientEmail: client?.email || "",
-        artistName:
-          artistSettingsRow?.businessName ||
-          artistSettingsRow?.displayName ||
-          artist?.name ||
-          "Artist",
-        stripeConnectAccountId: artistSettingsRow?.stripeConnectAccountId,
-        tier,
-        balanceToken: input.balanceToken,
-      });
+      // Made under the sitting's lock so it cannot cross with cash being recorded.
+      const { openBalanceIntent } =
+        await import("../services/paymentRequestClose");
+      const checkoutResult = await openBalanceIntent(
+        booking.id,
+        remaining,
+        fees.clientTotalCents,
+        idempotencyKey =>
+          createBalancePaymentIntent({
+            bookingId: booking.id,
+            balanceAmountCents: remaining,
+            platformFeeCents: fees.platformFeeCents,
+            artistFeeCents: fees.artistFeeCents,
+            clientTotalCents: fees.clientTotalCents,
+            clientEmail: client?.email || "",
+            artistName:
+              artistSettingsRow?.businessName ||
+              artistSettingsRow?.displayName ||
+              artist?.name ||
+              "Artist",
+            stripeConnectAccountId: artistSettingsRow?.stripeConnectAccountId,
+            tier,
+            balanceToken: input.balanceToken,
+            idempotencyKey,
+          })
+      );
+      if (!checkoutResult)
+        throw new Error(
+          "This balance has just changed. Refresh to see what is still owed."
+        );
 
       return {
         url: null as string | null,
@@ -1915,12 +1929,48 @@ export const funnelRouter = router({
         previousSessionId: request.stripeCheckoutSessionId || undefined,
       });
 
-      // Update payment request with checkout session ID
-      if (session.sessionId) {
-        await db
-          .update(schema.paymentRequests)
-          .set({ stripeCheckoutSessionId: session.sessionId })
-          .where(eq(schema.paymentRequests.id, request.id));
+      // Cash may have been recorded while the session was being made. Under the sitting's lock,
+      // keep the session only if the link is still open and still owed; otherwise expire it
+      // before the client ever receives it.
+      const kept = await withDatabaseTransaction(async tx => {
+        const [sitting] = await tx
+          .select()
+          .from(schema.appointments)
+          .where(eq(schema.appointments.id, request.appointmentId))
+          .for("update");
+        const [fresh] = await tx
+          .select()
+          .from(schema.paymentRequests)
+          .where(eq(schema.paymentRequests.id, request.id))
+          .for("update");
+        if (
+          !sitting ||
+          !fresh ||
+          fresh.status !== "pending" ||
+          sitting.status === "cancelled" ||
+          fresh.amountCents >
+            Math.max(
+              0,
+              (sitting.totalExpectedAmountCents ?? (sitting.price || 0) * 100) -
+                (sitting.totalPaidAmountCents || 0)
+            )
+        )
+          return false;
+        if (session.sessionId)
+          await tx
+            .update(schema.paymentRequests)
+            .set({ stripeCheckoutSessionId: session.sessionId })
+            .where(eq(schema.paymentRequests.id, request.id));
+        return true;
+      });
+      if (!kept) {
+        if (session.sessionId) {
+          const { stripe } = await import("../services/stripe");
+          await stripe.checkout.sessions
+            .expire(session.sessionId)
+            .catch(() => {});
+        }
+        return { error: "booking_changed" };
       }
 
       return {

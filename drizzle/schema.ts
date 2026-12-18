@@ -72,6 +72,7 @@ export const appointments = mysqlTable(
     // ── Payment Linking (§4.5) ──
     depositPaymentId: varchar({ length: 255 }), // Stripe PaymentIntent ID
     balancePaymentId: varchar({ length: 255 }), // null until balance paid
+    openBalancePaymentId: varchar({ length: 255 }), // card balance payment offered to the client and not yet paid or cancelled
     totalExpectedAmountCents: int(), // Artist day rate from settings (SSOT)
     totalPaidAmountCents: int().default(0),
     remainingBalanceCents: int(), // derived: expected - paid
