@@ -96,6 +96,7 @@ vi.mock("@/lib/trpc", () => {
         refundPreview: q("preview"),
         refundTransaction: mutation(),
       },
+      sessionPlans: { artistBoard: q("board") },
       billing: {
         subscriptionStatus: q("status"),
         artistOffer: q("offer"),

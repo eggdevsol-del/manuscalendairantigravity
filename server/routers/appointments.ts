@@ -32,6 +32,13 @@ import * as schema from "../../drizzle/schema";
 import { canAccessFeature, getFeatureLimit } from "../_core/tierPermissions";
 import { withProjectImages } from "../services/projectImages";
 import {
+  CANCEL_REASON_MAX,
+  cancelProjectSittings,
+  cancelSitting,
+} from "../services/sittingCancellation";
+import { dayKeyOf } from "../../shared/freeTime";
+import { toInstant } from "../services/notify";
+import {
   busyRanges,
   conflictMessage,
   freeStarts,
@@ -69,6 +76,81 @@ const busyOut = (range: BusyRange) => ({
   clientName: range.clientName ?? null,
   expiresAt: range.expiresAt ? range.expiresAt.toISOString() : null,
 });
+
+/** An artist's Undo of Arrived also clears the arrival time while it is this fresh. */
+export const ARRIVAL_UNDO_MS = 10 * 60000;
+
+interface GuardedRow {
+  status: string | null;
+  clientArrived?: number | boolean | null;
+  actualStartTime?: string | null;
+  startTime: string;
+  timeZone?: string | null;
+}
+
+/** Deposits are recorded with their money (Take payment, or confirming a bank transfer), never by
+ *  flipping the flag here, which would leave no ledger row and the client's deposit payment open. */
+export const DEPOSIT_FLAG_REFUSAL = "Record the deposit with Take payment.";
+
+/**
+ * The refusal for a status the artist sends through update, or null when it may go ahead. Cancelling
+ * has its own guarded path (cancelSession); a cancelled sitting is not brought back here.
+ *
+ * A pending sitting confirmed here is not yet held to its deposit: the bank-transfer confirm in the
+ * booking thread still confirms its sittings this way, and refusing it would leave its proposal
+ * confirmed with every sitting pending.
+ */
+function statusChangeRefusal(
+  row: GuardedRow,
+  next: string | undefined
+): string | null {
+  if (!next || next === row.status) return null;
+  if (next === "cancelled") return "Use Cancel sitting.";
+  if (row.status === "cancelled")
+    return "This sitting is cancelled. Book a new sitting instead.";
+  return null;
+}
+
+/**
+ * Arrived only on the sitting's own day (in its zone) and only for a booked sitting; the arrival time
+ * is the server's clock, set once. Undo clears it only while it is fresh from this arrival.
+ * Changes `updates` in place; throws the refusal.
+ */
+function applyArrival(
+  row: GuardedRow,
+  updates: Record<string, unknown>,
+  arriving: boolean,
+  now: Date
+) {
+  const zone = getBusinessTimezone(row.timeZone || undefined);
+  const arrivedAt = row.actualStartTime ? toInstant(row.actualStartTime) : null;
+  if (arriving) {
+    if (Number(row.clientArrived ?? 0) !== 1) {
+      const status = (updates.status as string | undefined) ?? row.status;
+      if (status !== "confirmed")
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Only a booked sitting can be checked in.",
+        });
+      if (dayKeyOf(now, zone) !== dayKeyOf(toInstant(row.startTime), zone))
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "You can check in on the day of your sitting.",
+        });
+    }
+    if (arrivedAt) delete updates.actualStartTime;
+    else updates.actualStartTime = now.toISOString();
+    return;
+  }
+  if (
+    Number(row.clientArrived ?? 0) === 1 &&
+    arrivedAt &&
+    updates.actualStartTime === undefined &&
+    +now - +arrivedAt >= -60000 &&
+    +now - +arrivedAt <= ARRIVAL_UNDO_MS
+  )
+    updates.actualStartTime = null;
+}
 
 export const appointmentsRouter = router({
   getArtistCalendar: protectedProcedure
@@ -532,6 +614,11 @@ export const appointmentsRouter = router({
           });
       }
       const { id, confirmedOutsideHours, ...updates } = input;
+      if (updates.depositPaid !== undefined)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: DEPOSIT_FLAG_REFUSAL,
+        });
 
       // Convert times if provided
       const processedUpdates: any = { ...updates };
@@ -591,7 +678,42 @@ export const appointmentsRouter = router({
             message: await clashMessage(appointment.artistId, start, end, id),
           });
       }
-      return db.updateAppointment(id, processedUpdates, ctx.user.id);
+      const isArtist = appointment.artistId === ctx.user.id;
+      const arriving =
+        updates.clientArrived === undefined
+          ? undefined
+          : Number(updates.clientArrived) === 1;
+      if (arriving !== undefined)
+        processedUpdates.clientArrived = arriving ? 1 : 0;
+      if (arriving === undefined && !(isArtist && updates.status))
+        return db.updateAppointment(id, processedUpdates, ctx.user.id);
+
+      // A status or arrival change is judged on the locked row, in the order other booking writers lock.
+      return priceTransaction(async tx => {
+        await tx
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(eq(schema.users.id, appointment.artistId))
+          .for("update");
+        const [locked] = await tx
+          .select()
+          .from(schema.appointments)
+          .where(eq(schema.appointments.id, id))
+          .for("update");
+        if (!locked)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Appointment not found",
+          });
+        if (isArtist) {
+          const refusal = statusChangeRefusal(locked, updates.status);
+          if (refusal)
+            throw new TRPCError({ code: "BAD_REQUEST", message: refusal });
+        }
+        if (arriving !== undefined)
+          applyArrival(locked, processedUpdates, arriving, new Date());
+        return db.updateAppointment(id, processedUpdates, ctx.user.id);
+      });
     }),
 
   /**
@@ -1863,132 +1985,61 @@ export const appointmentsRouter = router({
     }),
 
   /**
-   * Artist cancels a single session. Sets status to "cancelled" and sends a system message.
+   * Artist cancels one sitting: the one guarded path (sittingCancellation.cancelSitting). Closes every
+   * way to pay it, withdraws pending moves, logs the reason and tells the client in the thread and by push.
    */
   cancelSession: artistProcedure
     .input(
       z.object({
-        appointmentId: z.number(),
+        appointmentId: z.number().int().positive(),
+        /** Why, for the artist's own records; never shown to the client. */
+        reason: z.string().trim().max(CANCEL_REASON_MAX).optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const appointment = await db.getAppointment(input.appointmentId);
-      if (!appointment) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Appointment not found",
-        });
-      }
-      if (appointment.artistId !== ctx.user.id) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Not your appointment",
-        });
-      }
-
-      await db.updateAppointment(
-        input.appointmentId,
-        {
-          status: "cancelled" as any,
-        },
-        ctx.user.id
+      const result = await priceTransaction(tx =>
+        cancelSitting(tx, {
+          appointmentId: input.appointmentId,
+          artistId: ctx.user.id,
+          reason: input.reason,
+        })
       );
-
-      await db.logAppointmentAction({
-        appointmentId: input.appointmentId,
-        action: "cancelled",
-        performedBy: ctx.user.id,
-        newValue: JSON.stringify({ cancelledBy: "artist" }),
-      });
-
-      // Send system message in chat
-      if (appointment.conversationId) {
-        const title = appointment.title || "Session";
-        const dateStr = appointment.startTime
-          ? new Date(appointment.startTime).toLocaleDateString("en-AU", {
-              weekday: "short",
-              day: "numeric",
-              month: "short",
-            })
-          : "";
-        await db.createMessage({
-          conversationId: appointment.conversationId,
-          senderId: ctx.user.id,
-          content: `${title} on ${dateStr} has been cancelled.`,
-          messageType: "system" as any,
-        });
-      }
-
-      return { success: true };
+      return {
+        success: true,
+        cancelledCount: 1,
+        appointmentId: result.appointmentId,
+        linksClosed: result.linksClosed,
+        notified: result.pushed,
+      };
     }),
 
   /**
-   * Artist cancels all sessions in a project (by sessionPlanId).
-   * Sets all matching appointments to "cancelled" and sends a single system message.
+   * Artist cancels the rest of a project: the booked sittings from `fromAppointmentId` onwards (or from
+   * now), in one transaction, with one message and one push. Finished and past sittings stay as they are.
    */
   cancelProjectSessions: artistProcedure
     .input(
       z.object({
-        sessionPlanId: z.number(),
+        sessionPlanId: z.number().int().positive(),
+        fromAppointmentId: z.number().int().positive().optional(),
+        reason: z.string().trim().max(CANCEL_REASON_MAX).optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const dbRef = await db.getDb();
-      if (!dbRef) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
-
-      // Find all appointments for this session plan
-      const planAppointments = await dbRef.query.appointments.findMany({
-        where: and(
-          eq(schema.appointments.sessionPlanId, input.sessionPlanId),
-          eq(schema.appointments.artistId, ctx.user.id)
-        ),
-      });
-
-      if (planAppointments.length === 0) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "No sessions found for this project",
-        });
-      }
-
-      const apptIds = planAppointments.map(a => a.id);
-
-      // Use the same cancellation transaction and credit restoration as individual sittings.
-      await priceTransaction(async () => {
-        for (const appointment of planAppointments)
-          await db.updateAppointment(
-            appointment.id,
-            { status: "cancelled" },
-            ctx.user.id
-          );
-      });
-
-      // Log each
-      for (const appt of planAppointments) {
-        await db.logAppointmentAction({
-          appointmentId: appt.id,
-          action: "cancelled",
-          performedBy: ctx.user.id,
-          newValue: JSON.stringify({
-            cancelledBy: "artist",
-            batchCancel: true,
-            sessionPlanId: input.sessionPlanId,
-          }),
-        });
-      }
-
-      // Send single system message
-      const conversationId = planAppointments[0]?.conversationId;
-      if (conversationId) {
-        await db.createMessage({
-          conversationId,
-          senderId: ctx.user.id,
-          content: `All ${planAppointments.length} sessions for this project have been cancelled.`,
-          messageType: "system" as any,
-        });
-      }
-
-      return { success: true, cancelledCount: planAppointments.length };
+      const result = await priceTransaction(tx =>
+        cancelProjectSittings(tx, {
+          sessionPlanId: input.sessionPlanId,
+          artistId: ctx.user.id,
+          fromAppointmentId: input.fromAppointmentId,
+          reason: input.reason,
+        })
+      );
+      return {
+        success: true,
+        cancelledCount: result.cancelled.length,
+        appointmentIds: result.cancelled.map(c => c.appointmentId),
+        notified: result.pushed,
+      };
     }),
 });
 

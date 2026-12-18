@@ -1,6 +1,9 @@
 import { withDatabaseTransaction } from "../services/core";
 import { cancelOfferBalance } from "../services/offerBalance";
-import { closeOpenPaymentLinks, expireLapsedRequests, lapsedCloseRefused, paymentRequestLapsed } from "../services/paymentRequestClose";
+import { closeOpenPaymentLinks, expireLapsedRequests, lapsedCloseRefused, paymentRequestLapsed, retirePaymentRequestCheckout, isStripeError } from "../services/paymentRequestClose";
+import { offersEnabled } from "../services/offerAvailability";
+import { effectivePaymentTier } from "../services/paymentEntitlements";
+import { queuePush, formatWhen, toInstant } from "../services/notify";
 import { router, protectedProcedure } from "../_core/trpc";
 import { z } from "zod";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
@@ -413,6 +416,8 @@ export const dashboardRouter = router({
       const expected = appointment.totalExpectedAmountCents || (appointment.price ? appointment.price * 100 : 0);
       const currentPaid = appointment.totalPaidAmountCents || 0;
       if(input.amountCents>expected-currentPaid)throw new TRPCError({code:"CONFLICT",message:"The payment exceeds the remaining balance. Refresh the sitting."});
+      // The ledger row records the plan the artist was on when the money came in, as card rows do.
+      const tier = await effectivePaymentTier(await db.query.artistSettings.findFirst({ where: eq(schema.artistSettings.userId, user.id) }));
       // Cash settles what a sent link asked for, so every way to pay it by card must close first.
       const closedPaymentLinks = await closeOpenPaymentLinks(db, appointment.id);
       const newPaid = currentPaid + input.amountCents;
@@ -444,7 +449,7 @@ export const dashboardRouter = router({
         artistFeeCents: 0,
         stripePaymentId: `manual_${Date.now()}`,
         stripeConnectAccountId: null,
-        tier: "free",
+        tier,
         paymentMethod: input.paymentMethod,
       });
 
@@ -537,8 +542,7 @@ export const dashboardRouter = router({
 
       // Generate token and expiry
       const { createPaymentRequestToken } = await import("../services/paymentRequestToken");
-      const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000)
-        .toISOString().slice(0, 19).replace("T", " ");
+      const sentAt = new Date();
 
       // Insert payment request (we need the ID first for the token)
       const [insertResult] = await db.insert(schema.paymentRequests).values({
@@ -548,22 +552,25 @@ export const dashboardRouter = router({
         amountCents,
         status: "pending",
         token: "placeholder", // will update after we have the ID
-        expiresAt,
+        expiresAt: storedTime(new Date(sentAt.getTime() + LINK_LIFE_MS)),
+        lastSentAt: storedTime(sentAt),
+        sendCount: 1,
       });
 
       const requestId = insertResult.insertId;
       const token = createPaymentRequestToken(requestId);
 
-      // Update with real token
+      // Update with the real token and the expiry signed into it, so the two always agree
       await db.update(schema.paymentRequests)
-        .set({ token })
+        .set({ token, expiresAt: storedTime(tokenExpiry(token, sentAt)) })
         .where(eq(schema.paymentRequests.id, requestId));
 
       // Build payment URL
       const appUrl = process.env.VITE_APP_URL || process.env.APP_URL || "https://www.tattoi.app";
       const paymentUrl = `${appUrl}/pay/${token}`;
 
-      await db.insert(schema.notificationOutbox).values({ eventType: "push_message", status: "pending", payloadJson: JSON.stringify({ targetUserId: appointment.clientId, title: "Payment Request", body: `$${(amountCents / 100).toFixed(2)} due for your session with ${user.name || "your artist"}`, url: paymentUrl }) });
+      // A block between the two of them means no push, as for Send again; the link is still made.
+      await queuePush(db, { fromUserId: user.id, toUserId: appointment.clientId, title: "Payment Request", body: dueWords(amountCents, user.name), url: paymentUrl });
 
       return {
         success: true,
@@ -573,5 +580,179 @@ export const dashboardRouter = router({
       };
       });
     }),
+
+  /**
+   * resendPaymentRequest — "Send again" on a payment link. The link is replaced, not repeated: a
+   * new token is signed (the old link reads as expired from then on), any Checkout or offer
+   * checkout opened on the old link is closed first, and the client gets one push with the new
+   * link. Limited to once an hour and five sends in all, so a client is never spammed.
+   *
+   * `sendCount` is how many times the screen saw the link sent when the artist tapped. A retry of a
+   * send that went through but whose answer was lost (the row is one send further on, sent in the
+   * last few minutes) gets that send's result back instead of a refusal; nothing is sent twice.
+   */
+  resendPaymentRequest: protectedProcedure
+    .input(z.object({
+      requestId: z.number().int().positive(),
+      sendCount: z.number().int().min(1).optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const { user } = ctx;
+      if (user.role !== "artist" && user.role !== "admin") {
+        throw new TRPCError({ code: "FORBIDDEN" });
+      }
+      return withDatabaseTransaction(async (db: any) => {
+        const notFound = () => new TRPCError({ code: "NOT_FOUND", message: "That payment link was not found." });
+        // Lock order is always the sitting, then its payment requests, as everywhere money moves.
+        const found = await db.query.paymentRequests.findFirst({ where: eq(schema.paymentRequests.id, input.requestId) });
+        if (!found || found.artistId !== user.id) throw notFound();
+        const [appointment] = await db.select().from(schema.appointments)
+          .where(eq(schema.appointments.id, found.appointmentId)).for("update");
+        if (!appointment || appointment.artistId !== user.id) throw notFound();
+        const [request] = await db.select().from(schema.paymentRequests)
+          .where(eq(schema.paymentRequests.id, input.requestId)).for("update");
+        if (!request || request.artistId !== user.id || request.appointmentId !== appointment.id) throw notFound();
+
+        if (request.status === "paid") throw new TRPCError({ code: "CONFLICT", message: "Already paid." });
+        if (request.status === "cancelled") throw new TRPCError({ code: "CONFLICT", message: "This link was closed. Send a new one." });
+        if (appointment.status === "cancelled") throw new TRPCError({ code: "CONFLICT", message: "This sitting is cancelled." });
+        if (request.amountCents > sittingFinancials(appointment).remainingCents)
+          throw new TRPCError({ code: "CONFLICT", message: "The balance changed. Send a new link." });
+
+        const now = new Date();
+        const lastSent = request.lastSentAt || request.createdAt;
+        // The same tap again after its answer was lost: hand back what that send did.
+        if (
+          input.sendCount !== undefined &&
+          request.status === "pending" &&
+          request.lastSentAt &&
+          request.token &&
+          (request.sendCount ?? 1) === input.sendCount + 1
+        ) {
+          const sentAt = toInstant(request.lastSentAt);
+          const age = now.getTime() - sentAt.getTime();
+          if (Number.isFinite(age) && age >= 0 && age < RESEND_RETRY_MS) {
+            const appUrl = process.env.VITE_APP_URL || process.env.APP_URL || "https://www.tattoi.app";
+            return {
+              paymentUrl: `${appUrl}/pay/${request.token}`,
+              expiresAt: request.expiresAt ? toInstant(request.expiresAt).toISOString() : tokenExpiry(request.token, sentAt).toISOString(),
+              lastSentAt: sentAt.toISOString(),
+              sendCount: request.sendCount ?? 1,
+            };
+          }
+        }
+        if (lastSent) {
+          const last = toInstant(lastSent);
+          const next = new Date(last.getTime() + RESEND_GAP_MS);
+          if (Number.isFinite(last.getTime()) && now < next) {
+            const settings = await db.query.artistSettings.findFirst({ where: eq(schema.artistSettings.userId, user.id) });
+            const zone = settings?.timeZone || appointment.timeZone;
+            throw new TRPCError({
+              code: "TOO_MANY_REQUESTS",
+              // no "at <time>": the client shows words that look like a stack line as a general error
+              message: `This link was sent less than an hour ago. You can send it again from ${formatWhen(next, zone, "time")}.`,
+            });
+          }
+        }
+        if ((request.sendCount ?? 1) >= RESEND_LIMIT)
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: `This link has been sent ${RESEND_LIMIT} times. Message them in the thread instead.` });
+
+        // Other links on this sitting past their 48 hours are closed first (this one too, if it has
+        // lapsed: it is brought back below with a new token). A payment going through refuses.
+        await expireLapsedRequests(db, appointment.id, now);
+        const others = await db.select({ id: schema.paymentRequests.id }).from(schema.paymentRequests)
+          .where(and(
+            eq(schema.paymentRequests.appointmentId, appointment.id),
+            eq(schema.paymentRequests.status, "pending"),
+            ne(schema.paymentRequests.id, request.id),
+          )).for("update");
+        if (others.length)
+          throw new TRPCError({ code: "CONFLICT", message: "A newer link is waiting for this sitting. Send that one again instead." });
+
+        // Close every way the old link could still be paid before it is replaced. The step that can
+        // refuse (a card payment completing) goes first, so an offer checkout is never cancelled in
+        // Stripe by a send that then rolls back, as expireLapsedRequests does.
+        await retirePaymentRequestCheckout(db, request, { busy: RESEND_BUSY, unknown: RESEND_UNKNOWN });
+        if (offersEnabled()) {
+          const active = await db.query.offerBalanceCheckouts.findFirst({
+            where: eq(schema.offerBalanceCheckouts.activeKey, String(appointment.id)),
+          });
+          if (active && active.requestId === request.id)
+            try {
+              await cancelOfferBalance(db, appointment.id);
+            } catch (error) {
+              if (error instanceof TRPCError || isStripeError(error))
+                throw new TRPCError({ code: "CONFLICT", message: RESEND_BUSY });
+              throw error;
+            }
+        }
+
+        const { createPaymentRequestToken } = await import("../services/paymentRequestToken");
+        const token = createPaymentRequestToken(request.id);
+        const expiresAt = tokenExpiry(token, now);
+        const sendCount = (request.sendCount ?? 1) + 1;
+        await db.update(schema.paymentRequests).set({
+          token,
+          expiresAt: storedTime(expiresAt),
+          status: "pending",
+          stripeCheckoutSessionId: null,
+          lastSentAt: storedTime(now),
+          sendCount,
+          seenAt: null,
+        }).where(eq(schema.paymentRequests.id, request.id));
+
+        const appUrl = process.env.VITE_APP_URL || process.env.APP_URL || "https://www.tattoi.app";
+        const paymentUrl = `${appUrl}/pay/${token}`;
+        // A block between the two of them means no push; the link is still replaced.
+        await queuePush(db, {
+          fromUserId: user.id,
+          toUserId: request.clientId,
+          title: "Payment Request",
+          body: dueWords(request.amountCents, user.name),
+          url: paymentUrl,
+        });
+        return {
+          paymentUrl,
+          expiresAt: expiresAt.toISOString(),
+          lastSentAt: now.toISOString(),
+          sendCount,
+        };
+      });
+    }),
 });
+
+/** How long a payment link lasts once sent (the token carries its own expiry; this is a fallback). */
+const LINK_LIFE_MS = 48 * 60 * 60 * 1000;
+/** Send again waits this long after the last send. */
+const RESEND_GAP_MS = 60 * 60 * 1000;
+/** A retry of a send whose answer was lost gets that send back for this long after it. */
+const RESEND_RETRY_MS = 10 * 60 * 1000;
+/** The most times one link is ever sent, the first send included. */
+const RESEND_LIMIT = 5;
+const RESEND_BUSY =
+  "A card payment on this link is going through. Wait a minute and refresh before sending it again.";
+const RESEND_UNKNOWN =
+  "This payment link needs checking before it can be sent again. Contact support.";
+
+/** A moment as the database stores payment_requests times (UTC, "YYYY-MM-DD HH:MM:SS"). */
+function storedTime(moment: Date): string {
+  return moment.toISOString().slice(0, 19).replace("T", " ");
+}
+
+/**
+ * The expiry signed into a payment request token ("{id}.{expiryMs}.{hmac}"), so the stored
+ * expiresAt always matches the moment the link stops working. Falls back to 48 hours from `sentAt`
+ * only when the token cannot be read.
+ */
+function tokenExpiry(token: string, sentAt: Date): Date {
+  const expiry = Number(token.split(".")[1]);
+  return Number.isFinite(expiry) && expiry > 0
+    ? new Date(expiry)
+    : new Date(sentAt.getTime() + LINK_LIFE_MS);
+}
+
+/** The push body for a payment link: "A$150.00 due for your sitting with Sam". */
+function dueWords(amountCents: number, artistName: string | null | undefined): string {
+  return `A$${(amountCents / 100).toFixed(2)} due for your sitting with ${artistName || "your artist"}`;
+}
 

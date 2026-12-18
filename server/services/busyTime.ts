@@ -11,8 +11,9 @@
    - sitting   appointments that are not cancelled. A no-show keeps its time unless freeNoShows is set.
    - hold      a pending reschedule request holds its proposed time until it expires.
    - offer     a live waitlist offer (status offered, not expired, with a time) holds that time.
-   - quote     reserved for quotes that hold their dates; there is no source for it yet, so it holds
-               nothing (today's behaviour: an unpaid proposal does not block other bookings).
+   - quote     a pending quote holds its proposed sittings exactly while its expiresAt is set and in
+               the future. expiresAt is only set when the artist holds quoted dates (artistSettings
+               quoteHoldHours), so with the setting off an unpaid quote blocks nothing, as before.
    - external  the artist's connected calendar, read with a 3 second limit. Readers only.
 
    Writers use WRITER_KINDS (sittings, holds and, once they hold time, quotes), exactly what they
@@ -53,7 +54,7 @@ export interface BusyRange {
 export interface BusyOptions {
   /** The sitting being moved: its own time and its own move request do not block. */
   excludeAppointmentId?: number | null;
-  /** Quotes being replaced. No effect until quotes hold time. */
+  /** Quotes whose own dates never block: the quote being paid, or the one a new quote replaces. */
   excludePlanIds?: readonly number[];
   /** Waitlist offers being replaced. */
   excludeEntryIds?: readonly number[];
@@ -251,6 +252,76 @@ async function offers(
   });
 }
 
+async function quotes(
+  db: any,
+  artistId: string,
+  w: Window,
+  opts: BusyOptions
+): Promise<BusyRange[]> {
+  const now = opts.now ?? new Date();
+  const item = s.sessionPlanItems;
+  const exclude = (opts.excludePlanIds ?? []).filter(id =>
+    Number.isInteger(id)
+  );
+  // One table, no join: the holding plans are named by a subquery on the plan's own columns, and the
+  // plan's expiry and client are read beside each sitting.
+  const holding = sql`${item.sessionPlanId} IN (SELECT \`id\` FROM \`sessionPlans\` WHERE \`artistId\` = ${artistId} AND \`status\` = 'pending' AND \`expiresAt\` IS NOT NULL AND \`expiresAt\` > ${stamp(now)}${
+    exclude.length
+      ? sql` AND \`id\` NOT IN (${sql.join(
+          exclude.map(id => sql`${id}`),
+          sql`, `
+        )})`
+      : sql``
+  })`;
+  const conditions = [
+    holding,
+    lt(item.startsAt, stamp(w.to)),
+    sql`DATE_ADD(${item.startsAt}, INTERVAL ${item.durationMinutes} MINUTE) > ${stamp(w.from)}`,
+  ];
+  const plan = (column: string) =>
+    sql.raw(
+      `(SELECT \`${column}\` FROM \`sessionPlans\` WHERE \`sessionPlans\`.\`id\` = \`sessionPlanItems\`.\`sessionPlanId\`)`
+    );
+  const columns = {
+    planId: item.sessionPlanId,
+    startsAt: item.startsAt,
+    durationMinutes: item.durationMinutes,
+    expiresAt: sql<string | null>`${plan("expiresAt")}`,
+    clientId: sql<string | null>`${plan("clientId")}`,
+  };
+  const rows: any[] = w.names
+    ? await db
+        .select({
+          ...columns,
+          clientName: sql<string | null>`${sql.raw(
+            "(SELECT `users`.`name` FROM `users` JOIN `sessionPlans` ON `sessionPlans`.`clientId` = `users`.`id` WHERE `sessionPlans`.`id` = `sessionPlanItems`.`sessionPlanId`)"
+          )}`,
+        })
+        .from(item)
+        .where(and(...conditions))
+    : await db
+        .select(columns)
+        .from(item)
+        .where(and(...conditions))
+        .limit(w.limit ?? 1);
+  return rows.flatMap(row => {
+    const start = read(row.startsAt);
+    const minutes = Number(row.durationMinutes);
+    if (!start || !(minutes > 0)) return [];
+    return [
+      {
+        kind: "quote" as const,
+        start,
+        end: new Date(+start + minutes * MIN),
+        planId: row.planId,
+        clientId: row.clientId ?? undefined,
+        expiresAt: read(row.expiresAt),
+        ...(w.names ? { clientName: row.clientName ?? null } : {}),
+      },
+    ];
+  });
+}
+
 async function external(
   db: any,
   artistId: string,
@@ -306,6 +377,8 @@ export async function busyRanges(
     out.push(...(await sittings(db, artistId, w, opts)));
   if (wants(opts, "hold", ALL_KINDS))
     out.push(...(await holds(db, artistId, w, opts)));
+  if (wants(opts, "quote", ALL_KINDS))
+    out.push(...(await quotes(db, artistId, w, opts)));
   if (wants(opts, "offer", ALL_KINDS))
     out.push(...(await offers(db, artistId, w, opts)));
   if (opts.includeExternal && wants(opts, "external", ALL_KINDS))
@@ -330,6 +403,7 @@ export async function firstBusyConflict(
   const sources: [BusyKind, () => Promise<BusyRange[]>][] = [
     ["sitting", () => sittings(db, artistId, w, opts)],
     ["hold", () => holds(db, artistId, w, opts)],
+    ["quote", () => quotes(db, artistId, w, opts)],
     ["offer", () => offers(db, artistId, w, opts)],
     ["external", () => external(db, artistId, w)],
   ];

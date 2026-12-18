@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -28,36 +29,67 @@ const hostsChanged = () => hostListeners.forEach(listener => listener());
 let unprovide: (() => void) | null = null;
 
 /**
- * The quote a new one for the same conversation replaces: the newest still waiting for its deposit.
- * Its own dates never block the new quote's free times (appointments.freeSlots excludePlanId).
+ * What the Quote sheet adds to the quote being written: the quote the artist chose to replace in one
+ * step (its own dates never block the new one, and sessionPlans.create withdraws it as the new one is
+ * sent; null when nothing is replaced), and how long the artist holds quoted dates
+ * (artistSettings.quoteHoldHours; null: no hold).
  */
-function useReplacedPlan(conversationId: number | null | undefined) {
-  const plans = trpc.sessionPlans.getByConversation.useQuery(
-    { conversationId: conversationId || 0 },
-    { enabled: !!conversationId }
-  );
-  const rows = (plans.data ?? []) as { id: number; status: string }[];
+export interface QuoteSendContext {
+  excludePlanId?: number | null;
+  replacesPlanId?: number | null;
+  holdHours?: number | null;
+}
+
+/** The quote being replaced and the hold, for the form that sends the quote. */
+export function useQuoteSend(): QuoteSendContext {
+  return useContext(QuoteTimeContext) as QuoteSendContext;
+}
+
+/** The artist's hold on quoted dates in hours, or null when quotes hold nothing. */
+function useHoldHours(): number | null {
+  const settings = trpc.artistSettings.get.useQuery();
+  const hours = (
+    settings.data as { quoteHoldHours?: number | null } | undefined
+  )?.quoteHoldHours;
+  return typeof hours === "number" && hours > 0 ? hours : null;
+}
+
+/** "Dates are held for 48 hours": shown only while the artist holds quoted dates. */
+export function HoldNote({ hours }: { hours: number | null }) {
+  if (!hours) return null;
   return (
-    rows
-      .filter(p => p.status === "pending")
-      .reduce<
-        number | null
-      >((newest, p) => Math.max(newest ?? 0, p.id), null) ?? null
+    <p className="tf-cap tf-quote-held" role="note">
+      Dates are held for {hours} hours, or until the first sitting if that is
+      sooner. If the deposit is not paid by then, the quote lapses.
+    </p>
   );
 }
 
-/** Gives the Quote form what its time pickers need to ask the server about free time. */
-function QuoteTime({
-  conversationId,
+/**
+ * Gives the Quote form what its time pickers need to ask the server about free time. A quote replaces
+ * another only when the artist chose to update that quote (openQuote replacesPlanId): only then are the
+ * old quote's own dates left out of the busy times, and only then does sending withdraw it. A new quote
+ * in a conversation that already has one waiting replaces nothing, so the old quote's held dates show
+ * as taken here, exactly as the server will treat them.
+ */
+export function QuoteTime({
+  replacesPlanId,
   children,
 }: {
   conversationId?: number | null;
+  /** The waiting quote the artist chose to update with this one; unset, nothing is replaced. */
+  replacesPlanId?: number | null;
   children: ReactNode;
 }) {
-  const excludePlanId = useReplacedPlan(conversationId);
-  const value = useMemo(() => ({ excludePlanId }), [excludePlanId]);
+  const replaced = replacesPlanId ?? null;
+  const holdHours = useHoldHours();
+  const value = useMemo<QuoteSendContext>(
+    () => ({ excludePlanId: replaced, replacesPlanId: replaced, holdHours }),
+    [replaced, holdHours]
+  );
   return (
     <QuoteTimeContext.Provider value={value}>
+      <HoldNote hours={holdHours} />
       {children}
     </QuoteTimeContext.Provider>
   );
@@ -142,7 +174,10 @@ export function QuoteSheetHost({
       className="tf-sheet--quote"
     >
       {shown ? (
-        <QuoteTime conversationId={shown.conversationId}>
+        <QuoteTime
+          conversationId={shown.conversationId}
+          replacesPlanId={shown.replacesPlanId}
+        >
           <QuoteForm
             key={serial}
             {...shown}

@@ -27,6 +27,8 @@ const state = vi.hoisted(() => ({
   user: null as null | { role: string },
   request: null as Record<string, unknown> | null,
   createRequest: vi.fn(),
+  markSeen: vi.fn(async (_input: { token: string }) => ({ ok: true })),
+  invalidateMine: vi.fn(async () => {}),
   deposit: null as Record<string, unknown> | null,
   claimDeposit: vi.fn(),
 }));
@@ -39,7 +41,14 @@ vi.mock("@/features/onboarding/ArtistSetupContext", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
-    useUtils: () => ({}),
+    useUtils: () => ({
+      clientProfile: {
+        getMyPaymentRequests: { invalidate: state.invalidateMine },
+      },
+      client: {
+        funnel: { markPaymentRequestSeen: { mutate: state.markSeen } },
+      },
+    }),
     offers: {
       list: h.query(() => ({ enabled: false })),
       balanceQuote: h.query(() => undefined),
@@ -95,6 +104,8 @@ const flush = async () => {
 };
 
 beforeEach(() => {
+  state.markSeen.mockClear();
+  state.invalidateMine.mockClear();
   window.sessionStorage.clear();
   state.user = null;
   state.request = request();
@@ -209,6 +220,65 @@ describe("/pay/:token", () => {
     at("/pay/pr_x?redirect_status=succeeded", <PaymentRequestPage />);
     expect(screen.getByText("Confirming")).toBeInTheDocument();
     expect(screen.queryByText("Paid")).toBeNull();
+  });
+});
+
+describe("/pay/:token tells the artist it was opened", () => {
+  it("marks the link seen once per load, with its own token", async () => {
+    const page = at("/pay/pr_x", <PaymentRequestPage />);
+    await flush();
+    expect(state.markSeen).toHaveBeenCalledTimes(1);
+    expect(state.markSeen).toHaveBeenCalledWith({ token: "pr_x" });
+    // drawing again (a refetch, a re-render) does not mark it again
+    page.rerender(
+      <Router hook={memoryLocation({ path: "/pay/pr_x" }).hook}>
+        <PaymentRequestPage />
+      </Router>
+    );
+    await flush();
+    expect(state.markSeen).toHaveBeenCalledTimes(1);
+  });
+
+  it("never marks a link that cannot be paid", async () => {
+    for (const error of ["expired", "cancelled", "already_paid", "invalid"]) {
+      state.request = { error };
+      const page = at("/pay/pr_x", <PaymentRequestPage />);
+      await flush();
+      page.unmount();
+    }
+    expect(state.markSeen).not.toHaveBeenCalled();
+  });
+
+  it("still draws the link when the seen call fails", async () => {
+    state.markSeen.mockRejectedValueOnce(new Error("offline"));
+    at("/pay/pr_x", <PaymentRequestPage />);
+    await flush();
+    expect(screen.getByText("Requested payment")).toBeInTheDocument();
+  });
+
+  it("an old link asks for the newest one", () => {
+    state.request = { error: "expired" };
+    at("/pay/pr_x", <PaymentRequestPage />);
+    expect(
+      screen.getByText(
+        "Nothing was charged. Ask your artist for the newest link."
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("a paid link leaves the client's payment requests", async () => {
+    state.request = { error: "already_paid" };
+    at("/pay/pr_x", <PaymentRequestPage />);
+    await flush();
+    expect(state.invalidateMine).toHaveBeenCalled();
+  });
+
+  it("reads the sitting time from the ISO form the server sends", () => {
+    state.request = request({ sessionDate: "2026-12-24T00:00:00Z" });
+    at("/pay/pr_x", <PaymentRequestPage />);
+    expect(
+      screen.getByText("Thu 24 Dec, 10:00 am", { exact: false })
+    ).toBeInTheDocument();
   });
 });
 

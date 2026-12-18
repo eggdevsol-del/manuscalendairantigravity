@@ -37,9 +37,42 @@ function sign(requestId: number, expiry: number): string {
  * @returns A URL-safe token string
  */
 export function createPaymentRequestToken(requestId: number): string {
-  const expiry = Date.now() + TOKEN_EXPIRY_MS;
+  return issuePaymentRequestToken(requestId).token;
+}
+
+/**
+ * Issues a payment request token together with the moment it stops working. The expiry is the one
+ * baked into the token's HMAC, so the stored expiresAt and the link always agree.
+ *
+ * @param requestId - The numeric payment request ID
+ * @param now - When the link is sent (defaults to the current time)
+ */
+export function issuePaymentRequestToken(
+  requestId: number,
+  now: number = Date.now()
+): { token: string; expiresAt: Date } {
+  const expiry = now + TOKEN_EXPIRY_MS;
   const signature = sign(requestId, expiry);
-  return `${requestId}.${expiry}.${signature}`;
+  return {
+    token: `${requestId}.${expiry}.${signature}`,
+    expiresAt: new Date(expiry),
+  };
+}
+
+/**
+ * True when `provided` is exactly the token stored on the payment request. Send again rotates the
+ * stored token, so an older link (still correctly signed) no longer matches and reads as expired.
+ * Compared in constant time after the lengths are checked.
+ */
+export function paymentRequestTokenMatches(
+  provided: string,
+  stored: string | null | undefined
+): boolean {
+  if (!stored) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(stored, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 /**

@@ -29,6 +29,7 @@ import {
   isNull,
   isNotNull,
   notInArray,
+  inArray,
   type SQL,
 } from "drizzle-orm";
 import {
@@ -36,6 +37,8 @@ import {
   artistSettings,
   users,
   supplierOrders,
+  sessionPlans,
+  sessionPlanItems,
 } from "../../drizzle/schema";
 import { stripe } from "../services/stripe";
 import {
@@ -104,6 +107,10 @@ const ledgerEntryColumns = {
   stripePaymentId: paymentLedger.stripePaymentId,
   clientName: users.name,
   isSupplyPurchase: isSupplyPurchaseSql,
+  bookingId: paymentLedger.bookingId,
+  clientId: paymentLedger.clientId,
+  tier: paymentLedger.tier,
+  metadata: paymentLedger.metadata,
 };
 
 type LedgerEntryRow = {
@@ -118,10 +125,37 @@ type LedgerEntryRow = {
   stripePaymentId: string | null;
   clientName: string | null;
   isSupplyPurchase: unknown;
+  bookingId?: number | null;
+  clientId?: string | null;
+  tier?: string | null;
+  metadata?: string | null;
 };
 
+/** What payment history adds to a row from other rows: the payment a refund gave back, and the
+ *  sittings a plan deposit (stored without a sitting) paid for. */
+export type LedgerLinks = {
+  originalLedgerId?: number | null;
+  bookingIds?: number[];
+};
+
+/** The ledger's metadata column as an object; anything that is not a JSON object reads as null. */
+function readMetadata(
+  text: string | null | undefined
+): Record<string, unknown> | null {
+  if (!text) return null;
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One payment history row as every payments list reads it. Keep new fields here, in one place. */
-export function ledgerEntryView(e: LedgerEntryRow) {
+export function ledgerEntryView(e: LedgerEntryRow, links: LedgerLinks = {}) {
+  const bookingId = e.bookingId ?? null;
   return {
     id: e.id,
     type: e.transactionType,
@@ -136,7 +170,141 @@ export function ledgerEntryView(e: LedgerEntryRow) {
     clientName: e.clientName || null,
     // MySQL answers 1/0 (or "1"/"0" through some drivers)
     isSupplyPurchase: Number(e.isSupplyPurchase) === 1,
+    // what it was for: the sitting, or for a plan deposit every sitting it paid for
+    bookingId,
+    bookingIds: links.bookingIds?.length
+      ? links.bookingIds
+      : bookingId !== null
+        ? [bookingId]
+        : [],
+    clientId: e.clientId ?? null,
+    tier: e.tier ?? null,
+    metadata: readMetadata(e.metadata),
+    // a refund's original payment (the row with the same Stripe payment), when it is on the ledger
+    originalLedgerId: links.originalLedgerId ?? null,
   };
+}
+
+/** The ledger rows a refund can give money back from. */
+const REFUNDABLE_TYPES = [
+  "deposit",
+  "balance",
+  "store_order",
+  "voucher_sale",
+] as const;
+
+/**
+ * Links each row of a page to the rows it belongs with, in two small queries: a refund to the
+ * payment it gave back (the refund row shares stripePaymentId with it), and a plan deposit, stored
+ * without a sitting, to the sittings its plan made (sessionPlans.stripeSessionId is the payment).
+ */
+export async function ledgerLinks(
+  db: Db,
+  artistId: string,
+  rows: readonly LedgerEntryRow[]
+): Promise<Map<number, LedgerLinks>> {
+  const links = new Map<number, LedgerLinks>();
+  const refunded = [
+    ...new Set(
+      rows
+        .filter(r => r.transactionType === "refund" && r.stripePaymentId)
+        .map(r => r.stripePaymentId as string)
+    ),
+  ];
+  const planPayments = [
+    ...new Set(
+      rows
+        .filter(
+          r =>
+            r.transactionType === "deposit" &&
+            (r.bookingId ?? null) === null &&
+            r.stripePaymentId
+        )
+        .map(r => r.stripePaymentId as string)
+    ),
+  ];
+  const [originals, paidPlans] = await Promise.all([
+    refunded.length
+      ? db
+          .select({
+            id: paymentLedger.id,
+            stripePaymentId: paymentLedger.stripePaymentId,
+          })
+          .from(paymentLedger)
+          .where(
+            and(
+              eq(paymentLedger.artistId, artistId),
+              inArray(paymentLedger.stripePaymentId, refunded),
+              inArray(paymentLedger.transactionType, [...REFUNDABLE_TYPES])
+            )
+          )
+      : Promise.resolve([] as { id: number; stripePaymentId: string | null }[]),
+    planPayments.length
+      ? db
+          .select({
+            id: sessionPlans.id,
+            stripeSessionId: sessionPlans.stripeSessionId,
+          })
+          .from(sessionPlans)
+          .where(
+            and(
+              eq(sessionPlans.artistId, artistId),
+              inArray(sessionPlans.stripeSessionId, planPayments)
+            )
+          )
+      : Promise.resolve([] as { id: number; stripeSessionId: string | null }[]),
+  ]);
+  const planItems = paidPlans.length
+    ? await db
+        .select({
+          sessionPlanId: sessionPlanItems.sessionPlanId,
+          appointmentId: sessionPlanItems.appointmentId,
+        })
+        .from(sessionPlanItems)
+        .where(
+          and(
+            inArray(
+              sessionPlanItems.sessionPlanId,
+              paidPlans.map(p => p.id)
+            ),
+            isNotNull(sessionPlanItems.appointmentId)
+          )
+        )
+    : [];
+  const paymentOfPlan = new Map(
+    paidPlans.map(p => [p.id, p.stripeSessionId] as const)
+  );
+  const firstPayment = new Map<string, number>();
+  for (const o of originals) {
+    if (!o.stripePaymentId) continue;
+    const known = firstPayment.get(o.stripePaymentId);
+    if (known === undefined || o.id < known)
+      firstPayment.set(o.stripePaymentId, o.id);
+  }
+  const sittings = new Map<string, number[]>();
+  for (const item of planItems) {
+    const payment = paymentOfPlan.get(item.sessionPlanId);
+    if (!payment || item.appointmentId == null) continue;
+    const list = sittings.get(payment) ?? [];
+    if (!list.includes(item.appointmentId)) list.push(item.appointmentId);
+    sittings.set(payment, list);
+  }
+  for (const r of rows) {
+    if (!r.stripePaymentId) continue;
+    if (r.transactionType === "refund") {
+      const original = firstPayment.get(r.stripePaymentId);
+      if (original !== undefined)
+        links.set(r.id, { originalLedgerId: original });
+    } else if (
+      r.transactionType === "deposit" &&
+      (r.bookingId ?? null) === null
+    ) {
+      const ids = sittings.get(r.stripePaymentId);
+      if (ids?.length)
+        links.set(r.id, { bookingIds: [...ids].sort((a, b) => a - b) });
+    }
+  }
+  return links;
 }
 export type LedgerEntryView = ReturnType<typeof ledgerEntryView>;
 
@@ -235,8 +403,9 @@ export async function queryLedgerPage(
     .limit(o.limit + 1)) as LedgerEntryRow[];
   const page = rows.slice(0, o.limit);
   const last = page[page.length - 1];
+  const links = await ledgerLinks(db, artistId, page);
   return {
-    entries: page.map(ledgerEntryView),
+    entries: page.map(row => ledgerEntryView(row, links.get(row.id))),
     nextCursor:
       rows.length > o.limit && last?.createdAt
         ? encodeLedgerCursor(last.createdAt, last.id)

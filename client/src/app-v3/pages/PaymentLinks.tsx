@@ -137,6 +137,7 @@ export function PaymentRequestPage() {
     }
   );
   const create = trpc.funnel.createPaymentRequestCheckout.useMutation();
+  const utils = trpc.useUtils();
   const data = query.data;
   const info =
     data &&
@@ -167,8 +168,24 @@ export function PaymentRequestPage() {
   usePayRefresh(waiting);
   const forget = sent.clear;
   useEffect(() => {
-    if (paid) forget();
-  }, [paid, forget]);
+    if (!paid) return;
+    forget();
+    // Home's "Payment requested" banner reads this list; the paid link leaves it now
+    void utils.clientProfile.getMyPaymentRequests.invalidate();
+  }, [paid, forget, utils]);
+  // Tell the artist the link was opened: once per load, after the page has drawn a payable link.
+  // Done here, not when the link is read, so link previews and mail scanners never count. A beacon
+  // with nothing to cache or retry, so it goes by the app's client outside React Query (no cache, no
+  // global error handling); a miss only leaves "Sent".
+  const seenFor = useRef<string | null>(null);
+  const payable = !!info;
+  useEffect(() => {
+    if (!payable || !token || seenFor.current === token) return;
+    seenFor.current = token;
+    void utils.client.funnel.markPaymentRequestSeen
+      .mutate({ token })
+      .catch(() => {});
+  }, [payable, token, utils]);
 
   const refresh = () => {
     setRefusal(null);
@@ -236,7 +253,7 @@ export function PaymentRequestPage() {
         {head}
         <PayGone
           title="This payment link has expired"
-          text="Nothing was charged. Ask your artist for a new link."
+          text="Nothing was charged. Ask your artist for the newest link."
         />
       </PayColumn>
     );

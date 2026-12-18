@@ -144,6 +144,86 @@ try {
     if (!found.length)
       await db.query(`ALTER TABLE \`${table}\` ADD INDEX \`${index}\` ${columns}`);
   }
+  // Server batch 2, in deploy order: server/migrations/20261219-payment-request-tracking.sql (Send
+  // again and Seen on payment links), 20261219-quote-lapse.sql (quotes that hold their dates and
+  // lapse; nothing lapses until an artist turns it on) and 20261219-waitlist-fields.sql (the
+  // service a client is waiting for). Additive: one enum value, nullable or defaulted columns and
+  // one index. The only data change is filling a new lastSentAt from createdAt, once, when added.
+  const columnExists = async (table, column) => {
+    const [found] = await db.query(
+      "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",
+      [table, column]
+    );
+    return found.length > 0;
+  };
+  const indexExists = async (table, index) => {
+    const [found] = await db.query(
+      "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?",
+      [table, index]
+    );
+    return found.length > 0;
+  };
+  const lastSentWasMissing = !(await columnExists("payment_requests", "lastSentAt"));
+  const batchTwoColumns = [
+    ["payment_requests", "seenAt", "TIMESTAMP NULL"],
+    ["payment_requests", "lastSentAt", "TIMESTAMP NULL"],
+    ["payment_requests", "sendCount", "INT NOT NULL DEFAULT 1"],
+    ["sessionPlans", "expiresAt", "DATETIME NULL"],
+    ["sessionPlans", "nudgedAt", "DATETIME NULL"],
+    ["sessionPlans", "lapsedAt", "DATETIME NULL"],
+    ["artistSettings", "quoteHoldHours", "INT NULL"],
+    ["artistSettings", "remindQuote", "TINYINT NOT NULL DEFAULT 0"],
+    ["waitlist_entries", "serviceName", "VARCHAR(255) NULL"],
+    ["waitlist_entries", "durationHint", "INT NULL"],
+  ];
+  for (const [table, column, definition] of batchTwoColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  if (lastSentWasMissing)
+    await db.query(
+      "UPDATE payment_requests SET lastSentAt = createdAt WHERE lastSentAt IS NULL"
+    );
+  // A quote's status gains 'lapsed'. Appended after the values already there (kept as they are),
+  // so MySQL changes only the column's definition; done only when 'lapsed' is missing.
+  const planStatusValues = async () => {
+    const [rows] = await db.query(
+      "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='sessionPlans' AND COLUMN_NAME='status'"
+    );
+    const type = rows[0]?.COLUMN_TYPE ?? "";
+    const match = /^enum\((.*)\)$/i.exec(type);
+    if (!match)
+      throw new Error(
+        "Unexpected sessionPlans.status definition. Review the migration before deployment."
+      );
+    return [...match[1].matchAll(/'((?:[^']|'')*)'/g)].map(m => m[1].replace(/''/g, "'"));
+  };
+  const statusValues = await planStatusValues();
+  if (!statusValues.includes("lapsed")) {
+    if (!statusValues.includes("pending"))
+      throw new Error(
+        "sessionPlans.status has no 'pending' value. Review the migration before deployment."
+      );
+    const values = [...statusValues, "lapsed"]
+      .map(value => `'${value.replace(/'/g, "''")}'`)
+      .join(",");
+    await db.query(
+      `ALTER TABLE sessionPlans MODIFY COLUMN status ENUM(${values}) NOT NULL DEFAULT 'pending'`
+    );
+  }
+  if (!(await indexExists("sessionPlans", "sp_status_expires")))
+    await db.query(
+      "ALTER TABLE sessionPlans ADD INDEX sp_status_expires (status, expiresAt)"
+    );
+  for (const [table, column] of batchTwoColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 2 migration.`);
+  if (!(await planStatusValues()).includes("lapsed"))
+    throw new Error("sessionPlans.status has no 'lapsed' value after the batch 2 migration.");
+  if (!(await indexExists("sessionPlans", "sp_status_expires")))
+    throw new Error("sessionPlans.sp_status_expires is missing after the batch 2 migration.");
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

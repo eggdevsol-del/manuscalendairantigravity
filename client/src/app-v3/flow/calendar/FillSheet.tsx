@@ -393,6 +393,73 @@ interface Person {
   first: string;
   fits: boolean;
   why: string | null;
+  /** Their photo, when the server sends one. */
+  photo: string | null;
+  /** How long they have waited, for the ring around their photo. */
+  waited: Waited | null;
+  /** "Fine line · 2 h · Joined Thu 3 Dec": what they wait for and since when. */
+  details: string | null;
+}
+
+/** What waitlist.list adds to a row; older entries have none of it. */
+interface WaitlistDetails {
+  serviceName?: string | null;
+  durationHint?: number | null;
+  createdAt?: string | null;
+  avatar?: string | null;
+  clientAvatar?: string | null;
+}
+
+interface Waited {
+  /** 0 to 1: a full ring is eight weeks or more. */
+  fraction: number;
+  /** "waiting 3 weeks", said after their name. */
+  words: string;
+}
+
+const DAY = 24 * HOUR;
+const FULL_WAIT_DAYS = 56;
+
+/** How long someone has been on the waitlist, from when they joined; null when that is not known. */
+export function waitedFor(
+  joined: string | null | undefined,
+  now: number
+): Waited | null {
+  const at = joined ? Date.parse(joined) : NaN;
+  if (!Number.isFinite(at)) return null;
+  const days = Math.max(0, Math.floor((now - at) / DAY));
+  const weeks = Math.floor(days / 7);
+  const words =
+    days < 1
+      ? "joined today"
+      : days < 14
+        ? `waiting ${days} day${days === 1 ? "" : "s"}`
+        : `waiting ${weeks} weeks`;
+  return {
+    fraction: Math.min(1, Math.max(0.03, days / FULL_WAIT_DAYS)),
+    words,
+  };
+}
+
+/** "Fine line · 2 h · Joined Thu 3 Dec"; null when the entry carries none of these. */
+export function waitlistDetails(
+  row: WaitlistDetails,
+  zone: string,
+  now: number
+): string | null {
+  const parts: string[] = [];
+  const service = row.serviceName?.trim();
+  if (service) parts.push(service);
+  const minutes = Number(row.durationHint);
+  if (Number.isFinite(minutes) && minutes > 0) parts.push(durNoWrap(minutes));
+  const joined = row.createdAt ? Date.parse(row.createdAt) : NaN;
+  if (Number.isFinite(joined)) {
+    const day = scheduling.dayLabel(joined, zone, now);
+    parts.push(
+      `Joined ${/^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day}`
+    );
+  }
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /** Everyone on the waitlist who could be offered this time, and why the others cannot. */
@@ -428,7 +495,17 @@ export function waitlistRows(
       why = "Already booked this day";
     else if (sooner)
       why = `Already booked sooner, ${dayShort(scheduling.dayKeyOf(sooner.start, zone))}`;
-    out.push({ row, name, first, fits: !why, why });
+    const more = row as WaitlistRow & WaitlistDetails;
+    out.push({
+      row,
+      name,
+      first,
+      fits: !why,
+      why,
+      photo: more.clientAvatar ?? more.avatar ?? null,
+      waited: waitedFor(more.createdAt, now),
+      details: waitlistDetails(more, zone, now),
+    });
   }
   return out.sort((a, b) => Number(b.fits) - Number(a.fits));
 }
@@ -615,12 +692,29 @@ function WaitlistCard(
               )}
               onClick={() => setPickedId(r.row.id)}
             >
-              <AvatarOrb name={r.name} hue={hueOf(r.name)} size={44} />
+              <AvatarOrb
+                name={r.name}
+                src={r.photo}
+                hue={hueOf(r.name)}
+                size={44}
+                ring={
+                  r.waited
+                    ? {
+                        value: r.waited.fraction,
+                        tone: "waiting",
+                        label: r.waited.words,
+                      }
+                    : undefined
+                }
+              />
               <span className="tf-fill-person-main">
                 <span className="tf-fill-person-name">{r.name}</span>
                 <span className="tf-fill-person-sub">
                   {r.why ?? (r.row.note?.trim() || "On your waitlist")}
                 </span>
+                {r.details ? (
+                  <span className="tf-fill-person-sub">{r.details}</span>
+                ) : null}
               </span>
               {r.fits ? (
                 <span className="tf-fill-radio" aria-hidden="true" />

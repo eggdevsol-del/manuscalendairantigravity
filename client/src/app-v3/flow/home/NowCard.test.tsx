@@ -6,6 +6,9 @@ import { memoryLocation } from "wouter/memory-location";
 const m = vi.hoisted(() => ({
   calls: [] as { path: string; input: any }[],
   fail: null as string | null,
+  failWords: "This sitting is cancelled.",
+  failCode: "CONFLICT",
+  invalidated: 0,
   result: { success: true, requestId: 7 } as Record<string, unknown>,
 }));
 vi.mock("@/lib/trpc", () => {
@@ -18,17 +21,30 @@ vi.mock("@/lib/trpc", () => {
       },
       mutateAsync: async (input: unknown) => {
         m.calls.push({ path, input });
-        if (m.fail === path) throw new Error("This sitting is cancelled.");
+        if (m.fail === path)
+          throw Object.assign(new Error(m.failWords), {
+            data: { code: m.failCode },
+          });
         return m.result;
       },
     }),
   });
   return {
     trpc: {
+      useUtils: () => ({
+        projects: {
+          summary: {
+            invalidate: async () => {
+              m.invalidated++;
+            },
+          },
+        },
+      }),
       appointments: { update: mutation("appointments.update") },
       dashboard: {
         requestPayment: mutation("dashboard.requestPayment"),
         recordManualPayment: mutation("dashboard.recordManualPayment"),
+        resendPaymentRequest: mutation("dashboard.resendPaymentRequest"),
       },
     },
   };
@@ -107,6 +123,9 @@ beforeEach(() => {
   vi.setSystemTime(at(11, 30));
   m.calls = [];
   m.fail = null;
+  m.failWords = "This sitting is cancelled.";
+  m.failCode = "CONFLICT";
+  m.invalidated = 0;
   m.result = { success: true, requestId: 7 };
   onChanged.mockClear();
   onPreviewTotal.mockClear();
@@ -483,6 +502,104 @@ describe("Now card, after the sitting", () => {
         })
         .getAttribute("href")
     ).toBe("/projects/11?session=1");
+  });
+});
+
+describe("Now card, a balance link the artist sent", () => {
+  const done = () => hana({ status: "completed", clientArrived: 1 });
+  const link = (o: Record<string, unknown> = {}) => ({
+    id: 21,
+    amountCents: 60000,
+    expiresAt: "2026-12-17T03:30:00Z",
+    createdAt: iso(12, 30),
+    lastSentAt: iso(12, 30),
+    sendCount: 1,
+    seenAt: null,
+    ...o,
+  });
+
+  it("says when the link went and offers Send again, saying the old link stops working", () => {
+    mount(done(), at(14, 30), { pendingRequest: link() });
+    expect(screen.getByText("Link sent 2 h ago")).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Send again: send Hana a fresh payment link",
+      })
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Sends a fresh link. The one you sent before stops working."
+      )
+    ).toBeTruthy();
+  });
+
+  it("says when Hana opened it", () => {
+    mount(done(), at(14, 30), {
+      pendingRequest: link({ seenAt: iso(14, 10) }),
+    });
+    expect(screen.getByText("Seen 20 min ago")).toBeTruthy();
+  });
+
+  it("holds Send again for the Undo window, then sends it once", async () => {
+    mount(done(), at(14, 30), { pendingRequest: link() });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Send again: send Hana/ })
+    );
+    expect(pill()).toBe("Sending Hana a fresh link");
+    expect(sent("dashboard.resendPaymentRequest")).toEqual([]);
+    await act(async () => {
+      vi.advanceTimersByTime(UNDO_MS + 50);
+    });
+    await settle();
+    expect(sent("dashboard.resendPaymentRequest")).toEqual([
+      {
+        path: "dashboard.resendPaymentRequest",
+        input: { requestId: 21, sendCount: 1 },
+      },
+    ]);
+    expect(m.invalidated).toBeGreaterThan(0);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("shows the server's refusal as given", async () => {
+    m.fail = "dashboard.resendPaymentRequest";
+    m.failCode = "TOO_MANY_REQUESTS";
+    m.failWords =
+      "This link was sent less than an hour ago. You can send it again from 1:30 pm.";
+    mount(done(), at(14, 30), { pendingRequest: link() });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Send again: send Hana/ })
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(UNDO_MS + 50);
+    });
+    await settle();
+    expect(
+      screen.getAllByText(
+        "This link was sent less than an hour ago. You can send it again from 1:30 pm."
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
+  it("offers no Send again once the link has gone five times", () => {
+    mount(done(), at(14, 30), { pendingRequest: link({ sendCount: 5 }) });
+    expect(screen.queryByRole("button", { name: /Send again/ })).toBeNull();
+    expect(
+      screen.getByText("This link has been sent 5 times. Message Hana instead.")
+    ).toBeTruthy();
+  });
+
+  it("offers no Send again on a lapsed link, which is sent anew", () => {
+    mount(done(), at(14, 30), {
+      pendingRequest: null,
+      // as the database stores it: UTC, no zone
+      lapsedRequest: {
+        amountCents: 60000,
+        expiresAt: iso(9).slice(0, 19).replace("T", " "),
+      },
+    });
+    expect(screen.queryByRole("button", { name: /Send again/ })).toBeNull();
+    expect(screen.getByText("Link lapsed · Send a new one")).toBeTruthy();
   });
 });
 

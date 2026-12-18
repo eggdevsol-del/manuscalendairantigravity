@@ -32,6 +32,8 @@ import {
   planFeeWords,
   planLabel,
   readPayments,
+  quotesWaiting,
+  type BoardItem,
   weekSpoken,
   weekWords,
   WEEKS_AHEAD,
@@ -245,6 +247,11 @@ export function MoneyScreen() {
   );
   const history = practice ? sample : ledger;
   const status = trpc.billing.subscriptionStatus.useQuery();
+  // quotes waiting for their deposit: counted beside Booked ahead, never added to it
+  const board = trpc.sessionPlans.artistBoard.useQuery(
+    { from: ahead.start, to: ahead.end },
+    { enabled: !!user?.id }
+  );
   const calendar = trpc.appointments.getArtistCalendar.useQuery(
     { artistId: user?.id ?? "", startDate: ahead.start, endDate: ahead.end },
     { enabled: !!user?.id }
@@ -326,6 +333,10 @@ export function MoneyScreen() {
   const owedLoading = before.isLoading || calendar.isLoading;
   const owedError = !!(before.error || calendar.error);
   const aheadCents = bookedAheadCents(upcoming, now, tier);
+  const onQuote = quotesWaiting(
+    (board.data as { items?: BoardItem[] } | undefined)?.items,
+    now
+  );
   const feeRate = PAYMENT_TIERS[tier].artistFeeRate;
   const aheadTo = fmtDate(weeks[weeks.length - 1].end - 86400000).slice(4);
   const loading = daily.isLoading || calendar.isLoading || status.isLoading;
@@ -456,12 +467,13 @@ export function MoneyScreen() {
           <Fact
             label="Booked ahead"
             value={<Money cents={aheadCents} short format={formatAud} />}
-            spoken={`Booked ahead, ${formatAud(aheadCents)} ${planFeeWords(tier)}, to ${aheadTo}`}
-            wrap={feeRate > 0}
+            spoken={`Booked ahead, ${formatAud(aheadCents)} ${planFeeWords(tier)}, to ${aheadTo}${onQuote ? `. ${onQuote} more on a quote, waiting for the deposit` : ""}`}
+            wrap={feeRate > 0 || onQuote > 0}
             sub={
               <>
                 <i className="tf-money-key-hatch" aria-hidden="true" />
                 {feeRate > 0 ? `after fees, to ${aheadTo}` : `to ${aheadTo}`}
+                {onQuote ? ` · ${onQuote} on a quote` : null}
               </>
             }
           />
@@ -594,7 +606,12 @@ export function MoneyScreen() {
         </Card>
       </section>
 
-      <PaymentSheet payment={payment} onClose={() => setPayment(null)} />
+      <PaymentSheet
+        payment={payment}
+        onClose={() => setPayment(null)}
+        payments={payments}
+        onOpenPayment={setPayment}
+      />
     </FlowScreen>
   );
 }

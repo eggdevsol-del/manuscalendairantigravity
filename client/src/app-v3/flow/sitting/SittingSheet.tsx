@@ -26,6 +26,7 @@ import { RemindForms } from "./RemindForms";
 import { sittingActions } from "./sessionRules";
 import {
   balanceWords,
+  settledLink,
   canRemindForms,
   depositPayment,
   fillHref,
@@ -48,6 +49,7 @@ import {
 } from "./sittingStore";
 import { useSitting, type SittingData } from "./useSitting";
 import { fmtDay } from "../home/homeData";
+import { LinkTracker } from "../thread/SendAgain";
 import "../home/home.css";
 import "./sitting.css";
 import "./remind.css";
@@ -190,8 +192,17 @@ function LatestNoteCard({ clientId, now }: { clientId: string; now: number }) {
 
 function Balance({ v, now }: { v: SittingView; now: number }) {
   const b = balanceWords(v, now);
+  // the newest payment link once it is no longer open: Paid or Lapsed (the artist's view only;
+  // an open one is tracked on the Now card below, with Send again)
+  const settled = settledLink(v, now);
   return (
     <div className="tf-sit-balance">
+      {settled ? (
+        <LinkTracker
+          tracker={{ ...settled, label: `Payment link: ${settled.label}` }}
+          className="tf-cap"
+        />
+      ) : null}
       <Figure
         as="p"
         small={b.figure != null && b.figure.length > 6}

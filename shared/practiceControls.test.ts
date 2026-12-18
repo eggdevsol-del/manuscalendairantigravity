@@ -157,6 +157,39 @@ describe("production controls connected to private practice state", () => {
     expect(JSON.parse(message.metadata).sessionPlanId).toBe(1);
     expect(previousPractice(result.state).booking).toEqual(s.booking);
   });
+  it("holds a quote's dates only while the artist holds quoted dates, as the server does", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-04T00:00:00Z"));
+    const quote = {
+      conversationId: 1,
+      serviceName: "Full-day tattoo",
+      sessions: [
+        {
+          startsAt: "2026-10-05T23:00:00Z",
+          durationMinutes: 480,
+          estimateCents: 100000,
+          depositCents: 25000,
+        },
+      ],
+    };
+    const plan = (state: PracticeState) =>
+      queryPracticeControl(state, "sessionPlans.getById", {
+        sessionPlanId: 1,
+      });
+    const s = startPractice(seedPractice(), "enquiry");
+    const plain = mutatePracticeControl(s, "sessionPlans.create", quote).state;
+    expect(plan(plain).expiresAt).toBeNull();
+    const holding = mutatePracticeControl(s, "artistSettings.upsert", {
+      quoteHoldHours: 48,
+    }).state;
+    // 48 hours would pass the first sitting, so the hold ends when it starts
+    const held = mutatePracticeControl(holding, "sessionPlans.create", quote);
+    expect(plan(held.state).expiresAt).toBe("2026-10-05T23:00:00.000Z");
+    const reminded = mutatePracticeControl(held.state, "sessionPlans.remind", {
+      sessionPlanId: 1,
+    });
+    expect(plan(reminded.state).nudgedAt).toBe(reminded.data.nudgedAt);
+  });
   it("rejects an invalid campaign without mutating existing records", () => {
     const s = seedPractice();
     expect(() =>
@@ -310,6 +343,42 @@ describe("practice arrival reads as the server reports it", () => {
     expect(row).toMatchObject({ status: "completed", clientArrived: 1 });
     expect(row.actualEndTime).toEqual(expect.any(String));
     expect(row.pendingRequest).toMatchObject({ id: 1 });
+  });
+  it("sends a balance link again with the server's hour and five-send limits", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-18T00:00:00Z"));
+    const s = startPractice(seedPractice(), "session");
+    let sent = mutatePracticeControl(s, "dashboard.requestPayment", {
+      appointmentId: 1,
+      amountCents: sitting(s).remainingCents,
+    }).state;
+    expect(sitting(sent).pendingRequest).toMatchObject({
+      lastSentAt: "2026-12-18T00:00:00.000Z",
+      sendCount: 1,
+      seenAt: null,
+    });
+    expect(() =>
+      mutatePracticeControl(sent, "dashboard.resendPaymentRequest", {
+        requestId: 1,
+      })
+    ).toThrow("less than an hour ago");
+    for (let send = 2; send <= 5; send++) {
+      vi.setSystemTime(new Date(Date.now() + 61 * 60 * 1000));
+      const next = mutatePracticeControl(
+        sent,
+        "dashboard.resendPaymentRequest",
+        { requestId: 1, sendCount: send - 1 }
+      );
+      expect(next.data).toMatchObject({ sendCount: send });
+      sent = next.state;
+    }
+    expect(sitting(sent).pendingRequest).toMatchObject({ sendCount: 5 });
+    vi.setSystemTime(new Date(Date.now() + 61 * 60 * 1000));
+    expect(() =>
+      mutatePracticeControl(sent, "dashboard.resendPaymentRequest", {
+        requestId: 1,
+      })
+    ).toThrow("5 times");
   });
 });
 

@@ -26,6 +26,27 @@ function markAsPaid(id: number) {
   localStorage.setItem(PAID_KEY, JSON.stringify([...ids]));
 }
 
+/** True once a link's expiry has passed (between two reads of the list). */
+export function paymentRequestLapsed(
+  request: { expiresAt?: string | null },
+  now = Date.now()
+): boolean {
+  if (!request.expiresAt) return false;
+  const at = Date.parse(request.expiresAt);
+  return Number.isFinite(at) && at <= now;
+}
+
+/** "A$624.00 incl. booking fee" from the server's total, or the balance when there is no total. */
+export function paymentRequestAmount(request: {
+  amountCents: number;
+  clientTotalCents?: number | null;
+}): string {
+  return typeof request.clientTotalCents === "number" &&
+    request.clientTotalCents > 0
+    ? `${formatAud(request.clientTotalCents)} incl. booking fee`
+    : `${formatAud(request.amountCents)} balance`;
+}
+
 /**
  * PaymentRequestBanner
  *
@@ -35,12 +56,13 @@ function markAsPaid(id: number) {
  * Styled identically to UpdateBanner (SSOT).
  * Only renders for client users with pending requests.
  * Hidden on /pay/ routes (checkout page handles its own UI).
- * Paid requests are persisted in localStorage so they never reappear.
+ * Paid requests are persisted in localStorage so they never reappear. The server leaves out links
+ * that have lapsed, and the pay screens refresh this list when a payment goes through.
  *
  * Flow:
  *   artist sends requestPayment → payment_requests row created
  *   → client opens app → this banner polls getMyPaymentRequests
- *   → banner appears with "Pay $X" button
+ *   → banner appears with the total, booking fee included, and a "Review" button
  *   → client taps "Pay" → navigates to /pay/:token
  */
 export function PaymentRequestBanner() {
@@ -59,7 +81,8 @@ export function PaymentRequestBanner() {
     }
   );
 
-  // Listen for payment-completed events from PaymentRequestSheet
+  // Legacy: PaymentRequestSheet still announces a payment it sent. The Flow pay screens refresh
+  // getMyPaymentRequests instead (usePayRefresh).
   useEffect(() => {
     const handler = (e: CustomEvent) => {
       const id = e.detail?.requestId;
@@ -86,15 +109,16 @@ export function PaymentRequestBanner() {
   const pending = (requests || []).find(
     r =>
       !dismissed.has(r.id) &&
+      !paymentRequestLapsed(r) &&
       !readPayMark(payMarkKey.request(r.token)) &&
       !readPayMark(payMarkKey.balance(r.appointmentId))
   );
 
   if (!isClient || !pending || isOnPayRoute) return null;
 
-  // The request is the balance; the booking fee is added on the payment page, so the banner names
-  // the balance as what it is instead of offering to "pay" a figure that is not the total.
-  const amountDisplay = formatAud(pending.amountCents);
+  // The server works out the total with the booking fee, by the same fee rule as the payment page,
+  // so the notice names what the client will pay. Without it, the balance is named as a balance.
+  const amountDisplay = paymentRequestAmount(pending);
 
   return (
     <AnimatePresence>
@@ -119,7 +143,7 @@ export function PaymentRequestBanner() {
               Payment requested
             </p>
             <p className="m-0 text-[12px] text-muted-foreground leading-[1.3]">
-              {pending.artistName} · {amountDisplay} balance
+              {pending.artistName} · {amountDisplay}
             </p>
           </div>
 

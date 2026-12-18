@@ -12,6 +12,8 @@ import {
   moneyWeeks,
   planCosts,
   planFeeLine,
+  paymentById,
+  quotesWaiting,
   readPayment,
   readPayments,
   weekWords,
@@ -316,5 +318,113 @@ describe("plan costs", () => {
     expect(planCosts(CROSSOVER_CENTS).free).toBe(
       planCosts(CROSSOVER_CENTS).pro
     );
+  });
+});
+
+describe("what a payment was for", () => {
+  const row = (o: Record<string, unknown> = {}) => ({
+    id: 1,
+    type: "deposit",
+    amountCents: 20000,
+    createdAt: "2026-12-15 01:00:00",
+    stripePaymentId: "pi_1",
+    clientName: "Hana Sato",
+    ...o,
+  });
+
+  it("gives the sitting a payment was for", () => {
+    expect(readPayment(row({ bookingId: 7 }))!.sittingIds).toEqual([7]);
+  });
+
+  it("gives every sitting a plan deposit paid for together", () => {
+    expect(
+      readPayment(row({ bookingId: null, bookingIds: [12, 11, 12] }))!
+        .sittingIds
+    ).toEqual([11, 12]);
+  });
+
+  it("gives none for a row with no sitting, or from an older server", () => {
+    expect(readPayment(row({ type: "voucher_sale" }))!.sittingIds).toEqual([]);
+    expect(readPayment(row({ bookingIds: [] }))!.sittingIds).toEqual([]);
+  });
+
+  it("links a refund to its first payment, and only a refund", () => {
+    const refund = readPayment(
+      row({ id: 2, type: "refund", amountCents: -20000, originalLedgerId: 1 })
+    )!;
+    expect(refund.originalLedgerId).toBe(1);
+    expect(readPayment(row({ originalLedgerId: 9 }))!.originalLedgerId).toBe(
+      null
+    );
+    const payments = readPayments([row(), row({ id: 2, type: "refund" })]);
+    expect(paymentById(payments, 1)?.id).toBe(1);
+    expect(paymentById(payments, 99)).toBeNull();
+    expect(paymentById(payments, null)).toBeNull();
+  });
+});
+
+describe("quotes waiting for a deposit", () => {
+  const item = (planId: number, startsAt: string, o = {}) => ({
+    planId,
+    startsAt,
+    durationMinutes: 180,
+    status: "pending",
+    ...o,
+  });
+
+  it("counts quotes, not sittings, with a sitting still ahead", () => {
+    expect(
+      quotesWaiting(
+        [
+          item(1, "2026-12-20T00:00:00Z"),
+          item(1, "2027-01-10T00:00:00Z"),
+          item(2, "2026-12-22T00:00:00Z"),
+          // a quote whose only sitting has passed is not ahead
+          item(3, "2026-12-01T00:00:00Z"),
+        ],
+        now
+      )
+    ).toBe(2);
+  });
+
+  it("leaves out lapsed quotes and reads the database time form", () => {
+    expect(
+      quotesWaiting(
+        [
+          item(1, "2026-12-20 00:00:00"),
+          item(2, "2026-12-21T00:00:00Z", { status: "lapsed" }),
+        ],
+        now
+      )
+    ).toBe(1);
+  });
+
+  it("leaves out a pending quote whose hold has run out before the lapse step marks it", () => {
+    expect(
+      quotesWaiting(
+        [
+          // held until an hour ago: its dates are no longer held
+          item(1, "2026-12-20T00:00:00Z", {
+            expiresAt: new Date(now - 3600000).toISOString(),
+          }),
+          // the hold ends exactly now
+          item(2, "2026-12-21T00:00:00Z", {
+            expiresAt: new Date(now).toISOString(),
+          }),
+          // still held, in the database time form
+          item(3, "2026-12-22T00:00:00Z", {
+            expiresAt: "2026-12-30 00:00:00",
+          }),
+          // no hold expiry: held until the deposit
+          item(4, "2026-12-23T00:00:00Z", { expiresAt: null }),
+        ],
+        now
+      )
+    ).toBe(2);
+  });
+
+  it("is none while the board has not loaded", () => {
+    expect(quotesWaiting(undefined, now)).toBe(0);
+    expect(quotesWaiting([], now)).toBe(0);
   });
 });

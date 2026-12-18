@@ -275,6 +275,49 @@ describe("a quote in a conversation", () => {
     ).toBeTruthy();
   });
 
+  it("updates the waiting quote the artist chose in the same call, and counts only the others as staying", async () => {
+    m.plans = [
+      { id: 4, status: "pending", items: [] },
+      { id: 5, status: "pending", items: [] },
+    ];
+    mount({ conversationId: 9, replacesPlanId: 4 });
+    await settle();
+    expect(
+      screen.getByText("This updates the quote waiting for Sam’s deposit")
+    ).toBeTruthy();
+    // quote 5 is not the one being updated, so it is still said to stay open
+    expect(
+      screen.getByText("A quote is already waiting for Sam’s deposit")
+    ).toBeTruthy();
+    slide();
+    await hold();
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(m.create.mock.calls[0][0]).toMatchObject({
+      conversationId: 9,
+      replacesPlanId: 4,
+    });
+  });
+
+  it("replaces nothing unless the artist chose a quote to update", async () => {
+    m.plans = [{ id: 4, status: "pending", items: [] }];
+    mount({ conversationId: 9 });
+    await settle();
+    expect(screen.queryByText(/This updates the quote/)).toBeNull();
+    slide();
+    await hold();
+    expect(m.create.mock.calls[0][0].replacesPlanId).toBeUndefined();
+  });
+
+  it("says by the slide that dates are held while the artist holds quoted dates", async () => {
+    m.settings = { ...m.settings, quoteHoldHours: 48 };
+    mount({ conversationId: 9 });
+    await settle();
+    expect(
+      screen.getByText("Dates are held for 48 hours once sent")
+    ).toBeTruthy();
+    expect(screen.queryByText(/Dates are not held/)).toBeNull();
+  });
+
   it("plans several sittings on the artist's days, every two weeks when weekly is not free", () => {
     m.calendar = [
       ...m.calendar,

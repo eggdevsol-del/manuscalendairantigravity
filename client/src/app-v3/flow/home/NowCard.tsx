@@ -43,6 +43,8 @@ import {
   type HomeSitting,
 } from "./homeData";
 import { nb, type Load } from "./HomeTop";
+import { trackRequest, type TrackedPending } from "../thread/requestTracker";
+import { LinkTracker, SendAgain } from "../thread/SendAgain";
 
 /** What Home knows about a sitting beyond its calendar row. `undefined` means not known yet. */
 export interface SittingExtras {
@@ -50,8 +52,15 @@ export interface SittingExtras {
   unsignedForms?: number;
   /** Forms on the sitting at all: none means there is nothing to say about forms. */
   forms?: number;
-  /** The balance request that is out, or null when there is none. Past `expiresAt` it has lapsed. */
-  pendingRequest?: { amountCents: number; expiresAt?: string | null } | null;
+  /**
+   * The balance request that is out, or null when there is none. Past `expiresAt` it has lapsed.
+   * For the artist, projects.summary adds when it was sent and seen (the Send again tracker).
+   */
+  pendingRequest?:
+    | ({ amountCents: number; expiresAt?: string | null } & Partial<
+        Omit<TrackedPending, "amountCents" | "expiresAt">
+      >)
+    | null;
   /**
    * The newest request past its 48 hours that the server has not closed yet (projects.summary
    * leaves it out of `pendingRequest`, so a client is never sent to it). Shown as lapsed.
@@ -581,6 +590,12 @@ export function NowCard({
     const lapsed = hasLapsed(out, now);
     // a lapsed request is no longer out: the card offers to send a new one
     const sent = lapsed ? null : out;
+    // the artist's tracker for the link that is out: sent when, seen when, Send again
+    const live = extras?.pendingRequest;
+    const tracker =
+      sent && live && typeof live.id === "number"
+        ? trackRequest({ pending: { ...live, id: live.id } }, new Date(now))
+        : null;
     // undefined: the request has not been looked up yet, so the card does not offer to send one
     const known = out !== undefined;
     const lookup: "none" | Load = !s.conversationId
@@ -603,6 +618,15 @@ export function NowCard({
             current={1}
             subs={[formatAudShort(sent.amountCents), "Waiting"]}
             label="Balance request: sent, not paid yet"
+          />
+        ) : null}
+        {sent ? <LinkTracker tracker={tracker} className="tf-cap" /> : null}
+        {sent ? (
+          <SendAgain
+            tracker={tracker}
+            first={s.first}
+            noteClassName="tf-cap"
+            onSent={changed}
           />
         ) : null}
         <p className="tf-sub">

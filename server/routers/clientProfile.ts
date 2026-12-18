@@ -11,8 +11,12 @@ import {
   clientNotes,
   paymentRequests,
   conversations,
+  artistSettings,
 } from "../../drizzle/schema";
-import { eq, desc, and, gte } from "drizzle-orm";
+import { eq, desc, and, gte, gt, or, isNull, inArray } from "drizzle-orm";
+import { calculateTransactionFees, type PaymentTier } from "../domain/fees";
+import { effectivePaymentTier } from "../services/paymentEntitlements";
+import { paymentRequestLapsed } from "../services/paymentRequestClose";
 import { z } from "zod";
 import {
   getClientRelationships,
@@ -568,45 +572,108 @@ export const clientProfileRouter = router({
     }),
 
   /**
-   * getMyPaymentRequests — Returns pending payment requests for the logged-in client.
-   * Used by the UpcomingWidget to show "Payment requested" banners.
+   * getMyPaymentRequests — the logged-in client's open payment requests, for the "Payment requested"
+   * notices. A link past its expiry is left out (the pay page already calls it lapsed). Each carries
+   * the booking fee and the total the client pays, worked out by the same fee function and plan the
+   * pay page uses, before any offer credit (the pay page applies offers). The artist's own fee is
+   * never sent to the client.
    */
   getMyPaymentRequests: protectedProcedure.query(async ({ ctx }) => {
     const database = await db.getDb();
     if (!database) return [];
 
-    const requests = await database.query.paymentRequests.findMany({
-      where: and(
-        eq(paymentRequests.clientId, ctx.user.id),
-        eq(paymentRequests.status, "pending")
-      ),
-    });
+    const now = new Date();
+    const requests = (
+      await database.query.paymentRequests.findMany({
+        where: and(
+          eq(paymentRequests.clientId, ctx.user.id),
+          eq(paymentRequests.status, "pending"),
+          or(
+            isNull(paymentRequests.expiresAt),
+            gt(paymentRequests.expiresAt, mysqlUtc(now))
+          )
+        ),
+      })
+    ).filter(r => !paymentRequestLapsed(r, now));
+    if (!requests.length) return [];
 
-    // Enrich with appointment info
-    const enriched = await Promise.all(
+    const appointmentIds = Array.from(
+      new Set(requests.map(r => r.appointmentId))
+    );
+    const artistIds = Array.from(new Set(requests.map(r => r.artistId)));
+    const [appts, artists, settingsRows] = await Promise.all([
+      database.query.appointments.findMany({
+        where: inArray(appointments.id, appointmentIds),
+      }),
+      database.query.users.findMany({ where: inArray(users.id, artistIds) }),
+      database.query.artistSettings.findMany({
+        where: inArray(artistSettings.userId, artistIds),
+      }),
+    ]);
+    const apptById = new Map(appts.map(a => [a.id, a]));
+    const artistById = new Map(artists.map(a => [a.id, a]));
+    // the first settings row per artist, as the pay page's findFirst reads it
+    const settingsByArtist = new Map<string, (typeof settingsRows)[number]>();
+    for (const s of settingsRows)
+      if (!settingsByArtist.has(s.userId)) settingsByArtist.set(s.userId, s);
+    // one plan lookup per artist, as the pay page does for each request
+    const tiers = new Map<string, Promise<PaymentTier>>();
+    const tierOf = (artistId: string) => {
+      let tier = tiers.get(artistId);
+      if (!tier) {
+        tier = effectivePaymentTier(settingsByArtist.get(artistId));
+        tiers.set(artistId, tier);
+      }
+      return tier;
+    };
+
+    return Promise.all(
       requests.map(async req => {
-        const appt = await database.query.appointments.findFirst({
-          where: eq(appointments.id, req.appointmentId),
-        });
-        const artist = await database.query.users.findFirst({
-          where: eq(users.id, req.artistId),
-        });
+        const appt = apptById.get(req.appointmentId);
+        const artist = artistById.get(req.artistId);
+        const settings = settingsByArtist.get(req.artistId);
+        const fees = calculateTransactionFees(
+          req.amountCents,
+          await tierOf(req.artistId)
+        );
         return {
           id: req.id,
           appointmentId: req.appointmentId,
           amountCents: req.amountCents,
+          /** The booking fee the client pays on top of the amount. */
+          bookingFeeCents: fees.platformFeeCents,
+          /** What the client pays in all, before any offer credit. */
+          clientTotalCents: fees.clientTotalCents,
+          currency: "aud" as const,
           token: req.token,
           createdAt: req.createdAt,
-          sessionDate: appt?.startTime || null,
+          expiresAt: isoUtc(req.expiresAt),
+          sessionDate: isoUtc(appt?.startTime ?? null),
           serviceName: appt?.serviceName || appt?.title || "Session",
-          artistName: artist?.name || "Artist",
+          artistName:
+            settings?.businessName ||
+            settings?.displayName ||
+            artist?.name ||
+            "Artist",
         };
       })
     );
-
-    return enriched;
   }),
 });
+
+/** A time as MySQL stores it, in UTC. */
+function mysqlUtc(date: Date) {
+  return date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+/** A stored UTC time ("2026-12-18 09:30:00") as ISO with Z; null when there is none. */
+function isoUtc(value: string | null): string | null {
+  if (!value) return null;
+  const at = new Date(
+    value.includes("T") ? value : value.replace(" ", "T") + "Z"
+  );
+  return Number.isFinite(at.getTime()) ? at.toISOString() : null;
+}
 
 function getActionTitle(action: string) {
   switch (action) {

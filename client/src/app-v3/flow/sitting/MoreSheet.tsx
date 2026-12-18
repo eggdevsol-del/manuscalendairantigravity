@@ -2,7 +2,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { calculateTransactionFees, type PaymentTier } from "@shared/fees";
 import { trpc } from "@/lib/trpc";
 import { getAssetUrl } from "@/lib/assets";
-import { Button, Card, Toggle } from "../controls";
+import { Button, Card, Chips, Toggle } from "../controls";
 import { cx } from "../cx";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
@@ -24,6 +24,15 @@ import {
 import type { SittingData } from "./useSitting";
 
 export type MoreMode = "noshow" | "cancel" | "refund";
+
+/** Why the artist cancelled: kept in the sitting's history for the artist, never sent to the client. */
+export const CANCEL_REASONS = [
+  "Client asked",
+  "I’m unwell",
+  "Diary clash",
+  "Design not ready",
+] as const;
+export type CancelReason = (typeof CANCEL_REASONS)[number];
 
 export interface MoreSheetProps {
   open: boolean;
@@ -103,6 +112,7 @@ type Done =
 interface Held {
   kind: "cancel" | "noshow";
   ids: number[];
+  reason?: CancelReason | null;
 }
 
 function amountWords(cents: number, currency: string) {
@@ -158,6 +168,7 @@ function MoreBody({
         : null
   );
   const [all, setAll] = useState(false);
+  const [reason, setReason] = useState<CancelReason | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const bar = useRef<SlideBarHandle>(null);
 
@@ -179,21 +190,25 @@ function MoreBody({
     run: async x => {
       if (x.kind === "noshow")
         return update.mutateAsync({ id: v.id, status: "no-show" });
-      // one at a time, so a refusal part-way says exactly how far it got
-      let count = 0;
-      for (const id of x.ids) {
+      const why = x.reason ? { reason: x.reason } : {};
+      // the rest of the project in one step on the server: all of them, or none if one is refused
+      if (x.ids.length > 1 && s.sessionPlanId) {
         try {
-          await cancel.mutateAsync({ appointmentId: id });
-          count++;
+          // called through the client: only the answer is needed, not a hook's state
+          const r =
+            await utils.client.appointments.cancelProjectSessions.mutate({
+              sessionPlanId: s.sessionPlanId,
+              fromAppointmentId: v.id,
+              ...why,
+            });
+          return r?.cancelledCount ?? x.ids.length;
         } catch (error) {
-          if (!count) throw error;
           void data.refresh();
-          throw new Error(
-            `Cancelled ${count} of ${x.ids.length} sittings. ${readableError(error)}`
-          );
+          throw error;
         }
       }
-      return count;
+      await cancel.mutateAsync({ appointmentId: v.id, ...why });
+      return 1;
     },
     text: x =>
       x.kind === "noshow"
@@ -201,25 +216,27 @@ function MoreBody({
         : x.ids.length > 1
           ? `Cancelling ${x.ids.length} sittings`
           : `Cancelling ${first}’s sitting`,
-    doneText: x =>
-      x.kind === "noshow"
+    doneText: (x, r) => {
+      const count = typeof r === "number" && r > 0 ? r : x.ids.length;
+      return x.kind === "noshow"
         ? "Marked as a no-show"
-        : x.ids.length > 1
-          ? `${x.ids.length} sittings cancelled`
-          : "Sitting cancelled",
+        : count > 1
+          ? `${count} sittings cancelled`
+          : "Sitting cancelled";
+    },
     undoneText: x =>
       x.kind === "noshow"
         ? "Not marked. Nothing was sent"
         : "Not cancelled. Nothing was sent",
     onUndo: () => bar.current?.reset(),
     onError: () => bar.current?.reset(),
-    onDone: (_r, x) => {
+    onDone: (r, x) => {
       setDone(
         x.kind === "noshow"
           ? { kind: "noshow", keptCents: kept }
           : {
               kind: "cancel",
-              count: x.ids.length,
+              count: typeof r === "number" && r > 0 ? r : x.ids.length,
               keptCents: kept,
               freed: s.end > Date.now(),
             }
@@ -454,6 +471,20 @@ function MoreBody({
           </div>
         </Card>
       ) : null}
+      {mode === "cancel" ? (
+        <div className="tf-stack">
+          <p className="tf-cap">Why, for your records. Only you see it.</p>
+          <Chips
+            label="Why it is cancelled, for your records"
+            options={CANCEL_REASONS}
+            value={reason}
+            allowNone
+            onChange={next => {
+              if (!held.pending) setReason(next);
+            }}
+          />
+        </div>
+      ) : null}
       <SheetFoot>
         <SlideBar
           ref={bar}
@@ -480,7 +511,8 @@ function MoreBody({
             if (mode === "refund") return sendRefund();
             if (mode === "noshow")
               return held.confirm({ kind: "noshow", ids: [v.id] });
-            if (mode === "cancel") return held.confirm({ kind: "cancel", ids });
+            if (mode === "cancel")
+              return held.confirm({ kind: "cancel", ids, reason });
             return { ok: false, quiet: true };
           }}
         />

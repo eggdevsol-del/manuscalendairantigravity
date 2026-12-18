@@ -31,8 +31,11 @@ import {
   dotsSummary,
   durationText,
   planDots,
+  payByText,
   planDueLines,
+  quoteRanOut,
   planMoney,
+  useQuoteDeadline,
   planPaidLines,
   refusalOf,
   whenText,
@@ -105,6 +108,12 @@ export function PlanPay({
   const slow = useSlow(waiting);
   slowRef.current = slow;
   usePayRefresh(waiting || (paid && paidHere));
+  // A held quote that runs out while this is open closes here at once, the card form included: it is
+  // asked about again first, so a payment that went through just before is shown as confirming.
+  const [, setDeadlineSeen] = useState(0);
+  useQuoteDeadline(plan?.status === "pending" ? plan.expiresAt : null, () => {
+    void query.refetch().finally(() => setDeadlineSeen(n => n + 1));
+  });
 
   if (closeGuard)
     closeGuard.current = reason => {
@@ -254,6 +263,23 @@ export function PlanPay({
         </PayGone>
       </PayColumn>
     );
+  // a held quote whose time ran out: closed at once here, before the server's lapse run
+  if (
+    plan.status === "lapsed" ||
+    (plan.status === "pending" && !waiting && quoteRanOut(plan.expiresAt))
+  )
+    return (
+      <PayColumn state="gone">
+        {head}
+        <PayGone
+          title="This quote has lapsed"
+          text={`The deposit was not paid in time, so its dates are free again. Nothing was charged. Message ${first} to send it again.`}
+        >
+          {message}
+          {close}
+        </PayGone>
+      </PayColumn>
+    );
   if (plan.status !== "pending")
     return (
       <PayColumn state="gone">
@@ -320,6 +346,7 @@ export function PlanPay({
     );
 
   const lines = planDueLines(m);
+  const payBy = payByText(plan.expiresAt);
   const card = m.todayCents > 0;
   const voucher = m.creditCents > 0;
   const caption = many
@@ -343,6 +370,7 @@ export function PlanPay({
       <PaySittings dots={planDots(m, false)} summary={dotsSummary(m)} />
       <PlanOffers sessionPlanId={sessionPlanId} onChanged={refresh} />
       <PayTerms>
+        {payBy ? `${payBy}. ` : ""}
         {card || voucher
           ? "The deposit comes off your price. Deposits are non-refundable under the booking terms. "
           : "Nothing is paid today. "}

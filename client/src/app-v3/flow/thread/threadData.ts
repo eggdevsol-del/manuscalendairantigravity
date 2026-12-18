@@ -238,6 +238,58 @@ export function pillTone(text: string): Tone | null {
   return null;
 }
 
+/* ---------------------------------------------------------------- held quotes */
+
+/** "Remind now" waits this long after the last reminder, as the server does (sessionPlans.remind). */
+export const REMIND_GAP_MS = 12 * 60 * 60000;
+
+/** True once a quote with a hold has run out. A quote with no expiry never lapses. */
+export function quoteLapsed(
+  expiresAt: string | Date | null | undefined,
+  now: Date
+): boolean {
+  const at = when(expiresAt);
+  return !!at && at.getTime() <= now.getTime();
+}
+
+/**
+ * The deadline line of a quote that holds its dates, while it is still open: "Pay by Sat 19 Dec,
+ * 10:00 am" for the client, "Dates held until Sat 19 Dec, 10:00 am" for the artist. Null without a
+ * hold or once it has run out.
+ */
+export function payByLine(
+  expiresAt: string | Date | null | undefined,
+  side: Side,
+  now: Date
+): string | null {
+  const at = when(expiresAt);
+  if (!at || at.getTime() <= now.getTime()) return null;
+  const words = dayTime(at, now);
+  return side === "client" ? `Pay by ${words}` : `Dates held until ${words}`;
+}
+
+/** The artist's chase line: "Reminded today 10:40 am". Null before any reminder. */
+export function chaseLine(
+  nudgedAt: string | Date | null | undefined,
+  now: Date
+): string | null {
+  const at = when(nudgedAt);
+  if (!at) return null;
+  const day = dayLabel(at, now);
+  return /^(Today|Yesterday)$/.test(day)
+    ? `Reminded ${day.toLowerCase()} ${clockTime(at)}`
+    : `Reminded ${dayTime(at, now)}`;
+}
+
+/** "Remind now" is open: no reminder in the last 12 hours. */
+export function canRemind(
+  nudgedAt: string | Date | null | undefined,
+  now: Date
+): boolean {
+  const at = when(nudgedAt);
+  return !at || now.getTime() - at.getTime() >= REMIND_GAP_MS;
+}
+
 /* ---------------------------------------------------------------- the request card */
 
 export interface RequestSummary {

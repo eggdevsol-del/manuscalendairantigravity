@@ -226,6 +226,15 @@ html:root {
   font-size: var(--fs-cap);
   color: var(--ink-2);
 }
+/* "Link sent 2 h ago" with its icon on the same line (an svg is a block by default here) */
+.tf-root .tf-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tf-root .tf-track > .tf-icon {
+  flex: none;
+}
 .tf-root .tf-over {
   font-family: var(--font);
   font-size: 12px;

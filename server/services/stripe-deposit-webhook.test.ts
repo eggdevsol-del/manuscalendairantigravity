@@ -4,6 +4,12 @@ import * as schema from "../../drizzle/schema";
 
 const state = vi.hoisted(() => ({ db: null as any }));
 const forms = vi.hoisted(() => vi.fn());
+// A held quote now covers every time: settling a legacy deposit must not ask, and must not be refused.
+const busy = vi.hoisted(() => vi.fn());
+vi.mock("./busyTime", async original => ({
+  ...(await original<typeof import("./busyTime")>()),
+  firstBusyConflict: busy,
+}));
 vi.mock("./appointmentService", () => ({ generateRequiredForms: forms }));
 vi.mock("./core", async original => ({
   ...(await original<typeof import("./core")>()),
@@ -137,6 +143,7 @@ describe.each([
   beforeEach(() => {
     vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_fixture");
     forms.mockReset();
+    busy.mockReset();
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
@@ -182,6 +189,33 @@ describe.each([
       dueCents: 20000,
       basis: "proposal",
     });
+  });
+
+  it("settles a legacy deposit even when another client's quote now holds its time", async () => {
+    busy.mockResolvedValue({
+      kind: "quote",
+      start: new Date("2026-02-01T00:00:00Z"),
+      end: new Date("2026-02-01T03:00:00Z"),
+      planId: 77,
+      expiresAt: new Date("2099-01-01T00:00:00Z"),
+    });
+    const { updates } = database({
+      lead,
+      message: proposal([1, 2]),
+      sittings: [sitting(1), sitting(2)],
+    });
+    const res = await deliver(events[type](metadata()));
+
+    // Stripe is answered 200 and never retries: the pending rows already held this time
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(updates.map(update => update.table)).toEqual([
+      schema.appointments,
+      schema.messages,
+      schema.leads,
+    ]);
+    expect(updates[0].values).toMatchObject({ status: "confirmed" });
+    expect(updates[2].values.status).toBe("deposit_verified");
+    expect(busy).not.toHaveBeenCalled();
   });
 
   it("holds a payment that does not cover the proposal: 200, ledger flagged, lead not verified", async () => {

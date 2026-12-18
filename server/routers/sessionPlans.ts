@@ -39,9 +39,51 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { eq, and, desc, inArray } from "drizzle-orm";
+import { eq, and, desc, gte, inArray } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { createDepositPaymentIntent } from "../services/paymentIntents";
+import { postSystemMessage } from "../services/notify";
+import {
+  quoteExpired,
+  quoteExpiry,
+  readStamp as readPlanStamp,
+  remindQuote,
+  stamp as planStamp,
+} from "../services/quoteLapse";
+
+/** The words for a refused payment of a quote whose hold has run out. */
+export const LAPSED_MESSAGE =
+  "This quote has lapsed. Ask your artist to send it again.";
+/** The words for a replace whose old quote has moved on. */
+export const REPLACED_MESSAGE =
+  "That quote has already been paid, declined or replaced.";
+/** The words for a replace refused because the client is paying the old quote. */
+export const PAYING_MESSAGE =
+  "They are paying that quote right now. Wait for it to confirm before changing it.";
+/** Payment states that mean the client is paying: the quote is left alone. */
+const PAYING_STATUSES = new Set(["processing", "succeeded", "requires_capture"]);
+
+/**
+ * Cancels the replaced quote's checkout. If the client completed it in the moment since it was read,
+ * Stripe refuses: that is told calmly (the caller's transaction rolls back and the webhook books the
+ * payment) instead of failing with a masked error. Any other failure is passed on.
+ */
+async function cancelReplacedCheckout(paymentIntentId: string) {
+  try {
+    await stripe.paymentIntents.cancel(paymentIntentId);
+  } catch (error) {
+    const now = await stripe.paymentIntents
+      .retrieve(paymentIntentId)
+      .catch(() => null);
+    if (now && PAYING_STATUSES.has(now.status))
+      throw new TRPCError({ code: "CONFLICT", message: PAYING_MESSAGE });
+    if (now?.status === "canceled") return;
+    throw error;
+  }
+}
+
+/** Lapsed quotes stay on the artist's board this long, for the re-quote postcards. */
+const LAPSED_BOARD_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** One proposed sitting of a quote still waiting for its deposit, as the calendar draws it. */
 export interface BoardItem {
@@ -57,13 +99,18 @@ export interface BoardItem {
   depositCents: number;
   planDepositTotalCents: number;
   createdAt: string | null;
-  /** When the quote lets its dates go; null until quotes can expire. */
+  /** When the quote lets its dates go; null when it holds nothing and never lapses. */
   expiresAt: string | null;
-  /** When the client was last reminded; null until reminders are sent. */
+  /** When the client was last reminded; null until a reminder is sent. */
   nudgedAt: string | null;
   /** A checkout was started for it. */
   hasCheckout: boolean;
-  status: "pending";
+  /** 'lapsed' rows come only with includeLapsed, for the re-quote postcards. */
+  status: "pending" | "lapsed";
+  /** When a lapsed quote lapsed; null for a pending one. */
+  lapsedAt: string | null;
+  /** A lapsed quote the artist has since sent a newer quote for in the same conversation. */
+  requoted: boolean;
 }
 
 /** The database's UTC "YYYY-MM-DD HH:mm:ss" (or an ISO string) as a Date. */
@@ -71,6 +118,12 @@ const readStamp = (value: string) =>
   new Date(
     /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(" ", "T")}Z`
   );
+
+/** A stored time as ISO, or null. */
+const isoOrNull = (value: string | null | undefined) => {
+  const at = readPlanStamp(value);
+  return at ? at.toISOString() : null;
+};
 
 /** The studio rule getArtistCalendar uses: an active owner or manager of the artist's active studio. */
 async function requireStudioManagerOf(
@@ -165,6 +218,11 @@ export const sessionPlansRouter = router({
           .min(1)
           .max(52),
         confirmedOutsideHours: confirmedOutsideHoursInput,
+        /**
+         * The quote still waiting for its deposit that this one replaces, in one step: it is withdrawn
+         * as this one is sent, and its own held dates never block this one.
+         */
+        replacesPlanId: z.number().int().positive().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -185,15 +243,44 @@ export const sessionPlansRouter = router({
       if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
 
       requireArtist(ctx.user);
-      await requireConversationAccess(
+      const access = await requireConversationAccess(
         database,
         input.conversationId,
         ctx.user.id,
         true
       );
+      if (input.clientId && input.clientId !== access.clientId)
+        throw new TRPCError({ code: "FORBIDDEN" });
       const projectName = null; // Named asynchronously; sending never waits for AI.
       return database.transaction(async dbRef => {
         requireArtist(ctx.user);
+        const artistId = ctx.user.id;
+        // Every lock first, before any plain read: under REPEATABLE READ the first plain read fixes what
+        // this transaction sees, so reading only after the locks means the busy-time check below sees
+        // every sitting or held quote another writer committed while this one waited.
+        // Lock order plan -> artist -> conversation, as accept and fulfilment take them, so a client
+        // paying the old quote at this moment cannot deadlock the replace.
+        const replaced = input.replacesPlanId
+          ? ((
+              await dbRef
+                .select()
+                .from(schema.sessionPlans)
+                .where(eq(schema.sessionPlans.id, input.replacesPlanId))
+                .for("update")
+            )[0] ?? null)
+          : null;
+        if (input.replacesPlanId && replaced?.artistId !== artistId)
+          throw new TRPCError({ code: "CONFLICT", message: REPLACED_MESSAGE });
+        // Match confirmation's artist lock: every proposal is checked against confirmed work.
+        await dbRef.select({ id: schema.users.id }).from(schema.users)
+          .where(eq(schema.users.id, artistId)).for("update");
+        // Serialize retries for this client/artist relationship.
+        await dbRef
+          .select({ id: schema.conversations.id })
+          .from(schema.conversations)
+          .where(eq(schema.conversations.id, input.conversationId))
+          .for("update");
+
         const conversation = await requireConversationAccess(
           dbRef,
           input.conversationId,
@@ -202,7 +289,6 @@ export const sessionPlansRouter = router({
         );
         if (input.clientId && input.clientId !== conversation.clientId)
           throw new TRPCError({ code: "FORBIDDEN" });
-        const artistId = ctx.user.id;
 
         // Resolve clientId from conversation if not explicitly provided
         let clientId = input.clientId;
@@ -273,28 +359,8 @@ export const sessionPlansRouter = router({
           input.scheduling?.timeZone
         );
 
-        // Match confirmation's artist lock: every proposal is checked against confirmed work.
-        await dbRef.select({ id: schema.users.id }).from(schema.users)
-          .where(eq(schema.users.id, artistId)).for("update");
-        for (const session of sorted) {
-          const start = new Date(session.startsAt);
-          const end = new Date(+start + session.durationMinutes * 60000);
-          const clash = await firstBusyConflict(dbRef, artistId, start, end, {
-            kinds: WRITER_KINDS,
-          });
-          if (clash)
-            throw new TRPCError({
-              code: "CONFLICT",
-              message: conflictMessage(clash, settings?.timeZone),
-            });
-        }
-
-        // Serialize retries for this client/artist relationship and reuse an identical proposal.
-        await dbRef
-          .select({ id: schema.conversations.id })
-          .from(schema.conversations)
-          .where(eq(schema.conversations.id, input.conversationId))
-          .for("update");
+        // Reuse an identical proposal (before the time check: an identical quote's own held dates never
+        // refuse its resend).
         const previous = await dbRef.query.sessionPlans.findMany({
           where: eq(schema.sessionPlans.conversationId, input.conversationId),
           with: { items: true },
@@ -308,13 +374,47 @@ export const sessionPlansRouter = router({
           totalEstimateCents,
           items: input.sessions,
         });
+        const now = new Date();
+        // a pending quote whose hold ran out (not yet closed by the lapse run) cannot be paid, so it is
+        // never handed back as the answer to a resend: a fresh quote is made instead
         const same = previous.find(
           p =>
-            ["pending", "accepted"].includes(p.status) &&
+            (p.status === "accepted" ||
+              (p.status === "pending" && !quoteExpired(p.expiresAt, now))) &&
             sessionPlanSignature(p) === signature
         );
         if (same && !input.offerId)
           return { sessionPlanId: same.id, messageId: same.messageId };
+
+        // A quote whose hold ran out may still be replaced: it is withdrawn, as it is about to lapse. One
+        // the lapse run already closed has nothing left to withdraw: the new quote is simply sent, still
+        // linked to it. Paid, declined, withdrawn and refunded quotes are refused.
+        if (
+          replaced &&
+          (!["pending", "lapsed"].includes(replaced.status) ||
+            replaced.conversationId !== input.conversationId)
+        )
+          throw new TRPCError({ code: "CONFLICT", message: REPLACED_MESSAGE });
+        const withdrawing = replaced?.status === "pending" ? replaced : null;
+
+        for (const session of sorted) {
+          const start = new Date(session.startsAt);
+          const end = new Date(+start + session.durationMinutes * 60000);
+          const clash = await firstBusyConflict(dbRef, artistId, start, end, {
+            kinds: WRITER_KINDS,
+            excludePlanIds: replaced ? [replaced.id] : [],
+            now,
+          });
+          if (clash)
+            throw new TRPCError({
+              code: "CONFLICT",
+              message:
+                clash.kind === "quote" && clash.clientId === clientId
+                  ? "These dates are held for their other quote. Update that quote instead of sending another."
+                  : conflictMessage(clash, settings?.timeZone),
+            });
+        }
+
         if (input.offerId) {
           const attached = await dbRef.query.offerApplications.findFirst({
             where: and(
@@ -322,7 +422,8 @@ export const sessionPlansRouter = router({
               eq(schema.offerApplications.status, "reserved")
             ),
           });
-          if (attached) {
+          // the quote being replaced lets its offer go below, so the new one can take it
+          if (attached && attached.planId !== withdrawing?.id) {
             const original = JSON.parse(attached.originalJson);
             const existing = previous.find(p => p.id === attached.planId);
             if (
@@ -341,6 +442,32 @@ export const sessionPlansRouter = router({
             });
           }
         }
+
+        // A client paying the old quote right now keeps it: refused before anything changes. Its checkout
+        // is cancelled at Stripe only at the very end, once every other refusal has had its say.
+        const oldPayment = withdrawing?.stripeSessionId
+          ? await stripe.paymentIntents.retrieve(withdrawing.stripeSessionId)
+          : null;
+        if (oldPayment && PAYING_STATUSES.has(oldPayment.status))
+          throw new TRPCError({ code: "CONFLICT", message: PAYING_MESSAGE });
+
+        // Held for the artist's chosen hours, or until the first sitting if that is sooner; no hold
+        // (and no lapse) when the artist has not chosen one.
+        const expiry = quoteExpiry(
+          now,
+          settings?.quoteHoldHours,
+          new Date(sorted[0].startsAt)
+        );
+        const expiresAt = expiry && +expiry > +now ? planStamp(expiry) : null;
+
+        if (withdrawing) {
+          await dbRef
+            .update(schema.sessionPlans)
+            .set({ status: "withdrawn" })
+            .where(eq(schema.sessionPlans.id, withdrawing.id));
+          await releasePlanOffer(dbRef, withdrawing.id);
+        }
+
         // Create the session plan
         const [planResult] = await dbRef.insert(schema.sessionPlans).values({
           artistId,
@@ -349,6 +476,7 @@ export const sessionPlansRouter = router({
           totalEstimateCents,
           depositTotalCents,
           platformFeeCents,
+          expiresAt,
         });
         const planId = planResult.insertId;
 
@@ -416,6 +544,8 @@ export const sessionPlansRouter = router({
               : undefined,
             sessions: priced?.items ?? input.sessions,
             scheduling: input.scheduling,
+            replacesPlanId: replaced?.id,
+            expiresAt: expiresAt ? `${expiresAt.replace(" ", "T")}Z` : undefined,
           }),
         });
 
@@ -424,6 +554,19 @@ export const sessionPlansRouter = router({
           .update(schema.sessionPlans)
           .set({ messageId: msgResult.insertId })
           .where(eq(schema.sessionPlans.id, planId));
+
+        if (replaced) {
+          await postSystemMessage(dbRef, {
+            conversationId: input.conversationId,
+            senderId: artistId,
+            text: "Quote updated",
+            metadata: {
+              type: "session_plan_replaced",
+              sessionPlanId: replaced.id,
+              replacedBy: planId,
+            },
+          });
+        }
 
         {
           await dbRef
@@ -446,6 +589,10 @@ export const sessionPlansRouter = router({
             }),
           });
         }
+        // Last of all, the one step that cannot be undone: the old quote's checkout is closed, as
+        // withdraw does. If Stripe refuses, everything above rolls back and Stripe is unchanged.
+        if (oldPayment && oldPayment.status !== "canceled")
+          await cancelReplacedCheckout(oldPayment.id);
         return { sessionPlanId: planId, messageId: msgResult.insertId };
       });
     }),
@@ -462,11 +609,24 @@ export const sessionPlansRouter = router({
     )
     .mutation(async ({ ctx, input }) =>
       withDatabaseTransaction(async dbRef => {
-        await dbRef
-          .select({ id: schema.sessionPlans.id })
+        const [locked] = await dbRef
+          .select({
+            id: schema.sessionPlans.id,
+            artistId: schema.sessionPlans.artistId,
+            clientId: schema.sessionPlans.clientId,
+          })
           .from(schema.sessionPlans)
           .where(eq(schema.sessionPlans.id, input.sessionPlanId))
           .for("update");
+        // The artist lock straight after the plan's, before any plain read: under REPEATABLE READ the
+        // first plain read fixes what this transaction sees, so the busy-time check below then sees a
+        // sitting or held quote another writer committed while this one waited for the lock.
+        if (locked && locked.clientId === ctx.user.id)
+          await dbRef
+            .select({ id: schema.users.id })
+            .from(schema.users)
+            .where(eq(schema.users.id, locked.artistId))
+            .for("update");
 
         // Fetch the plan with items
         const plan = await dbRef.query.sessionPlans.findFirst({
@@ -481,6 +641,13 @@ export const sessionPlansRouter = router({
           });
         if (plan.clientId !== ctx.user.id)
           throw new TRPCError({ code: "FORBIDDEN" });
+        // A held quote whose time ran out is not paid: no checkout is made. A payment that already
+        // succeeded is still honoured by fulfilment, which never checks expiry.
+        if (
+          plan.status === "lapsed" ||
+          (plan.status === "pending" && quoteExpired(plan.expiresAt, new Date()))
+        )
+          throw new TRPCError({ code: "CONFLICT", message: LAPSED_MESSAGE });
         if (plan.status !== "pending")
           throw new TRPCError({
             code: "BAD_REQUEST",
@@ -502,11 +669,6 @@ export const sessionPlansRouter = router({
             message:
               "This deposit is already recorded or this proposal has been replaced. Refresh your bookings; do not pay again.",
           });
-        await dbRef
-          .select({ id: schema.users.id })
-          .from(schema.users)
-          .where(eq(schema.users.id, plan.artistId))
-          .for("update");
         for (const item of plan.items) {
           const start = new Date(
             item.startsAt.includes("T")
@@ -810,6 +972,18 @@ export const sessionPlansRouter = router({
     ),
 
   /**
+   * Artist's "Remind now": one reminder line in the thread and a push to the client. Only the quote's
+   * own artist, only while it waits for its deposit, at most once in 12 hours.
+   */
+  remind: protectedProcedure
+    .input(z.object({ sessionPlanId: z.number().int().positive() }))
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(tx =>
+        remindQuote(tx, input.sessionPlanId, ctx.user.id)
+      )
+    ),
+
+  /**
    * Get session plans for a conversation (used by chat to render plan cards).
    */
   getByConversation: protectedProcedure
@@ -862,6 +1036,8 @@ export const sessionPlansRouter = router({
           from: z.date().optional(),
           to: z.date().optional(),
           artistId: z.string().max(64).optional(),
+          /** Also the quotes that lapsed in the last 14 days (status 'lapsed'), for Home's postcards. */
+          includeLapsed: z.boolean().optional(),
         })
         .optional()
     )
@@ -885,7 +1061,79 @@ export const sessionPlansRouter = router({
         with: { items: true, client: { columns: publicUserColumns } },
         orderBy: desc(schema.sessionPlans.createdAt),
       });
-      if (!pending.length) return { items: [] as BoardItem[] };
+      const lapsed = input?.includeLapsed
+        ? await dbRef.query.sessionPlans.findMany({
+            where: and(
+              eq(schema.sessionPlans.artistId, artistId),
+              eq(schema.sessionPlans.status, "lapsed"),
+              gte(
+                schema.sessionPlans.lapsedAt,
+                planStamp(new Date(Date.now() - LAPSED_BOARD_MS))
+              )
+            ),
+            with: { items: true, client: { columns: publicUserColumns } },
+            orderBy: desc(schema.sessionPlans.lapsedAt),
+          })
+        : [];
+      // a lapsed quote is re-quoted once a newer quote went into its conversation
+      const later = lapsed.length
+        ? await dbRef
+            .select({
+              id: schema.sessionPlans.id,
+              conversationId: schema.sessionPlans.conversationId,
+            })
+            .from(schema.sessionPlans)
+            .where(
+              and(
+                eq(schema.sessionPlans.artistId, artistId),
+                inArray(schema.sessionPlans.status, ["pending", "accepted"]),
+                inArray(schema.sessionPlans.conversationId, [
+                  ...new Set(
+                    lapsed
+                      .map(p => p.conversationId)
+                      .filter((id): id is number => id != null)
+                  ),
+                  0,
+                ])
+              )
+            )
+        : [];
+      const lapsedItems: BoardItem[] = lapsed.flatMap(plan =>
+        (plan.items ?? []).flatMap(item => {
+          const start = +readStamp(item.startsAt);
+          if (!Number.isFinite(start)) return [];
+          return [
+            {
+              planId: plan.id,
+              conversationId: plan.conversationId ?? null,
+              clientId: plan.clientId,
+              clientName: plan.client?.name ?? null,
+              clientAvatar: plan.client?.avatar ?? null,
+              sessionIndex: item.sessionIndex,
+              startsAt: new Date(start).toISOString(),
+              durationMinutes: item.durationMinutes,
+              estimateCents: item.estimateCents,
+              depositCents: item.depositCents,
+              planDepositTotalCents: plan.depositTotalCents,
+              createdAt: plan.createdAt
+                ? readStamp(plan.createdAt).toISOString()
+                : null,
+              expiresAt: isoOrNull(plan.expiresAt),
+              nudgedAt: isoOrNull(plan.nudgedAt),
+              hasCheckout: !!plan.stripeSessionId,
+              status: "lapsed" as const,
+              lapsedAt: isoOrNull(plan.lapsedAt),
+              requoted: later.some(
+                p =>
+                  p.id > plan.id &&
+                  plan.conversationId != null &&
+                  p.conversationId === plan.conversationId
+              ),
+            },
+          ];
+        })
+      );
+      if (!pending.length) return { items: lapsedItems };
       // a pending copy of a plan that was paid is a duplicate: the paid ones are needed to see that
       const settled = await dbRef.query.sessionPlans.findMany({
         where: and(
@@ -926,13 +1174,16 @@ export const sessionPlansRouter = router({
             createdAt: plan.createdAt
               ? readStamp(plan.createdAt).toISOString()
               : null,
-            expiresAt: null,
-            nudgedAt: null,
+            expiresAt: isoOrNull(plan.expiresAt),
+            nudgedAt: isoOrNull(plan.nudgedAt),
             hasCheckout: !!plan.stripeSessionId,
             status: "pending",
+            lapsedAt: null,
+            requoted: false,
           });
         }
       }
+      items.push(...lapsedItems);
       items.sort(
         (a, b) =>
           a.startsAt.localeCompare(b.startsAt) || a.planId - b.planId
@@ -991,10 +1242,25 @@ export const sessionPlansRouter = router({
             };
           })()
         : null;
+      // the quote that replaced this one in a single step (sessionPlans.create replacesPlanId)
+      const replacedBy =
+        plan.status === "withdrawn"
+          ? (siblings.find(p => {
+              try {
+                return (
+                  JSON.parse(p.message?.metadata || "{}").replacesPlanId ===
+                  plan.id
+                );
+              } catch {
+                return false;
+              }
+            })?.id ?? null)
+          : null;
       return {
         ...plan,
         ...presented.find(p => p.id === plan.id),
         offerSummary,
+        replacedBy,
       };
     }),
 });

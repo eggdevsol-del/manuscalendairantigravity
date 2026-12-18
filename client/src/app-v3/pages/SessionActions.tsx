@@ -132,7 +132,10 @@ export function SessionActions({
         }
       } else if (mode === "cancel") {
         if (all && s.sessionPlanId)
-          await cancelAll.mutateAsync({ sessionPlanId: s.sessionPlanId });
+          await cancelAll.mutateAsync({
+            sessionPlanId: s.sessionPlanId,
+            fromAppointmentId: s.id,
+          });
         else await cancel.mutateAsync({ appointmentId: s.id });
       } else if (mode === "no-show")
         await update.mutateAsync({ id: s.id, status: "no-show" });

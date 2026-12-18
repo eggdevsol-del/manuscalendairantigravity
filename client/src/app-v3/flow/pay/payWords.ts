@@ -9,6 +9,7 @@ import {
   PAYMENT_TIERS,
   calculateTransactionFees,
 } from "@shared/fees";
+import { useEffect, useRef } from "react";
 import { instant } from "@/features/workspace/bookingPresentation";
 import { formatAud, formatAudShort } from "../money";
 import type { SplitPart } from "../SplitBar";
@@ -71,6 +72,57 @@ export function whenText(value: string | Date, timeZone?: string): string {
   const p = parts(instant(value), timeZone);
   return `${p.weekday} ${p.day} ${p.month}, ${clock(p)}`;
 }
+/**
+ * A held quote's deadline: true once it has run out. A quote without an expiry never lapses.
+ * Database times without an offset are UTC.
+ */
+export function quoteRanOut(
+  expiresAt: string | Date | null | undefined,
+  now: number = Date.now()
+): boolean {
+  if (!expiresAt) return false;
+  const at = +instant(expiresAt);
+  return Number.isFinite(at) && at <= now;
+}
+
+/** The longest wait a browser timer takes (about 24.8 days); later deadlines are waited for in steps. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Calls `onDeadline` once when a held quote runs out while the screen is open, so a payment form shown
+ * before the deadline does not stay payable after it. Nothing happens for a quote without an expiry,
+ * or one that has already run out (the screen already shows that).
+ */
+export function useQuoteDeadline(
+  expiresAt: string | Date | null | undefined,
+  onDeadline: () => void
+) {
+  const latest = useRef(onDeadline);
+  latest.current = onDeadline;
+  const at = expiresAt ? +instant(expiresAt) : NaN;
+  useEffect(() => {
+    if (!Number.isFinite(at) || at <= Date.now()) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      const left = at - Date.now();
+      if (left <= 0) return latest.current();
+      timer = setTimeout(wait, Math.min(left, MAX_TIMER_MS));
+    };
+    wait();
+    return () => clearTimeout(timer);
+  }, [at]);
+}
+
+/** "Pay by Sat 26 Dec, 10:00 am to keep these dates", while a held quote is open; else null. */
+export function payByText(
+  expiresAt: string | Date | null | undefined,
+  now: number = Date.now(),
+  timeZone?: string
+): string | null {
+  if (!expiresAt || quoteRanOut(expiresAt, now)) return null;
+  return `Pay by ${whenText(expiresAt, timeZone)} to keep these dates`;
+}
+
 /** "Sat 26 Dec, 10:00 am to 2:00 pm". */
 export function rangeText(
   value: string | Date,
@@ -539,7 +591,7 @@ export interface Refusal {
 const SAID = [
   {
     kind: "gone" as const,
-    test: /no longer pending|no longer available|replaced|already recorded|already fully paid|already paid|already been (fully )?paid|no longer awaiting|not awaiting|no balance is left|could not be found|temporarily held|refunded/i,
+    test: /has lapsed|no longer pending|no longer available|replaced|already recorded|already fully paid|already paid|already been (fully )?paid|no longer awaiting|not awaiting|no balance is left|could not be found|temporarily held|refunded/i,
   },
   {
     kind: "busy" as const,

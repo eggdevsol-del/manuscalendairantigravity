@@ -35,6 +35,7 @@ import {
   bookingFee,
   bookingSteps,
   depositDue,
+  planPayBy,
   artistWord,
   capital,
   firstName,
@@ -522,11 +523,14 @@ export function MyBooking() {
     if (b.stage === "quote" && b.plan) {
       const d = depositDue(b.plan);
       const whole = d.depositCents >= b.plan.totalEstimateCents;
+      // a quote that holds its dates says until when; past it the dates are let go
+      const payBy = planPayBy(b.plan, Date.now(), b.next?.timeZone);
+      const by = payBy ? ` ${payBy} to keep these dates.` : "";
       return {
         title: whole ? "Pay for your booking" : "Pay the deposit",
         text: whole
-          ? `${formatAud(d.depositCents)} plus ${formatAud(d.feeCents)} booking fee. This pays for the whole booking.`
-          : `${formatAud(d.depositCents)} deposit plus ${formatAud(d.feeCents)} booking fee. The rest is paid on each sitting day, with its own booking fee.`,
+          ? `${formatAud(d.depositCents)} plus ${formatAud(d.feeCents)} booking fee. This pays for the whole booking.${by}`
+          : `${formatAud(d.depositCents)} deposit plus ${formatAud(d.feeCents)} booking fee. The rest is paid on each sitting day, with its own booking fee.${by}`,
         label: `${whole ? "Pay" : "Pay deposit"} ${formatAud(d.totalCents)}`,
         go: () =>
           setSheet({

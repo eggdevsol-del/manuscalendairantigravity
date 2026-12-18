@@ -2,6 +2,7 @@ import { artistCanAcceptPayments } from "../services/artistPaymentReadiness";
 import { offersEnabled } from "../services/offerAvailability";
 import { startOfferBalance, cancelOfferBalance } from "../services/offerBalance";
 import { paymentRequestLapsed } from "../services/paymentRequestClose";
+import { paymentRequestTokenMatches } from "../services/paymentRequestToken";
 import { withDatabaseTransaction } from "../services/core";
 import { getAuthSecret } from "../_core/auth-secret";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
@@ -21,7 +22,7 @@ import {
 } from "../_core/trpc";
 import { getDb } from "../db";
 import * as schema from "../../drizzle/schema";
-import { eq, and, desc, inArray } from "drizzle-orm";
+import { eq, and, desc, inArray, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
   deriveTagLabels,
@@ -29,6 +30,50 @@ import {
   getPriorityTier,
   estimateLeadValue,
 } from "../services/tagDerivationEngine";
+
+/** A stored database time ("YYYY-MM-DD HH:MM:SS", UTC) as an ISO instant ending in Z. */
+function isoInstant(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (/([zZ]|[+-]\d\d:?\d\d)$/.test(text)) return text;
+  return `${text.replace(" ", "T")}Z`;
+}
+
+/** The fee lines a client may see: what they pay and the booking fee. The artist's own fee and
+ *  payout stay with the artist. */
+function publicFees<
+  T extends {
+    baseAmountCents: number;
+    platformFeeCents: number;
+    clientTotalCents: number;
+  },
+>(fees: T) {
+  return {
+    baseAmountCents: fees.baseAmountCents,
+    platformFeeCents: fees.platformFeeCents,
+    clientTotalCents: fees.clientTotalCents,
+  };
+}
+
+/** The fee lines of an offer checkout (startOfferBalance's quote) a client may see: what they pay,
+ *  the booking fee and what an offer or credit took off. The quote also carries the artist's fee,
+ *  payout, tier and Stripe account, which never leave the server. */
+function publicOfferFees(quote: {
+  baseAmountCents?: number;
+  cashCents: number;
+  platformFeeCents: number;
+  totalCents: number;
+  discountCents?: number;
+  creditCents?: number;
+}) {
+  return {
+    baseAmountCents: quote.baseAmountCents ?? quote.cashCents,
+    platformFeeCents: quote.platformFeeCents,
+    clientTotalCents: quote.totalCents,
+    discountCents: quote.discountCents ?? 0,
+    creditCents: quote.creditCents ?? 0,
+  };
+}
 
 // Helper to format date for MySQL
 function formatDateForMySQL(date: Date): string {
@@ -1849,6 +1894,9 @@ export const funnelRouter = router({
 
       if (!request) return { error: "not_found" };
       if (request.status === "paid") return { error: "already_paid" };
+      // Send again replaces the link: an older one, still correctly signed, reads as expired.
+      if (!paymentRequestTokenMatches(input.token, request.token))
+        return { error: "expired" };
       if (request.status === "cancelled") return { error: "cancelled" };
       // A pending link past its 48 hours reads as lapsed before the hourly close marks it.
       if (request.status === "expired" || paymentRequestLapsed(request))
@@ -1873,9 +1921,11 @@ export const funnelRouter = router({
       });
 
       const { calculateTransactionFees } = await import("../domain/fees");
-      const fees = calculateTransactionFees(
-        request.amountCents,
-        await effectivePaymentTier(artistSettings)
+      const fees = publicFees(
+        calculateTransactionFees(
+          request.amountCents,
+          await effectivePaymentTier(artistSettings)
+        )
       );
       return {
         fees,
@@ -1890,7 +1940,7 @@ export const funnelRouter = router({
           "Your Artist",
         artistImage: artist?.avatar || undefined,
         clientName: client?.name || "Client",
-        sessionDate: appointment.startTime,
+        sessionDate: isoInstant(appointment.startTime),
         sessionTimeZone: appointment.timeZone,
         serviceName: appointment.serviceName || appointment.title || "Session",
         totalPriceCents:
@@ -1920,17 +1970,39 @@ export const funnelRouter = router({
       const request = await db.query.paymentRequests.findFirst({
         where: eq(schema.paymentRequests.id, tokenResult.requestId),
       });
+      if (request?.status === "paid") return { error: "already_paid" };
+      // Send again replaces the link: an older one, still correctly signed, can no longer be paid.
+      if (request && !paymentRequestTokenMatches(input.token, request.token))
+        return { error: "expired" };
       if (!request || request.status !== "pending") {
-        return {
-          error:
-            request?.status === "paid" ? "already_paid" : "invalid_request",
-        };
+        return { error: "invalid_request" };
       }
       if (paymentRequestLapsed(request)) return { error: "expired" };
 
       if (offersEnabled()) {
-        const result = await withDatabaseTransaction(tx => startOfferBalance(tx, request.appointmentId, request.clientId, null, request.id));
-        return {clientSecret:result.clientSecret as string,url:null as string|null,fees:{...result,clientTotalCents:result.totalCents}};
+        const result = await withDatabaseTransaction(async tx => {
+          // Read the link again under the sitting's lock (sitting, then request), so a Send again
+          // that lands meanwhile is seen and the old link never opens a checkout.
+          await tx
+            .select({ id: schema.appointments.id })
+            .from(schema.appointments)
+            .where(eq(schema.appointments.id, request.appointmentId))
+            .for("update");
+          const [fresh] = await tx
+            .select()
+            .from(schema.paymentRequests)
+            .where(eq(schema.paymentRequests.id, request.id))
+            .for("update");
+          if (
+            !fresh ||
+            fresh.status !== "pending" ||
+            !paymentRequestTokenMatches(input.token, fresh.token)
+          )
+            return null;
+          return startOfferBalance(tx, request.appointmentId, request.clientId, null, request.id);
+        });
+        if (!result) return { error: "expired" };
+        return {clientSecret:result.clientSecret as string,url:null as string|null,fees:publicOfferFees(result)};
       }
 
       // Fetch appointment + artist settings for fee calculation
@@ -1989,7 +2061,7 @@ export const funnelRouter = router({
           return {
             clientSecret: existing.client_secret,
             url: existing.url,
-            fees,
+            fees: publicFees(fees),
           };
         if (existing.status === "open")
           await stripe.checkout.sessions.expire(existing.id);
@@ -2018,6 +2090,8 @@ export const funnelRouter = router({
         tier,
         token: input.token,
         previousSessionId: request.stripeCheckoutSessionId || undefined,
+        sendCount: request.sendCount ?? 1,
+        linkExpiresAt: request.expiresAt,
       });
 
       // Cash may have been recorded while the session was being made. Under the sitting's lock,
@@ -2038,6 +2112,8 @@ export const funnelRouter = router({
           !sitting ||
           !fresh ||
           fresh.status !== "pending" ||
+          // the link was sent again while this session was being made: the old link is dead
+          !paymentRequestTokenMatches(input.token, fresh.token) ||
           // a session made across the 48 hour mark is expired, never handed out
           paymentRequestLapsed(fresh) ||
           sitting.status === "cancelled" ||
@@ -2049,6 +2125,13 @@ export const funnelRouter = router({
             )
         )
           return false;
+        if (
+          fresh.stripeCheckoutSessionId &&
+          fresh.stripeCheckoutSessionId !== session.sessionId &&
+          fresh.stripeCheckoutSessionId !== request.stripeCheckoutSessionId
+        )
+          // another tab stored its own session meanwhile; that one stays the only payable one
+          return fresh.stripeCheckoutSessionId as string;
         if (session.sessionId)
           await tx
             .update(schema.paymentRequests)
@@ -2056,6 +2139,21 @@ export const funnelRouter = router({
             .where(eq(schema.paymentRequests.id, request.id));
         return true;
       });
+      if (typeof kept === "string") {
+        const { stripe } = await import("../services/stripe");
+        if (session.sessionId)
+          await stripe.checkout.sessions
+            .expire(session.sessionId)
+            .catch(() => {});
+        const other = await stripe.checkout.sessions.retrieve(kept);
+        if (other.status === "complete") return { error: "payment_confirming" };
+        if (other.status !== "open") return { error: "booking_changed" };
+        return {
+          fees: publicFees(fees),
+          clientSecret: other.client_secret,
+          url: other.url,
+        };
+      }
       if (!kept) {
         if (session.sessionId) {
           const { stripe } = await import("../services/stripe");
@@ -2067,9 +2165,49 @@ export const funnelRouter = router({
       }
 
       return {
-        fees,
+        fees: publicFees(fees),
         clientSecret: session.clientSecret,
         url: session.url,
       };
+    }),
+
+  /**
+   * The /pay page says it was opened, after it has drawn, so the artist sees "Seen". Not a side
+   * effect of getPaymentRequestInfo: link previews and mail scanners fetch links but run no script.
+   * Only the current link of a pending request counts, once, and never the artist's own visit.
+   * PUBLIC — auth is via the HMAC-signed token. Always answers { ok: true }, so nothing is revealed.
+   */
+  markPaymentRequestSeen: publicProcedure
+    .input(z.object({ token: z.string().max(255) }))
+    .mutation(async ({ input, ctx }) => {
+      const { verifyPaymentRequestToken } =
+        await import("../services/paymentRequestToken");
+      const result = verifyPaymentRequestToken(input.token);
+      if (!result.valid || !result.requestId) return { ok: true as const };
+      const db = await getDb();
+      if (!db) return { ok: true as const };
+      const request = await db.query.paymentRequests.findFirst({
+        where: eq(schema.paymentRequests.id, result.requestId),
+      });
+      if (
+        !request ||
+        request.status !== "pending" ||
+        request.seenAt ||
+        !paymentRequestTokenMatches(input.token, request.token) ||
+        (ctx.user?.id && ctx.user.id === request.artistId)
+      )
+        return { ok: true as const };
+      await db
+        .update(schema.paymentRequests)
+        .set({ seenAt: formatDateForMySQL(new Date()) })
+        .where(
+          and(
+            eq(schema.paymentRequests.id, request.id),
+            eq(schema.paymentRequests.token, request.token),
+            eq(schema.paymentRequests.status, "pending"),
+            isNull(schema.paymentRequests.seenAt)
+          )
+        );
+      return { ok: true as const };
     }),
 });

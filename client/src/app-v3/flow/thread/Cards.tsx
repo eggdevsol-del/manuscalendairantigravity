@@ -16,6 +16,8 @@ import { cx } from "../cx";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import { Postcard } from "../Photo";
+import { trackRequest } from "./requestTracker";
+import { LinkTracker, SendAgain } from "./SendAgain";
 import {
   firstName,
   pillTone,
@@ -411,7 +413,14 @@ export function PaymentRequestCard({
     { enabled: wantsInfo }
   );
   const [paying, setPaying] = useState(false);
-  const seen = hasReadMessage(readBy, clientId);
+  // the artist's own view of the open link: when it went, whether it was opened (never sent to
+  // clients). Only the open link: an older link's Paid or Lapsed is not this request's, whose
+  // balance is still owed and payable here while the sitting is not paid.
+  const tracker =
+    side === "artist" && session && !paid
+      ? trackRequest({ pending: session.pendingRequest })
+      : null;
+  const seen = hasReadMessage(readBy, clientId) || tracker?.state === "seen";
   const step = paid ? 3 : seen ? 2 : 1;
   const amount = paid
     ? Number(metadata.amountCents) || 0
@@ -517,9 +526,19 @@ export function PaymentRequestCard({
           </p>
         )
       ) : (
-        <StatusLine tone="waiting">
-          {seen ? `${other} has seen it` : `Waiting for ${other} to open it`}
-        </StatusLine>
+        <>
+          <StatusLine tone="waiting">
+            {seen ? `${other} has seen it` : `Waiting for ${other} to open it`}
+          </StatusLine>
+          <LinkTracker tracker={tracker} />
+          {current ? (
+            <SendAgain
+              tracker={tracker}
+              first={other}
+              label="Send the link again"
+            />
+          ) : null}
+        </>
       )}
       <Button
         small

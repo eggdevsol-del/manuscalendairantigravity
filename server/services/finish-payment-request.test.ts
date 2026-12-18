@@ -12,7 +12,7 @@ beforeEach(() => {
   vi.clearAllMocks(); m.writes = []; m.request = null;
   m.appointment = { id: 1, artistId: "artist", clientId: "client", status: "confirmed", startTime: "2026-01-01 09:00:00", totalExpectedAmountCents: 200000, totalPaidAmountCents: 50000, remainingBalanceCents: 150000 };
   const db: any = {
-    select: () => ({ from: () => ({ where: () => ({ for: async () => [m.appointment] }) }) }),
+    select: () => ({ from: (table: any) => ({ where: () => ({ for: async () => [m.appointment], limit: async () => (table === schema.userBlocks ? [] : [m.appointment]) }) }) }),
     query: { paymentRequests: { findFirst: async () => m.request }, aftercareTemplates: { findFirst: async () => ({ id: 3 }) } },
     update: (table: any) => ({ set: (value: any) => ({ where: async () => { m.writes.push({ table, value }); } }) }),
     insert: (table: any) => ({ values: async (value: any) => { m.writes.push({ table, value }); return [{ insertId: 42 }]; } }),

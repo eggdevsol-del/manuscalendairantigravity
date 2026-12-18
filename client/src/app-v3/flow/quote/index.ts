@@ -10,7 +10,9 @@
  * It sends through sessionPlans.create with the inputs the composer sent, after the 8 second Undo
  * window (useConfirmed), and marks a request proposal_sent once the server took the quote. Every
  * suggested date is on the artist's working days and hours, clear of their breaks, in their zone.
- * A pending quote holds no dates and never lapses, and the sheet says so.
+ * A pending quote holds its dates, and lapses, only while the artist holds quoted dates
+ * (artistSettings.quoteHoldHours); the sheet says which. openQuote({ conversationId, replacesPlanId })
+ * updates a waiting quote: sending the new one takes the old one back in the same step.
  */
 import { registerSheet } from "../Sheet";
 import { QuoteRoutedSheet } from "./QuoteSheet";

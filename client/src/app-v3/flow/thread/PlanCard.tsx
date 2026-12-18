@@ -11,9 +11,20 @@ import { Button, Card, KV, StatusLine, type Tone } from "../controls";
 import { cx } from "../cx";
 import { formatAud, formatAudShort } from "../money";
 import { ProposalPreview } from "../ProposalPreview";
+import { toast } from "../Toast";
+import { openQuote } from "../quote/quoteStore";
 import { useConfirmed } from "../useConfirmed";
 import { savedPlanMoney } from "./planMoney";
-import { firstName, plural, when, type Side } from "./threadData";
+import {
+  canRemind,
+  chaseLine,
+  firstName,
+  payByLine,
+  plural,
+  quoteLapsed,
+  when,
+  type Side,
+} from "./threadData";
 
 const SITTING_WORDS: Record<string, string> = {
   confirmed: "Booked",
@@ -26,6 +37,8 @@ const PLAN_WORDS: Record<string, [Tone | undefined, string]> = {
   declined: ["attention", "Declined"],
   withdrawn: [undefined, "Withdrawn"],
   refunded: [undefined, "Refunded"],
+  lapsed: ["attention", "Lapsed, the dates are free again"],
+  replaced: [undefined, "Replaced by a new quote"],
 };
 
 /**
@@ -34,6 +47,11 @@ const PLAN_WORDS: Record<string, [Tone | undefined, string]> = {
  * its sittings and money. Every figure is the server's own: the plan (sessionPlans.getById) and the
  * sittings it became (projects.summary). Paying opens the existing checkout; nothing here says paid
  * before the server has the deposit.
+ *
+ * A quote that holds its dates says until when ("Pay by …" for the client, "Dates held until …" for the
+ * artist), and once its hold runs out it reads as lapsed straight away, before the server's next lapse
+ * run closes it. The artist can remind the client (sessionPlans.remind) at most once in 12 hours; the
+ * last reminder is shown under the quote. A quote replaced in one step reads "Replaced by a new quote".
  */
 export function PlanCard({
   id,
@@ -70,6 +88,21 @@ export function PlanCard({
   };
   const decline = trpc.sessionPlans.decline.useMutation();
   const withdraw = trpc.sessionPlans.withdraw.useMutation();
+  const remind = trpc.sessionPlans.remind.useMutation();
+  const sendReminder = async () => {
+    try {
+      await remind.mutateAsync({ sessionPlanId: id });
+      toast(`Reminder sent to ${firstName(otherName)}`);
+    } catch (e) {
+      toast(
+        e instanceof Error && e.message
+          ? e.message
+          : "The reminder did not send. Try again.",
+        { tone: "attention", ms: 5000 }
+      );
+    }
+    refresh();
+  };
   // Neither can be undone on the server, so each is held for the Undo window before it is sent.
   const held = useConfirmed<"declined" | "withdrawn">({
     run: kind =>
@@ -121,7 +154,19 @@ export function PlanCard({
     s =>
       s.sessionPlanId === id || plan.items.some(i => i.appointmentId === s.id)
   );
-  const status = closing || plan.status;
+  const now = new Date();
+  // a hold that has run out reads as lapsed at once, unless a payment is already on its way
+  const ranOut =
+    plan.status === "pending" &&
+    !plan.paymentState &&
+    quoteLapsed(plan.expiresAt, now);
+  const status =
+    closing ||
+    (ranOut
+      ? "lapsed"
+      : plan.status === "withdrawn" && plan.replacedBy
+        ? "replaced"
+        : plan.status);
   const booked = !closing && (!!sessions.length || plan.status === "accepted");
   const confirming = !booked && status === "pending" && !!plan.paymentState;
   const payable =
@@ -168,6 +213,23 @@ export function PlanCard({
             text: PLAN_WORDS[status]?.[1] || status,
           };
 
+  const open = status === "pending" && !booked && !confirming;
+  const payBy = open ? payByLine(plan.expiresAt, side, now) : null;
+  const chased =
+    open && side === "artist" ? chaseLine(plan.nudgedAt, now) : null;
+  const deadline =
+    payBy || chased ? (
+      <div className="tf-thr-plan-notes">
+        {payBy ? (
+          <p className="tf-thr-fine">
+            <b>{payBy}</b>
+            {side === "client" ? " to keep these dates" : ""}
+          </p>
+        ) : null}
+        {chased ? <p className="tf-thr-fine">{chased}</p> : null}
+      </div>
+    ) : null;
+
   const actions = (
     <>
       {isClient && payable ? (
@@ -207,8 +269,32 @@ export function PlanCard({
           </Button>
         </div>
       ) : null}
-      {side === "artist" && status === "pending" && !booked && !confirming ? (
+      {side === "artist" && open ? (
         <div className="tf-thr-card-actions">
+          <Button
+            small
+            icon="bell"
+            disabled={
+              held.pending || remind.isPending || !canRemind(plan.nudgedAt, now)
+            }
+            aria-label={
+              canRemind(plan.nudgedAt, now)
+                ? `Remind ${other} to pay the deposit`
+                : `Remind now. ${other} was reminded in the last 12 hours`
+            }
+            onClick={() => void sendReminder()}
+          >
+            Remind now
+          </Button>
+          <Button
+            small
+            icon="edit"
+            disabled={held.pending}
+            aria-label={`Change the quote. ${other} can then pay only the new one`}
+            onClick={() => openQuote({ conversationId, replacesPlanId: id })}
+          >
+            Change quote
+          </Button>
           <Button
             small
             disabled={held.pending}
@@ -289,6 +375,7 @@ export function PlanCard({
             ))}
           </div>
         ) : null}
+        {deadline}
         {actions}
         {sheet}
       </div>
@@ -325,6 +412,13 @@ export function PlanCard({
           </div>
         </div>
         <StatusLine tone={statusLine.tone}>{statusLine.text}</StatusLine>
+        {status === "lapsed" ? (
+          <p className="tf-thr-fine">
+            {side === "client"
+              ? `The deposit was not paid in time. Nothing was charged. Message ${other} to send it again.`
+              : `${other} did not pay the deposit in time. Send a new quote if they still want a date.`}
+          </p>
+        ) : null}
         {completedBy ? <p className="tf-thr-fine">{completedBy}</p> : null}
         <ul className="tf-thr-sits" aria-label="Sittings">
           {sessions.length
@@ -442,6 +536,7 @@ export function PlanCard({
             />
           ) : null}
         </div>
+        {deadline}
         {actions}
       </Card>
       {sheet}

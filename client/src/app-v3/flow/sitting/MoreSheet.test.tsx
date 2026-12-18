@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   calls: [] as { path: string; input: any }[],
   fail: {} as Record<string, string>,
   failOn: null as number | null,
+  projectCount: 3,
   preview: {
     amountCents: 20680,
     currency: "aud",
@@ -32,7 +33,9 @@ vi.mock("@/lib/trpc", () => {
               amountCents: input.expectedAmountCents,
               currency: "aud",
             }
-          : { success: true };
+          : path === "appointments.cancelProjectSessions"
+            ? { success: true, cancelledCount: m.projectCount }
+            : { success: true };
       },
     }),
   });
@@ -42,6 +45,16 @@ vi.mock("@/lib/trpc", () => {
         payouts: { invalidate: () => {} },
         projects: { invalidate: () => {} },
         appointments: { invalidate: () => {} },
+        // the project cancel is sent through the client, so a screen mounting the sheet needs no hook for it
+        client: {
+          appointments: {
+            cancelProjectSessions: {
+              mutate: mutation(
+                "appointments.cancelProjectSessions"
+              ).useMutation().mutateAsync,
+            },
+          },
+        },
       }),
       payouts: {
         refundPreview: {
@@ -172,6 +185,7 @@ beforeEach(() => {
   m.calls = [];
   m.fail = {};
   m.failOn = null;
+  m.projectCount = 3;
   m.preview = { amountCents: 20680, currency: "aud", sessionCount: 1 };
   refresh.mockClear();
   onMove.mockClear();
@@ -225,34 +239,73 @@ describe("More, before the sitting", () => {
     expect(result()).toBeNull();
   });
 
-  it("cancels the later sittings of the project still going ahead, and never the finished one", async () => {
+  it("cancels the rest of the project in one step from this sitting, and never the finished one", async () => {
     mount(bne(2, 9));
     choose(/Cancel, keep/);
     fireEvent.click(screen.getByRole("switch"));
     slide(/Slide to cancel 3 sittings/);
     await send();
-    expect(sent("appointments.cancelSession")).toEqual([
-      { appointmentId: 1 },
-      { appointmentId: 7 },
-      { appointmentId: 8 },
+    expect(sent("appointments.cancelSession")).toEqual([]);
+    expect(sent("appointments.cancelProjectSessions")).toEqual([
+      { sessionPlanId: 5, fromAppointmentId: 1 },
     ]);
     expect(result()).toHaveTextContent("3 sittings cancelled.");
   });
 
-  it("says exactly how far it got when a later cancel is refused", async () => {
-    m.fail["appointments.cancelSession"] = "Not your appointment";
-    m.failOn = 7;
+  it("reports the count the server cancelled", async () => {
+    m.projectCount = 2;
     mount(bne(2, 9));
     choose(/Cancel, keep/);
     fireEvent.click(screen.getByRole("switch"));
     slide(/Slide to cancel 3 sittings/);
     await send();
-    expect(sent("appointments.cancelSession")).toHaveLength(2);
+    expect(result()).toHaveTextContent("2 sittings cancelled.");
+  });
+
+  it("says why when the project cancel is refused, and nothing is shown as cancelled", async () => {
+    m.fail["appointments.cancelProjectSessions"] =
+      "Nothing was cancelled. Thu 18 Feb: A card payment for this sitting is going through. Wait a minute and refresh before cancelling.";
+    mount(bne(2, 9));
+    choose(/Cancel, keep/);
+    fireEvent.click(screen.getByRole("switch"));
+    slide(/Slide to cancel 3 sittings/);
+    await send();
+    expect(sent("appointments.cancelProjectSessions")).toHaveLength(1);
     expect(document.querySelector(".tf-toasts")).toHaveTextContent(
-      "Cancelled 1 of 3 sittings. Not your appointment"
+      "Nothing was cancelled. Thu 18 Feb: A card payment for this sitting is going through."
     );
     expect(result()).toBeNull();
     expect(refresh).toHaveBeenCalled();
+  });
+
+  it("sends the reason the artist picked, and none when it is taken off", async () => {
+    mount(bne(2, 9));
+    expect(
+      screen.queryByRole("group", { name: /Why it is cancelled/ })
+    ).toBeNull();
+    choose(/Cancel, keep/);
+    const reasons = screen.getByRole("group", { name: /Why it is cancelled/ });
+    expect(reasons).toBeInTheDocument();
+    expect(
+      screen.getByText("Why, for your records. Only you see it.")
+    ).toBeInTheDocument();
+    const unwell = screen.getByRole("button", { name: "I’m unwell" });
+    fireEvent.click(unwell);
+    expect(unwell).toHaveAttribute("aria-pressed", "true");
+    slide(/Slide to cancel, keep/);
+    await send();
+    expect(sent("appointments.cancelSession")).toEqual([
+      { appointmentId: 1, reason: "I’m unwell" },
+    ]);
+  });
+
+  it("sends no reason when a chosen one is tapped again", () => {
+    mount(bne(2, 9));
+    choose(/Cancel, keep/);
+    const asked = screen.getByRole("button", { name: "Client asked" });
+    fireEvent.click(asked);
+    fireEvent.click(asked);
+    expect(asked).toHaveAttribute("aria-pressed", "false");
   });
 
   it("refunds once, with the amount the preview showed, and never holds it behind an Undo", async () => {

@@ -54,6 +54,8 @@ export interface ClientPlan {
   platformFeeCents: number | null;
   paymentState?: string | null;
   requiresDeposit?: boolean;
+  /** When a quote that holds its dates lets them go; null when it holds nothing and never lapses. */
+  expiresAt?: string | null;
   items: {
     id: number;
     sessionIndex: number;
@@ -213,6 +215,27 @@ const QUOTED = [
   "deposit_pending",
 ];
 
+/** A held quote's hold has run out: it can no longer be paid, even before the server closes it. */
+export function planRanOut(
+  plan: Pick<ClientPlan, "expiresAt" | "paymentState">,
+  now: number
+): boolean {
+  if (plan.paymentState || !plan.expiresAt) return false;
+  const at = ms(plan.expiresAt);
+  return Number.isFinite(at) && at <= now;
+}
+
+/** "Pay by Sat 26 Dec, 10:00 am", while a held quote is still open; null otherwise. */
+export function planPayBy(
+  plan: Pick<ClientPlan, "expiresAt" | "paymentState">,
+  now: number,
+  timeZone?: string | null
+): string | null {
+  if (!plan.expiresAt || plan.paymentState || planRanOut(plan, now))
+    return null;
+  return `Pay by ${fmtWhen(plan.expiresAt, timeZone ?? undefined)}`;
+}
+
 /** Gathers the server's rows into bookings: one per plan (or lone sitting), request and consultation. */
 export function gatherBookings(
   input: {
@@ -223,6 +246,15 @@ export function gatherBookings(
   },
   now: number
 ): Booking[] {
+  // a quote whose hold ran out is closed here at once: nothing in it asks for a deposit
+  input = {
+    ...input,
+    plans: input.plans.map(p =>
+      p.requiresDeposit && planRanOut(p, now)
+        ? { ...p, requiresDeposit: false }
+        : p
+    ),
+  };
   const byKey = new Map<string, ClientSitting[]>();
   const seen = new Set<number>();
   for (const s of [...input.sittings].sort(
@@ -510,7 +542,11 @@ export function headline(
         caption: date
           ? `to hold ${fmtWhen(date, b.next?.timeZone)}`
           : "deposit and booking fee",
-        sentence: `${First} has quoted. Pay the deposit to hold your ${b.plan!.items.length > 1 ? "dates" : "date"}.`,
+        sentence: `${First} has quoted. Pay the deposit to hold your ${b.plan!.items.length > 1 ? "dates" : "date"}${
+          b.plan!.expiresAt && !planRanOut(b.plan!, now)
+            ? ` by ${fmtWhen(b.plan!.expiresAt, b.next?.timeZone)}`
+            : ""
+        }.`,
       };
     }
     case "confirming":

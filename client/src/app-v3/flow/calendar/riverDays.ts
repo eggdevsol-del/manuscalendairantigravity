@@ -130,6 +130,8 @@ export interface RiverBusy {
   kind?: "external" | "pending" | "hold";
   /** Whose it is, for a quote: the client's first name. */
   who?: string;
+  /** A quote that holds its dates: when it lets them go, epoch ms. */
+  heldUntil?: number;
   planId?: number;
   conversationId?: number | null;
 }
@@ -142,24 +144,37 @@ export interface BoardRow {
   sessionIndex: number;
   startsAt: string;
   durationMinutes: number;
+  /** When a quote that holds its dates lets them go; null or missing when it holds nothing. */
+  expiresAt?: string | null;
+  /** "pending", or "lapsed" when the board was asked for lapsed quotes too. */
+  status?: string;
 }
 
 /**
  * Quotes waiting for a deposit as the river draws them: one block per proposed sitting, known by its
- * plan and sitting, so the same quote from two overlapping queries is drawn once.
+ * plan and sitting, so the same quote from two overlapping queries is drawn once. A quote that holds
+ * its dates carries when it lets them go ("held until …"); one whose hold has run out, or that lapsed,
+ * is not drawn: its dates are free again.
  */
-export function readBoard(rows: readonly BoardRow[] | undefined): RiverBusy[] {
+export function readBoard(
+  rows: readonly BoardRow[] | undefined,
+  now: number = Date.now()
+): RiverBusy[] {
   const out = new Map<string, RiverBusy>();
   for (const row of rows ?? []) {
+    if (row.status && row.status !== "pending") continue;
     const start = ms(row.startsAt);
     const minutes = Number(row.durationMinutes) || 0;
     if (!Number.isFinite(start) || minutes <= 0) continue;
+    const heldUntil = row.expiresAt ? ms(row.expiresAt) : NaN;
+    if (Number.isFinite(heldUntil) && heldUntil <= now) continue;
     const key = `plan:${row.planId}:${row.sessionIndex}`;
     out.set(key, {
       key,
       kind: "pending",
       title: "Waiting for a deposit",
       who: firstName(row.clientName),
+      ...(Number.isFinite(heldUntil) ? { heldUntil } : {}),
       planId: row.planId,
       conversationId: row.conversationId ?? null,
       start,

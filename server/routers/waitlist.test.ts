@@ -9,6 +9,16 @@ const mocks = vi.hoisted(() => ({
     subscriptionTier: "basic",
   },
   conflicts: [] as any[],
+  conversation: null as any,
+  /** What a plain read sees: the transaction's earlier snapshot. */
+  entries: [] as any[],
+  /** What a locking read of the client's entries sees: the latest committed rows. */
+  lockedEntries: [] as any[],
+  affectedRows: 1,
+  updates: [] as { values: any; where: unknown }[],
+  listRows: [] as any[],
+  artistNames: [] as any[],
+  list: { fields: null as any, where: null as unknown },
 }));
 vi.mock("../services/artistPaymentReadiness", () => ({
   artistCanAcceptPayments: vi.fn(async () => true),
@@ -16,20 +26,54 @@ vi.mock("../services/artistPaymentReadiness", () => ({
 vi.mock("../services/core", () => {
   const db = {
     query: {
-      waitlistEntries: { findFirst: async () => mocks.entry },
-      artistSettings: { findFirst: async () => mocks.settings },
+      waitlistEntries: {
+        findFirst: async () => mocks.entry,
+        findMany: async () => mocks.entries,
+      },
+      artistSettings: {
+        findFirst: async () => mocks.settings,
+        findMany: async () => mocks.artistNames,
+      },
+      conversations: { findFirst: async () => mocks.conversation },
     },
-    select: () => ({
-      from: () => ({
-        where: () => ({
-          for: async () => [mocks.entry],
-          limit: async () => mocks.conflicts,
+    select: (fields: any) => {
+      // waitlist.list: from, joins, where, order, limit; the rest: from, where, lock or limit
+      const listing: any = {
+        innerJoin: () => listing,
+        leftJoin: () => listing,
+        where: (where: unknown) => {
+          mocks.list.fields = fields;
+          mocks.list.where = where;
+          return listing;
+        },
+        orderBy: () => listing,
+        limit: async () => mocks.listRows,
+      };
+      return {
+        from: () => ({
+          ...listing,
+          where: (where: unknown) => ({
+            ...listing.where(where),
+            // join reads the client's entries in the conversation; offer and accept read one by id
+            for: async () =>
+              new MySqlDialect()
+                .sqlToQuery(where as SQL)
+                .sql.includes("`conversationId`")
+                ? mocks.lockedEntries
+                : [mocks.entry],
+            limit: async () => mocks.conflicts,
+          }),
         }),
-      }),
-    }),
+      };
+    },
     insert: () => ({ values: mocks.insert }),
     update: () => ({
-      set: () => ({ where: async () => [{ affectedRows: 1 }] }),
+      set: (values: any) => ({
+        where: async (where: unknown) => {
+          mocks.updates.push({ values, where });
+          return [{ affectedRows: mocks.affectedRows }];
+        },
+      }),
     }),
   };
   return {
@@ -37,7 +81,9 @@ vi.mock("../services/core", () => {
     withDatabaseTransaction: async (work: any) => work(db),
   };
 });
-import { waitlistRouter } from "./waitlist";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
+import type { SQL } from "drizzle-orm";
+import { findWaitlistService, waitlistRouter } from "./waitlist";
 import type { TrpcContext } from "../_core/context";
 const caller = (id = "client-a", role = "client") =>
   waitlistRouter.createCaller({
@@ -60,6 +106,22 @@ beforeEach(() => {
     durationMinutes: 60,
   };
   mocks.conflicts = [];
+  mocks.conversation = {
+    id: 3,
+    artistId: "artist-a",
+    clientId: "client-a",
+  };
+  mocks.entries = [];
+  mocks.lockedEntries = [];
+  mocks.affectedRows = 1;
+  mocks.updates = [];
+  mocks.listRows = [];
+  mocks.artistNames = [
+    { userId: "artist-a", businessName: "Kai Ink", displayName: "Kai" },
+    { userId: "artist-a", businessName: "Second row", displayName: null },
+  ];
+  mocks.list = { fields: null, where: null };
+  delete (mocks.settings as any).services;
   mocks.insert.mockResolvedValue([{ insertId: 7 }]);
 });
 describe("waitlist acceptance", () => {
@@ -205,5 +267,340 @@ describe("waitlist offer deposit and busy time", () => {
     expect(error).toMatchObject({ code: "CONFLICT" });
     expect(error.message).toBe("This time is already booked.");
     expect(mocks.insert).not.toHaveBeenCalled();
+  });
+});
+
+describe("joining the waitlist with a service", () => {
+  const services = JSON.stringify([
+    { name: "Fine line", duration: 120, price: 300 },
+    { name: "Day session", duration: 360, price: 1200 },
+    { name: "Private flash", duration: 90, price: 200, showInFunnel: false },
+  ]);
+  beforeEach(() => {
+    (mocks.settings as any).services = services;
+  });
+
+  it("stores the service by the artist's own name and its length from the artist's services", async () => {
+    expect(
+      await caller().join({
+        conversationId: 3,
+        note: "Weekdays after 2",
+        serviceName: "  fine LINE ",
+      })
+    ).toEqual({ id: 7, updated: true });
+    expect(mocks.insert.mock.calls[0][0]).toMatchObject({
+      artistId: "artist-a",
+      clientId: "client-a",
+      conversationId: 3,
+      note: "Weekdays after 2",
+      serviceName: "Fine line",
+      durationHint: 120,
+    });
+  });
+
+  it("takes no length from the client", async () => {
+    await caller().join({
+      conversationId: 3,
+      serviceName: "Day session",
+      durationHint: 15,
+    } as any);
+    expect(mocks.insert.mock.calls[0][0]).toMatchObject({
+      serviceName: "Day session",
+      durationHint: 360,
+    });
+  });
+
+  it.each(["Full back", "Private flash"])(
+    "refuses %s, which the artist does not offer to clients, before writing",
+    async serviceName => {
+      await expect(
+        caller().join({ conversationId: 3, serviceName })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(mocks.insert).not.toHaveBeenCalled();
+      expect(mocks.updates).toHaveLength(0);
+    }
+  );
+
+  it("joins without a service as before", async () => {
+    expect(await caller().join({ conversationId: 3 })).toEqual({
+      id: 7,
+      updated: true,
+    });
+    expect(mocks.insert.mock.calls[0][0]).toMatchObject({
+      note: "",
+      serviceName: null,
+      durationHint: null,
+    });
+  });
+
+  it("updates a waiting entry's note and service instead of adding another", async () => {
+    mocks.lockedEntries = [
+      { id: 5, status: "waiting", note: "Old", serviceName: null },
+    ];
+    expect(
+      await caller().join({
+        conversationId: 3,
+        note: "Any Monday",
+        serviceName: "Day session",
+      })
+    ).toEqual({ id: 5, updated: true });
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.updates).toHaveLength(1);
+    expect(mocks.updates[0].values).toEqual({
+      note: "Any Monday",
+      serviceName: "Day session",
+      durationHint: 360,
+    });
+    // only a row still waiting is changed
+    const where = new MySqlDialect().sqlToQuery(mocks.updates[0].where as SQL);
+    expect(where.params).toEqual(expect.arrayContaining([5, "waiting"]));
+  });
+
+  it("keeps the note when a rejoin only changes the service, and clears the service on null", async () => {
+    mocks.lockedEntries = [{ id: 5, status: "waiting", note: "Keep me" }];
+    await caller().join({ conversationId: 3, serviceName: "Fine line" });
+    expect(mocks.updates[0].values).toEqual({
+      serviceName: "Fine line",
+      durationHint: 120,
+    });
+    await caller().join({ conversationId: 3, serviceName: null });
+    expect(mocks.updates[1].values).toEqual({
+      serviceName: null,
+      durationHint: null,
+    });
+  });
+
+  it("is a no-op when a waiting client joins again with nothing new", async () => {
+    mocks.lockedEntries = [{ id: 5, status: "waiting", note: "Keep me" }];
+    expect(await caller().join({ conversationId: 3 })).toEqual({
+      id: 5,
+      updated: false,
+    });
+    expect(mocks.updates).toHaveLength(0);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("leaves a live offer exactly as it was sent", async () => {
+    mocks.lockedEntries = [
+      {
+        id: 6,
+        status: "offered",
+        expiresAt: "2099-09-09 12:00:00",
+        note: "Old",
+      },
+    ];
+    expect(
+      await caller().join({
+        conversationId: 3,
+        note: "New",
+        serviceName: "Fine line",
+      })
+    ).toEqual({ id: 6, updated: false });
+    expect(mocks.updates).toHaveLength(0);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("starts a new entry once an offer has lapsed", async () => {
+    mocks.lockedEntries = [
+      { id: 6, status: "offered", expiresAt: "2000-01-01 00:00:00" },
+    ];
+    expect(await caller().join({ conversationId: 3, note: "Again" })).toEqual({
+      id: 7,
+      updated: true,
+    });
+    expect(mocks.updates).toHaveLength(0);
+  });
+
+  describe("racing another write for the artist lock", () => {
+    it("reads the client's entries with a lock, in this conversation only", async () => {
+      await caller().join({ conversationId: 3, note: "Hi" });
+      const read = new MySqlDialect().sqlToQuery(mocks.list.where as SQL);
+      expect(read.sql).toContain("`conversationId`");
+      expect(read.sql).toContain("`clientId`");
+      expect(read.params).toEqual([3, "client-a"]);
+    });
+
+    it("keeps an offer sent while it waited, though its snapshot still showed waiting", async () => {
+      mocks.entries = [{ id: 5, status: "waiting", note: "Old" }];
+      mocks.lockedEntries = [
+        { id: 5, status: "offered", expiresAt: "2099-09-09 12:00:00" },
+      ];
+      expect(
+        await caller().join({ conversationId: 3, note: "New note" })
+      ).toEqual({ id: 5, updated: false });
+      expect(mocks.insert).not.toHaveBeenCalled();
+      expect(mocks.updates).toHaveLength(0);
+    });
+
+    it("does not add a second entry when a double tap's first join committed while it waited", async () => {
+      mocks.entries = [];
+      mocks.lockedEntries = [{ id: 7, status: "waiting", note: "Hi" }];
+      expect(await caller().join({ conversationId: 3, note: "Hi" })).toEqual({
+        id: 7,
+        updated: true,
+      });
+      expect(mocks.insert).not.toHaveBeenCalled();
+    });
+
+    it("returns the artist's new offer, not a new entry, when a lapsed offer was re-sent while it waited", async () => {
+      mocks.entries = [
+        { id: 6, status: "offered", expiresAt: "2000-01-01 00:00:00" },
+      ];
+      mocks.lockedEntries = [
+        { id: 6, status: "offered", expiresAt: "2099-09-09 12:00:00" },
+      ];
+      expect(await caller().join({ conversationId: 3, note: "Again" })).toEqual(
+        { id: 6, updated: false }
+      );
+      expect(mocks.insert).not.toHaveBeenCalled();
+    });
+
+    it("says nothing was saved when the row stopped waiting before the update", async () => {
+      mocks.lockedEntries = [{ id: 5, status: "waiting", note: "Old" }];
+      mocks.affectedRows = 0;
+      expect(
+        await caller().join({ conversationId: 3, note: "New note" })
+      ).toEqual({ id: 5, updated: false });
+      expect(mocks.insert).not.toHaveBeenCalled();
+    });
+
+    it("keeps a live offer when the service named has since been hidden or renamed", async () => {
+      mocks.lockedEntries = [
+        { id: 6, status: "offered", expiresAt: "2099-09-09 12:00:00" },
+      ];
+      expect(
+        await caller().join({ conversationId: 3, serviceName: "Private flash" })
+      ).toEqual({ id: 6, updated: false });
+      expect(
+        await caller().join({ conversationId: 3, serviceName: "Half day" })
+      ).toEqual({ id: 6, updated: false });
+      expect(mocks.updates).toHaveLength(0);
+    });
+
+    it("still refuses an unknown service before changing a waiting entry", async () => {
+      mocks.lockedEntries = [{ id: 5, status: "waiting", note: "Old" }];
+      await expect(
+        caller().join({
+          conversationId: 3,
+          note: "New",
+          serviceName: "Half day",
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(mocks.updates).toHaveLength(0);
+      expect(mocks.insert).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not let the artist, or another client, join for someone", async () => {
+    await expect(
+      caller("artist-a", "artist").join({ conversationId: 3 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      caller("client-b").join({ conversationId: 3 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("reads services defensively", () => {
+    expect(findWaitlistService("not json", "Fine line")).toBeNull();
+    expect(findWaitlistService(null, "Fine line")).toBeNull();
+    expect(
+      findWaitlistService([{ name: "Odd", duration: "abc" }], "odd")
+    ).toEqual({ name: "Odd", durationHint: null });
+  });
+});
+
+describe("the waitlist list", () => {
+  const stored = {
+    id: 5,
+    conversationId: 3,
+    note: "Any Monday",
+    status: "waiting",
+    startsAt: null,
+    durationMinutes: null,
+    estimateCents: null,
+    depositCents: null,
+    expiresAt: null,
+    sessionPlanId: null,
+    createdAt: "2026-11-02 03:04:05",
+    serviceName: "Day session",
+    durationHint: 360,
+    clientId: "client-a",
+    artistId: "artist-a",
+    name: "Hana Sato",
+    avatar: "https://img/hana.jpg",
+    planStatus: null,
+  };
+  const scope = () => new MySqlDialect().sqlToQuery(mocks.list.where as SQL);
+
+  it("shows the artist who is waiting, for what, how long and since when", async () => {
+    mocks.listRows = [stored];
+    const [row] = await caller("artist-a", "artist").list();
+    expect(row).toMatchObject({
+      id: 5,
+      clientId: "client-a",
+      clientAvatar: "https://img/hana.jpg",
+      name: "Hana Sato",
+      serviceName: "Day session",
+      durationHint: 360,
+      createdAt: "2026-11-02T03:04:05.000Z",
+      expired: false,
+    });
+    expect(row).not.toHaveProperty("artistName");
+    expect(scope().sql).toMatch(/`artistId` = \?/);
+    expect(scope().params).toEqual(["artist-a"]);
+  });
+
+  it("shows a client only their own entries, with the artist and no client id", async () => {
+    mocks.listRows = [
+      { ...stored, name: "Kai Nakamura", avatar: "https://img/kai.jpg" },
+    ];
+    const rows = await caller("client-a").list();
+    expect(scope().sql).toMatch(/`clientId` = \?/);
+    expect(scope().params).toEqual(["client-a"]);
+    expect(rows[0]).toMatchObject({
+      artistName: "Kai Ink",
+      artistAvatar: "https://img/kai.jpg",
+      serviceName: "Day session",
+      durationHint: 360,
+    });
+    expect(rows[0]).not.toHaveProperty("clientId");
+    expect(rows[0]).not.toHaveProperty("clientAvatar");
+    expect(JSON.stringify(rows)).not.toContain("client-a");
+  });
+
+  it("shows older entries without the new details", async () => {
+    mocks.listRows = [
+      { ...stored, serviceName: null, durationHint: null, createdAt: null },
+    ];
+    const [row] = await caller("artist-a", "artist").list();
+    expect(row).toMatchObject({
+      serviceName: null,
+      durationHint: null,
+      createdAt: null,
+    });
+  });
+
+  it("names the artist by display name, then account name, for the client", async () => {
+    mocks.listRows = [{ ...stored, name: "Kai N" }];
+    mocks.artistNames = [
+      { userId: "artist-a", businessName: null, displayName: "Kai" },
+    ];
+    expect((await caller("client-a").list())[0].artistName).toBe("Kai");
+    mocks.artistNames = [];
+    expect((await caller("client-a").list())[0].artistName).toBe("Kai N");
+  });
+
+  it("lists each entry once, whatever settings rows the artist has", async () => {
+    mocks.listRows = [stored, { ...stored, id: 4 }];
+    const rows = await caller("client-a").list();
+    expect(rows.map(r => r.id)).toEqual([5, 4]);
+    expect(rows.map(r => r.artistName)).toEqual(["Kai Ink", "Kai Ink"]);
+  });
+
+  it("does not send the artist id to a client", async () => {
+    mocks.listRows = [stored];
+    const [row] = await caller("client-a").list();
+    expect(row).not.toHaveProperty("artistId");
   });
 });

@@ -23,7 +23,9 @@ import {
   type HomeSitting,
   type MiniDay,
   type Need,
+  type QuoteCard,
 } from "./homeData";
+import { openQuote } from "../quote";
 import { nb, type Load } from "./HomeTop";
 import { RemindForms } from "../sitting/RemindForms";
 
@@ -208,13 +210,35 @@ export function NeedsBody({
   needs,
   checkedProjects,
   onOpen,
+  quotes,
 }: {
   needs: Need[];
   /** Set when only this many projects' forms were checked. */
   checkedProjects?: number;
   /** Open the sitting in the Sitting sheet in place of following its link. */
   onOpen?: (sitting: HomeSitting) => void;
+  /**
+   * Quotes from quoteCards: the ones that need the artist (a hold ending, a quote that lapsed) are
+   * listed under the needs. Optional: without it Needs you is as before.
+   */
+  quotes?: QuoteCard[];
 }) {
+  const pressing = (quotes ?? []).filter(
+    q => q.phase === "lapsed" || q.phase === "ending"
+  );
+  if (pressing.length)
+    return (
+      <>
+        {needs.length ? (
+          <NeedsBody
+            needs={needs}
+            checkedProjects={checkedProjects}
+            onOpen={onOpen}
+          />
+        ) : null}
+        <QuotesBody quotes={pressing} />
+      </>
+    );
   if (!needs.length && checkedProjects != null)
     return (
       <p className="tf-home-line">
@@ -248,6 +272,53 @@ export function NeedsBody({
           ) : (
             <OpenNeed need={need} onOpen={onOpen} />
           )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/* ---------------------------------------------------------------- quotes waiting for a deposit */
+
+/**
+ * Quote postcards: each quote still waiting for its deposit, a hold that is ending, and a quote that
+ * lapsed with "Send again" (the Quote sheet, opened on that client's conversation). Nothing here names
+ * money. Empty: one calm line.
+ */
+export function QuotesBody({ quotes }: { quotes: QuoteCard[] }) {
+  if (!quotes.length)
+    return <p className="tf-home-line">No quotes are waiting for a deposit.</p>;
+  return (
+    <ul className="tf-home-needs" aria-label="Quotes waiting for a deposit">
+      {quotes.map(q => (
+        <li className="tf-home-need" key={`quote-${q.planId}`}>
+          <StatusDot tone={q.tone ?? undefined} ring={!q.tone} />
+          <div className="tf-home-need-main">
+            <span className="tf-home-need-title">{nb(q.title)}</span>
+            <span className="tf-home-need-detail">{nb(q.detail)}</span>
+          </div>
+          {q.phase === "lapsed" && q.conversationId ? (
+            <Button
+              small
+              aria-label={`Send ${q.first} a new quote`}
+              onClick={() =>
+                openQuote({
+                  conversationId: q.conversationId,
+                  clientId: q.clientId,
+                })
+              }
+            >
+              Send again
+            </Button>
+          ) : q.conversationId ? (
+            <Button
+              small
+              href={`/chat/${q.conversationId}`}
+              aria-label={`Open: ${q.title}`}
+            >
+              Open
+            </Button>
+          ) : null}
         </li>
       ))}
     </ul>

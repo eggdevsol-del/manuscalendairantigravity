@@ -19,6 +19,13 @@ const mocks = vi.hoisted(() => {
         }),
       }),
     }),
+    update: (table: unknown) => ({
+      set: (value: unknown) => ({
+        where: async (condition: unknown) => {
+          mocks.updates.push({ table, value, condition });
+        },
+      }),
+    }),
   });
   const mocks = {
     lead: vi.fn(),
@@ -29,6 +36,9 @@ const mocks = vi.hoisted(() => {
       checkout: { sessions: { retrieve: vi.fn(), expire: vi.fn() } },
     },
     createSession: vi.fn(),
+    /** Stands in for offerBalance's startOfferBalance when set. */
+    startOffer: null as null | ((...args: unknown[]) => Promise<unknown>),
+    updates: [] as { table: unknown; value: any; condition: unknown }[],
     settings,
     db,
   };
@@ -56,6 +66,17 @@ vi.mock("../services/paymentRequestClose", async importActual => ({
   ...(await importActual<object>()),
   openBalanceIntent: async () => null,
 }));
+vi.mock("../services/offerBalance", async importActual => {
+  const actual =
+    await importActual<typeof import("../services/offerBalance")>();
+  return {
+    ...actual,
+    startOfferBalance: (...args: unknown[]) =>
+      mocks.startOffer
+        ? mocks.startOffer(...args)
+        : (actual.startOfferBalance as (...a: unknown[]) => unknown)(...args),
+  };
+});
 import { funnelRouter } from "./funnel";
 import {
   createBalanceToken,
@@ -71,6 +92,9 @@ const caller = funnelRouter.createCaller({
 } as TrpcContext);
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.updates = [];
+  mocks.startOffer = null;
+  mocks.locked.mockImplementation(async () => []);
   mocks.settings.mockResolvedValue({
     subscriptionTier: "free",
     businessName: "Test artist",
@@ -120,13 +144,18 @@ describe("a /pay/ link", () => {
     clientId: "client-a",
     amountCents: 5000,
     status: "pending",
+    token: link,
     expiresAt: "2099-01-01 00:00:00",
     ...over,
+  });
+  let link: string;
+  beforeEach(() => {
+    link = createPaymentRequestToken(9);
   });
   it("reads as expired once it is marked expired", async () => {
     mocks.request.mockResolvedValue(request({ status: "expired" }));
     await expect(
-      caller.getPaymentRequestInfo({ token: createPaymentRequestToken(9) })
+      caller.getPaymentRequestInfo({ token: link })
     ).resolves.toEqual({ error: "expired" });
   });
   it("reads as expired while still pending past its 48 hours", async () => {
@@ -134,7 +163,7 @@ describe("a /pay/ link", () => {
       request({ expiresAt: "2026-01-01 00:00:00" })
     );
     await expect(
-      caller.getPaymentRequestInfo({ token: createPaymentRequestToken(9) })
+      caller.getPaymentRequestInfo({ token: link })
     ).resolves.toEqual({ error: "expired" });
     expect(mocks.appointment).not.toHaveBeenCalled();
   });
@@ -144,7 +173,7 @@ describe("a /pay/ link", () => {
     );
     await expect(
       caller.createPaymentRequestCheckout({
-        token: createPaymentRequestToken(9),
+        token: link,
       })
     ).resolves.toEqual({ error: "expired" });
     expect(mocks.appointment).not.toHaveBeenCalled();
@@ -298,8 +327,10 @@ describe("public balance claims", () => {
 
 describe("a /pay/ checkout made across the 48 hour mark", () => {
   it("is expired, never stored or handed out", async () => {
+    const link = createPaymentRequestToken(9);
     const pending = {
       id: 9,
+      token: link,
       appointmentId: 3,
       artistId: "artist-a",
       clientId: "client-a",
@@ -336,12 +367,385 @@ describe("a /pay/ checkout made across the 48 hour mark", () => {
         : [{ ...pending, expiresAt: "2026-01-01 00:00:00" }]
     );
     await expect(
-      caller.createPaymentRequestCheckout({
-        token: createPaymentRequestToken(9),
-      })
+      caller.createPaymentRequestCheckout({ token: link })
     ).resolves.toEqual({ error: "booking_changed" });
     expect(mocks.stripe.checkout.sessions.expire).toHaveBeenCalledWith(
       "cs_new"
     );
+  });
+});
+
+describe("Send again on a /pay/ link", () => {
+  const sitting = {
+    id: 3,
+    status: "completed",
+    startTime: "2026-12-24 01:30:00",
+    timeZone: "Australia/Melbourne",
+    totalExpectedAmountCents: 20000,
+    totalPaidAmountCents: 5000,
+  };
+  /** The request after Send again: it carries the newest token only. */
+  const rotated = (token: string, over: Record<string, unknown> = {}) => ({
+    id: 9,
+    appointmentId: 3,
+    artistId: "artist-a",
+    clientId: "client-a",
+    amountCents: 5000,
+    status: "pending",
+    token,
+    stripeCheckoutSessionId: null,
+    sendCount: 2,
+    seenAt: null,
+    expiresAt: "2099-01-01 00:00:00",
+    ...over,
+  });
+  // two correctly signed links for the same request, the older sent first
+  let oldLink: string;
+  let newLink: string;
+  beforeEach(async () => {
+    const { issuePaymentRequestToken } =
+      await import("../services/paymentRequestToken");
+    oldLink = issuePaymentRequestToken(9, Date.now() - 3_600_000).token;
+    newLink = issuePaymentRequestToken(9).token;
+    mocks.appointment.mockResolvedValue(sitting);
+    mocks.settings.mockResolvedValue({
+      subscriptionTier: "free",
+      stripeConnectAccountId: "acct_1",
+    });
+  });
+
+  it("reads the old link as expired once the request has a new one", async () => {
+    mocks.request.mockResolvedValue(rotated(newLink));
+    await expect(
+      caller.getPaymentRequestInfo({ token: oldLink })
+    ).resolves.toEqual({ error: "expired" });
+    expect(mocks.appointment).not.toHaveBeenCalled();
+  });
+
+  it("never opens a checkout on the old link", async () => {
+    mocks.request.mockResolvedValue(rotated(newLink));
+    await expect(
+      caller.createPaymentRequestCheckout({ token: oldLink })
+    ).resolves.toEqual({ error: "expired" });
+    expect(mocks.createSession).not.toHaveBeenCalled();
+  });
+
+  it("expires a session made on the old link when Send again lands meanwhile", async () => {
+    // the link was current when the client pressed pay...
+    mocks.request.mockResolvedValue(rotated(oldLink, { sendCount: 1 }));
+    mocks.createSession.mockResolvedValue({
+      sessionId: "cs_stale",
+      clientSecret: "secret",
+      url: null,
+    });
+    mocks.stripe.checkout.sessions.expire.mockResolvedValue({});
+    // ...and had been replaced by the time the row is read again under the lock
+    mocks.locked.mockImplementation(async table =>
+      table === schema.appointments ? [sitting] : [rotated(newLink)]
+    );
+    await expect(
+      caller.createPaymentRequestCheckout({ token: oldLink })
+    ).resolves.toEqual({ error: "booking_changed" });
+    expect(mocks.stripe.checkout.sessions.expire).toHaveBeenCalledWith(
+      "cs_stale"
+    );
+    expect(mocks.updates).toEqual([]);
+  });
+
+  it("opens the new link's checkout with its send count and expiry", async () => {
+    mocks.request.mockResolvedValue(rotated(newLink));
+    mocks.createSession.mockResolvedValue({
+      sessionId: "cs_new",
+      clientSecret: "secret",
+      url: null,
+    });
+    mocks.locked.mockImplementation(async table =>
+      table === schema.appointments ? [sitting] : [rotated(newLink)]
+    );
+    const result = await caller.createPaymentRequestCheckout({
+      token: newLink,
+    });
+    expect(result).toMatchObject({ clientSecret: "secret" });
+    expect(mocks.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendCount: 2,
+        linkExpiresAt: "2099-01-01 00:00:00",
+      })
+    );
+    // the artist's own fee and payout never reach the client
+    expect((result as any).fees).toEqual({
+      baseAmountCents: 5000,
+      platformFeeCents: expect.any(Number),
+      clientTotalCents: expect.any(Number),
+    });
+  });
+
+  it("with offers on, never opens an offer checkout on the old link", async () => {
+    const was = process.env.IVORY_OFFERS_ENABLED;
+    process.env.IVORY_OFFERS_ENABLED = "true";
+    try {
+      // the link was current when read, and replaced by the time it is read under the lock
+      mocks.request.mockResolvedValue(rotated(oldLink, { sendCount: 1 }));
+      mocks.locked.mockImplementation(async table =>
+        table === schema.appointments ? [sitting] : [rotated(newLink)]
+      );
+      await expect(
+        caller.createPaymentRequestCheckout({ token: oldLink })
+      ).resolves.toEqual({ error: "expired" });
+    } finally {
+      if (was === undefined) delete process.env.IVORY_OFFERS_ENABLED;
+      else process.env.IVORY_OFFERS_ENABLED = was;
+    }
+  });
+
+  it("with offers on, hands the client only their own fee lines from the offer checkout", async () => {
+    const was = process.env.IVORY_OFFERS_ENABLED;
+    process.env.IVORY_OFFERS_ENABLED = "true";
+    try {
+      mocks.request.mockResolvedValue(rotated(newLink));
+      mocks.locked.mockImplementation(async table =>
+        table === schema.appointments ? [sitting] : [rotated(newLink)]
+      );
+      // startOfferBalance's whole quote, as it comes back
+      mocks.startOffer = async () => ({
+        baseAmountCents: 4000,
+        platformFeeCents: 136,
+        artistFeeCents: 80,
+        clientTotalCents: 4136,
+        stripeApplicationFeeCents: 216,
+        artistPayoutCents: 3920,
+        due: 5000,
+        discountCents: 1000,
+        creditCents: 0,
+        cashCents: 4000,
+        totalCents: 4136,
+        tier: "free",
+        destination: "acct_secret",
+        ready: true,
+        original: null,
+        offerId: 4,
+        clientSecret: "pi_secret_x",
+        confirmed: false,
+      });
+      const result = (await caller.createPaymentRequestCheckout({
+        token: newLink,
+      })) as any;
+      expect(result.clientSecret).toBe("pi_secret_x");
+      expect(result.fees).toEqual({
+        baseAmountCents: 4000,
+        platformFeeCents: 136,
+        clientTotalCents: 4136,
+        discountCents: 1000,
+        creditCents: 0,
+      });
+      const text = JSON.stringify(result);
+      expect(text).not.toContain("acct_secret");
+      expect(text).not.toContain("artistFeeCents");
+      expect(text).not.toContain("artistPayoutCents");
+    } finally {
+      if (was === undefined) delete process.env.IVORY_OFFERS_ENABLED;
+      else process.env.IVORY_OFFERS_ENABLED = was;
+    }
+  });
+
+  it("gives the sitting time as an ISO instant and keeps the artist's fee lines private", async () => {
+    mocks.request.mockResolvedValue(rotated(newLink));
+    const info = await caller.getPaymentRequestInfo({ token: newLink });
+    expect(info).toMatchObject({ sessionDate: "2026-12-24T01:30:00Z" });
+    const fees = (info as any).fees;
+    expect(fees).not.toHaveProperty("artistFeeCents");
+    expect(fees).not.toHaveProperty("artistPayoutCents");
+    expect(fees).not.toHaveProperty("stripeApplicationFeeCents");
+    expect(Object.keys(fees).sort()).toEqual([
+      "baseAmountCents",
+      "clientTotalCents",
+      "platformFeeCents",
+    ]);
+  });
+});
+
+describe("markPaymentRequestSeen", () => {
+  const pending = (token: string, over: Record<string, unknown> = {}) => ({
+    id: 9,
+    appointmentId: 3,
+    artistId: "artist-a",
+    clientId: "client-a",
+    amountCents: 5000,
+    status: "pending",
+    token,
+    seenAt: null,
+    expiresAt: "2099-01-01 00:00:00",
+    ...over,
+  });
+  const seenWrites = () =>
+    mocks.updates.filter(u => u.table === schema.paymentRequests);
+  const as = (id: string | null) =>
+    funnelRouter.createCaller({
+      user: id
+        ? { id, role: id.startsWith("artist") ? "artist" : "user" }
+        : null,
+      req: {},
+      res: {},
+    } as unknown as TrpcContext);
+  let link: string;
+  beforeEach(() => {
+    link = createPaymentRequestToken(9);
+  });
+
+  it("sets the time once, only while the link is pending and unseen", async () => {
+    mocks.request.mockResolvedValue(pending(link));
+    await expect(
+      as(null).markPaymentRequestSeen({ token: link })
+    ).resolves.toEqual({ ok: true });
+    expect(seenWrites()).toHaveLength(1);
+    expect(seenWrites()[0].value.seenAt).toMatch(
+      /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/
+    );
+    // the write itself only lands on a pending, unseen row with this token
+    const { MySqlDialect } = await import("drizzle-orm/mysql-core");
+    const rendered = new MySqlDialect().sqlToQuery(
+      seenWrites()[0].condition as any
+    );
+    expect(rendered.sql).toContain("`seenAt` is null");
+    expect(rendered.params).toEqual(
+      expect.arrayContaining([9, link, "pending"])
+    );
+
+    mocks.request.mockResolvedValue(
+      pending(link, { seenAt: "2026-12-18 09:00:00" })
+    );
+    await as("client-a").markPaymentRequestSeen({ token: link });
+    expect(seenWrites()).toHaveLength(1);
+  });
+
+  it("ignores a wrong, unreadable or replaced token, answering the same", async () => {
+    mocks.request.mockResolvedValue(pending(link));
+    const { issuePaymentRequestToken } =
+      await import("../services/paymentRequestToken");
+    const replaced = issuePaymentRequestToken(9, Date.now() - 60_000).token;
+    for (const token of [
+      "nonsense",
+      `${link.slice(0, -1)}${link.endsWith("a") ? "b" : "a"}`,
+      replaced,
+    ])
+      await expect(as(null).markPaymentRequestSeen({ token })).resolves.toEqual(
+        { ok: true }
+      );
+    expect(seenWrites()).toEqual([]);
+  });
+
+  it("ignores paid, closed and expired links", async () => {
+    for (const status of ["paid", "cancelled", "expired"]) {
+      mocks.request.mockResolvedValue(pending(link, { status }));
+      await expect(
+        as(null).markPaymentRequestSeen({ token: link })
+      ).resolves.toEqual({ ok: true });
+    }
+    expect(seenWrites()).toEqual([]);
+  });
+
+  it("does not count the artist opening their own link", async () => {
+    mocks.request.mockResolvedValue(pending(link));
+    await as("artist-a").markPaymentRequestSeen({ token: link });
+    expect(seenWrites()).toEqual([]);
+  });
+
+  it("is not set by reading the link (previews and mail scanners)", async () => {
+    mocks.request.mockResolvedValue(pending(link));
+    mocks.appointment.mockResolvedValue({
+      id: 3,
+      startTime: "2026-12-24 01:30:00",
+      totalExpectedAmountCents: 20000,
+    });
+    await caller.getPaymentRequestInfo({ token: link });
+    expect(seenWrites()).toEqual([]);
+  });
+});
+
+describe("the payment link's Checkout Session", () => {
+  it("expires with the link, at most 24 h and at least 30 min from now", async () => {
+    const { paymentRequestSessionWindow } =
+      await vi.importActual<typeof import("../services/stripe")>(
+        "../services/stripe"
+      );
+    const now = new Date("2026-12-18T10:04:00Z");
+    const at = (d: string) => Date.parse(d) / 1000;
+    const nowS = now.getTime() / 1000;
+    // a link with 40 hours left: capped at 24 h
+    const far = paymentRequestSessionWindow("2026-12-20 02:04:00", now);
+    expect(far.expiresAt).toBeLessThanOrEqual(nowS + 24 * 3600);
+    expect(far.expiresAt).toBeGreaterThan(nowS + 23.8 * 3600);
+    // a link with 5 hours left: ends with the link
+    expect(
+      paymentRequestSessionWindow("2026-12-18 15:04:00", now).expiresAt
+    ).toBe(at("2026-12-18T15:04:00Z"));
+    // a link with 10 minutes left: Stripe's 30 minute minimum
+    const near = paymentRequestSessionWindow("2026-12-18 10:14:00", now);
+    expect(near.expiresAt).toBeGreaterThanOrEqual(nowS + 30 * 60 + 120);
+    expect(near.expiresAt).toBeLessThanOrEqual(nowS + 42 * 60);
+    // the last moment of a slot still leaves Stripe's 30 minutes with two to spare
+    const slotEnd = new Date("2026-12-18T10:09:59.800Z");
+    const late = paymentRequestSessionWindow("2026-12-18 10:14:00", slotEnd);
+    expect(late.expiresAt - slotEnd.getTime() / 1000).toBeGreaterThanOrEqual(
+      30 * 60 + 120
+    );
+    // and the first moment of a slot keeps under Stripe's 24 hours with two to spare
+    const slotStart = new Date("2026-12-18T10:00:00Z");
+    const longest = paymentRequestSessionWindow(null, slotStart);
+    expect(longest.expiresAt - slotStart.getTime() / 1000).toBeLessThanOrEqual(
+      24 * 3600 - 120
+    );
+    // no link expiry known: 24 h
+    expect(paymentRequestSessionWindow(null, now).expiresAt).toBe(
+      far.expiresAt
+    );
+    // the same answer for every call in the same ten minutes, so a retry matches its key
+    expect(
+      paymentRequestSessionWindow(
+        "2026-12-20 02:04:00",
+        new Date("2026-12-18T10:09:59Z")
+      )
+    ).toEqual(far);
+  });
+
+  it("keys the session by send count, so Send again never replays a dead session", async () => {
+    const actual =
+      await vi.importActual<typeof import("../services/stripe")>(
+        "../services/stripe"
+      );
+    const create = vi
+      .spyOn(actual.stripe.checkout.sessions, "create")
+      .mockResolvedValue({
+        id: "cs_x",
+        url: null,
+        client_secret: "secret",
+      } as any);
+    const base = {
+      requestId: 9,
+      appointmentId: 3,
+      amountCents: 5000,
+      platformFeeCents: 170,
+      artistFeeCents: 0,
+      clientTotalCents: 5170,
+      clientEmail: "",
+      artistName: "Artist",
+      tier: "free",
+      token: "t",
+      linkExpiresAt: "2026-12-18 15:04:00",
+      now: new Date("2026-12-18T10:04:00Z"),
+    };
+    await actual.createPaymentRequestCheckoutSession({ ...base, sendCount: 1 });
+    await actual.createPaymentRequestCheckoutSession({ ...base, sendCount: 2 });
+    const [first, second] = create.mock.calls;
+    expect(first[1]?.idempotencyKey).toMatch(
+      /^payment-request:9:1:initial:5170:/
+    );
+    expect(second[1]?.idempotencyKey).toMatch(
+      /^payment-request:9:2:initial:5170:/
+    );
+    expect(first[0]).toMatchObject({
+      expires_at: Date.parse("2026-12-18T15:04:00Z") / 1000,
+    });
+    create.mockRestore();
   });
 });

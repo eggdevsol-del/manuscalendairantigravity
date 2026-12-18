@@ -67,6 +67,16 @@ export interface LedgerEntry {
   clientName?: string | null;
   /** The artist's own purchase from a supplier: spending, not a payment to them. */
   isSupplyPurchase?: boolean | null;
+  /** The sitting it was for, when the row has one. */
+  bookingId?: number | null;
+  /** Every sitting it was for: one, or each sitting a plan deposit paid for together. */
+  bookingIds?: readonly number[] | null;
+  clientId?: string | null;
+  /** The plan the artist was on when the money came in. */
+  tier?: string | null;
+  metadata?: Record<string, unknown> | null;
+  /** On a refund: the ledger row of the payment it gave back, when it is on the ledger. */
+  originalLedgerId?: number | null;
 }
 
 export interface PaymentView {
@@ -100,6 +110,10 @@ export interface PaymentView {
   state: string;
   /** The ledger's payout status as the server sent it ("pending" when it sent none). */
   payoutStatus: string;
+  /** What it was for: the sittings it paid, oldest id first (none for a shop order or voucher). */
+  sittingIds: number[];
+  /** On a refund: the payment it gave back, when that is on the ledger. */
+  originalLedgerId: number | null;
 }
 
 const WHAT: Record<string, string> = {
@@ -190,7 +204,29 @@ export function readPayment(e: LedgerEntry): PaymentView | null {
     tone,
     state,
     payoutStatus: e.payoutStatus || "pending",
+    sittingIds: sittingsOf(e),
+    originalLedgerId:
+      isRefund && typeof e.originalLedgerId === "number"
+        ? e.originalLedgerId
+        : null,
   };
+}
+
+/** The sittings a row paid for: the server's list, else its one sitting, else none. */
+function sittingsOf(e: LedgerEntry): number[] {
+  const ids = (e.bookingIds?.length ? e.bookingIds : [e.bookingId]).filter(
+    (id): id is number => typeof id === "number" && id > 0
+  );
+  return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+/** A payment from the loaded rows by its ledger id, for "See the first payment" on a refund. */
+export function paymentById(
+  payments: readonly PaymentView[],
+  id: number | null
+): PaymentView | null {
+  if (id == null) return null;
+  return payments.find(p => p.id === id) ?? null;
 }
 
 export function readPayments(entries: readonly LedgerEntry[]): PaymentView[] {
@@ -438,3 +474,35 @@ export const CROSSOVER_CENTS = Math.ceil(
 /** Days in the last 30 back from now, as a range for the calendar. */
 export const daysBack = (now: number, days: number) =>
   midnight(now) - days * DAY;
+
+/* ---------------------------------------------------------------- quotes */
+/** A row of sessionPlans.artistBoard: one proposed sitting of a quote still waiting for a deposit. */
+export interface BoardItem {
+  planId: number;
+  startsAt: string;
+  durationMinutes?: number | null;
+  status?: string | null;
+  /** When the quote stops holding its dates; null when it holds until the deposit is paid. */
+  expiresAt?: string | null;
+}
+
+/**
+ * How many quotes are waiting for their deposit with a sitting still ahead ("2 on a quote"). Counted
+ * by quote, not by sitting, and never as money: nothing is booked until the deposit is paid. A quote
+ * that lapsed is left out, and so is one whose hold has run out but the lapse step has not marked yet.
+ */
+export function quotesWaiting(
+  items: readonly BoardItem[] | null | undefined,
+  now: number
+): number {
+  const plans = new Set<number>();
+  for (const item of items ?? []) {
+    if (item.status && item.status !== "pending") continue;
+    if (item.expiresAt && instant(item.expiresAt).getTime() <= now) continue;
+    const start = instant(item.startsAt).getTime();
+    if (!Number.isFinite(start)) continue;
+    const end = start + Math.max(0, item.durationMinutes ?? 0) * 60000;
+    if (end > now) plans.add(item.planId);
+  }
+  return plans.size;
+}

@@ -10,9 +10,11 @@ import { Icon, type IconName } from "../icons";
 import { readableError } from "../useConfirmed";
 import { formatAud } from "../money";
 import { fmtDate, fmtDay, fmtTime } from "../home/homeData";
+import { openSitting } from "../sitting";
 import {
   bookingFeeWords,
   byDay,
+  paymentById,
   planFeeLine,
   type PaymentView,
 } from "./moneyData";
@@ -122,10 +124,20 @@ function amountWords(cents: number, currency: string) {
 export function PaymentSheet({
   payment,
   onClose,
+  payments,
+  onOpenPayment,
 }: {
   payment: PaymentView | null;
   onClose: () => void;
+  /** The payments loaded on the screen: a refund's first payment is found among them. */
+  payments?: readonly PaymentView[];
+  /** Show another payment in this sheet (a refund's first payment). */
+  onOpenPayment?: (p: PaymentView) => void;
 }) {
+  const original =
+    payment && payments && onOpenPayment
+      ? paymentById(payments, payment.originalLedgerId)
+      : null;
   return (
     <FlowSheet
       open={!!payment}
@@ -134,13 +146,31 @@ export function PaymentSheet({
       className="tf-sheet--money"
     >
       {payment ? (
-        <PaymentBody key={payment.id} p={payment} onClose={onClose} />
+        <PaymentBody
+          key={payment.id}
+          p={payment}
+          onClose={onClose}
+          onSeeFirst={
+            original && onOpenPayment
+              ? () => onOpenPayment(original)
+              : undefined
+          }
+        />
       ) : null}
     </FlowSheet>
   );
 }
 
-function PaymentBody({ p, onClose }: { p: PaymentView; onClose: () => void }) {
+function PaymentBody({
+  p,
+  onClose,
+  onSeeFirst,
+}: {
+  p: PaymentView;
+  onClose: () => void;
+  /** Opens the payment this refund gave back, when it is loaded. */
+  onSeeFirst?: () => void;
+}) {
   const now = Date.now();
   const [asking, setAsking] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
@@ -236,7 +266,11 @@ function PaymentBody({ p, onClose }: { p: PaymentView; onClose: () => void }) {
 
   let refundArea = null;
   if (p.isRefund)
-    refundArea = (
+    refundArea = onSeeFirst ? (
+      <Button block icon="refund" onClick={onSeeFirst}>
+        See the first payment
+      </Button>
+    ) : (
       <p className="tf-money-note">
         This is a refund. The payment it came from is listed separately, on the
         day it was paid.
@@ -434,6 +468,38 @@ function PaymentBody({ p, onClose }: { p: PaymentView; onClose: () => void }) {
           }
         />
       </Card>
+      {p.sittingIds.length ? (
+        <Card className="tf-money-card" aria-label="What it was for">
+          {p.sittingIds.map((id, i) => (
+            <Row
+              key={id}
+              lead={
+                <span className="tf-money-ico">
+                  <Icon name="calendar" size={20} />
+                </span>
+              }
+              title={
+                p.sittingIds.length > 1
+                  ? `Sitting ${i + 1} of ${p.sittingIds.length}`
+                  : "The sitting"
+              }
+              sub={
+                i === 0
+                  ? p.sittingIds.length > 1
+                    ? "What it was for: paid together"
+                    : "What it was for"
+                  : undefined
+              }
+              chevron
+              label={`What it was for: open ${p.sittingIds.length > 1 ? `sitting ${i + 1} of ${p.sittingIds.length}` : "the sitting"}`}
+              onClick={() => {
+                onClose();
+                openSitting({ appointmentId: id });
+              }}
+            />
+          ))}
+        </Card>
+      ) : null}
       {refundArea}
     </div>
   );

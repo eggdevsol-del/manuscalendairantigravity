@@ -85,6 +85,7 @@ export const CONTROL_MUTATIONS = [
   "messages.declineProposal",
   "sessionPlans.create",
   "sessionPlans.decline",
+  "sessionPlans.remind",
   "artistSettings.connectStripe",
   "artistSettings.submitStripeOnboarding",
   "artistSettings.updatePayoutSchedule",
@@ -104,6 +105,7 @@ export const CONTROL_MUTATIONS = [
   "appointments.cancelSession",
   "appointments.cancelProjectSessions",
   "dashboard.requestPayment",
+  "dashboard.resendPaymentRequest",
   "designBrief.generate",
   "designBrief.regenerate",
 ] as const;
@@ -217,6 +219,11 @@ export function practiceSessions(s: PracticeState) {
               id: 1,
               amountCents: s.booking.price - s.booking.paid,
               expiresAt: null,
+              // the artist's tracking, as projects.summary gives it: when it went and how often
+              createdAt: s.sandbox?.request?.firstSentAt ?? null,
+              lastSentAt: s.sandbox?.request?.sentAt ?? null,
+              sendCount: s.sandbox?.request?.sendCount ?? 1,
+              seenAt: null,
             }
           : null,
       clientArrived: arrival.clientArrived,
@@ -742,6 +749,16 @@ export function mutatePracticeControl(
     case "sessionPlans.decline":
       s.booking.status = "declined";
       break;
+    case "sessionPlans.remind": {
+      // as the server: the quote records when it was reminded; nothing is sent from practice
+      const nudgedAt = new Date().toISOString();
+      if (b.plans?.[0]) b.plans[0] = { ...b.plans[0], nudgedAt };
+      s.notifications.push(
+        "Push preview · Your quote is waiting. Pay the deposit to book the dates. No notification sent."
+      );
+      data = { nudgedAt };
+      break;
+    }
     case "sessionPlans.create": {
       const v = z
         .object({
@@ -853,6 +870,18 @@ export function mutatePracticeControl(
           sessionIndex: i + 1,
         })),
         requiresDeposit: true,
+        // as the server: while the artist holds quoted dates, until the hold ends or the first sitting
+        expiresAt: (() => {
+          const hours = Number(
+            ({ ...defaultSettings, ...b.settings } as any).quoteHoldHours
+          );
+          if (!(hours > 0)) return null;
+          const first = Math.min(...v.sessions.map(a => +new Date(a.startsAt)));
+          return new Date(
+            Math.min(Date.now() + hours * 3600000, first)
+          ).toISOString();
+        })(),
+        nudgedAt: null,
       };
       if (offer) {
         offer.status = "awaiting_deposit";
@@ -980,8 +1009,51 @@ export function mutatePracticeControl(
           id: Number(raw.appointmentId) || 1,
           at: new Date().toISOString(),
         };
+      {
+        const sentAt = new Date().toISOString();
+        b.request = { firstSentAt: sentAt, sentAt, sendCount: 1 };
+      }
       data = { id: 1, success: true };
       break;
+    case "dashboard.resendPaymentRequest": {
+      // the server's limits: an hour between sends and five sends in all; nothing reaches anyone
+      if (s.booking.status !== "awaiting final payment")
+        throw new Error("This link was closed. Send a new one.");
+      const now = new Date();
+      const last = b.request?.sentAt ? new Date(b.request.sentAt) : null;
+      if (last && now.getTime() - last.getTime() < 60 * 60 * 1000) {
+        const next = new Date(last.getTime() + 60 * 60 * 1000);
+        const at = new Intl.DateTimeFormat("en-AU", {
+          timeZone: b.timeZone ?? "Australia/Brisbane",
+          hour: "numeric",
+          minute: "2-digit",
+        }).format(next);
+        throw new Error(
+          `This link was sent less than an hour ago. You can send it again from ${at}.`
+        );
+      }
+      const sendCount = (b.request?.sendCount ?? 1) + 1;
+      if (sendCount > 5)
+        throw new Error(
+          "This link has been sent 5 times. Message them in the thread instead."
+        );
+      const sentAt = now.toISOString();
+      b.request = {
+        firstSentAt: b.request?.firstSentAt ?? sentAt,
+        sentAt,
+        sendCount,
+      };
+      s.notifications.push(
+        "Push preview · A new payment link for your sitting. No notification sent."
+      );
+      data = {
+        paymentUrl: "https://www.tattoi.app/pay/practice",
+        expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString(),
+        lastSentAt: sentAt,
+        sendCount,
+      };
+      break;
+    }
     case "appointments.reschedule": {
       const start = z.coerce.date().parse(raw.newStartTime);
       if (start <= new Date()) throw new Error("Choose a future time.");

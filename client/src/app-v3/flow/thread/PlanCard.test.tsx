@@ -33,6 +33,7 @@ vi.mock("@/lib/trpc", () => {
         getById: query(() => m.plan),
         decline: mutation("sessionPlans.decline"),
         withdraw: mutation("sessionPlans.withdraw"),
+        remind: mutation("sessionPlans.remind"),
       },
       projects: {
         summary: query(() => ({ sessions: m.sessions, location: null })),
@@ -50,6 +51,7 @@ vi.mock("../../pages/Checkout", () => ({
 import { ToastHost, UNDO_MS, resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
 import { PlanCard } from "./PlanCard";
+import { closeQuote, quoteStore } from "../quote/quoteStore";
 
 const item = (i: number) => ({
   id: i,
@@ -107,6 +109,7 @@ afterEach(() => {
   act(() => {
     resetHeld();
     resetToasts();
+    closeQuote();
   });
   vi.useRealTimers();
 });
@@ -243,5 +246,143 @@ describe("a quote in the thread", () => {
       screen.getByText("Balance still to pay").nextSibling
     ).toHaveTextContent("A$600.00");
     expect(screen.queryByRole("button", { name: /Decline/ })).toBeNull();
+  });
+});
+
+describe("a quote that holds its dates", () => {
+  const soon = (h: number) => new Date(Date.now() + h * 3600000).toISOString();
+
+  it("tells the client to pay by the deadline, and the artist until when the dates are held", () => {
+    m.plan = { ...pending(), expiresAt: soon(20) };
+    show();
+    expect(screen.getByText(/^Pay by /)).toBeInTheDocument();
+    expect(screen.getByText(/to keep these dates/)).toBeInTheDocument();
+  });
+
+  it("says pay by on an itemised quote too (one made with an offer)", () => {
+    m.plan = {
+      ...pending(),
+      expiresAt: soon(20),
+      offerSummary: {
+        originalTotalEstimateCents: 160000,
+        discountCents: 0,
+        creditCents: 0,
+      },
+    };
+    show();
+    expect(screen.getByText("Quote total")).toBeInTheDocument();
+    expect(screen.getByText(/^Pay by /)).toBeInTheDocument();
+    show("artist");
+    expect(screen.getByText(/^Dates held until /)).toBeInTheDocument();
+  });
+
+  it("shows the artist the hold, the last reminder and Remind now, which asks the server", async () => {
+    m.plan = {
+      ...pending(),
+      expiresAt: soon(20),
+      nudgedAt: new Date(Date.now() - 13 * 3600000).toISOString(),
+    };
+    show("artist");
+    expect(screen.getByText(/^Dates held until /)).toBeInTheDocument();
+    expect(screen.getByText(/^Reminded /)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remind Sam to pay the deposit" })
+      );
+    });
+    expect(m.calls).toEqual([
+      { path: "sessionPlans.remind", input: { sessionPlanId: 5 } },
+    ]);
+    expect(screen.getByText("Reminder sent to Sam")).toBeInTheDocument();
+  });
+
+  it("keeps Remind now closed within 12 hours of the last reminder", () => {
+    m.plan = {
+      ...pending(),
+      expiresAt: soon(20),
+      nudgedAt: new Date(Date.now() - 3600000).toISOString(),
+    };
+    show("artist");
+    expect(
+      screen.getByRole("button", {
+        name: "Remind now. Sam was reminded in the last 12 hours",
+      })
+    ).toBeDisabled();
+  });
+
+  it("is never reminded by the client", () => {
+    m.plan = { ...pending(), expiresAt: soon(20) };
+    show();
+    expect(screen.queryByRole("button", { name: /Remind/ })).toBeNull();
+  });
+
+  it("reads as lapsed once its hold ran out, with nothing to pay or remind", () => {
+    m.plan = { ...pending(), expiresAt: soon(-1) };
+    show();
+    expect(
+      screen.getByText("Lapsed, the dates are free again")
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Nothing was charged/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Review and/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Decline/ })).toBeNull();
+  });
+
+  it("keeps saying confirming when a payment is on its way, even past the hold", () => {
+    m.plan = {
+      ...pending(),
+      expiresAt: soon(-1),
+      requiresDeposit: false,
+      paymentState: "processing",
+    };
+    show();
+    expect(
+      screen.getByText("Payment confirming. Please don’t pay again.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Lapsed/)).toBeNull();
+  });
+
+  it("shows a lapsed quote to the artist with no Remind now or Withdraw", () => {
+    m.plan = { ...pending(), status: "lapsed", requiresDeposit: false };
+    show("artist");
+    expect(
+      screen.getByText("Lapsed, the dates are free again")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Remind|Withdraw|Change the quote/ })
+    ).toBeNull();
+  });
+
+  it("lets the artist change a waiting quote, opening the Quote sheet to replace this one", () => {
+    show("artist");
+    act(() => {
+      fireEvent.click(
+        screen.getByRole("button", { name: /^Change the quote/ })
+      );
+    });
+    expect(quoteStore.get()).toMatchObject({
+      conversationId: 102,
+      replacesPlanId: 5,
+    });
+    // nothing reaches the server until the new quote is sent from the sheet
+    expect(m.calls).toEqual([]);
+  });
+
+  it("never offers the client a way to change the quote", () => {
+    show("client");
+    expect(
+      screen.queryByRole("button", { name: /Change the quote/ })
+    ).toBeNull();
+  });
+
+  it("says a quote replaced in one step was replaced, not withdrawn", () => {
+    m.plan = {
+      ...pending(),
+      status: "withdrawn",
+      requiresDeposit: false,
+      replacedBy: 9,
+    };
+    show();
+    expect(screen.getByText("Replaced by a new quote")).toBeInTheDocument();
+    expect(screen.queryByText("Withdrawn")).toBeNull();
   });
 });

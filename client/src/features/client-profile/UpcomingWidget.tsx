@@ -1,13 +1,18 @@
 /**
  * UpcomingWidget.tsx
  * Compact home-page widget showing the next 1-2 upcoming appointments.
- * Now also shows pending payment request banners.
+ * Now also shows pending payment request banners, with the total the client pays (booking fee
+ * included). Lapsed links are not shown.
  */
 import { format } from "date-fns";
 import { Calendar, DollarSign, Clock, CreditCard } from "lucide-react";
 import { Button } from "@/components/ui";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
+import {
+  paymentRequestAmount,
+  paymentRequestLapsed,
+} from "@/components/PaymentRequestBanner";
 
 interface UpcomingWidgetProps {
   upcoming: any[];
@@ -30,14 +35,15 @@ export function UpcomingWidget({ upcoming }: UpcomingWidgetProps) {
     number,
     NonNullable<typeof paymentRequests>[number]
   >();
-  if (paymentRequests) {
-    for (const pr of paymentRequests) {
-      requestsByApptId.set(pr.appointmentId, pr);
-    }
+  // a link past its expiry is gone, even between two reads of the list
+  const openRequests = (paymentRequests ?? []).filter(
+    pr => !paymentRequestLapsed(pr)
+  );
+  for (const pr of openRequests) {
+    requestsByApptId.set(pr.appointmentId, pr);
   }
 
-  if (items.length === 0 && (!paymentRequests || paymentRequests.length === 0))
-    return null;
+  if (items.length === 0 && openRequests.length === 0) return null;
 
   return (
     <div className="space-y-3">
@@ -119,11 +125,7 @@ export function UpcomingWidget({ upcoming }: UpcomingWidgetProps) {
                       className="text-sm font-semibold"
                       style={{ color: "#f2ca5c" }}
                     >
-                      $
-                      {(pendingRequest.amountCents / 100).toLocaleString(
-                        "en-AU"
-                      )}{" "}
-                      payment requested
+                      Payment requested · {paymentRequestAmount(pendingRequest)}
                     </span>
                   </div>
                   <span

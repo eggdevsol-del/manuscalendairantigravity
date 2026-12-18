@@ -42,7 +42,14 @@ vi.mock("@/features/onboarding/ArtistSetupContext", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
-    useUtils: () => ({}),
+    // the page tells the server a payable link was opened (funnel.markPaymentRequestSeen)
+    useUtils: () => ({
+      client: {
+        funnel: {
+          markPaymentRequestSeen: { mutate: async () => ({ ok: true }) },
+        },
+      },
+    }),
     offers: {
       list: h.query(() => ({ enabled: false })),
       balanceQuote: h.query(() => undefined),

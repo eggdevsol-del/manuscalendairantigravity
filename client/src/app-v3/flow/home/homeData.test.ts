@@ -15,6 +15,7 @@ import {
   nowCards,
   nowPhase,
   pickNow,
+  quoteCards,
   readCalendar,
   receivedThisWeek,
   requestCards,
@@ -499,3 +500,99 @@ describe("requests and money", () => {
 // the type is part of the kit's surface: a sitting can be built by hand in other tests
 const _shape: HomeSitting = hana();
 void _shape;
+
+describe("quotes waiting for a deposit", () => {
+  const NOW = Date.parse("2027-03-10T02:00:00Z");
+  const H = 3600000;
+  const iso = (t: number) => new Date(t).toISOString();
+  const row = (planId: number, over: Record<string, unknown> = {}) => ({
+    planId,
+    conversationId: 40 + planId,
+    clientId: `c${planId}`,
+    clientName: "Mia Rowe",
+    sessionIndex: 1,
+    startsAt: iso(NOW + 10 * 24 * H),
+    durationMinutes: 180,
+    createdAt: iso(NOW - 10 * H),
+    expiresAt: null,
+    nudgedAt: null,
+    hasCheckout: false,
+    status: "pending",
+    lapsedAt: null,
+    requoted: false,
+    ...over,
+  });
+
+  it("reads each quote's phase from its hold, most pressing first, one card per quote", () => {
+    const cards = quoteCards(
+      [
+        row(1),
+        row(1, { sessionIndex: 2, startsAt: iso(NOW + 17 * 24 * H) }),
+        // 48 h hold, 10 h in
+        row(2, { expiresAt: iso(NOW + 38 * H) }),
+        // 48 h hold, 30 h in: past half-way
+        row(3, { createdAt: iso(NOW - 30 * H), expiresAt: iso(NOW + 18 * H) }),
+        // run out, not yet closed by the server
+        row(4, { expiresAt: iso(NOW - H) }),
+        row(5, { status: "lapsed", lapsedAt: iso(NOW - 24 * H) }),
+        row(6, { status: "lapsed", requoted: true }),
+      ],
+      NOW
+    );
+    expect(cards.map(c => [c.planId, c.phase, c.tone])).toEqual([
+      [4, "lapsed", "attention"],
+      [5, "lapsed", "attention"],
+      [3, "ending", "attention"],
+      [2, "held", "waiting"],
+      [1, "waiting", "waiting"],
+      [6, "requoted", null],
+    ]);
+    expect(cards.find(c => c.planId === 1)!.sittings).toBe(2);
+    expect(cards.find(c => c.planId === 5)!).toMatchObject({
+      title: "Mia’s quote lapsed",
+      detail: "The dates are free again. Send it again if they still want it",
+    });
+    expect(cards.find(c => c.planId === 1)!.title).toBe(
+      "Mia has not paid the deposit yet"
+    );
+  });
+
+  it("says when a hold ends and whether the client was reminded", () => {
+    const [ending] = quoteCards(
+      [row(3, { createdAt: iso(NOW - 30 * H), expiresAt: iso(NOW + 18 * H) })],
+      NOW
+    );
+    expect(ending.title).toBe(
+      `Mia’s hold ends ${fmtDayTime(NOW + 18 * H, NOW).replace(/^(Today|Tomorrow)/, d => d.toLowerCase())}`
+    );
+    expect(ending.detail).toBe("No deposit yet, not reminded");
+    const [reminded] = quoteCards(
+      [
+        row(3, {
+          createdAt: iso(NOW - 30 * H),
+          expiresAt: iso(NOW + 18 * H),
+          nudgedAt: iso(NOW - 2 * H),
+        }),
+      ],
+      NOW
+    );
+    expect(reminded.detail).toBe(
+      `No deposit yet, reminded ${fmtAgo(NOW - 2 * H, NOW).toLowerCase()}`
+    );
+    // 12 hours or less left is ending, whatever the half-way point
+    const [late] = quoteCards(
+      [row(7, { createdAt: iso(NOW - H), expiresAt: iso(NOW + 11 * H) })],
+      NOW
+    );
+    expect(late.phase).toBe("ending");
+  });
+
+  it("names no money, and ignores rows it cannot read", () => {
+    const cards = quoteCards(
+      [row(1), row(2, { startsAt: "soon" }), { planId: "x" }],
+      NOW
+    );
+    expect(cards.map(c => c.planId)).toEqual([1]);
+    for (const c of cards) expect(`${c.title} ${c.detail}`).not.toMatch(/\$/);
+  });
+});

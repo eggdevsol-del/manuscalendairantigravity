@@ -65,6 +65,28 @@ const PAYMENT_METHODS = [
   { id: "cash" as const, label: "Cash", icon: DollarSign },
 ] as const;
 
+/** The server's own words for a refusal ("You can check in on the day of your sitting."), or null
+ *  when the error is not one a person should read. */
+function refusalOf(error: unknown): string | null {
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message: unknown }).message).trim()
+      : "";
+  if (!message || message.length > 140 || /[{}<>]|\bat\s+\S+:\d+/.test(message))
+    return null;
+  return message;
+}
+
+const Refusal = ({ words }: { words: string | null }) =>
+  words ? (
+    <p
+      role="alert"
+      className="text-xs font-semibold text-[var(--color-status-danger-text)]"
+    >
+      {words}
+    </p>
+  ) : null;
+
 const StepContainer = ({
   children,
   stepKey,
@@ -173,9 +195,14 @@ export function AppointmentCheckInModal({
   const [useCustomAmount, setUseCustomAmount] = useState(false);
   const [customAmount, setCustomAmount] = useState("");
   const [retryCount, setRetryCount] = useState(0);
+  /** The server's refusal of the last step, shown where the artist acted (Arrived off the day). */
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const cancelSession = trpc.appointments.cancelSession.useMutation();
 
   const isPending =
-    updateAppointment.isLoading || updateAppointment.status === "loading";
+    updateAppointment.isLoading ||
+    updateAppointment.status === "loading" ||
+    cancelSession.isPending;
 
   // Fetch artist's enabled payment methods
   const { data: paymentSettings } = trpc.paymentMethodSettings.get.useQuery(
@@ -196,6 +223,7 @@ export function AppointmentCheckInModal({
         id: appointment.id,
         ...data,
       });
+      setRefusal(null);
       await updateAppointment.mutateAsync({
         id: appointment.id,
         ...data,
@@ -213,17 +241,19 @@ export function AppointmentCheckInModal({
           error.shape.message
         );
       }
-      toast.error("Failed to update appointment. Please try again.");
+      const words = refusalOf(error);
+      setRefusal(words);
+      toast.error(words ?? "Failed to update appointment. Please try again.");
       throw error;
     }
   };
 
   // ── Step handlers ──────────────────────────────────
 
+  // The server records the arrival time itself, and only on the sitting's day.
   const handleArrivalYes = async () => {
     await handleUpdate({
       clientArrived: 1,
-      actualStartTime: appointment.startTime,
       status: "confirmed",
     });
     setStep("done");
@@ -238,9 +268,18 @@ export function AppointmentCheckInModal({
     }
   };
 
+  // Cancelling goes through the one guarded path: payment links closed and the client told.
   const handleArrivalRescheduled = async () => {
-    await handleUpdate({ status: "cancelled" });
-    setStep("done");
+    try {
+      setRefusal(null);
+      await cancelSession.mutateAsync({ appointmentId: appointment.id });
+      toast.success("Sitting cancelled");
+      setStep("done");
+    } catch (error) {
+      const words = refusalOf(error);
+      setRefusal(words);
+      toast.error(words ?? "Could not cancel the sitting. Please try again.");
+    }
   };
 
   const handleNoShowBtn = () => setStep("no_show_confirm");
@@ -332,6 +371,7 @@ export function AppointmentCheckInModal({
             <p className="text-xs text-muted-foreground">
               {appointment.title} — {appointment.clientName || "Client"}
             </p>
+            <Refusal words={refusal} />
             <div className="w-full space-y-2">
               <ActionButton onClick={handleArrivalYes} variant="primary">
                 Yes
@@ -381,6 +421,7 @@ export function AppointmentCheckInModal({
               Client still hasn't arrived?
             </h3>
             <p className="text-xs text-muted-foreground">Did the client:</p>
+            <Refusal words={refusal} />
             <div className="w-full space-y-2">
               <ActionButton onClick={handleNoShowBtn} variant="danger">
                 No-Show

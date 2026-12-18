@@ -127,6 +127,8 @@ interface Sending {
       autoScheduled: boolean;
     };
     confirmedOutsideHours: string[];
+    /** The waiting quote this one replaces in the same step, when the artist chose to update it. */
+    replacesPlanId?: number;
   };
   keys: string[];
   reopen: QuoteOpen;
@@ -185,6 +187,7 @@ export function QuoteForm({
   day: givenDay = null,
   start: givenStart = null,
   offer = null,
+  replacesPlanId = null,
   draft,
   notice,
   refused: givenRefused,
@@ -636,6 +639,7 @@ export function QuoteForm({
         sessions: sending.input.sessions,
         scheduling: sending.input.scheduling,
         confirmedOutsideHours: sending.input.confirmedOutsideHours,
+        replacesPlanId: sending.input.replacesPlanId,
       });
       // the quote is with the server now: a failure here must not read as the quote failing
       let marked = true;
@@ -781,11 +785,13 @@ export function QuoteForm({
           starts,
           minutes
         ),
+        replacesPlanId: replacesPlanId ?? undefined,
       },
       keys: saved ? keys : [],
       reopen: {
         conversationId: givenConversation,
         leadId: givenLead,
+        replacesPlanId,
         day: givenDay,
         start: givenStart,
         offer,
@@ -904,9 +910,17 @@ export function QuoteForm({
     );
   }
 
+  // the quote being updated is taken back as this one is sent, so it is not counted as staying
   const pendingPlans = ((plans.data ?? []) as Row[]).filter(
-    p => p.status === "pending"
+    p => p.status === "pending" && p.id !== replacesPlanId
   ).length;
+  const replacing = ((plans.data ?? []) as Row[]).some(
+    p => p.status === "pending" && p.id === replacesPlanId
+  );
+  // artistSettings.quoteHoldHours: while set, a quote holds its dates from the moment it is sent
+  const holdHours = (
+    settings.data as { quoteHoldHours?: number | null } | undefined
+  )?.quoteHoldHours;
   const chips = (() => {
     const list = [...suggestions.starts];
     if (firstAt != null && !list.includes(firstAt)) {
@@ -1032,6 +1046,18 @@ export function QuoteForm({
             {offer.rules.expiresAt
               ? `. The deposit is due before ${formatInTimeZone(new Date(offer.rules.expiresAt), zone, "EEE d MMM, h:mm a").replace(/AM$|PM$/, m => m.toLowerCase())}`
               : ""}
+          </p>
+        </Card>
+      ) : null}
+
+      {replacing && !picking ? (
+        <Card tight className="tf-quote-note">
+          <StatusLine tone="waiting">
+            This updates the quote waiting for {first}’s deposit
+          </StatusLine>
+          <p className="tf-cap">
+            Sending it takes the old quote back in the same step, so {first} can
+            only pay this one.
           </p>
         </Card>
       ) : null}
@@ -1528,7 +1554,9 @@ export function QuoteForm({
           hint={
             blocked && ready
               ? blocked
-              : `Dates are not held until ${first} pays the deposit`
+              : holdHours
+                ? `Dates are held for ${holdHours} hours once sent`
+                : `Dates are not held until ${first} pays the deposit`
           }
           onConfirm={send}
           after={

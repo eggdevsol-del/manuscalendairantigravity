@@ -80,6 +80,8 @@ export const artistSettingsRouter = router({
           quietHoursEnabled: 0,
           quietHoursStart: 21,
           quietHoursEnd: 7,
+          quoteHoldHours: null,
+          remindQuote: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -162,6 +164,13 @@ export const artistSettingsRouter = router({
         quietHoursEnabled: z.number().optional(),
         quietHoursStart: z.number().optional(),
         quietHoursEnd: z.number().optional(),
+        /** Hold quoted dates for this many hours; null stops holding (nothing lapses). */
+        quoteHoldHours: z
+          .union([z.literal(24), z.literal(48), z.literal(72)])
+          .nullable()
+          .optional(),
+        /** Nudge the client half-way through a held quote. */
+        remindQuote: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -210,6 +219,12 @@ export const artistSettingsRouter = router({
         funnelEnabled:
           input.funnelEnabled !== undefined
             ? input.funnelEnabled
+              ? 1
+              : 0
+            : undefined,
+        remindQuote:
+          input.remindQuote !== undefined
+            ? input.remindQuote
               ? 1
               : 0
             : undefined,

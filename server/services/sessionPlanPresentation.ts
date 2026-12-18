@@ -41,7 +41,11 @@ export const sessionPlanSignature = (p: Plan) =>
           .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
       ])
     : `plan:${p.id}`;
-/** Exact schedule/payment identities only: never collapse different tattoos by client or amount. */
+/**
+ * Exact schedule/payment identities only: never collapse different tattoos by client or amount.
+ * Only a 'pending' plan can require a deposit: 'lapsed' (a held quote whose time ran out) is closed
+ * like 'withdrawn', and neither is a duplicate of anything.
+ */
 export function presentSessionPlans<T extends Plan>(
   plans: T[],
   evidence: Evidence[]

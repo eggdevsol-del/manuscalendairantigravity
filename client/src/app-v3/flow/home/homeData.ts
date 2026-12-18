@@ -577,6 +577,152 @@ export function needsYou(
   return out.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 }
 
+/* ---------------------------------------------------------------- quotes waiting for a deposit */
+
+/**
+ * Where a quote stands while it waits for its deposit (sessionPlans.artistBoard with includeLapsed):
+ * - waiting   sent, holds nothing (the artist does not hold quoted dates), never lapses
+ * - held      its dates are held, less than half the hold gone
+ * - ending    half the hold is gone, or 12 hours or less are left
+ * - lapsed    the hold ran out (or the server closed it): the dates are free again, send it again?
+ * - requoted  it lapsed and the artist has since sent a new quote in the same conversation
+ */
+export type QuotePhase = "waiting" | "held" | "ending" | "lapsed" | "requoted";
+
+export interface QuoteCard {
+  planId: number;
+  conversationId: number | null;
+  clientId: string | null;
+  name: string;
+  first: string;
+  phase: QuotePhase;
+  tone: "attention" | "waiting" | null;
+  title: string;
+  detail: string;
+  /** A few words for a group's summary line. */
+  short: string;
+  sittings: number;
+  /** The first proposed sitting, epoch ms. */
+  firstStart: number;
+  expiresAt: number | null;
+  nudgedAt: number | null;
+  /** The client opened the checkout. */
+  hasCheckout: boolean;
+}
+
+const QUOTE_ORDER: QuotePhase[] = [
+  "lapsed",
+  "ending",
+  "held",
+  "waiting",
+  "requoted",
+];
+
+/**
+ * One card per quote from the board's rows (one row per proposed sitting), most pressing first. No
+ * money is named: the words are the same in the app stores' builds.
+ */
+export function quoteCards(rows: readonly Row[], now: number): QuoteCard[] {
+  const plans = new Map<number, Row[]>();
+  for (const row of rows) {
+    if (typeof row.planId !== "number") continue;
+    plans.set(row.planId, [...(plans.get(row.planId) ?? []), row]);
+  }
+  const out: QuoteCard[] = [];
+  for (const [planId, items] of plans) {
+    const row = items[0];
+    const starts = items
+      .map(i => timeOf(i.startsAt))
+      .filter((t): t is number => t != null);
+    if (!starts.length) continue;
+    const name = String(row.clientName || "Client");
+    const first = firstName(name);
+    const own = `${first}${/s$/i.test(first) ? "’" : "’s"}`;
+    const expiresAt = timeOf(row.expiresAt);
+    const nudgedAt = timeOf(row.nudgedAt);
+    const createdAt = timeOf(row.createdAt);
+    const reminded =
+      nudgedAt != null ? `reminded ${fmtAgo(nudgedAt, now).toLowerCase()}` : "";
+    let phase: QuotePhase;
+    if (row.status === "lapsed") phase = row.requoted ? "requoted" : "lapsed";
+    else if (expiresAt == null) phase = "waiting";
+    else if (expiresAt <= now) phase = "lapsed";
+    else {
+      const half =
+        createdAt != null && createdAt < expiresAt
+          ? createdAt + (expiresAt - createdAt) / 2
+          : expiresAt;
+      phase = now >= half || expiresAt - now <= 12 * HOUR ? "ending" : "held";
+    }
+    const words: Record<
+      QuotePhase,
+      Pick<QuoteCard, "tone" | "title" | "detail" | "short">
+    > = {
+      waiting: {
+        tone: "waiting",
+        title: `${first} has not paid the deposit yet`,
+        detail: [
+          createdAt != null
+            ? `Quote sent ${fmtAgo(createdAt, now).toLowerCase()}`
+            : "Quote sent",
+          reminded,
+        ]
+          .filter(Boolean)
+          .join(", "),
+        short: `${own} quote`,
+      },
+      held: {
+        tone: "waiting",
+        title: `${own} dates are held`,
+        detail: [`Until ${fmtDayTime(expiresAt ?? now, now)}`, reminded]
+          .filter(Boolean)
+          .join(", "),
+        short: `${own} quote`,
+      },
+      ending: {
+        tone: "attention",
+        title: `${own} hold ends ${fmtDayTime(expiresAt ?? now, now).replace(/^(Today|Tomorrow)/, d => d.toLowerCase())}`,
+        detail: reminded
+          ? `No deposit yet, ${reminded}`
+          : "No deposit yet, not reminded",
+        short: `${own} hold ends soon`,
+      },
+      lapsed: {
+        tone: "attention",
+        title: `${own} quote lapsed`,
+        detail: "The dates are free again. Send it again if they still want it",
+        short: `${own} quote lapsed`,
+      },
+      requoted: {
+        tone: null,
+        title: `${first} has a new quote`,
+        detail: "Sent after the last one lapsed",
+        short: `${own} new quote`,
+      },
+    };
+    out.push({
+      planId,
+      conversationId: row.conversationId ?? null,
+      clientId: row.clientId ?? null,
+      name,
+      first,
+      phase,
+      ...words[phase],
+      sittings: new Set(items.map(i => i.sessionIndex)).size,
+      firstStart: Math.min(...starts),
+      expiresAt,
+      nudgedAt,
+      hasCheckout: !!row.hasCheckout,
+    });
+  }
+  return out.sort(
+    (a, b) =>
+      QUOTE_ORDER.indexOf(a.phase) - QUOTE_ORDER.indexOf(b.phase) ||
+      (a.expiresAt ?? a.firstStart) - (b.expiresAt ?? b.firstStart) ||
+      a.planId - b.planId
+  );
+}
+
 /** Finished sittings with something still to pay. */
 export function toCollect(sittings: HomeSitting[]) {
   const list = sittings.filter(

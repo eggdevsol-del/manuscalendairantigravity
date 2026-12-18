@@ -18,6 +18,7 @@ import { useRoute, useSearch, useLocation } from "wouter";
 import { Check, AlertCircle, Clock, Calendar } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { format } from "date-fns";
+import { instant } from "@/features/workspace/bookingPresentation";
 import { DotsCheckout } from "@/components/ui/ssot/DotsCheckout";
 
 // Canonical palette shared with the dashboard and booking review.
@@ -355,7 +356,9 @@ export function PaymentRequestSheet() {
   let sessionDateDisplay = "";
   let sessionTimeDisplay = "";
   try {
-    const d = new Date(info.sessionDate.replace(" ", "T") + "Z");
+    if (!info.sessionDate) throw new Error("No sitting time");
+    // ISO with Z from the server; instant() also reads the older "YYYY-MM-DD HH:MM:SS" (UTC)
+    const d = instant(info.sessionDate);
     sessionDateDisplay = format(d, "MMM d, yyyy");
     sessionTimeDisplay = format(d, "EEEE · h:mm a");
   } catch {

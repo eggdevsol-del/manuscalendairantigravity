@@ -7,6 +7,12 @@ import { formatAudShort } from "../money";
 import * as scheduling from "../scheduling";
 import { nowPhase, toSitting, type HomeSitting } from "../home/homeData";
 import type { Tone } from "../controls";
+import {
+  trackRequest,
+  type TrackedLatest,
+  type TrackedPending,
+  type Tracker,
+} from "../thread/requestTracker";
 
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
@@ -60,7 +66,14 @@ export interface SummarySession {
     id: number;
     amountCents: number;
     expiresAt: string | null;
+    /** The artist's tracking (projects.summary sends it to the artist only). */
+    createdAt?: string | null;
+    lastSentAt?: string | null;
+    sendCount?: number | null;
+    seenAt?: string | null;
   } | null;
+  /** The sitting's newest link whatever became of it (artist only): for "Paid" and "Lapsed". */
+  latestRequest?: TrackedLatest | null;
 }
 export interface SummaryPayment {
   id: number;
@@ -94,12 +107,47 @@ export interface SittingView {
   phase: SittingPhase;
   /** Forms on this sitting, or null when no query says (no conversation, or not loaded). */
   forms: { total: number; unsigned: number } | null;
-  /** The balance request that is out; undefined until the project has loaded. */
-  pendingRequest: { amountCents: number } | null | undefined;
+  /**
+   * The balance request that is out; undefined until the project has loaded. For the artist it
+   * carries when it was sent and seen, for the Send again tracker.
+   */
+  pendingRequest: SittingRequest | null | undefined;
+  /** The newest link of the sitting whatever became of it (artist only), or null. */
+  latestRequest: TrackedLatest | null;
   /** Sittings of the same project finished so far, and how many it has. */
   done: number;
   total: number;
   external: boolean;
+}
+
+/** The open balance request as the sheets use it: its amount, and for the artist its tracking. */
+export type SittingRequest = { amountCents: number } & Partial<
+  Omit<TrackedPending, "amountCents">
+>;
+
+/** Keeps the tracking fields only when the server sent them, so a client view stays as it was. */
+function sittingRequest(
+  request: NonNullable<SummarySession["pendingRequest"]>
+): SittingRequest {
+  const out: SittingRequest = { amountCents: request.amountCents };
+  if (request.lastSentAt !== undefined || request.seenAt !== undefined) {
+    out.id = request.id;
+    out.expiresAt = request.expiresAt;
+    out.createdAt = request.createdAt ?? null;
+    out.lastSentAt = request.lastSentAt ?? null;
+    out.sendCount = request.sendCount ?? null;
+    out.seenAt = request.seenAt ?? null;
+  }
+  return out;
+}
+
+/** "Paid" or "Lapsed" for the sitting's newest link, when the artist has it; else null. */
+export function settledLink(v: SittingView, now: number): Tracker | null {
+  if (v.pendingRequest) return null;
+  const tracker = trackRequest({ latest: v.latestRequest }, new Date(now));
+  return tracker && (tracker.state === "paid" || tracker.state === "lapsed")
+    ? tracker
+    : null;
 }
 
 const firstName = (name?: string | null) =>
@@ -210,9 +258,10 @@ export function readSitting(input: {
       : null,
     pendingRequest: session
       ? session.pendingRequest
-        ? { amountCents: session.pendingRequest.amountCents }
+        ? sittingRequest(session.pendingRequest)
         : null
       : undefined,
+    latestRequest: session?.latestRequest ?? null,
     done: plan.filter(s => s.status === "completed").length,
     total: Math.max(home.total, plan.length || 1),
     external: isExternalRow(row),

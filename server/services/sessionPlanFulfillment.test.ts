@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 import * as schema from "../../drizzle/schema";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
 const forms = vi.hoisted(() => vi.fn());
 vi.mock("./appointmentService", () => ({ generateRequiredForms: forms }));
 import { fulfillSessionPlan } from "./sessionPlanFulfillment";
@@ -197,4 +198,86 @@ it("confirms a fully covered voucher booking without a fictitious Stripe payment
   const writes = db.state.writes.length;
   await fulfillSessionPlan(db, 8, null, "client");
   expect(db.state.writes).toHaveLength(writes);
+});
+
+describe("held quotes", () => {
+  /**
+   * The same database, recording the busy-time query each sitting is checked with. `heldByOther`
+   * answers the quote source with another client's live held quote over the same time, as the real
+   * subquery would.
+   */
+  const recording = (status = "pending", conflict = false, heldByOther = false) => {
+    const db = database(status, conflict);
+    const quoteChecks: { sql: string; params: unknown[] }[] = [];
+    const run = db.transaction.getMockImplementation()!;
+    db.transaction.mockImplementation(async work =>
+      run(async (tx: any) =>
+        work({
+          ...tx,
+          select: (columns?: unknown) => {
+            const chain = tx.select(columns);
+            return {
+              from: (table: unknown) => {
+                const api = chain.from(table);
+                return {
+                  where: (condition: any) => {
+                    if (table !== schema.sessionPlanItems)
+                      return api.where(condition);
+                    quoteChecks.push(new MySqlDialect().sqlToQuery(condition));
+                    return {
+                      limit: async () =>
+                        heldByOther
+                          ? [
+                              {
+                                planId: 99,
+                                startsAt: "2026-10-01 01:00:00",
+                                durationMinutes: 90,
+                                expiresAt: "2099-01-01 00:00:00",
+                                clientId: "someone-else",
+                              },
+                            ]
+                          : [],
+                    };
+                  },
+                };
+              },
+            };
+          },
+        })
+      )
+    );
+    return { db, quoteChecks };
+  };
+
+  it("fulfils a payment that succeeded after the quote's hold ran out: money first", async () => {
+    const { db } = recording();
+    (db.state.plan as any).expiresAt = "2020-01-01 00:00:00";
+    await expect(fulfillSessionPlan(db, 8, payment)).resolves.toEqual({
+      alreadyProcessed: false,
+    });
+    expect(db.state.plan.status).toBe("accepted");
+    expect(db.state.appointments).toHaveLength(2);
+  });
+
+  it("books a payment that arrived even when another client's unpaid quote now holds the time", async () => {
+    // e.g. the artist turned holds on and quoted someone else over these dates while this client
+    // was already on the payment screen: the money that arrived wins, the later quote's accept refuses
+    const { db, quoteChecks } = recording("pending", false, true);
+    await expect(fulfillSessionPlan(db, 8, payment)).resolves.toEqual({
+      alreadyProcessed: false,
+    });
+    expect(db.state.plan.status).toBe("accepted");
+    expect(db.state.appointments).toHaveLength(2);
+    // held quotes are not even asked about
+    expect(quoteChecks).toEqual([]);
+  });
+
+  it("is still refused by a sitting over the same time", async () => {
+    const { db } = recording("pending", true);
+    await expect(fulfillSessionPlan(db, 8, payment)).rejects.toThrow(
+      "no longer available"
+    );
+    expect(db.state.writes).toEqual([]);
+    expect(db.state.plan.status).toBe("pending");
+  });
 });

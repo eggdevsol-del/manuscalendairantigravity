@@ -335,7 +335,7 @@ describe("busyRanges", () => {
 });
 
 describe("firstBusyConflict", () => {
-  it("checks writers' sources only: sittings and holds, never offers or the connected calendar", async () => {
+  it("checks writers' sources only: sittings, holds and held quotes, never offers or the connected calendar", async () => {
     expect(WRITER_KINDS).toEqual(["sitting", "hold", "quote"]);
     const f = fakeDb(new Map());
     expect(
@@ -347,6 +347,7 @@ describe("firstBusyConflict", () => {
     expect(f.queries.map(q => q.table)).toEqual([
       s.appointments,
       s.rescheduleRequests,
+      s.sessionPlanItems,
     ]);
     expect(f.queries.every(q => q.limit === 1 && !q.joined)).toBe(true);
     expect(m.calendar).not.toHaveBeenCalled();
@@ -613,5 +614,95 @@ describe("freeStarts", () => {
         .slots
     ).toEqual([]);
     expect(hasWorkingDays('{"tuesday":{"enabled":"false"}}')).toBe(false);
+  });
+});
+
+describe("held quotes", () => {
+  const quoteRow = {
+    planId: 31,
+    startsAt: "2027-03-02 03:00:00",
+    durationMinutes: 120,
+    expiresAt: "2027-03-01 12:00:00",
+    clientId: "c9",
+    clientName: "Mia Rowe",
+  };
+
+  it("counts only a pending quote whose expiry is set and still ahead, by overlap", async () => {
+    const f = fakeDb(new Map([[s.sessionPlanItems, [quoteRow]]]));
+    const busy = await busyRanges(f.db, "artist", FROM, TO, {
+      now: NOW,
+      kinds: ["quote"],
+    });
+    expect(busy).toEqual([
+      {
+        kind: "quote",
+        start: new Date("2027-03-02T03:00:00Z"),
+        end: new Date("2027-03-02T05:00:00Z"),
+        planId: 31,
+        clientId: "c9",
+        clientName: "Mia Rowe",
+        expiresAt: new Date("2027-03-01T12:00:00Z"),
+      },
+    ]);
+    const [q] = f.of(s.sessionPlanItems);
+    // a plan without expiresAt holds nothing: today's behaviour while quoteHoldHours is off
+    expect(q.where.sql).toContain(
+      "`sessionPlanItems`.`sessionPlanId` IN (SELECT `id` FROM `sessionPlans` WHERE `artistId` = ? AND `status` = 'pending' AND `expiresAt` IS NOT NULL AND `expiresAt` > ?)"
+    );
+    expect(q.where.sql).toContain("`sessionPlanItems`.`startsAt` < ?");
+    expect(q.where.sql).toContain(
+      "DATE_ADD(`sessionPlanItems`.`startsAt`, INTERVAL `sessionPlanItems`.`durationMinutes` MINUTE) > ?"
+    );
+    expect(q.where.params).toEqual([
+      "artist",
+      "2027-03-01 00:00:00",
+      "2027-03-03 00:00:00",
+      "2027-03-02 00:00:00",
+    ]);
+  });
+
+  it("leaves out the quotes asked to be excluded", async () => {
+    const f = fakeDb(new Map());
+    await busyRanges(f.db, "artist", FROM, TO, {
+      now: NOW,
+      kinds: ["quote"],
+      excludePlanIds: [5, 6],
+    });
+    const [q] = f.of(s.sessionPlanItems);
+    expect(q.where.sql).toContain(
+      "AND `expiresAt` > ? AND `id` NOT IN (?, ?))"
+    );
+    expect(q.where.params).toEqual(expect.arrayContaining([5, 6]));
+  });
+
+  it("refuses a writer over another client's held quote, with its expiry, without a join", async () => {
+    const f = fakeDb(new Map([[s.sessionPlanItems, [quoteRow]]]));
+    const hit = await firstBusyConflict(f.db, "artist", FROM, TO, {
+      now: NOW,
+    });
+    expect(hit).toMatchObject({
+      kind: "quote",
+      planId: 31,
+      clientId: "c9",
+      expiresAt: new Date("2027-03-01T12:00:00Z"),
+    });
+    expect(hit).not.toHaveProperty("clientName");
+    const [q] = f.of(s.sessionPlanItems);
+    expect(q.limit).toBe(1);
+    expect(q.joined).toBe(false);
+    expect(conflictMessage(hit, "Australia/Brisbane")).toBe(
+      "This time is held for another client's quote until Mon 1 Mar, 10:00 pm."
+    );
+  });
+
+  it("is skipped when the caller excludes quotes by kind", async () => {
+    const f = fakeDb(new Map([[s.sessionPlanItems, [quoteRow]]]));
+    expect(
+      await firstBusyConflict(f.db, "artist", FROM, TO, {
+        now: NOW,
+        kinds: ["sitting", "hold"],
+      })
+    ).toBeNull();
+    expect(f.of(s.sessionPlanItems)).toEqual([]);
   });
 });

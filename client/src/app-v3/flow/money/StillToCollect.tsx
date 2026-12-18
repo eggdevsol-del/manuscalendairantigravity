@@ -10,6 +10,12 @@ import { formatAud, formatAudShort } from "../money";
 import { fmtDate, fmtDay, type HomeSitting } from "../home/homeData";
 import { openSitting } from "../sitting";
 import { Amount } from "./Payments";
+import {
+  trackRequest,
+  type TrackedPending,
+  type Tracker,
+} from "../thread/requestTracker";
+import { LinkTracker, SendAgain } from "../thread/SendAgain";
 
 /** The server refuses a second link while one is pending and still within its 48 hours. */
 function isLinkOnFile(error: unknown): boolean {
@@ -60,7 +66,14 @@ export function resetLinkOnFile(): void {
   }
 }
 
-type Pending = { id: number; amountCents: number; expiresAt: string | null };
+/** The open link; for the artist the summary adds when it was sent and seen (the tracker). */
+type Pending = {
+  id: number;
+  amountCents: number;
+  expiresAt: string | null;
+} & Partial<
+  Pick<TrackedPending, "createdAt" | "lastSentAt" | "sendCount" | "seenAt">
+>;
 type Look =
   | { state: "loading" }
   | { state: "error"; retry: () => void }
@@ -234,6 +247,8 @@ export function StillToCollect({
   });
 
   const rows = owed.filter(s => !hidden.has(s.id));
+  // the artist's Sent / Seen tracker for each row's open link, worked out as the rows are drawn
+  const trackers = new Map<number, Tracker | null>();
   const unchecked = owed.some(
     s => s.conversationId && !conversations.includes(s.conversationId)
   );
@@ -307,6 +322,11 @@ export function StillToCollect({
           // past its 48 hours the link can no longer be paid; sending a new one closes it
           const lapsed = !!sentLink && expires != null && expires <= now;
           const pending = lapsed ? null : sentLink;
+          if (pending)
+            trackers.set(
+              s.id,
+              trackRequest({ pending }, new Date(now), s.timeZone ?? undefined)
+            );
           const stuck = !pending && !lapsed && onFile.has(s.id);
           const refusal = refused.get(s.id);
           const state = isSending
@@ -361,6 +381,12 @@ export function StillToCollect({
                 <p className="tf-money-owed-why" role="status">
                   {refusal}
                 </p>
+              ) : null}
+              {pending ? (
+                <LinkTracker
+                  tracker={trackers.get(s.id) ?? null}
+                  className="tf-money-owed-why"
+                />
               ) : null}
               {pending ? (
                 <p className="tf-money-owed-why">
@@ -422,6 +448,14 @@ export function StillToCollect({
                     >
                       Message
                     </Button>
+                  ) : null}
+                  {pending ? (
+                    <SendAgain
+                      tracker={trackers.get(s.id) ?? null}
+                      first={s.first}
+                      noteClassName="tf-money-owed-why"
+                      onSent={onChanged}
+                    />
                   ) : null}
                   {free ? (
                     <>

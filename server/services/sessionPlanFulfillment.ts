@@ -1,16 +1,26 @@
-import { hasRescheduleHold } from "./rescheduleHolds";
+import { firstBusyConflict, type BusyKind } from "./busyTime";
 import { consumePlanOffer } from "./offerCheckout";
-import { eq, and, ne, lt, gt } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import type Stripe from "stripe";
 import * as schema from "../../drizzle/schema";
 import { generateRequiredForms } from "./appointmentService";
+
+/**
+ * What a payment that arrived is checked against: sittings and held move requests only. An unpaid
+ * quote's hold never outranks money that has already been taken (money first); the later quote's own
+ * accept is refused instead, before any money moves.
+ */
+export const FULFILMENT_KINDS: readonly BusyKind[] = ["sitting", "hold"];
 
 const mysqlDate = (date: Date) =>
   date.toISOString().slice(0, 19).replace("T", " ");
 const utcDate = (date: string) =>
   new Date(date.includes("T") ? date : date.replace(" ", "T") + "Z");
 
-/** Fulfil a stored PaymentIntent under a row lock; every internal write rolls back together. */
+/**
+ * Fulfil a stored PaymentIntent under a row lock; every internal write rolls back together. A payment
+ * that succeeded is honoured even when the quote's hold has run out: expiry is never checked here.
+ */
 export async function fulfillSessionPlan(
   database: any,
   planId: number,
@@ -105,22 +115,12 @@ export async function fulfillSessionPlan(
         offerQuote?.items.find(i => i.id === item.id)?.creditCents || 0;
       const start = utcDate(item.startsAt);
       const end = new Date(+start + item.durationMinutes * 60000);
-      const conflicts = await tx
-        .select({ id: schema.appointments.id })
-        .from(schema.appointments)
-        .where(
-          and(
-            eq(schema.appointments.artistId, plan.artistId),
-            ne(schema.appointments.status, "cancelled"),
-            lt(schema.appointments.startTime, mysqlDate(end)),
-            gt(schema.appointments.endTime, mysqlDate(start))
-          )
-        )
-        .limit(1);
-      if (
-        conflicts.length ||
-        (await hasRescheduleHold(tx, plan.artistId, start, end))
-      )
+      // sittings and held move requests; no quote's hold (its own or another client's) blocks a payment
+      const conflict = await firstBusyConflict(tx, plan.artistId, start, end, {
+        kinds: FULFILMENT_KINDS,
+        excludePlanIds: [plan.id],
+      });
+      if (conflict)
         throw new Error(
           "Paid plan needs reconciliation: a session time is no longer available."
         );

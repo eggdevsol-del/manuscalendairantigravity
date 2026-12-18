@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { paymentLedger, supplierOrders, users } from "../../drizzle/schema";
+import {
+  appointments,
+  paymentLedger,
+  sessionPlanItems,
+  sessionPlans,
+  supplierOrders,
+  users,
+} from "../../drizzle/schema";
 import { createLedgerDb } from "./payouts-ledger.testkit";
 
 const m = vi.hoisted(() => ({
@@ -11,8 +18,20 @@ const m = vi.hoisted(() => ({
     accounts: { retrieveExternalAccount: vi.fn() },
   },
 }));
-vi.mock("../services/core", () => ({ getDb: async () => m.db }));
+vi.mock("../services/core", () => ({
+  getDb: async () => m.db,
+  withDatabaseTransaction: async (run: (db: unknown) => unknown) => run(m.db),
+}));
+vi.mock("../db", () => ({ getDb: async () => m.db }));
 vi.mock("../services/stripe", () => ({ stripe: m.stripe }));
+vi.mock("../services/offerAvailability", () => ({
+  offersEnabled: () => false,
+}));
+// recording cash closes the sitting's open payment links; that is tested with the links themselves
+vi.mock("../services/paymentRequestClose", async importActual => ({
+  ...(await importActual<object>()),
+  closeOpenPaymentLinks: async () => 0,
+}));
 
 import {
   decodeLedgerCursor,
@@ -28,6 +47,8 @@ const caller = (id = "me", role = "artist") =>
   } as any);
 
 let ledger: any[];
+let plans: any[] = [];
+let planItems: any[] = [];
 let kit: ReturnType<typeof createLedgerDb>;
 const row = (
   id: number,
@@ -64,6 +85,8 @@ function mount() {
         ],
       },
       { table: users, rows: [{ id: "c1", name: "Hana Sato" }] },
+      { table: sessionPlans, rows: plans },
+      { table: sessionPlanItems, rows: planItems },
     ],
     artistSettings: () => m.settings,
   });
@@ -73,6 +96,8 @@ function mount() {
 beforeEach(() => {
   vi.clearAllMocks();
   m.settings = { userId: "me", stripeConnectAccountId: null };
+  plans = [];
+  planItems = [];
   ledger = [
     row(1, "2026-12-01 00:00:00"),
     row(2, "2026-12-07 13:59:59"),
@@ -316,5 +341,187 @@ describe("payouts.payoutHistory", () => {
     await expect(
       caller().payoutHistory({ limit: 2, entriesCursor: "%%%" })
     ).rejects.toThrow("Refresh payment history");
+  });
+});
+
+describe("what a payment history row was for", () => {
+  it("links a refund to the payment it gave back", async () => {
+    ledger.splice(
+      0,
+      ledger.length,
+      row(1, "2026-12-01 10:00:00", { bookingId: 7, stripePaymentId: "pi_a" }),
+      row(2, "2026-12-02 10:00:00", {
+        transactionType: "refund",
+        amountCents: -4000,
+        bookingId: 7,
+        stripePaymentId: "pi_a",
+      }),
+      // another artist's row on the same payment never answers for this one
+      row(3, "2026-11-01 10:00:00", {
+        artistId: "other",
+        stripePaymentId: "pi_b",
+      }),
+      row(4, "2026-12-03 10:00:00", {
+        transactionType: "refund",
+        amountCents: -1000,
+        stripePaymentId: "pi_b",
+      }),
+      // a payout row sharing the id is not a payment
+      row(5, "2026-11-30 10:00:00", {
+        transactionType: "payout",
+        stripePaymentId: "pi_c",
+      }),
+      row(6, "2026-12-04 10:00:00", {
+        transactionType: "refund",
+        amountCents: -500,
+        stripePaymentId: "pi_c",
+      })
+    );
+    const out = await caller().ledgerHistory({});
+    const byId = new Map(out.entries.map(e => [e.id, e]));
+    expect(byId.get(2)).toMatchObject({
+      originalLedgerId: 1,
+      bookingId: 7,
+      bookingIds: [7],
+    });
+    expect(byId.get(4)?.originalLedgerId).toBeNull();
+    expect(byId.get(6)?.originalLedgerId).toBeNull();
+    expect(byId.get(1)?.originalLedgerId).toBeNull();
+  });
+
+  it("gives a plan deposit the sittings its plan made", async () => {
+    ledger.splice(
+      0,
+      ledger.length,
+      row(1, "2026-12-01 10:00:00", {
+        bookingId: null,
+        stripePaymentId: "pi_plan",
+      }),
+      row(2, "2026-12-02 10:00:00", { bookingId: 9, stripePaymentId: "pi_9" })
+    );
+    plans.push(
+      { id: 30, artistId: "me", stripeSessionId: "pi_plan" },
+      { id: 31, artistId: "other", stripeSessionId: "pi_9" }
+    );
+    planItems.push(
+      { id: 1, sessionPlanId: 30, appointmentId: 12 },
+      { id: 2, sessionPlanId: 30, appointmentId: 11 },
+      { id: 3, sessionPlanId: 30, appointmentId: null },
+      { id: 4, sessionPlanId: 31, appointmentId: 99 }
+    );
+    const out = await caller().ledgerHistory({});
+    const byId = new Map(out.entries.map(e => [e.id, e]));
+    expect(byId.get(1)).toMatchObject({
+      bookingId: null,
+      bookingIds: [11, 12],
+    });
+    expect(byId.get(2)).toMatchObject({ bookingId: 9, bookingIds: [9] });
+  });
+
+  it("carries the client, the tier and the metadata, in both histories", async () => {
+    ledger.splice(
+      0,
+      ledger.length,
+      row(1, "2026-12-01 10:00:00", {
+        bookingId: 4,
+        tier: "pro",
+        metadata: JSON.stringify({ requestId: 3 }),
+      }),
+      row(2, "2026-12-02 10:00:00", { tier: "free", metadata: "not json" })
+    );
+    const ledgerOut = await caller().ledgerHistory({});
+    const payoutOut = await caller().payoutHistory({});
+    for (const entries of [ledgerOut.entries, payoutOut.entries]) {
+      const byId = new Map(entries.map(e => [e.id, e]));
+      expect(byId.get(1)).toMatchObject({
+        clientId: "c1",
+        tier: "pro",
+        metadata: { requestId: 3 },
+        bookingIds: [4],
+      });
+      expect(byId.get(2)).toMatchObject({ tier: "free", metadata: null });
+    }
+  });
+
+  it("asks for nothing more when no row needs linking", async () => {
+    for (const r of ledger) r.bookingId = 1;
+    await caller().ledgerHistory({});
+    expect(kit.log).toHaveLength(1);
+  });
+});
+
+describe("cash recorded by the artist", () => {
+  const writes: { table: unknown; value: any }[] = [];
+  const record = async (settings: Record<string, unknown>) => {
+    writes.length = 0;
+    const { dashboardRouter } = await import("./dashboard");
+    const sitting = {
+      id: 7,
+      artistId: "me",
+      clientId: "c1",
+      status: "confirmed",
+      totalExpectedAmountCents: 20000,
+      totalPaidAmountCents: 5000,
+    };
+    m.db = {
+      select: () => ({
+        from: () => ({ where: () => ({ for: async () => [sitting] }) }),
+      }),
+      query: {
+        artistSettings: { findFirst: async () => settings },
+        studioMembers: { findFirst: async () => undefined },
+      },
+      update: (table: unknown) => ({
+        set: (value: unknown) => ({
+          where: async () => {
+            writes.push({ table, value });
+          },
+        }),
+      }),
+      insert: (table: unknown) => ({
+        values: async (value: unknown) => {
+          writes.push({ table, value });
+          return [{ insertId: 1 }];
+        },
+      }),
+    };
+    await dashboardRouter
+      .createCaller({
+        user: { id: "me", role: "artist", name: "Me" },
+        req: {},
+        res: {},
+      } as any)
+      .recordManualPayment({
+        appointmentId: 7,
+        amountCents: 5000,
+        paymentMethod: "cash",
+      });
+    return writes.find(w => w.table === paymentLedger)?.value;
+  };
+
+  it("records the tier of a Pro artist", async () => {
+    const row = await record({
+      userId: "me",
+      subscriptionTier: "pro",
+      subscriptionStatus: "active",
+      stripeSubscriptionId: "sub_1",
+    });
+    expect(row).toMatchObject({
+      tier: "pro",
+      paymentMethod: "cash",
+      platformFeeCents: 0,
+      artistFeeCents: 0,
+    });
+    expect(writes.some(w => w.table === appointments)).toBe(true);
+  });
+
+  it("records free for an artist with no live subscription", async () => {
+    const row = await record({
+      userId: "me",
+      subscriptionTier: "pro",
+      subscriptionStatus: "canceled",
+      stripeSubscriptionId: "sub_1",
+    });
+    expect(row).toMatchObject({ tier: "free" });
   });
 });

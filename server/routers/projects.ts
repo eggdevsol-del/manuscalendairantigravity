@@ -44,6 +44,91 @@ export function lapsedRequestOf(
   return newest;
 }
 
+/** A stored database time ("YYYY-MM-DD HH:MM:SS", UTC) as an ISO instant, or null. */
+function iso(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  const at = new Date(
+    /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(" ", "T")}Z`
+  );
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
+}
+
+type TrackedRequest = {
+  id: number;
+  appointmentId: number;
+  status: "pending" | "paid" | "expired" | "cancelled";
+  amountCents: number;
+  createdAt: string | null;
+  lastSentAt: string | null;
+  sendCount: number;
+  seenAt: string | null;
+  paidAt: string | null;
+  expiresAt: string | null;
+};
+
+/** When a link was sent, how often, and when the client opened it: the artist's alone. */
+type LinkTracking = {
+  createdAt: string | null;
+  lastSentAt: string | null;
+  sendCount: number;
+  seenAt: string | null;
+};
+
+/**
+ * A sitting's pending link with, for the artist only, when it was sent, how often and when the
+ * client opened it. The client caller gets the link exactly as before.
+ */
+export function withTracking<T extends { id: number }>(
+  pending: T | null,
+  tracked: readonly TrackedRequest[],
+  isArtist: boolean
+): (T & Partial<LinkTracking>) | null {
+  if (!pending || !isArtist) return pending;
+  const row = tracked.find(r => r.id === pending.id);
+  return {
+    ...pending,
+    createdAt: iso(row?.createdAt),
+    lastSentAt: iso(row?.lastSentAt ?? row?.createdAt),
+    sendCount: row?.sendCount ?? 1,
+    seenAt: iso(row?.seenAt),
+  };
+}
+
+/**
+ * The newest payment link of a sitting, whatever became of it, so the artist's tracker can say
+ * "Paid" or "Lapsed" after the link is no longer pending. No token: it is only for showing.
+ */
+export function latestRequestOf(
+  tracked: readonly TrackedRequest[],
+  appointmentId: number
+): {
+  id: number;
+  status: TrackedRequest["status"];
+  amountCents: number;
+  createdAt: string | null;
+  lastSentAt: string | null;
+  seenAt: string | null;
+  paidAt: string | null;
+  expiresAt: string | null;
+} | null {
+  let newest: TrackedRequest | null = null;
+  for (const r of tracked)
+    if (r.appointmentId === appointmentId && (!newest || r.id > newest.id))
+      newest = r;
+  if (!newest) return null;
+  return {
+    id: newest.id,
+    status: newest.status,
+    amountCents: newest.amountCents,
+    createdAt: iso(newest.createdAt),
+    lastSentAt: iso(newest.lastSentAt ?? newest.createdAt),
+    seenAt: iso(newest.seenAt),
+    paidAt: iso(newest.paidAt),
+    expiresAt: iso(newest.expiresAt),
+  };
+}
+
 export const projectsRouter = router({
   clientWorkspace: protectedProcedure
     .input(z.object({ clientId: z.string().min(1) }))
@@ -308,7 +393,9 @@ export const projectsRouter = router({
           ? [inArray(schema.paymentLedger.stripePaymentId, paymentIds)]
           : []),
       ];
-      const [history, forms, requests] = await Promise.all([
+      // Send/Seen tracking is the artist's alone: the client reading the same thread never gets it.
+      const isArtist = ctx.user.id === conversation.artistId;
+      const [history, forms, requests, tracked] = await Promise.all([
         links.length
           ? db
               .select({
@@ -366,6 +453,23 @@ export const projectsRouter = router({
                 )
               )
           : [],
+        isArtist && ids.length
+          ? db
+              .select({
+                id: schema.paymentRequests.id,
+                appointmentId: schema.paymentRequests.appointmentId,
+                status: schema.paymentRequests.status,
+                amountCents: schema.paymentRequests.amountCents,
+                createdAt: schema.paymentRequests.createdAt,
+                lastSentAt: schema.paymentRequests.lastSentAt,
+                sendCount: schema.paymentRequests.sendCount,
+                seenAt: schema.paymentRequests.seenAt,
+                paidAt: schema.paymentRequests.paidAt,
+                expiresAt: schema.paymentRequests.expiresAt,
+              })
+              .from(schema.paymentRequests)
+              .where(inArray(schema.paymentRequests.appointmentId, ids))
+          : [],
       ]);
       return {
         conversationId: conversation.id,
@@ -389,13 +493,19 @@ export const projectsRouter = router({
             projectName:
               presentedPlans.find(p => p.id === s.sessionPlanId)?.projectName ||
               designProjectName(s.projectName),
-            pendingRequest:
+            pendingRequest: withTracking(
               requests.find(
                 r =>
                   r.appointmentId === s.id &&
                   (!r.expiresAt ||
                     new Date(r.expiresAt.replace(" ", "T") + "Z") > new Date())
               ) || null,
+              tracked,
+              isArtist
+            ),
+            ...(isArtist
+              ? { latestRequest: latestRequestOf(tracked, s.id) }
+              : {}),
             // the newest link past its 48 hours and not yet closed: the artist sees "Link lapsed",
             // nobody is sent to it, and its token never leaves the server
             lapsedRequest: lapsedRequestOf(requests, s.id, new Date()),

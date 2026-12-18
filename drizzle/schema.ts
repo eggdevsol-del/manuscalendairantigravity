@@ -213,6 +213,11 @@ export const artistSettings = mysqlTable(
     quietHoursEnabled: tinyint().default(0),
     quietHoursStart: int().default(21),
     quietHoursEnd: int().default(7),
+    // lane b2-quotes (server/migrations/20261219-quote-lapse.sql): hold quoted dates for 24, 48 or 72
+    // hours (NULL: no hold, nothing lapses); remindQuote 1 nudges the client half-way through the hold
+    quoteHoldHours: int(),
+    remindQuote: tinyint().notNull().default(0),
+    // end lane b2-quotes
   },
   table => [unique("artistSettings_publicSlug_unique").on(table.publicSlug)]
 );
@@ -2002,6 +2007,13 @@ export const paymentRequests = mysqlTable(
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
     expiresAt: timestamp({ mode: "string" }),
     paidAt: timestamp({ mode: "string" }),
+    // lane b2-pay-links-resend (server/migrations/20261219-payment-request-tracking.sql): when the
+    // client first opened the current link (shown to the artist only), when it was last sent, and
+    // how many times it has been sent; Send again rotates the token and resets seenAt
+    seenAt: timestamp({ mode: "string" }),
+    lastSentAt: timestamp({ mode: "string" }),
+    sendCount: int().notNull().default(1),
+    // end lane b2-pay-links-resend
   },
   table => [
     index("pr_appointment_idx").on(table.appointmentId),
@@ -2751,6 +2763,9 @@ export const sessionPlans = mysqlTable(
       "declined",
       "withdrawn",
       "refunded",
+      // lane b2-quotes (server/migrations/20261219-quote-lapse.sql): a held quote whose hold ran out
+      "lapsed",
+      // end lane b2-quotes
     ])
       .default("pending")
       .notNull(),
@@ -2761,11 +2776,20 @@ export const sessionPlans = mysqlTable(
     messageId: int().references(() => messages.id, { onDelete: "set null" }),
     acceptedAt: timestamp({ mode: "string" }),
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
+    // lane b2-quotes (server/migrations/20261219-quote-lapse.sql): a pending quote holds its dates while
+    // expiresAt is set and in the future; nudgedAt is the last reminder to pay it, lapsedAt when it lapsed
+    expiresAt: datetime({ mode: "string" }),
+    nudgedAt: datetime({ mode: "string" }),
+    lapsedAt: datetime({ mode: "string" }),
+    // end lane b2-quotes
   },
   table => [
     // lane b1-busy-time (server/migrations/20261219-plan-board-index.sql): the calendar's pending board
     index("sp_artist_status").on(table.artistId, table.status),
     // end lane b1-busy-time
+    // lane b2-quotes (server/migrations/20261219-quote-lapse.sql): the lapse step's scan
+    index("sp_status_expires").on(table.status, table.expiresAt),
+    // end lane b2-quotes
   ]
 );
 
@@ -2928,6 +2952,12 @@ export const waitlistEntries = mysqlTable(
     expiresAt: datetime({ mode: "string" }),
     sessionPlanId: int(),
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
+    // lane b2-client-totals-waitlist-fields (server/migrations/20261219-waitlist-fields.sql): the
+    // service the client is waiting for, by name, and its length in minutes read from the artist's
+    // services when they joined. Both empty on older entries.
+    serviceName: varchar({ length: 255 }),
+    durationHint: int(),
+    // end lane b2-client-totals-waitlist-fields
   },
   table => [
     index("waitlist_artist_status_idx").on(table.artistId, table.status),

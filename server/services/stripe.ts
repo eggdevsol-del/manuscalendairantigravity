@@ -518,6 +518,48 @@ export async function createStorefrontCheckoutSession(opts: {
  * Creates a Stripe Checkout Session for an artist-initiated payment request.
  * Follows the same pattern as createBalanceCheckoutSession.
  */
+/** Stripe's shortest and longest Checkout Session life. */
+const SESSION_MIN_S = 30 * 60;
+const SESSION_MAX_S = 24 * 60 * 60;
+/** Session expiries are worked out per ten-minute slot, so a retry in the same slot sends the same
+ *  parameters under the same idempotency key, as Stripe requires. */
+const SESSION_SLOT_S = 10 * 60;
+/** Kept clear of both of Stripe's limits, which it checks against its own clock when the request
+ *  arrives: the time on the wire and a slightly different clock must never push a session past them. */
+const SESSION_MARGIN_S = 2 * 60;
+
+/**
+ * When a payment link's Checkout Session should expire: at the link's own expiry, but at most 24 h
+ * and at least 30 min after it is made (Stripe's limits). Without this a session opened in the
+ * link's last hours stayed payable for a day after the link had lapsed.
+ *
+ * Worked out from the start of the current ten-minute slot, so the value is the same for every
+ * call in that slot (the slot is part of the idempotency key) and always within Stripe's limits with
+ * two minutes to spare: slot + 42 min is at least 32 min away, slot + 24 h - 2 min at most
+ * 23 h 58 min away.
+ */
+export function paymentRequestSessionWindow(
+  linkExpiresAt: string | Date | null,
+  now: Date
+): { expiresAt: number; slot: number } {
+  const nowS = Math.floor(now.getTime() / 1000);
+  const slot = Math.floor(nowS / SESSION_SLOT_S) * SESSION_SLOT_S;
+  const earliest = slot + SESSION_SLOT_S + SESSION_MIN_S + SESSION_MARGIN_S;
+  const latest = slot + SESSION_MAX_S - SESSION_MARGIN_S;
+  let link = Number.NaN;
+  if (linkExpiresAt instanceof Date) link = linkExpiresAt.getTime() / 1000;
+  else if (typeof linkExpiresAt === "string" && linkExpiresAt.trim()) {
+    const text = linkExpiresAt.trim();
+    const zoned = /([zZ]|[+-]\d\d:?\d\d)$/.test(text);
+    link = new Date(zoned ? text : `${text.replace(" ", "T")}Z`).getTime() / 1000;
+  }
+  const wanted = Number.isFinite(link) ? Math.floor(link) : latest;
+  return {
+    expiresAt: Math.min(latest, Math.max(earliest, wanted)),
+    slot,
+  };
+}
+
 export async function createPaymentRequestCheckoutSession(opts: {
   requestId: number;
   appointmentId: number;
@@ -531,12 +573,21 @@ export async function createPaymentRequestCheckoutSession(opts: {
   tier: string;
   token: string;
   previousSessionId?: string;
+  /** How many times the link has been sent; Send again makes a new key, so a dead session is never replayed. */
+  sendCount?: number;
+  /** When the link stops working (payment_requests.expiresAt, UTC); the session never outlives it by more than Stripe's minimum. */
+  linkExpiresAt?: string | Date | null;
+  now?: Date;
 }): Promise<{
   url: string | null;
   clientSecret: string | null;
   sessionId: string;
 }> {
   const baseUrl = getAppUrl();
+  const window = paymentRequestSessionWindow(
+    opts.linkExpiresAt ?? null,
+    opts.now ?? new Date()
+  );
 
   // Combined application fee = platform fee + artist fee
   const applicationFeeCents = opts.platformFeeCents + opts.artistFeeCents;
@@ -571,6 +622,7 @@ export async function createPaymentRequestCheckoutSession(opts: {
     },
     ui_mode: "custom",
     return_url: `${baseUrl}/pay/${opts.token}?status=success&session_id={CHECKOUT_SESSION_ID}`,
+    expires_at: window.expiresAt,
   };
 
   // Connect routing — route payment to artist
@@ -585,7 +637,7 @@ export async function createPaymentRequestCheckoutSession(opts: {
   }
 
   const session = await stripe.checkout.sessions.create(sessionConfig, {
-    idempotencyKey: `payment-request:${opts.requestId}:${opts.previousSessionId || "initial"}:${opts.clientTotalCents}`,
+    idempotencyKey: `payment-request:${opts.requestId}:${opts.sendCount ?? 1}:${opts.previousSessionId || "initial"}:${opts.clientTotalCents}:${window.slot}`,
   });
   return {
     url: session.url,

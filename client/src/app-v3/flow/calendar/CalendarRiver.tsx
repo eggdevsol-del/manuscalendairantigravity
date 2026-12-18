@@ -183,9 +183,9 @@ function useNowLine(
 /* ---------------------------------------------------------------- held time */
 
 /**
- * Time that takes room in the day without being a booked sitting: a quote waiting for its deposit,
- * a time held for a move request, or an event from a connected calendar. Quiet, and not a button:
- * the time is not free, and nothing here is booked yet.
+ * Time that takes room in the day without being a booked sitting: a quote waiting for its deposit
+ * (with "held until …" when the quote holds its dates), a time held for a move request, or an event
+ * from a connected calendar. Quiet, and not a button: the time is not free, and nothing here is booked.
  */
 function HeldBlock({
   busy,
@@ -203,7 +203,11 @@ function HeldBlock({
   const range = shortRange(busy.start, busy.end, zone);
   const sub =
     busy.kind === "pending"
-      ? `${busy.who ? `${busy.who}’s quote` : "A quote"}, ${range}`
+      ? `${busy.who ? `${busy.who}’s quote` : "A quote"}, ${range}${
+          busy.heldUntil
+            ? `, held until ${scheduling.whenLabel(busy.heldUntil, zone, Date.now())}`
+            : ""
+        }`
       : busy.kind === "hold"
         ? `A move request, ${range}`
         : `From your connected calendar, ${range}`;

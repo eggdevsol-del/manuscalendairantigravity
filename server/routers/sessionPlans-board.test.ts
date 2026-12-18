@@ -20,7 +20,11 @@ vi.mock("../db", () => ({
         findMany: async ({ where }: any) => {
           const q = dialect.sqlToQuery(where);
           m.planWheres.push(q);
-          const status = q.params.includes("accepted") ? "accepted" : "pending";
+          const status = q.params.includes("accepted")
+            ? "accepted"
+            : q.params.includes("lapsed")
+              ? "lapsed"
+              : "pending";
           const artist = q.params[0];
           return m.plans.filter(
             p => p.status === status && p.artistId === artist
@@ -52,7 +56,19 @@ vi.mock("../db", () => ({
       },
     },
     select: () => ({
-      from: () => ({ where: async () => m.evidence }),
+      from: (table: unknown) => ({
+        where: async (where: any) => {
+          if (table !== s.sessionPlans) return m.evidence;
+          // newer quotes in a lapsed quote's conversation
+          const q = dialect.sqlToQuery(where);
+          return m.plans.filter(
+            p =>
+              ["pending", "accepted"].includes(p.status) &&
+              p.artistId === q.params[0] &&
+              q.params.includes(p.conversationId)
+          );
+        },
+      }),
     }),
   }),
   getArtistCalendar: m.artistCalendar,
@@ -136,6 +152,8 @@ describe("sessionPlans.artistBoard", () => {
         nudgedAt: null,
         hasCheckout: true,
         status: "pending",
+        lapsedAt: null,
+        requoted: false,
       },
       expect.objectContaining({
         planId: 1,
@@ -145,6 +163,45 @@ describe("sessionPlans.artistBoard", () => {
     ]);
     expect(m.stripe).not.toHaveBeenCalled();
     expect(m.planWheres[0].params).toEqual(["artist", "pending"]);
+  });
+
+  it("returns a held quote's real expiry and last reminder", async () => {
+    m.plans = [
+      plan(1, {
+        expiresAt: "2100-01-03 10:00:00",
+        nudgedAt: "2100-01-02 10:00:00",
+      }),
+    ];
+    expect((await board()()).items[0]).toMatchObject({
+      expiresAt: "2100-01-03T10:00:00.000Z",
+      nudgedAt: "2100-01-02T10:00:00.000Z",
+      status: "pending",
+    });
+  });
+
+  it("adds quotes that lapsed in the last 14 days only when asked, and says which were quoted again", async () => {
+    const recent = new Date(Date.now() - 2 * 86400000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    m.plans = [
+      plan(1, { status: "lapsed", lapsedAt: recent, conversationId: 40 }),
+      plan(2, { status: "lapsed", lapsedAt: recent, conversationId: 41 }),
+      // the artist has since sent conversation 41 a new quote
+      plan(3, { conversationId: 41 }),
+    ];
+    // the calendar, money and people screens see what they saw before
+    expect((await board()()).items.map(i => i.planId)).toEqual([3]);
+    const { items } = await board()({ includeLapsed: true });
+    expect(
+      items.map(i => [i.planId, i.status, i.requoted, !!i.lapsedAt])
+    ).toEqual([
+      [1, "lapsed", false, true],
+      [2, "lapsed", true, true],
+      [3, "pending", false, false],
+    ]);
+    const lapsedWhere = m.planWheres.find(w => w.params.includes("lapsed"))!;
+    expect(lapsedWhere.sql).toContain("`sessionPlans`.`lapsedAt` >= ?");
   });
 
   it("drops a replaced or duplicate proposal, so a quote is drawn once", async () => {

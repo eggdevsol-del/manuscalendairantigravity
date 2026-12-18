@@ -15,6 +15,12 @@ export interface QuoteParams {
   start?: number | null;
   /** An offer the client is booking with: its dates and price rules apply. */
   offer?: ThreadOffer | null;
+  /**
+   * The quote still waiting for its deposit that this one replaces in one step (sessionPlans.create
+   * replacesPlanId), when the artist chose to update it. Unset: nothing is replaced, and a quote
+   * already waiting keeps its own dates.
+   */
+  replacesPlanId?: number | null;
 }
 
 /** The choices of a quote that was put back by Undo or refused by the server, to open it again as it was. */

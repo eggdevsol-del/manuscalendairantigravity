@@ -24,6 +24,8 @@ export function usePayRefresh(confirming: boolean) {
       void utils.dashboard?.invalidate();
       void utils.conversations?.invalidate();
       void utils.offers?.invalidate();
+      // the client's "Payment requested" notices drop a request once the server has it paid
+      void utils.clientProfile?.getMyPaymentRequests?.invalidate();
     };
     refresh();
     const timers = [600, 1500].map(delay => setTimeout(refresh, delay));
