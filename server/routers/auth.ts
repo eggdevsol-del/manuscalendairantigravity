@@ -9,12 +9,18 @@ import * as db from "../db";
 import { deleteAccount } from "../services/accountDeletion";
 import { exportAccountData } from "../services/dataExport";
 
+// The profile a person may see about themselves: every users column except the
+// password hash, the same shape auth.me returns.
+function safeProfile<T extends { password?: unknown }>(user: T) {
+  const { password, ...profile } = user;
+  return profile;
+}
+
 export const authRouter = router({
   ...coreAuthRouter._def.procedures,
   me: publicProcedure.query(opts => {
     if (!opts.ctx.user) return null;
-    const { password, ...profile } = opts.ctx.user;
-    return profile;
+    return safeProfile(opts.ctx.user);
   }),
   logout: publicProcedure.mutation(({ ctx }) => {
     const cookieOptions = getSessionCookieOptions(ctx.req);
@@ -42,7 +48,8 @@ export const authRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return db.updateUserProfile(ctx.user.id, input);
+      const user = await db.updateUserProfile(ctx.user.id, input);
+      return user ? safeProfile(user) : null;
     }),
   setRole: protectedProcedure
     .input(z.enum(["artist", "client"]))
@@ -54,9 +61,10 @@ export const authRouter = router({
           message: "Role cannot be changed after onboarding is complete",
         });
       }
-      return db.updateUserProfile(ctx.user.id, {
+      const user = await db.updateUserProfile(ctx.user.id, {
         role: input,
       });
+      return user ? safeProfile(user) : null;
     }),
   artistSetup: protectedProcedure.query(({ ctx }) =>
     getArtistSetupProgress(ctx.user.id)
@@ -81,9 +89,10 @@ export const authRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      return db.updateUserProfile(ctx.user.id, {
+      const user = await db.updateUserProfile(ctx.user.id, {
         instagramUsername: input.instagramUsername,
       });
+      return user ? safeProfile(user) : null;
     }),
   getInstagramAuthUrl: publicProcedure.query(() => {
     // For now, return empty string - will be replaced with real OAuth URL

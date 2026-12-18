@@ -1,4 +1,4 @@
-import { desc, eq, and, lt, sql } from "drizzle-orm";
+import { desc, eq, and, isNull, lt, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
   appointments,
@@ -13,6 +13,10 @@ import {
 } from "../../drizzle/schema";
 import { getDb, withDatabaseTransaction } from "./core";
 import { REQUESTS_PAUSED, takingRequests } from "./bookingRequestsOpen";
+import { requireAdult } from "./clientAge";
+import { checkRequestPhotos } from "./requestPhotos";
+import { messagingBlocked } from "./safety";
+import { MESSAGING_BLOCKED } from "../../shared/safety";
 
 // ============================================================================
 // Consultation operations
@@ -63,10 +67,31 @@ async function knownToArtist(
   }));
 }
 
-export async function createConsultation(
-  input: InsertConsultation & { requestId?: string }
-) {
-  const { requestId, ...consultation } = input;
+/** A booking request from a signed-in client (consultations.create). */
+export type NewConsultation = InsertConsultation & {
+  requestId?: string;
+  /** Typed date of birth, YYYY-MM-DD: read only when the account has no birthday yet. */
+  birthdate?: string;
+  /** Inspiration photos, sent to the thread as the client's reference grid. */
+  referenceUrls?: string[];
+  /** Photos of where it goes, sent as the client's placement grid. */
+  placementUrls?: string[];
+};
+
+/** The photos a request carries, as their own messages from the client, as the public form sends them. */
+const PHOTO_GRIDS = [
+  ["reference_grid", "referenceUrls", "Reference Images"],
+  ["placement_grid", "placementUrls", "Placement Photos"],
+] as const;
+
+export async function createConsultation(input: NewConsultation) {
+  const {
+    requestId,
+    birthdate,
+    referenceUrls = [],
+    placementUrls = [],
+    ...consultation
+  } = input;
   return withDatabaseTransaction(async db => {
     if (
       !consultation.clientId ||
@@ -109,6 +134,33 @@ export async function createConsultation(
       ))
     )
       throw new TRPCError({ code: "CONFLICT", message: REQUESTS_PAUSED });
+    // Every check comes before any write, so a refusal leaves no message, outbox row or birthday.
+    // A block either way stops the request, as it stops any message between them.
+    if (
+      await messagingBlocked(db, consultation.clientId, consultation.artistId)
+    )
+      throw new TRPCError({ code: "FORBIDDEN", message: MESSAGING_BLOCKED });
+    const [client] = await db
+      .select({ birthday: users.birthday })
+      .from(users)
+      .where(eq(users.id, consultation.clientId))
+      .limit(1);
+    // 18 or over on the artist's own date, as the public form checks it.
+    const dob = requireAdult({
+      storedBirthday: client?.birthday,
+      typed: birthdate,
+      timeZone: settings?.timeZone,
+    });
+    // At most 10 photos in all, each from our media host or the artist's own work.
+    const photos =
+      referenceUrls.length || placementUrls.length
+        ? await checkRequestPhotos(
+            db,
+            consultation.artistId,
+            referenceUrls,
+            placementUrls
+          )
+        : { referenceUrls: [], placementUrls: [] };
     if (requestId && conversation) {
       const previous = await db.query.messages.findFirst({
         where: and(
@@ -132,6 +184,14 @@ export async function createConsultation(
         );
       }
     }
+    // A typed date of birth is kept only on an account that had none: a stored one is never changed.
+    if (client && !client.birthday)
+      await db
+        .update(users)
+        .set({ birthday: `${dob} 00:00:00` })
+        .where(
+          and(eq(users.id, consultation.clientId), isNull(users.birthday))
+        );
     let conversationId = conversation?.id;
     if (!conversationId) {
       const [result] = await db.insert(conversations).values({
@@ -156,6 +216,16 @@ export async function createConsultation(
         : null,
       content: `${consultation.subject}\n\n${consultation.description}`,
     });
+    for (const [type, key, label] of PHOTO_GRIDS) {
+      const images = photos[key];
+      if (images.length)
+        await db.insert(messages).values({
+          conversationId,
+          senderId: consultation.clientId,
+          messageType: "system",
+          content: JSON.stringify({ type, images, label }),
+        });
+    }
     await db
       .update(conversations)
       .set({

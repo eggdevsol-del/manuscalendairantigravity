@@ -16,12 +16,16 @@ const m = vi.hoisted(() => ({
     email: string;
     avatar: null;
     role: string;
+    birthday?: string | null;
   },
   submit: vi.fn(),
   consultation: vi.fn(),
   uploadPublic: vi.fn(),
   upload: vi.fn(),
   claim: vi.fn(),
+  meInvalidate: vi.fn(),
+  // what the sheet handed the Sent screen
+  sent: null as null | Record<string, unknown>,
 }));
 vi.mock("@/lib/trpc", () => {
   const mutation = (fn: (input: unknown) => unknown) => () => ({
@@ -44,6 +48,7 @@ vi.mock("@/lib/trpc", () => {
         conversations: { invalidate: vi.fn() },
         consultations: { invalidate: vi.fn() },
         messages: { list: { invalidate: vi.fn() } },
+        auth: { me: { invalidate: m.meInvalidate } },
       }),
     },
   };
@@ -54,6 +59,13 @@ vi.mock("@/_core/hooks/useAuth", () => ({
 vi.mock("@/lib/google-auth", () => ({ useGoogleAuthReady: () => false }));
 vi.mock("@/components/auth/GoogleLoginButton", () => ({
   GoogleLoginButton: () => null,
+}));
+// The Sent screen has its own tests (and its own lane): here it only records what it was handed.
+vi.mock("./RequestSent", () => ({
+  RequestSent: ({ sent }: { sent: Record<string, unknown> }) => {
+    m.sent = sent;
+    return <p>Sent</p>;
+  },
 }));
 
 import { RequestSheet, type RequestArtist } from "./RequestSheet";
@@ -105,6 +117,8 @@ beforeEach(() => {
   m.consultation.mockReset();
   m.uploadPublic.mockReset();
   m.upload.mockReset();
+  m.meInvalidate.mockReset();
+  m.sent = null;
   dropDraft("mia-rossi");
 });
 
@@ -156,19 +170,16 @@ describe("the request, signed out", () => {
       })
     );
     expect(await screen.findByText("Sent")).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", {
-        name: "Create a password to follow your request",
-      })
-    ).toBeInTheDocument();
-    expect(screen.getByText("What Mia sees")).toBeInTheDocument();
-    // a calm Sent: the email once, the idea once, and no stamp over an idea-only card
-    expect(screen.getAllByText("jo@example.com")).toHaveLength(1);
-    expect(screen.getAllByText("A fine-line fern behind my ear")).toHaveLength(
-      1
-    );
-    expect(screen.queryByText("New")).toBeNull();
-    expect(screen.queryByText(/fixed price/)).toBeNull();
+    // the Sent screen gets the lead token and email, and never whether an account exists
+    expect(m.sent).toEqual({
+      idea: "A fine-line fern behind my ear",
+      size: "Medium (10-20 cm)",
+      when: "Flexible",
+      photo: null,
+      sender: "Jo",
+      leadToken: "lead-token",
+      email: "jo@example.com",
+    });
   });
 
   it("keeps everything and says why when the server refuses", async () => {
@@ -203,7 +214,7 @@ describe("the request, signed out", () => {
     fireEvent.change(field("Add inspiration photos"), {
       target: { files: [file] },
     });
-    expect(screen.getByText("2 inspiration")).toBeInTheDocument();
+    expect(screen.getByText("2 of 10")).toBeInTheDocument();
     fillSignedOut();
     fireEvent.click(send());
     await screen.findByText("Sent");
@@ -217,9 +228,8 @@ describe("the request, signed out", () => {
       "https://cdn/1.jpg",
     ]);
     expect(m.submit.mock.calls[0][0].placementUrls).toBeUndefined();
-    expect(
-      screen.getByRole("heading", { name: "Sign in to follow your request" })
-    ).toBeInTheDocument();
+    // an older server that still answers existingUser is not read
+    expect(m.sent).not.toHaveProperty("existingUser");
   });
 
   it("refuses files that are not photos", () => {
@@ -232,7 +242,7 @@ describe("the request, signed out", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Choose photos only.");
   });
 
-  it("takes 5 inspiration photos and 5 of where it goes, and sends those as the placement grid", async () => {
+  it("takes up to 10 photos across inspiration and where it goes, and sends those as the placement grid", async () => {
     let n = 0;
     m.uploadPublic.mockImplementation(async () => ({
       url: `https://cdn/${++n}.jpg`,
@@ -243,9 +253,11 @@ describe("the request, signed out", () => {
       leadId: 1,
       conversationId: 2,
       leadToken: "t",
-      existingUser: false,
     });
     mount();
+    expect(
+      screen.getByText(/^Up to 10 photos, ideas and where it goes together/)
+    ).toBeInTheDocument();
     const files = (name: string, k: number) =>
       Array.from(
         { length: k },
@@ -254,27 +266,46 @@ describe("the request, signed out", () => {
     fireEvent.change(field("Add inspiration photos"), {
       target: { files: files("idea", 6) },
     });
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "5 inspiration photos is the most a request can carry, so 1 was left out."
-    );
+    expect(screen.getByText("6 of 10")).toBeInTheDocument();
     fireEvent.change(field("Add photos of where it goes"), {
-      target: { files: files("arm", 2) },
+      target: { files: files("arm", 6) },
     });
-    expect(
-      screen.getByText("5 inspiration, 2 where it goes")
-    ).toBeInTheDocument();
-    expect(
-      field("You have added 5 inspiration photos, the most a request can carry")
-    ).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "10 photos is the most a request can carry, so 2 were left out."
+    );
+    expect(screen.getByText("10 of 10")).toBeInTheDocument();
+    const full = screen.getAllByLabelText(
+      "You have added 10 photos, the most a request can carry"
+    );
+    expect(full).toHaveLength(2);
+    for (const input of full) expect(input).toBeDisabled();
     fillSignedOut();
     fireEvent.click(send());
     await screen.findByText("Sent");
     const input = m.submit.mock.calls[0][0];
-    expect(input.referenceUrls).toHaveLength(5);
+    expect(input.referenceUrls).toHaveLength(6);
     expect(input.placementUrls).toEqual([
-      "https://cdn/6.jpg",
       "https://cdn/7.jpg",
+      "https://cdn/8.jpg",
+      "https://cdn/9.jpg",
+      "https://cdn/10.jpg",
     ]);
+  });
+
+  it("gives room back when a photo is removed", () => {
+    mount();
+    fireEvent.change(field("Add inspiration photos"), {
+      target: {
+        files: Array.from(
+          { length: 10 },
+          (_, i) => new File(["x"], `i${i}.jpg`, { type: "image/jpeg" })
+        ),
+      },
+    });
+    expect(screen.getByText("10 of 10")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Photo 1" }));
+    expect(screen.getByText("9 of 10")).toBeInTheDocument();
+    expect(field("Add photos of where it goes")).not.toBeDisabled();
   });
 
   it("keeps focus on Send while sending, and after a refusal", async () => {
@@ -304,35 +335,117 @@ describe("the request, signed out", () => {
 });
 
 describe("the request, signed in", () => {
+  const sam = {
+    id: "sam",
+    name: "Sam Carter",
+    email: "sam@example.com",
+    avatar: null,
+    role: "client",
+    birthday: "1990-04-02 00:00:00",
+  };
+
   it("needs only the idea and sends it for the account itself", async () => {
-    m.user = {
-      id: "sam",
-      name: "Sam Carter",
-      email: "sam@example.com",
-      avatar: null,
-      role: "client",
-    };
+    m.user = { ...sam };
     m.consultation.mockResolvedValue({ id: 9, conversationId: 101 });
     mount({ prefill: { service: "Fine-line piece" } });
     expect(screen.getByText("Sending as you")).toBeInTheDocument();
     expect(screen.queryByLabelText("Email")).toBeNull();
+    expect(screen.queryByLabelText("Day of birth")).toBeNull();
     fireEvent.change(field(/^Your idea/), {
       target: { value: "Something small for my wrist" },
     });
     fireEvent.click(send());
     await screen.findByText("Sent");
-    expect(m.consultation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        artistId: "artist-mia",
-        subject: "Booking request from Sam Carter",
-        description:
-          "Something small for my wrist\nRequested service: Fine-line piece\nSize: Medium (10-20 cm)\nTimeframe: Flexible",
-        style: "Not sure yet",
+    const input = m.consultation.mock.calls[0][0];
+    expect(input).toMatchObject({
+      artistId: "artist-mia",
+      subject: "Booking request from Sam Carter",
+      description: "Something small for my wrist",
+      service: "Fine-line piece",
+      style: "Not sure yet",
+      size: "Medium (10-20 cm)",
+      timeframe: "Flexible",
+      acceptedTerms: true,
+      referenceUrls: [],
+    });
+    expect(input).not.toHaveProperty("birthdate");
+    expect(m.meInvalidate).not.toHaveBeenCalled();
+    expect(m.sent).toMatchObject({ sender: "Sam", conversationId: 101 });
+  });
+
+  it("asks an account with no birthday for one, once, and sends it", async () => {
+    m.user = { ...sam, birthday: null };
+    m.consultation.mockResolvedValue({ id: 9, conversationId: 101 });
+    mount();
+    fireEvent.change(field(/^Your idea/), {
+      target: { value: "Something small for my wrist" },
+    });
+    expect(screen.getByText("Add your date of birth")).toBeInTheDocument();
+    fireEvent.click(send());
+    expect(m.consultation).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field("Day of birth"));
+    fireEvent.change(field("Day of birth"), { target: { value: "04" } });
+    fireEvent.change(field("Month of birth"), { target: { value: "07" } });
+    fireEvent.change(field("Year of birth"), { target: { value: "2015" } });
+    expect(
+      screen.getAllByText("You must be 18 or over to request a tattoo booking.")
+        .length
+    ).toBeGreaterThan(0);
+    fireEvent.change(field("Year of birth"), { target: { value: "1995" } });
+    expect(screen.getByText("18 or over, thank you")).toBeInTheDocument();
+    fireEvent.click(send());
+    await screen.findByText("Sent");
+    expect(m.consultation.mock.calls[0][0]).toMatchObject({
+      birthdate: "1995-07-04",
+      acceptedTerms: true,
+    });
+    expect(m.meInvalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it("uploads its photos and sends where it goes as its own list", async () => {
+    m.user = { ...sam };
+    let n = 0;
+    m.upload.mockImplementation(async () => ({
+      url: `https://cdn/${++n}.jpg`,
+    }));
+    m.consultation.mockResolvedValue({ id: 9, conversationId: 101 });
+    mount();
+    fireEvent.change(field(/^Your idea/), {
+      target: { value: "Something small for my wrist" },
+    });
+    const file = (name: string) =>
+      new File(["x"], name, { type: "image/jpeg" });
+    fireEvent.change(field("Add inspiration photos"), {
+      target: { files: [file("idea.jpg")] },
+    });
+    fireEvent.change(field("Add photos of where it goes"), {
+      target: { files: [file("wrist.jpg")] },
+    });
+    fireEvent.click(send());
+    await screen.findByText("Sent");
+    expect(m.upload).toHaveBeenCalledTimes(2);
+    expect(m.consultation.mock.calls[0][0]).toMatchObject({
+      referenceUrls: ["https://cdn/1.jpg"],
+      placementUrls: ["https://cdn/2.jpg"],
+    });
+  });
+
+  it("shows a block refusal in the server's words, keeping the draft", async () => {
+    m.user = { ...sam };
+    m.consultation.mockRejectedValue(
+      Object.assign(new Error("You can’t message this person."), {
+        data: { code: "FORBIDDEN" },
       })
     );
-    expect(
-      screen.getByRole("link", { name: "Open your messages" })
-    ).toHaveAttribute("href", "/chat/101");
+    mount();
+    fireEvent.change(field(/^Your idea/), {
+      target: { value: "Something small for my wrist" },
+    });
+    fireEvent.click(send());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You can’t message this person."
+    );
+    expect(field(/^Your idea/)).toHaveValue("Something small for my wrist");
   });
 });
 

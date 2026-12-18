@@ -10,6 +10,7 @@ import { getDb } from "../db";
 import { findArtistBySlug } from "../services/publicSlug";
 import * as schema from "../../drizzle/schema";
 import { eq, and } from "drizzle-orm";
+import { TRPCError } from "@trpc/server";
 import {
   calendarDateInTimeZone,
   isAdult,
@@ -20,9 +21,20 @@ import {
   REQUESTS_PAUSED,
   takingRequests,
 } from "../services/bookingRequestsOpen";
+import {
+  checkRequestPhotos,
+  REQUEST_PHOTOS_MESSAGE,
+} from "../services/requestPhotos";
 
 const CONSENT_MESSAGE =
   "Please agree to the Terms of Service and Privacy Policy to send your request.";
+
+/** A list of photo URLs as sent: missing means none, anything else is refused. */
+function photoList(value: unknown): string[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  return value.every(item => typeof item === "string") ? value : null;
+}
 
 // Helper to format date for MySQL
 function formatDateForMySQL(date: Date): string {
@@ -408,15 +420,8 @@ export function registerPublicFunnelRoutes(app: Express) {
     let loggedArtistId = "unknown";
     try {
       const body = req.body && typeof req.body === "object" ? req.body : {};
-      const {
-        sessionId,
-        intent,
-        contact,
-        style,
-        bodyPlacement,
-        budget,
-        availability,
-      } = body;
+      const { sessionId, intent, contact, budget, availability } = body;
+      let { style, bodyPlacement } = body;
       const artistId: unknown = body.artistId;
 
       if (
@@ -431,6 +436,11 @@ export function registerPublicFunnelRoutes(app: Express) {
       }
       if (body.acceptedTerms !== true) {
         return res.status(400).json({ error: CONSENT_MESSAGE });
+      }
+      const sentReferences = photoList(style?.referenceImages);
+      const sentPlacements = photoList(bodyPlacement?.placementImages);
+      if (!sentReferences || !sentPlacements) {
+        return res.status(400).json({ error: REQUEST_PHOTOS_MESSAGE });
       }
       const born = parseDateOfBirth(contact?.birthdate);
       if (!born) {
@@ -479,6 +489,31 @@ export function registerPublicFunnelRoutes(app: Express) {
         return res
           .status(409)
           .json({ error: REQUESTS_PAUSED, code: "requests_paused" });
+      }
+      // At most 10 photos, each from our media host or the artist's own
+      // work, checked before any session or lead is written.
+      let photos: { referenceUrls: string[]; placementUrls: string[] };
+      try {
+        photos = await checkRequestPhotos(
+          db,
+          artist.id,
+          sentReferences,
+          sentPlacements
+        );
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === "BAD_REQUEST") {
+          return res.status(400).json({ error: error.message });
+        }
+        throw error;
+      }
+      if (style && typeof style === "object") {
+        style = { ...style, referenceImages: photos.referenceUrls };
+      }
+      if (bodyPlacement && typeof bodyPlacement === "object") {
+        bodyPlacement = {
+          ...bodyPlacement,
+          placementImages: photos.placementUrls,
+        };
       }
 
       const now = new Date();
@@ -531,8 +566,8 @@ export function registerPublicFunnelRoutes(app: Express) {
 
       if (clientName && email) {
         // Combine reference images and body placement images
-        const allReferenceImages = [...(style?.referenceImages || [])];
-        const bodyPlacementImagesArray = bodyPlacement?.placementImages || [];
+        const allReferenceImages = [...photos.referenceUrls];
+        const bodyPlacementImagesArray = photos.placementUrls;
 
         // Only a resend of this same session may update a lead. Matching on
         // the typed email alone would let a stranger replace someone's request.

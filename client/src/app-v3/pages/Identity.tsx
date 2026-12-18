@@ -494,6 +494,53 @@ export function MagicLink() {
     </IdentityLayout>
   );
 }
+/**
+ * /claim?t=<token>: the link emailed after a signed-out request. One tap (a mail scanner opening the
+ * link must not spend it) signs in, or makes the client account with no password, links the request
+ * and opens its thread. The link works once; every failure reads the same.
+ */
+export function ClaimLink() {
+  const token = new URLSearchParams(useSearch()).get("t");
+  const claim = trpc.auth.claimLeadByEmailLink.useMutation({
+    onSuccess: data => {
+      // open the request's own thread once signed in
+      if (data.conversationId)
+        sessionStorage.setItem(
+          "tattoi-return-to",
+          `/chat/${data.conversationId}`
+        );
+      finishSignIn(data);
+    },
+  });
+  const usable = !!token && token.length <= 300;
+  return (
+    <IdentityLayout
+      title="Follow your tattoo request"
+      description="No password needed. This link works once."
+    >
+      {usable ? (
+        <Action
+          disabled={claim.isPending || claim.isSuccess}
+          onClick={() => {
+            if (token && !claim.isPending) claim.mutate({ token });
+          }}
+        >
+          {claim.isPending || claim.isSuccess
+            ? "Opening your request…"
+            : "Open my request"}
+        </Action>
+      ) : (
+        <p role="alert">
+          This link is incomplete. Open it again from the email, or sign in.
+        </p>
+      )}
+      {claim.error && <p role="alert">{claim.error.message}</p>}
+      <ActionLink href="/login" tone="quiet">
+        Sign in instead
+      </ActionLink>
+    </IdentityLayout>
+  );
+}
 export function CompleteProfile() {
   const { user, loading, error, refresh } = useAuth();
   if (loading)

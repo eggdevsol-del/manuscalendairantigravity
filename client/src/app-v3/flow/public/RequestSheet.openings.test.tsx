@@ -33,7 +33,10 @@ vi.mock("@/lib/trpc", () => {
       consultations: {
         create: { useMutation: mutation(i => m.consultation(i)) },
       },
-      auth: { claimLead: { useMutation: mutation(vi.fn()) } },
+      auth: {
+        claimLead: { useMutation: mutation(vi.fn()) },
+        resendClaimLink: { useMutation: mutation(vi.fn()) },
+      },
       booking: {
         publicOpenings: {
           useQuery: (input: unknown) => {
@@ -120,7 +123,6 @@ const ok = {
   leadId: 5,
   conversationId: 6,
   leadToken: "lead-token",
-  existingUser: false,
 };
 
 beforeEach(() => {

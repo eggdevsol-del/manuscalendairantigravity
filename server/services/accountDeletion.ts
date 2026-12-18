@@ -64,6 +64,8 @@
  * | artist_slug_history        | DELETE: link names the artist moved away from, freed with their current |
  * |                            | one (artistSettings.publicSlug is nulled)                              |
  * | user_reports               | KEEP: safety evidence; its user links are SET NULL                     |
+ * | lead_claim_links           | DELETE: emailed claim links to the person's address, for requests they |
+ * |                            | sent, or on their own leads as an artist (no foreign key)              |
  */
 import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { MySqlTable } from "drizzle-orm/mysql-core";
@@ -150,6 +152,8 @@ export const DELETED_TABLES: MySqlTable[] = [
   schema.userBlocks,
   schema.offerSmsChallenges,
   schema.studioMembers,
+  // lane b6-claim-link: emailed claim links (a sign-in credential for the address) go with the person
+  schema.leadClaimLinks,
 ];
 
 export const DELETED_USER_NAME = "Deleted user";
@@ -436,9 +440,35 @@ async function summarise(
   };
 }
 
-async function erase(db: Database, user: { id: string; role: string }) {
+async function erase(
+  db: Database,
+  user: { id: string; role: string; email?: string | null }
+) {
   const s = schema;
   const id = user.id;
+
+  // ── Emailed claim links: a sign-in credential for the address, so none outlives the account.
+  // Rows sent to the person's address, and rows for any lead that is theirs as client or artist.
+  // Before the leads below are scrubbed or deleted, while their ids still lead here.
+  const theirLeads = await db
+    .select({ id: s.leads.id })
+    .from(s.leads)
+    .where(or(eq(s.leads.clientId, id), eq(s.leads.artistId, id)));
+  const claimWhere = [
+    ...(user.email
+      ? [eq(s.leadClaimLinks.email, user.email.toLowerCase())]
+      : []),
+    ...(theirLeads.length
+      ? [
+          inArray(
+            s.leadClaimLinks.leadId,
+            theirLeads.map(lead => lead.id)
+          ),
+        ]
+      : []),
+  ];
+  if (claimWhere.length)
+    await db.delete(s.leadClaimLinks).where(or(...claimWhere));
 
   // ── Purely the person's own, whichever role they hold ──
   await db
@@ -681,7 +711,11 @@ export async function deleteAccount(userId: string) {
   const balanceOutstanding = await stripeBalanceOutstanding(userId);
   await withDatabaseTransaction(async db => {
     const [user] = await db
-      .select({ id: schema.users.id, role: schema.users.role })
+      .select({
+        id: schema.users.id,
+        role: schema.users.role,
+        email: schema.users.email,
+      })
       .from(schema.users)
       .where(eq(schema.users.id, userId))
       .for("update");

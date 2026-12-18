@@ -31,6 +31,43 @@ vi.mock("../db", () => ({
       },
     });
     return {
+      // the portfolio lookup of checkRequestPhotos: column = value and IN (...)
+      select: () => ({
+        from: (table: any) => ({
+          where: async (where: any) => {
+            const name = getTableName(table);
+            state.queried.push(name);
+            const wanted: [string, unknown[]][] = [];
+            const walk = (node: any) => {
+              const chunks: any[] = node?.queryChunks ?? [];
+              chunks.forEach((chunk, index) => {
+                if (chunk?.queryChunks) walk(chunk);
+                else if (chunk?.name && chunk?.table) {
+                  const next = chunks[index + 2];
+                  wanted.push([
+                    chunk.name,
+                    Array.isArray(next)
+                      ? next.map((item: any) => item?.value ?? item)
+                      : [next?.value ?? next],
+                  ]);
+                }
+              });
+            };
+            walk(where);
+            const artistId = wanted.find(([column]) => column === "artistId");
+            const urls = new Set(
+              wanted
+                .filter(([column]) => column !== "artistId")
+                .flatMap(([, values]) => values)
+            );
+            return (state.tables[name] ?? []).filter(
+              row =>
+                row.artistId === artistId?.[1][0] &&
+                (urls.has(row.imageUrl) || urls.has(row.cdnUrl))
+            );
+          },
+        }),
+      }),
       query: {
         funnelSessions: find("funnel_sessions"),
         users: find("users"),
@@ -78,8 +115,11 @@ const body = () => ({
     city: "Brisbane",
     country: "Australia",
   },
-  style: { referenceImages: ["https://cdn.example.com/private-photo.jpg"] },
+  style: {
+    referenceImages: ["https://pub-test.r2.dev/requests/private-photo.jpg"],
+  },
 });
+const media = (name: string) => `https://pub-test.r2.dev/requests/${name}.jpg`;
 async function submit(payload: any) {
   const res = {
     statusCode: 200,
@@ -118,10 +158,11 @@ const owner = {
 const written = () =>
   Object.fromEntries(
     Object.entries(state.tables).filter(
-      ([name]) => !["users", "artist_settings"].includes(name)
+      ([name]) => !["users", "artist_settings", "portfolios"].includes(name)
     )
   );
 
+process.env.R2_PUBLIC_URL = "https://pub-test.r2.dev";
 beforeEach(() => {
   state.tables = { users: [{ ...artist }], artist_settings: [taking()] };
   state.updated = [];
@@ -302,5 +343,115 @@ describe("a paused booking page", () => {
     expect((await submit(body())).statusCode).toBe(409);
     state.tables.artist_settings = [taking()];
     expect((await submit(body())).body).toEqual({ success: true, leadId: 1 });
+  });
+});
+
+describe("request photos", () => {
+  const withPhotos = (references: unknown, placements?: unknown) => ({
+    ...body(),
+    style: { stylePreferences: ["fine line"], referenceImages: references },
+    ...(placements === undefined
+      ? {}
+      : { bodyPlacement: { placementImages: placements } }),
+  });
+  const refusedWithNothingWritten = (res: any) => {
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({
+      error: "Add up to 10 photos from your device or this artist's work.",
+    });
+    expect(written()).toEqual({});
+    expect(state.updated).toEqual([]);
+  };
+
+  it("stores photos from our media host on the session and lead", async () => {
+    const res = await submit(withPhotos([media("a")], [media("b")]));
+    expect(res.body).toEqual({ success: true, leadId: 1 });
+    expect(JSON.parse(state.tables.leads[0].referenceImages)).toEqual([
+      media("a"),
+    ]);
+    expect(JSON.parse(state.tables.leads[0].bodyPlacementImages)).toEqual([
+      media("b"),
+    ]);
+    const stepData = JSON.parse(state.tables.funnel_sessions[0].stepData);
+    expect(stepData.style.referenceImages).toEqual([media("a")]);
+    expect(stepData.style.stylePreferences).toEqual(["fine line"]);
+    expect(stepData.bodyPlacement.placementImages).toEqual([media("b")]);
+  });
+
+  it("refuses 11 photos across both lists before any write", async () => {
+    const eleven = Array.from({ length: 11 }, (_, i) => media(`p${i}`));
+    refusedWithNothingWritten(
+      await submit(withPhotos(eleven.slice(0, 6), eleven.slice(6)))
+    );
+    expect(state.queried).not.toContain("funnel_sessions");
+    expect(state.queried).not.toContain("leads");
+  });
+
+  it("takes 10 photos, with duplicates collapsed", async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => media(`p${i}`));
+    const res = await submit(withPhotos([...ten, ten[0]], [ten[1]]));
+    expect(res.body).toEqual({ success: true, leadId: 1 });
+    expect(JSON.parse(state.tables.leads[0].referenceImages)).toEqual(ten);
+    expect(state.tables.leads[0].bodyPlacementImages).toBeNull();
+  });
+
+  it("refuses a photo on a foreign or look-alike host", async () => {
+    for (const url of [
+      "https://cdn.example.com/private-photo.jpg",
+      "https://pub-test.r2.dev.evil.com/requests/a.jpg",
+      "http://pub-test.r2.dev/requests/a.jpg",
+      "https://pub-test.r2.dev/requests/../a.jpg",
+    ])
+      refusedWithNothingWritten(await submit(withPhotos([url])));
+  });
+
+  it("accepts the artist's own work and refuses another artist's", async () => {
+    state.tables.portfolios = [
+      {
+        artistId: "artist-1",
+        imageUrl: "https://ink.example.com/own.jpg",
+        cdnUrl: "https://scontent.cdninstagram.com/own.jpg",
+      },
+      {
+        artistId: "artist-2",
+        imageUrl: "https://ink.example.com/theirs.jpg",
+        cdnUrl: null,
+      },
+    ];
+    refusedWithNothingWritten(
+      await submit(withPhotos(["https://ink.example.com/theirs.jpg"]))
+    );
+    const res = await submit(
+      withPhotos(
+        ["https://ink.example.com/own.jpg"],
+        ["https://scontent.cdninstagram.com/own.jpg"]
+      )
+    );
+    expect(res.body).toEqual({ success: true, leadId: 1 });
+  });
+
+  it("refuses photo lists that are not lists of text", async () => {
+    for (const [references, placements] of [
+      ["https://pub-test.r2.dev/requests/a.jpg", undefined],
+      [[{ url: media("a") }], undefined],
+      [[media("a")], "nope"],
+      [[media("a")], [5]],
+    ])
+      refusedWithNothingWritten(
+        await submit(withPhotos(references, placements))
+      );
+  });
+
+  it("takes a request with no photos at all", async () => {
+    const { style: _style, ...noPhotos } = body();
+    const res = await submit(noPhotos);
+    expect(res.body).toEqual({ success: true, leadId: 1 });
+    expect(state.tables.leads[0].referenceImages).toBeNull();
+  });
+
+  it("checks photos after the paused-page refusal", async () => {
+    state.tables.artist_settings = [{ ...taking(), funnelEnabled: 0 }];
+    const res = await submit(withPhotos(["https://cdn.example.com/a.jpg"]));
+    expect(res.statusCode).toBe(409);
   });
 });

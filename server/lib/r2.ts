@@ -35,7 +35,11 @@ export function generateObjectKey(
   folder: string,
   originalFilename: string
 ): string {
-  const ext = originalFilename.split(".").pop()?.toLowerCase() || "jpg";
+  // The extension is only a hint in the key: letters and digits, short.
+  const typed = originalFilename.includes(".")
+    ? originalFilename.split(".").pop()?.toLowerCase()
+    : undefined;
+  const ext = typed && /^[a-z0-9]{1,10}$/.test(typed) ? typed : "jpg";
   const id = randomUUID();
   return `${folder}/${id}.${ext}`;
 }
@@ -77,6 +81,43 @@ export async function deleteObject(key: string): Promise<void> {
  */
 export function getPublicUrl(key: string): string {
   return `${PUBLIC_URL.replace(/\/$/, "")}/${key}`;
+}
+
+/** The longest media URL a request may carry. */
+const MAX_MEDIA_URL_LENGTH = 2048;
+
+/**
+ * True only for an https URL on our own public media host (R2_PUBLIC_URL),
+ * under its path prefix, with no ".." in any form. The origin is compared
+ * after parsing, so a look-alike host such as pub-x.r2.dev.evil.com, a
+ * user:pass@ prefix or another port never passes.
+ */
+export function isOurMediaUrl(url: string): boolean {
+  if (typeof url !== "string" || !url || url.length > MAX_MEDIA_URL_LENGTH)
+    return false;
+  const configured = (process.env.R2_PUBLIC_URL || "").trim();
+  if (!configured) return false;
+
+  // ".." in raw or percent-encoded form, checked before URL() normalises it.
+  if (/(\.|%2e){2}/i.test(url)) return false;
+  if (url.includes("\\")) return false;
+
+  let base: URL;
+  let candidate: URL;
+  try {
+    base = new URL(configured);
+    candidate = new URL(url);
+  } catch {
+    return false;
+  }
+  if (candidate.protocol !== "https:" || base.protocol !== "https:")
+    return false;
+  if (candidate.username || candidate.password) return false;
+  if (candidate.origin !== base.origin) return false;
+
+  const prefix = `${base.pathname.replace(/\/+$/, "")}/`;
+  const path = candidate.pathname;
+  return path.startsWith(prefix) && path.length > prefix.length;
 }
 
 export { r2Client, BUCKET_NAME };

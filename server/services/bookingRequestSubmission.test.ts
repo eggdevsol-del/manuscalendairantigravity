@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTableName } from "drizzle-orm";
 const state = vi.hoisted(() => ({
   tables: {} as Record<string, any[]>,
@@ -10,11 +10,30 @@ const state = vi.hoisted(() => ({
   timeZone: "Australia/Brisbane",
 }));
 vi.mock("./systemLogService", () => ({ createLog: vi.fn() }));
-vi.mock("../db", () => ({
-  getDb: async () => {
+// Outside the transaction a public request only finds the artist by link name, so the artist's
+// lock can be its transaction's first statement. Anything else there is refused.
+vi.mock("../db", () => {
+  const refuse = () => {
     throw new Error("Must use transaction");
-  },
-}));
+  };
+  return {
+    getDb: async () => ({
+      query: {
+        artistSettings: {
+          findFirst: async () => ({
+            userId: "artist",
+            funnelEnabled: 1,
+            timeZone: state.timeZone,
+          }),
+        },
+      },
+      select: refuse,
+      insert: refuse,
+      update: refuse,
+      delete: refuse,
+    }),
+  };
+});
 vi.mock("./core", () => ({
   getDb: async () => {
     throw new Error("Must use transaction");
@@ -39,14 +58,28 @@ vi.mock("./core", () => ({
         messages: { findFirst: async () => row("messages") },
         consultations: { findFirst: async () => row("consultations") },
       },
+      // Plain selects answer by table: the client's adult birthday, no blocks, no portfolio rows.
+      // The artist lock (limit().for("update")) keeps its own answer.
       select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: () => ({
-              for: async () => [{ id: "artist", role: "artist" }],
+        from: (table: any) => {
+          const name = getTableName(table);
+          const rows = async () =>
+            name === "users"
+              ? [{ birthday: state.account?.birthday ?? "1990-01-01 00:00:00" }]
+              : [];
+          const thenable = () => ({
+            then: (resolve: any, reject: any) => rows().then(resolve, reject),
+          });
+          return {
+            where: () => ({
+              ...thenable(),
+              limit: () => ({
+                ...thenable(),
+                for: async () => [{ id: "artist", role: "artist" }],
+              }),
             }),
-          }),
-        }),
+          };
+        },
       }),
       insert: (table: any) => ({
         values: async (value: any) => {
@@ -104,6 +137,8 @@ const guest = () =>
     .createCaller({ user: null, req: {}, res: {} } as any)
     .submitPublicBooking(guestRequest);
 beforeEach(() => {
+  // the reference photo's host is our media host (checkRequestPhotos refuses any other)
+  vi.stubEnv("R2_PUBLIC_URL", "https://example.com");
   state.tables = {};
   state.fail = "";
   state.transactions = 0;
@@ -112,6 +147,7 @@ beforeEach(() => {
   state.timeZone = "Australia/Brisbane";
   vi.useRealTimers();
 });
+afterEach(() => vi.unstubAllEnvs());
 describe("booking request persistence", () => {
   it("links a signed-in request to its saved message thread", async () => {
     const saved = await createConsultation(clientRequest);
@@ -152,7 +188,18 @@ describe("booking request persistence", () => {
     expect(state.tables.consultations[0].conversationId).toBe(1);
     expect(state.tables.leads[0].consultationId).toBe(1);
     expect(state.tables.messages).toHaveLength(2);
-    expect(state.tables.notification_outbox).toHaveLength(1);
+    // the artist's notification, and the emailed claim link naming only its row
+    const [link] = state.tables.lead_claim_links;
+    expect(state.tables.lead_claim_links).toHaveLength(1);
+    expect(link).toMatchObject({ leadId: 1, email: "test@example.com" });
+    expect(state.tables.notification_outbox).toHaveLength(2);
+    expect(state.tables.notification_outbox[1]).toMatchObject({
+      eventType: "lead_claim_link",
+      payloadJson: JSON.stringify({ claimId: link.id }),
+    });
+    expect(state.tables.notification_outbox[1].payloadJson).not.toContain(
+      link.nonce
+    );
   });
   it("rejects a guest under 18, or with no real date of birth, before saving anything", async () => {
     const submit = (birthdate?: string) =>

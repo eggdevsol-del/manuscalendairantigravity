@@ -9,8 +9,12 @@ import {
   AUTH_LIMITED_PROCEDURES,
   createAuthLimiter,
   createPublicLimiter,
+  createPublicUploadHourlyLimiter,
+  createSubmitLimiter,
   createUploadLimiter,
   PUBLIC_LIMITED_PROCEDURES,
+  PUBLIC_UPLOAD_PROCEDURE,
+  SUBMIT_LIMITED_PROCEDURES,
   trpcProcedureLimiter,
   trpcProcedureNames,
   trustProxySetting,
@@ -23,7 +27,9 @@ async function start() {
   const app = express();
   app.set("trust proxy", trustProxySetting({}));
   app.use("/api/trpc", trpcProcedureLimiter(createAuthLimiter()));
+  app.use("/api/trpc", trpcProcedureLimiter(createSubmitLimiter()));
   app.use("/api/trpc", trpcProcedureLimiter(createUploadLimiter()));
+  app.use("/api/trpc", trpcProcedureLimiter(createPublicUploadHourlyLimiter()));
   app.use("/api/trpc", trpcProcedureLimiter(createPublicLimiter()));
   app.use("/api/trpc", (_req, res) => res.json({ ok: true }));
   server = app.listen(0);
@@ -142,6 +148,163 @@ describe("upload rate limit", () => {
     expect(await call("/api/trpc/upload.uploadImage", "198.51.100.9")).toBe(
       429
     );
+  });
+});
+
+describe("claim link procedures", () => {
+  it("are limited like the other sign-in calls", () => {
+    expect(AUTH_LIMITED_PROCEDURES).toContain("auth.claimLeadByEmailLink");
+    expect(AUTH_LIMITED_PROCEDURES).toContain("auth.resendClaimLink");
+  });
+});
+
+describe("submit rate limit", () => {
+  const submitLimiter = createSubmitLimiter();
+
+  it("names the public and signed-in request submits, and nothing else", () => {
+    expect(SUBMIT_LIMITED_PROCEDURES).toEqual([
+      "funnel.submitPublicBooking",
+      "consultations.create",
+      "sessionPlans.createFromService",
+    ]);
+    for (const p of SUBMIT_LIMITED_PROCEDURES)
+      expect(submitLimiter.matches(p)).toBe(true);
+    for (const p of [
+      "funnel.uploadPublicImage",
+      "funnel.getPublicArtist",
+      "consultations.list",
+      "consultations.createDraft",
+      "sessionPlans.create",
+      "appointments.create",
+      "auth.login",
+    ])
+      expect(submitLimiter.matches(p)).toBe(false);
+  });
+
+  it.each(SUBMIT_LIMITED_PROCEDURES)(
+    "allows 10 calls to %s in 15 minutes, then 429",
+    async p => {
+      const call = await start();
+      const statuses = await repeat(11, () => call(`/api/trpc/${p}`));
+      expect(statuses).toEqual([...Array(10).fill(200), 429]);
+    }
+  );
+
+  it("counts each procedure separately and each caller separately", async () => {
+    const call = await start();
+    await repeat(10, () => call("/api/trpc/funnel.submitPublicBooking"));
+    expect(await call("/api/trpc/funnel.submitPublicBooking")).toBe(429);
+    expect(await call("/api/trpc/consultations.create")).toBe(200);
+    expect(
+      await call("/api/trpc/funnel.submitPublicBooking", "198.51.100.30")
+    ).toBe(200);
+    expect(await call("/api/trpc/funnel.getPublicArtist")).toBe(200);
+  });
+
+  it("counts every submit in a batch", async () => {
+    const call = await start();
+    const batch = (k: number) =>
+      `/api/trpc/${Array(k).fill("consultations.create").join(",")}?batch=1`;
+    expect(await call(batch(11))).toBe(429);
+    expect(await call(batch(6), "198.51.100.31")).toBe(200);
+    expect(await call(batch(5), "198.51.100.31")).toBe(429);
+  });
+
+  it("answers the 11th call with a 429 the tRPC client can read, batched", async () => {
+    const call = await start();
+    await repeat(10, () => call("/api/trpc/funnel.submitPublicBooking"));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/api/trpc/funnel.getPublicArtist,funnel.submitPublicBooking?batch=1`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "x-forwarded-for": "203.0.113.5" },
+    });
+    expect(res.status).toBe(429);
+    const body = await res.json();
+    expect(body).toHaveLength(2);
+    expect(body[1].error.json).toEqual({
+      message: "Too many requests sent. Please try again in a few minutes.",
+      code: -32029,
+      data: {
+        code: "TOO_MANY_REQUESTS",
+        httpStatus: 429,
+        path: "funnel.submitPublicBooking",
+      },
+    });
+  });
+});
+
+describe("public photo upload rate limit", () => {
+  it("is matched by the per-minute upload limiter and the hourly limiter", () => {
+    expect(PUBLIC_UPLOAD_PROCEDURE).toBe("funnel.uploadPublicImage");
+    expect(createUploadLimiter().matches("funnel.uploadPublicImage")).toBe(
+      true
+    );
+    expect(
+      createPublicUploadHourlyLimiter().matches("funnel.uploadPublicImage")
+    ).toBe(true);
+    expect(createUploadLimiter().matches("funnel.submitPublicBooking")).toBe(
+      false
+    );
+    expect(
+      createPublicUploadHourlyLimiter().matches("upload.uploadImage")
+    ).toBe(false);
+  });
+
+  it("allows 20 uploads a minute per caller, then 429 in the tRPC shape", async () => {
+    const call = await start();
+    const statuses = await repeat(21, () =>
+      call("/api/trpc/funnel.uploadPublicImage")
+    );
+    expect(statuses).toEqual([...Array(20).fill(200), 429]);
+    expect(
+      await call("/api/trpc/funnel.uploadPublicImage", "198.51.100.40")
+    ).toBe(200);
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/api/trpc/funnel.uploadPublicImage?batch=1`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "x-forwarded-for": "203.0.113.5" },
+    });
+    expect(res.status).toBe(429);
+    expect((await res.json())[0].error.json).toMatchObject({
+      message: "Too many uploads, please try again in a minute.",
+      data: { code: "TOO_MANY_REQUESTS", path: "funnel.uploadPublicImage" },
+    });
+  });
+
+  it("shares the per-minute allowance with signed-in uploads", async () => {
+    const call = await start();
+    await repeat(20, () => call("/api/trpc/upload.uploadImage"));
+    expect(await call("/api/trpc/funnel.uploadPublicImage")).toBe(429);
+  });
+
+  it("allows 120 public uploads an hour per caller, then 429", async () => {
+    const app = express();
+    app.set("trust proxy", trustProxySetting({}));
+    app.use(
+      "/api/trpc",
+      trpcProcedureLimiter(createPublicUploadHourlyLimiter())
+    );
+    app.use("/api/trpc", (_req, res) => res.json({ ok: true }));
+    server = app.listen(0);
+    await new Promise(resolve => server!.once("listening", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/trpc/`;
+    const post = (path: string, ip = "203.0.113.5") =>
+      fetch(base + path, {
+        method: "POST",
+        headers: { "x-forwarded-for": ip },
+      });
+    const batch = `${Array(60).fill("funnel.uploadPublicImage").join(",")}?batch=1`;
+    expect((await post(batch)).status).toBe(200);
+    expect((await post(batch)).status).toBe(200);
+    const over = await post("funnel.uploadPublicImage");
+    expect(over.status).toBe(429);
+    expect((await over.json()).error.json.message).toBe(
+      "Too many uploads, please try again later."
+    );
+    expect(
+      (await post("funnel.uploadPublicImage", "198.51.100.41")).status
+    ).toBe(200);
+    expect((await post("upload.uploadImage")).status).toBe(200);
   });
 });
 

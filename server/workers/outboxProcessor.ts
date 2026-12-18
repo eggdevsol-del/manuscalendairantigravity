@@ -78,6 +78,53 @@ export async function deliverOutboxItem(
     await fulfilSupplierOrder(db, payload.orderId);
     return;
   }
+  if (item.eventType === "lead_claim_link") {
+    // The payload names the row only; the link is rebuilt from it here, so a retry sends the same link.
+    const { leadClaimLinks, leads, artistSettings } =
+      await import("../../drizzle/schema");
+    const { claimLinkEmail, claimLinksBefore, CLAIM_LINKS_PER_DAY } =
+      await import("../services/leadClaim");
+    const link = await db.query.leadClaimLinks.findFirst({
+      where: eq(leadClaimLinks.id, Number(payload.claimId)),
+    });
+    // gone (account deleted), used or expired: nothing to send, and the job is done
+    if (
+      !link ||
+      link.usedAt ||
+      new Date(`${link.expiresAt.replace(" ", "T")}Z`).getTime() <= Date.now()
+    )
+      return;
+    // The 3-a-day cap, made exact here: requests written at the same moment can each pass the
+    // count at write time, but only the first three rows in 24 hours, by row order, are ever sent.
+    if ((await claimLinksBefore(db, link)) >= CLAIM_LINKS_PER_DAY) return;
+    const lead = await db.query.leads.findFirst({
+      where: eq(leads.id, link.leadId),
+    });
+    const settings = lead
+      ? await db.query.artistSettings.findFirst({
+          where: eq(artistSettings.userId, lead.artistId),
+        })
+      : undefined;
+    const artist = lead
+      ? await db.query.users.findFirst({ where: eq(users.id, lead.artistId) })
+      : undefined;
+    const { formatInTimeZone } = await import("date-fns-tz");
+    const { getBusinessTimezone } = await import("../../shared/utils/timezone");
+    const zone = getBusinessTimezone(settings?.timeZone || undefined);
+    const expiresLabel = formatInTimeZone(
+      new Date(`${link.expiresAt.replace(" ", "T")}Z`),
+      zone,
+      "EEEE d MMMM, h:mm a zzz"
+    );
+    await sendEmail(
+      claimLinkEmail(link, {
+        artistName: settings?.businessName || artist?.name,
+        expiresLabel,
+      }),
+      `outbox-${item.id}`
+    );
+    return;
+  }
   if (item.eventType === "payout_reconcile") {
     // links a Connect payout's card payments to it ("Lands Fri"); a Stripe error throws for retry
     const { reconcilePayout } = await import("../services/payoutReconcile");

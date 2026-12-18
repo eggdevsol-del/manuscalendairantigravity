@@ -18,6 +18,28 @@ vi.mock("../db", () => ({
   }),
   createUser: mocks.create,
 }));
+// claimLead links inside a transaction, under the address's claim links and the lead's row lock:
+// the links lock finds none here, and the lead's locked re-read answers as the lead mock does.
+vi.mock("./core", () => ({
+  getDb: async () => null,
+  withDatabaseTransaction: async (work: (db: unknown) => unknown) =>
+    work({
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({ for: async () => [] }),
+            limit: () => ({
+              for: async () => {
+                const lead = await mocks.lead();
+                return lead ? [lead] : [];
+              },
+            }),
+          }),
+        }),
+      }),
+      update: mocks.update,
+    }),
+}));
 vi.mock("../_core/auth-new", () => ({
   comparePassword: mocks.compare,
   generateToken: mocks.generate,

@@ -21,12 +21,12 @@ import {
   MAX_PHOTOS,
   OPENING_GONE,
   REQUESTS_PAUSED,
-  MAX_PLACEMENT_PHOTOS,
   MIN_IDEA,
   PLACEMENTS,
   SIZES,
   STYLES,
   WHEN,
+  accountNeedsDob,
   consultationInput,
   dobInput,
   dobState,
@@ -37,7 +37,6 @@ import {
   nextStyles,
   openingDays,
   openingLabel,
-  photoCounts,
   photoProblem,
   publicInput,
   readDraft,
@@ -368,8 +367,8 @@ function AddPhotos({
   busy: boolean;
   onPick: (files: FileList | null) => void;
 }) {
-  const most = where ? MAX_PLACEMENT_PHOTOS : MAX_PHOTOS;
-  const full = count >= most;
+  // one cap across both tiles: `count` is every photo on the request
+  const full = count >= MAX_PHOTOS;
   const what = where ? "photos of where it goes" : "inspiration photos";
   return (
     <label
@@ -383,7 +382,7 @@ function AddPhotos({
         disabled={full || busy}
         aria-label={
           full
-            ? `You have added ${most} ${what}, the most a request can carry`
+            ? `You have added ${MAX_PHOTOS} photos, the most a request can carry`
             : `Add ${what}`
         }
         onChange={e => {
@@ -393,7 +392,8 @@ function AddPhotos({
       />
       {full ? null : <Icon name={where ? "pin" : "plus"} size={22} />}
       <span aria-hidden="true">
-        {full ? `${most} of ${most}` : where ? "Where it goes" : "Add ideas"}
+        {/* the count itself is the one above the tiles */}
+        {full ? "Full" : where ? "Where it goes" : "Add ideas"}
       </span>
     </label>
   );
@@ -433,7 +433,7 @@ function RequestForm({
       work &&
       work.url &&
       !d.photos.some(p => p.kind === "work" && p.url === work.url) &&
-      photoCounts(d.photos).ideas < MAX_PHOTOS
+      d.photos.length < MAX_PHOTOS
     )
       next = {
         ...next,
@@ -473,18 +473,18 @@ function RequestForm({
   // bumped when the server says a picked time went, so the openings are read again
   const [goneCount, setGoneCount] = useState(0);
 
-  const left = missing(draft, signedIn);
+  // the 18+ rule holds signed in too: an account with no birthday gives one, once
+  const needsDob = accountNeedsDob(user);
+  const left = missing(draft, signedIn, undefined, needsDob);
   const hint = sendHint(draft, left);
   const dob = dobState(draft);
   const ideaLength = draft.idea.trim().length;
-  const counts = photoCounts(draft.photos);
   const ideas = draft.photos.filter(p => !isPlacement(p));
   const wheres = draft.photos.filter(isPlacement);
 
   function pick(files: FileList | null, where: boolean) {
     if (!files?.length) return;
-    const most = where ? MAX_PLACEMENT_PHOTOS : MAX_PHOTOS;
-    const room = most - (where ? counts.where : counts.ideas);
+    const room = Math.max(0, MAX_PHOTOS - draft.photos.length);
     const chosen = Array.from(files);
     const problem = chosen.map(photoProblem).find(Boolean);
     if (problem) {
@@ -498,7 +498,7 @@ function RequestForm({
     const out = chosen.length - room;
     setPhotoError(
       out > 0
-        ? `${most} ${where ? "photos of where it goes" : "inspiration photos"} is the most a request can carry, so ${out} ${out === 1 ? "was" : "were"} left out.`
+        ? `${MAX_PHOTOS} photos is the most a request can carry, so ${out} ${out === 1 ? "was" : "were"} left out.`
         : ""
     );
   }
@@ -594,7 +594,9 @@ function RequestForm({
           consultationInput(draft, {
             artistId: artist.id,
             senderName: user.name,
-            referenceUrls: [...urls, ...placementUrls],
+            referenceUrls: urls,
+            placementUrls,
+            needsDob,
           })
         );
         if (!saved?.id || !saved.conversationId)
@@ -603,6 +605,8 @@ function RequestForm({
           );
         void utils.conversations.invalidate();
         void utils.consultations.invalidate();
+        // the date of birth is on the account now, so the boxes do not show again
+        if (needsDob) void utils.auth.me.invalidate();
         void utils.messages.list.invalidate({
           conversationId: saved.conversationId,
         });
@@ -634,7 +638,6 @@ function RequestForm({
           sender: input.firstName,
           leadToken: result.leadToken,
           email: input.email,
-          existingUser: !!result.existingUser,
         });
       }
     } catch (e) {
@@ -701,6 +704,30 @@ function RequestForm({
     />
   );
 
+  const dobField = (
+    <fieldset className="tf-field pa-dob-field">
+      <legend className="tf-label">
+        <span>Date of birth</span>
+      </legend>
+      <div className="pa-dob">
+        {dobBox("day", "DD", "Day of birth", "month")}
+        {dobBox("month", "MM", "Month of birth", "year", "day")}
+        {dobBox("year", "YYYY", "Year of birth", undefined, "month")}
+      </div>
+      <span
+        id={`${termsId}-dob`}
+        className={cx(
+          "tf-hint",
+          dob.tone === "good" && "tf-hint--good",
+          dob.tone === "bad" && "tf-hint--bad"
+        )}
+        aria-live="polite"
+      >
+        {dob.text}
+      </span>
+    </fieldset>
+  );
+
   const badName = seen.name && left.includes("name");
   const badEmail = seen.email && !validEmail(draft.email);
   const badPhone = seen.phone && !validPhone(draft.phone);
@@ -732,19 +759,14 @@ function RequestForm({
             <span>Photos</span>
             <span>
               {draft.photos.length
-                ? [
-                    counts.ideas && `${counts.ideas} inspiration`,
-                    counts.where && `${counts.where} where it goes`,
-                  ]
-                    .filter(Boolean)
-                    .join(", ")
+                ? `${draft.photos.length} of ${MAX_PHOTOS}`
                 : "Optional"}
             </span>
           </div>
           <div className="pa-photos">
             <AddPhotos
               where={false}
-              count={counts.ideas}
+              count={draft.photos.length}
               busy={busy}
               onPick={files => pick(files, false)}
             />
@@ -762,7 +784,7 @@ function RequestForm({
             ))}
             <AddPhotos
               where
-              count={counts.where}
+              count={draft.photos.length}
               busy={busy}
               onPick={files => pick(files, true)}
             />
@@ -785,8 +807,8 @@ function RequestForm({
             </p>
           ) : (
             <p className="tf-hint">
-              Up to {MAX_PHOTOS} for inspiration and {MAX_PLACEMENT_PHOTOS} of
-              where it goes. 10 MB each at most.
+              Up to {MAX_PHOTOS} photos, ideas and where it goes together. 10 MB
+              each at most.
             </p>
           )}
         </div>
@@ -926,6 +948,15 @@ function RequestForm({
               <span className="tf-sub">Sending as you</span>
             </div>
             <p className="tf-hint">Your request stays with your account.</p>
+            {needsDob ? (
+              <>
+                {dobField}
+                <p className="tf-sub pa-privacy">
+                  Tattoi keeps your date of birth on your account, so you only
+                  add it once.
+                </p>
+              </>
+            ) : null}
           </div>
         ) : (
           <>
@@ -988,27 +1019,7 @@ function RequestForm({
               }
               onBlur={() => setSeen(s => ({ ...s, phone: true }))}
             />
-            <fieldset className="tf-field pa-dob-field">
-              <legend className="tf-label">
-                <span>Date of birth</span>
-              </legend>
-              <div className="pa-dob">
-                {dobBox("day", "DD", "Day of birth", "month")}
-                {dobBox("month", "MM", "Month of birth", "year", "day")}
-                {dobBox("year", "YYYY", "Year of birth", undefined, "month")}
-              </div>
-              <span
-                id={`${termsId}-dob`}
-                className={cx(
-                  "tf-hint",
-                  dob.tone === "good" && "tf-hint--good",
-                  dob.tone === "bad" && "tf-hint--bad"
-                )}
-                aria-live="polite"
-              >
-                {dob.text}
-              </span>
-            </fieldset>
+            {dobField}
             <p className="tf-sub pa-privacy">
               Tattoi collects your contact details, date of birth, idea and
               photos to pass your request to {artist.displayName} and to confirm

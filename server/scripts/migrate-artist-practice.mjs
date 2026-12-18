@@ -407,6 +407,36 @@ try {
   for (const [table, index] of batchFiveIndexes)
     if (!(await indexExists(table, index)))
       throw new Error(`${table}.${index} is missing after the batch 5 migration.`);
+  // Server batch 6, in deploy order: server/migrations/20261220-lead-claim-links.sql (one row per
+  // emailed claim link for a signed-out request; the row holds a random nonce, never a usable link).
+  // Additive: one new empty table, its keys added only when missing. No records are changed.
+  await db.query(`CREATE TABLE IF NOT EXISTS lead_claim_links (
+ id int AUTO_INCREMENT NOT NULL,
+ leadId int NOT NULL,
+ email varchar(320) NOT NULL,
+ nonce varchar(64) NOT NULL,
+ expiresAt datetime NOT NULL,
+ usedAt datetime NULL,
+ usedByUserId varchar(64) NULL,
+ createdAt datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (id),
+ KEY lead_claim_email (email, createdAt),
+ KEY lead_claim_lead (leadId)
+ )`);
+  const batchSixIndexes = [
+    ["lead_claim_links", "lead_claim_email", "INDEX", "(email, createdAt)"],
+    ["lead_claim_links", "lead_claim_lead", "INDEX", "(leadId)"],
+  ];
+  for (const [table, index, kind, columns] of batchSixIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD ${kind} \`${index}\` ${columns}`);
+  }
+  for (const column of ["id", "leadId", "email", "nonce", "expiresAt", "usedAt", "usedByUserId", "createdAt"])
+    if (!(await columnExists("lead_claim_links", column)))
+      throw new Error(`lead_claim_links.${column} is missing after the batch 6 migration.`);
+  for (const [table, index] of batchSixIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 6 migration.`);
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

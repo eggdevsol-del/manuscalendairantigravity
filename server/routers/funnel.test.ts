@@ -1,29 +1,45 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => {
   const settings = vi.fn();
+  /** Where each read ran: before the transaction, or in it (and the artist's lock). */
+  const where = (name: string) =>
+    mocks.reads.push(mocks.inTransaction ? `${name} in transaction` : name);
   const db = () => ({
     query: {
-      leads: { findFirst: mocks.lead },
-      artistSettings: { findFirst: settings },
+      leads: {
+        findFirst: (...args: unknown[]) => {
+          where("lead");
+          return mocks.lead(...args);
+        },
+      },
+      artistSettings: {
+        findFirst: (...args: unknown[]) => {
+          where("settings");
+          return settings(...args);
+        },
+      },
       users: { findFirst: async () => ({ name: "Artist" }) },
       paymentRequests: { findFirst: mocks.request },
       appointments: { findFirst: mocks.appointment },
     },
     select: () => ({
       from: (table: unknown) => ({
-        where: () => ({
-          // the artist's row is read under its lock with limit(1).for("update")
-          limit: () =>
-            Object.assign(Promise.resolve([]), {
-              for: async () => {
-                mocks.events.push("lock");
-                return mocks.locked(table);
-              },
-            }),
-          // rows read under the sitting's lock
-          for: async () => mocks.locked(table),
-        }),
+        // awaited as is: a plain read (the claim link count, the artist's portfolio photos)
+        where: () =>
+          Object.assign(Promise.resolve(mocks.selected(table)), {
+            // the artist's row is read under its lock with limit(1).for("update")
+            limit: () =>
+              Object.assign(Promise.resolve([]), {
+                for: async () => {
+                  mocks.events.push("lock");
+                  where("lock");
+                  return mocks.locked(table);
+                },
+              }),
+            // rows read under the sitting's lock
+            for: async () => mocks.locked(table),
+          }),
       }),
     }),
     insert: (table: unknown) => ({
@@ -45,6 +61,10 @@ const mocks = vi.hoisted(() => {
     request: vi.fn(),
     appointment: vi.fn(),
     locked: vi.fn(async (_table: unknown): Promise<unknown[]> => []),
+    /** Rows a plain select answers with, per table (claim link count, portfolio photos). */
+    selected: vi.fn((_table: unknown): unknown[] => []),
+    /** Stands in for MediaService.saveRequestImage. */
+    saveRequestImage: vi.fn(),
     stripe: {
       checkout: { sessions: { retrieve: vi.fn(), expire: vi.fn() } },
     },
@@ -61,6 +81,8 @@ const mocks = vi.hoisted(() => {
     inTransaction: false,
     /** What happened, in order, for the lock tests. */
     events: [] as string[],
+    /** The reads, in order, tagged when they ran in the transaction. */
+    reads: [] as string[],
     settings,
     db,
   };
@@ -114,6 +136,14 @@ vi.mock("../services/publicOpenings", async importActual => ({
     return mocks.opening(...args);
   },
 }));
+vi.mock("../services/media.service", async importActual => {
+  const actual =
+    await importActual<typeof import("../services/media.service")>();
+  return {
+    ...actual,
+    MediaService: { saveRequestImage: mocks.saveRequestImage },
+  };
+});
 vi.mock("../services/busyTime", async importActual => ({
   ...(await importActual<object>()),
   firstBusyConflict: (...args: unknown[]) => {
@@ -142,8 +172,10 @@ beforeEach(() => {
   mocks.conflict.mockResolvedValue(null);
   mocks.inTransaction = false;
   mocks.events = [];
+  mocks.reads = [];
   mocks.startOffer = null;
   mocks.locked.mockImplementation(async () => []);
+  mocks.selected.mockImplementation(() => []);
   mocks.settings.mockResolvedValue({
     subscriptionTier: "free",
     businessName: "Test artist",
@@ -1017,8 +1049,10 @@ describe("a picked time on a public request", () => {
       },
       { ...settings, services: JSON.stringify([]) },
     ]) {
-      // the first read (before the transaction) saw the openings; the one in it sees the change
+      // the reads before the transaction (the opening, the slug) saw the openings; the one under
+      // the artist's lock sees the change
       mocks.settings
+        .mockResolvedValueOnce(settings)
         .mockResolvedValueOnce(settings)
         .mockResolvedValueOnce(locked);
       await expect(caller.submitPublicBooking(request)).rejects.toMatchObject({
@@ -1051,5 +1085,244 @@ describe("a picked time on a public request", () => {
       caller.submitPublicBooking({ ...request, requestedStart: "tomorrow" })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(mocks.inserts).toEqual([]);
+  });
+});
+
+describe("a public request's answer and emailed claim link", () => {
+  const request = {
+    artistSlug: "mia-rossi",
+    requestId: "8d1c2f4e-5b6a-4c3d-9e8f-7a6b5c4d3e2f",
+    firstName: "Sam",
+    lastName: "Lee",
+    phone: "0400 000 000",
+    email: "Sam@Example.com",
+    birthdate: "1990-01-01",
+    acceptedTerms: true,
+    description: "A small fern on the forearm",
+    styles: ["fine line"],
+  };
+  const claimLinks = () =>
+    mocks.inserts.filter(i => i.table === schema.leadClaimLinks);
+  const claimEmails = () =>
+    mocks.inserts.filter(
+      i =>
+        i.table === schema.notificationOutbox &&
+        i.value.eventType === "lead_claim_link"
+    );
+  /** How many links went to the address in the last 24 hours, as the count query answers. */
+  const sentToday = (n: number) =>
+    mocks.selected.mockImplementation(table =>
+      table === schema.leadClaimLinks ? [{ n }] : []
+    );
+  beforeEach(() => {
+    mocks.locked.mockImplementation(async table =>
+      table === schema.users ? [{ id: "artist-a", role: "artist" }] : []
+    );
+    mocks.lead.mockResolvedValue(undefined);
+    mocks.settings.mockResolvedValue({
+      userId: "artist-a",
+      timeZone: "Australia/Brisbane",
+      funnelEnabled: 1,
+    });
+    sentToday(0);
+  });
+
+  it("has no existingUser key, and the same keys whether or not the address has an account", async () => {
+    const fresh = await caller.submitPublicBooking(request);
+    expect(fresh).not.toHaveProperty("existingUser");
+    expect(Object.keys(fresh).sort()).toEqual([
+      "conversationId",
+      "leadId",
+      "leadToken",
+      "success",
+    ]);
+    // a retry of a request already sent answers with the same keys
+    mocks.lead.mockResolvedValue({
+      id: 71,
+      conversationId: 101,
+      consultationId: 9,
+    });
+    const replay = await caller.submitPublicBooking(request);
+    expect(Object.keys(replay).sort()).toEqual(Object.keys(fresh).sort());
+    // no account is read, linked or changed: the lead stays unlinked whatever the address
+    const lead = mocks.inserts.find(i => i.table === schema.leads)?.value;
+    expect(lead.clientId).toBeNull();
+    expect(mocks.updates.every(u => u.table !== schema.users)).toBe(true);
+  });
+
+  it("writes one claim link and an outbox email naming only the link's row", async () => {
+    const before = Date.now();
+    await caller.submitPublicBooking(request);
+    const [link] = claimLinks();
+    expect(claimLinks()).toHaveLength(1);
+    expect(link.value).toMatchObject({ email: "sam@example.com" });
+    expect(link.value.nonce).toMatch(/^[0-9a-f]{64}$/);
+    expect(link.value.leadId).toBe(
+      mocks.inserts.findIndex(i => i.table === schema.leads) + 1
+    );
+    const expires = new Date(`${link.value.expiresAt.replace(" ", "T")}Z`);
+    const week = 7 * 24 * 60 * 60 * 1000;
+    expect(expires.getTime()).toBeGreaterThanOrEqual(before + week - 1000);
+    expect(expires.getTime()).toBeLessThanOrEqual(Date.now() + week);
+    const [email] = claimEmails();
+    const claimId = mocks.inserts.indexOf(link) + 1;
+    expect(JSON.parse(email.value.payloadJson)).toEqual({ claimId });
+    // the outbox holds no link, token or nonce
+    expect(email.value.payloadJson).not.toContain(link.value.nonce);
+    expect(email.value.payloadJson).not.toMatch(
+      /claim\?t=|\.[A-Za-z0-9_-]{43}/
+    );
+  });
+
+  it("writes no link or email on the 4th request to one address in 24 hours, and still takes the request", async () => {
+    sentToday(3);
+    const result = await caller.submitPublicBooking(request);
+    expect(result.success).toBe(true);
+    expect(mocks.inserts.some(i => i.table === schema.leads)).toBe(true);
+    expect(claimLinks()).toEqual([]);
+    expect(claimEmails()).toEqual([]);
+  });
+
+  it("takes the artist's lock before any read in the transaction, so a retry that waited sees its original", async () => {
+    // InnoDB fixes a transaction's snapshot at its first plain read. The slug is read before the
+    // transaction, so the lock comes first and the retry lookup reads after it.
+    mocks.lead.mockResolvedValue({
+      id: 71,
+      conversationId: 101,
+      consultationId: 9,
+    });
+    await caller.submitPublicBooking(request);
+    expect(mocks.reads).toEqual([
+      "settings",
+      "lock in transaction",
+      "settings in transaction",
+      "lead in transaction",
+    ]);
+    expect(claimLinks()).toEqual([]);
+    expect(claimEmails()).toEqual([]);
+  });
+
+  it("sends nothing for a retry of a request already sent", async () => {
+    mocks.lead.mockResolvedValue({
+      id: 71,
+      conversationId: 101,
+      consultationId: 9,
+    });
+    await caller.submitPublicBooking(request);
+    expect(mocks.inserts).toEqual([]);
+  });
+
+  describe("photos", () => {
+    const ours = (n: number) =>
+      `https://media.example.test/requests/photo-${n}.jpg`;
+    beforeEach(() => {
+      vi.stubEnv("R2_PUBLIC_URL", "https://media.example.test");
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("refuses 11 photos before anything is written", async () => {
+      await expect(
+        caller.submitPublicBooking({
+          ...request,
+          referenceUrls: Array.from({ length: 11 }, (_, n) => ours(n)),
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      // 6 + 5 across both lists is 11 as well
+      await expect(
+        caller.submitPublicBooking({
+          ...request,
+          referenceUrls: Array.from({ length: 6 }, (_, n) => ours(n)),
+          placementUrls: Array.from({ length: 5 }, (_, n) => ours(n + 6)),
+        })
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Add up to 10 photos from your device or this artist's work.",
+      });
+      expect(mocks.inserts).toEqual([]);
+    });
+
+    it("refuses a photo on a foreign host before anything is written", async () => {
+      await expect(
+        caller.submitPublicBooking({
+          ...request,
+          referenceUrls: [ours(1), "https://evil.example/tracker.png"],
+        })
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Add up to 10 photos from your device or this artist's work.",
+      });
+      expect(mocks.inserts).toEqual([]);
+    });
+
+    it("keeps our photos, once each, on the lead and in the thread", async () => {
+      await caller.submitPublicBooking({
+        ...request,
+        referenceUrls: [ours(1), ours(1), ours(2)],
+        placementUrls: [ours(3)],
+      });
+      const lead = mocks.inserts.find(i => i.table === schema.leads)?.value;
+      expect(JSON.parse(lead.referenceImages)).toEqual([ours(1), ours(2)]);
+      expect(JSON.parse(lead.bodyPlacementImages)).toEqual([ours(3)]);
+      const grids = mocks.inserts
+        .filter(i => i.table === schema.messages)
+        .map(i => i.value.content)
+        .filter(c => c.startsWith("{"))
+        .map(c => JSON.parse(c));
+      expect(grids).toEqual([
+        expect.objectContaining({
+          type: "reference_grid",
+          images: [ours(1), ours(2)],
+        }),
+        expect.objectContaining({
+          type: "placement_grid",
+          images: [ours(3)],
+        }),
+      ]);
+    });
+  });
+});
+
+describe("a public photo upload", () => {
+  it("stores the photo through saveRequestImage and ignores the folder and filename", async () => {
+    mocks.saveRequestImage.mockResolvedValue(
+      "https://media.example.test/requests/abc.jpg"
+    );
+    const result = await caller.uploadPublicImage({
+      base64: "data:image/jpeg;base64,/9j/AAAA",
+      filename: "../../index.html",
+      folder: "../site",
+    });
+    expect(result).toEqual({
+      url: "https://media.example.test/requests/abc.jpg",
+      success: true,
+    });
+    expect(mocks.saveRequestImage).toHaveBeenCalledWith(
+      "data:image/jpeg;base64,/9j/AAAA"
+    );
+  });
+
+  it("answers a refused photo with BAD_REQUEST in the same words", async () => {
+    const { MediaUploadError } = await import("../services/media.service");
+    mocks.saveRequestImage.mockRejectedValue(
+      new MediaUploadError("Choose photos smaller than 10 MB each.")
+    );
+    await expect(
+      caller.uploadPublicImage({ base64: "AAAA", filename: "a.jpg" })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Choose photos smaller than 10 MB each.",
+    });
+  });
+
+  it("refuses an oversized body, filename or folder before reading it", async () => {
+    for (const input of [
+      { base64: "A".repeat(14_000_001), filename: "a.jpg" },
+      { base64: "AAAA", filename: "a".repeat(256) },
+      { base64: "AAAA", filename: "a.jpg", folder: "f".repeat(51) },
+    ])
+      await expect(caller.uploadPublicImage(input)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    expect(mocks.saveRequestImage).not.toHaveBeenCalled();
   });
 });

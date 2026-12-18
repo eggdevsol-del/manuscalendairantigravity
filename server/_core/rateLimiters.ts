@@ -84,6 +84,8 @@ export const AUTH_LIMITED_PROCEDURES = [
   "auth.setPasswordForFunnelClient",
   "auth.googleLogin",
   "auth.claimLead",
+  "auth.claimLeadByEmailLink",
+  "auth.resendClaimLink",
   "merchantAuth.register",
   "merchantAuth.claimStorefront",
   "masterDev.login",
@@ -112,9 +114,14 @@ export function createAuthLimiter(): ProcedureLimiter {
   };
 }
 
+// The public request form's photo upload is limited like a signed-in upload,
+// and also by the hour, since anyone can call it without an account.
+export const PUBLIC_UPLOAD_PROCEDURE = "funnel.uploadPublicImage";
+
 export function createUploadLimiter(): ProcedureLimiter {
   return {
-    matches: procedure => procedure.startsWith("upload."),
+    matches: procedure =>
+      procedure.startsWith("upload.") || procedure === PUBLIC_UPLOAD_PROCEDURE,
     // 20 per minute per IP
     limiter: rateLimit({
       windowMs: 60 * 1000,
@@ -124,6 +131,50 @@ export function createUploadLimiter(): ProcedureLimiter {
       keyGenerator: req => clientKey(req),
       handler: trpcTooManyRequests(
         "Too many uploads, please try again in a minute."
+      ),
+      validate,
+    }),
+  };
+}
+
+export function createPublicUploadHourlyLimiter(): ProcedureLimiter {
+  return {
+    matches: procedure => procedure === PUBLIC_UPLOAD_PROCEDURE,
+    // 120 per hour per IP
+    limiter: rateLimit({
+      windowMs: 60 * 60 * 1000,
+      max: 120,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: req => clientKey(req),
+      handler: trpcTooManyRequests("Too many uploads, please try again later."),
+      validate,
+    }),
+  };
+}
+
+// Procedures that send a request to an artist, public or signed in. Each one
+// creates a lead or a plan and notifies the artist, so a caller gets the same
+// allowance as the REST funnel submit.
+export const SUBMIT_LIMITED_PROCEDURES = [
+  "funnel.submitPublicBooking",
+  "consultations.create",
+  "sessionPlans.createFromService",
+];
+
+export function createSubmitLimiter(): ProcedureLimiter {
+  return {
+    matches: procedure => SUBMIT_LIMITED_PROCEDURES.includes(procedure),
+    // 10 per 15 minutes per IP, counted separately for each procedure
+    limiter: rateLimit({
+      windowMs: 15 * 60 * 1000,
+      max: 10,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: (req, res) =>
+        `${clientKey(req)}:${res.locals[LIMITED_PROCEDURE]}`,
+      handler: trpcTooManyRequests(
+        "Too many requests sent. Please try again in a few minutes."
       ),
       validate,
     }),
@@ -155,6 +206,8 @@ export function createPublicLimiter(): ProcedureLimiter {
 
 export const authLimiter = createAuthLimiter();
 export const uploadLimiter = createUploadLimiter();
+export const publicUploadHourlyLimiter = createPublicUploadHourlyLimiter();
+export const submitLimiter = createSubmitLimiter();
 export const publicLimiter = createPublicLimiter();
 
 /**

@@ -251,6 +251,7 @@ const NOT_ARTIST_SCREENS = new Set([
   "appointments.createBalancePaymentIntent",
   "appointments.getClientBookings",
   "auth.claimLead",
+  "auth.resendClaimLink",
   "funnel.getBalanceInfo",
   "funnel.submitPublicBooking",
   "funnel.uploadPublicImage",

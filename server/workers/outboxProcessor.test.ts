@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ push: vi.fn(), email: vi.fn() }));
 vi.mock("../services/pushService", () => ({
   sendPushNotification: mocks.push,
@@ -82,5 +82,148 @@ describe("payout dates", () => {
         {}
       )
     ).rejects.toThrow("Stripe is unavailable");
+  });
+});
+describe("emailed claim links", () => {
+  const nonce = "c".repeat(64);
+  const inAWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 19)
+    .replace("T", " ");
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: 41,
+    leadId: 7,
+    email: "sam@example.com",
+    nonce,
+    expiresAt: inAWeek,
+    usedAt: null,
+    usedByUserId: null,
+    createdAt: "2026-12-19 09:00:00",
+    ...over,
+  });
+  const db = (link: unknown, others: Record<string, any>[] = []) => ({
+    // the earlier-links count: same address, lower id, inside the 24 hours before this row
+    select: () => ({
+      from: () => ({
+        where: async (condition: unknown) => {
+          const { MySqlDialect } = await import("drizzle-orm/mysql-core");
+          const { params } = new MySqlDialect().sqlToQuery(condition as any);
+          const [email, id, since] = params as [string, number, string];
+          return [
+            {
+              n: others.filter(
+                r => r.email === email && r.id < id && r.createdAt > since
+              ).length,
+            },
+          ];
+        },
+      }),
+    }),
+    query: {
+      leadClaimLinks: { findFirst: vi.fn(async () => link) },
+      leads: { findFirst: async () => ({ id: 7, artistId: "artist-a" }) },
+      artistSettings: {
+        findFirst: async () => ({
+          businessName: "Fine Line Rooms",
+          timeZone: "Australia/Brisbane",
+        }),
+      },
+      users: { findFirst: async () => ({ name: "Mia Rossi" }) },
+    },
+  });
+  const job = item("lead_claim_link", { claimId: 41 });
+  beforeEach(() => {
+    vi.stubEnv("APP_URL", "https://app.example.test");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("sends the link rebuilt from the row, the same on a retry, keyed by the job", async () => {
+    const { claimToken } = await import("../services/leadClaim");
+    const store = db(row());
+    await deliverOutboxItem(job, store);
+    await deliverOutboxItem(job, store);
+    expect(mocks.email).toHaveBeenCalledTimes(2);
+    const [first, key] = mocks.email.mock.calls[0];
+    const [second] = mocks.email.mock.calls[1];
+    expect(key).toBe("outbox-42");
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({
+      to: "sam@example.com",
+      subject: "Follow your tattoo request",
+    });
+    const token = claimToken(41, nonce);
+    expect(first.body).toContain(
+      `https://app.example.test/claim?t=${encodeURIComponent(token)}`
+    );
+    expect(first.body).toContain("Fine Line Rooms");
+    expect(first.body).toContain(
+      "If you didn't send a request, ignore this email."
+    );
+    // the job's payload never held the token or the nonce
+    expect(job.payloadJson).toBe(JSON.stringify({ claimId: 41 }));
+    expect(job.payloadJson).not.toContain(token.split(".")[1]);
+    expect(job.payloadJson).not.toContain(nonce);
+  });
+
+  it("gives the expiry on the artist's clock", async () => {
+    await deliverOutboxItem(job, db(row({ expiresAt: "2027-03-02 00:00:00" })));
+    expect(mocks.email.mock.calls[0][0].body).toContain(
+      "Tuesday 2 March, 10:00 AM"
+    );
+  });
+
+  it("skips a used, expired or deleted link and marks the job done", async () => {
+    for (const link of [
+      row({ usedAt: "2026-12-19 10:00:00", usedByUserId: "user_1" }),
+      row({ expiresAt: "2020-01-01 00:00:00" }),
+      undefined,
+    ])
+      await expect(deliverOutboxItem(job, db(link))).resolves.toBeUndefined();
+    expect(mocks.email).not.toHaveBeenCalled();
+  });
+
+  it("sends only the first three links to one address in 24 hours, even when all were written", async () => {
+    const at = (id: number, createdAt: string) =>
+      row({ id, nonce: String(id).repeat(64).slice(0, 64), createdAt });
+    // four requests at the same moment each passed the count at write time
+    const rows = [
+      at(41, "2026-12-19 09:00:00"),
+      at(42, "2026-12-19 09:00:00"),
+      at(43, "2026-12-19 09:00:01"),
+      at(44, "2026-12-19 09:00:01"),
+    ];
+    // delivered newest first, as rows that commit out of order would be: the answer is the same
+    for (const link of [...rows].reverse())
+      await expect(
+        deliverOutboxItem(
+          item("lead_claim_link", { claimId: link.id }),
+          db(link, rows)
+        )
+      ).resolves.toBeUndefined();
+    expect(mocks.email).toHaveBeenCalledTimes(3);
+    const sentTo = mocks.email.mock.calls.map(([email]) => email.body);
+    const { claimToken } = await import("../services/leadClaim");
+    expect(sentTo.some(body => body.includes(claimToken(44, rows[3].nonce))))
+      .toBe(false);
+    // another address, and links older than a day, do not count
+    mocks.email.mockClear();
+    const elsewhere = [
+      { ...rows[0], email: "other@example.com" },
+      { ...rows[1], createdAt: "2026-12-18 08:59:59" },
+      { ...rows[2], createdAt: "2026-12-18 09:00:00" },
+    ];
+    await deliverOutboxItem(job, db(at(45, "2026-12-19 09:00:00"), elsewhere));
+    expect(mocks.email).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a missing APP_URL or a provider failure reach the outbox for retry", async () => {
+    vi.stubEnv("APP_URL", "");
+    vi.stubEnv("VITE_APP_URL", "");
+    await expect(deliverOutboxItem(job, db(row()))).rejects.toThrow("APP_URL");
+    vi.stubEnv("APP_URL", "https://app.example.test");
+    mocks.email.mockRejectedValue(new Error("Email could not be delivered."));
+    await expect(deliverOutboxItem(job, db(row()))).rejects.toThrow(
+      "could not be delivered"
+    );
   });
 });

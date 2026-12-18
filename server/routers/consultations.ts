@@ -65,24 +65,40 @@ export const consultationsRouter = router({
       z.object({
         artistId: z.string(),
         requestId: z.string().uuid().optional(),
-        subject: z.string(),
-        description: z.string(),
-        placement: z.string().optional(),
-        style: z.string().optional(),
-        referenceUrls: z.array(z.string()).optional(),
+        subject: z.string().max(255),
+        // The client's own words only, as long as the sheet's idea box allows.
+        description: z.string().min(1).max(2000),
+        // The artist's service the request came from: its line is added here, after the idea.
+        service: z.string().trim().max(255).optional(),
+        placement: z.string().max(100).optional(),
+        style: z.string().max(500).optional(),
+        size: z.string().max(100).optional(),
+        timeframe: z.string().max(100).optional(),
+        // Read only when the account has no birthday yet; then kept on it.
+        birthdate: z.string().max(10).optional(),
+        // Optional: older screens do not send it. The new request sheet sends true.
+        acceptedTerms: z.boolean().optional(),
+        referenceUrls: z.array(z.string().max(2048)).max(10).optional(),
+        placementUrls: z.array(z.string().max(2048)).max(10).optional(),
         preferredDate: z.string().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      // Embed tattoo-specific metadata into description as structured text
-      // so the artist sees all details without needing a schema change
+      if (input.acceptedTerms === false)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "Please agree to the Terms of Service and Privacy Policy to send your request.",
+        });
+      // The tattoo details go into the description as plain lines, so the artist sees them all. The
+      // photos are not listed here: they go to the thread as their own grids.
       const parts: string[] = [];
       if (input.style) parts.push(`Style: ${input.style}`);
       if (input.placement) parts.push(`Placement: ${input.placement}`);
-      if (input.description) parts.push(`\nDescription:\n${input.description}`);
-      if (input.referenceUrls?.length) {
-        parts.push(`\nReferences:\n${input.referenceUrls.join("\n")}`);
-      }
+      if (input.size) parts.push(`Size: ${input.size}`);
+      if (input.timeframe) parts.push(`Timeframe: ${input.timeframe}`);
+      parts.push(`\nDescription:\n${input.description}`);
+      if (input.service) parts.push(`Requested service: ${input.service}`);
 
       return db.createConsultation({
         requestId: input.requestId,
@@ -90,6 +106,9 @@ export const consultationsRouter = router({
         artistId: input.artistId,
         subject: input.subject,
         description: parts.join("\n"),
+        birthdate: input.birthdate,
+        referenceUrls: input.referenceUrls,
+        placementUrls: input.placementUrls,
         preferredDate: input.preferredDate
           ? new Date(input.preferredDate).toISOString()
           : undefined,
@@ -141,6 +160,19 @@ export const consultationsRouter = router({
           });
       }
       const { id, ...updates } = input;
+      // The client's side of a request: they may withdraw it, and nothing else. Its status is the
+      // artist's to move, and `viewed` is the artist's unread marker, so a client's is dropped.
+      if (
+        consultation.clientId === ctx.user.id &&
+        consultation.artistId !== ctx.user.id
+      ) {
+        if (updates.status !== undefined && updates.status !== "cancelled")
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Only your artist can change this request’s status.",
+          });
+        delete updates.viewed;
+      }
       return db.updateConsultation(id, updates);
     }),
 });

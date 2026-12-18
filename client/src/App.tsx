@@ -28,6 +28,7 @@ import {
   PasswordRecovery,
   PasswordRecovery as SetPassword,
   MagicLink,
+  ClaimLink,
   CompleteProfile,
 } from "@/app-v3/pages/Identity";
 
@@ -222,6 +223,7 @@ function Router() {
         <Route path="/set-password" component={SetPassword} />
         <Route path="/forgot-password" component={PasswordRecovery} />
         <Route path="/auth/magic" component={MagicLink} />
+        <Route path="/claim" component={ClaimLink} />
         <Route path="/auth/reset-password" component={PasswordRecovery} />
         <Route path="/complete-profile" component={CompleteProfile} />
 

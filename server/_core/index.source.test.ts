@@ -47,6 +47,34 @@ describe("server entry point", () => {
     expect(source).not.toContain('"/api/trpc/upload"');
     expect(source).toContain('app.set("trust proxy", trustProxySetting())');
   });
+
+  it("mounts the submit and hourly public-upload limiters after the auth limiter and before apiLimiter", () => {
+    const at = (text: string) => {
+      const index = source.indexOf(text);
+      expect(index, text).toBeGreaterThan(-1);
+      return index;
+    };
+    const auth = at('app.use("/api/trpc", trpcProcedureLimiter(authLimiter))');
+    const submit = at(
+      'app.use("/api/trpc", trpcProcedureLimiter(submitLimiter))'
+    );
+    const upload = at(
+      'app.use("/api/trpc", trpcProcedureLimiter(uploadLimiter))'
+    );
+    const hourly = at(
+      'app.use("/api/trpc", trpcProcedureLimiter(publicUploadHourlyLimiter))'
+    );
+    const api = at('app.use("/api/trpc", apiLimiter)');
+    const handler = at("createExpressMiddleware(");
+    expect(submit).toBeGreaterThan(auth);
+    for (const limiter of [submit, upload, hourly])
+      expect(limiter).toBeLessThan(api);
+    expect(api).toBeLessThan(handler);
+    // The REST twin of the submit limit stays.
+    expect(source).toContain(
+      'app.use("/api/public/funnel/submit", funnelSubmitLimiter)'
+    );
+  });
 });
 
 describe("app router", () => {
@@ -61,5 +89,25 @@ describe("app router", () => {
     const procedures = Object.keys(appRouter._def.procedures);
     for (const name of AUTH_LIMITED_PROCEDURES)
       expect(procedures).toContain(name);
+  });
+
+  it("still has the request submits the submit limiter names", async () => {
+    const { SUBMIT_LIMITED_PROCEDURES, PUBLIC_UPLOAD_PROCEDURE } = await import(
+      "./rateLimiters"
+    );
+    const procedures = Object.keys(appRouter._def.procedures);
+    // Named ahead of the batch that adds it. Once that procedure lands this
+    // test fails until the entry is removed here, so the strict check below
+    // covers it and a renamed procedure can never slip past the limiter.
+    const pending = ["sessionPlans.createFromService"];
+    for (const name of pending) {
+      expect(SUBMIT_LIMITED_PROCEDURES).toContain(name);
+      expect(procedures).not.toContain(name);
+    }
+    for (const name of SUBMIT_LIMITED_PROCEDURES) {
+      if (pending.includes(name)) continue;
+      expect(procedures).toContain(name);
+    }
+    expect(procedures).toContain(PUBLIC_UPLOAD_PROCEDURE);
   });
 });

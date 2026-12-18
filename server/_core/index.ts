@@ -9,6 +9,8 @@ import rateLimit from "express-rate-limit";
 import {
   authLimiter,
   publicLimiter,
+  publicUploadHourlyLimiter,
+  submitLimiter,
   trpcProcedureLimiter,
   trpcTooManyRequests,
   trustProxySetting,
@@ -380,7 +382,9 @@ async function startServer() {
   // tRPC API. Procedure names sit in the last path segment (comma-separated
   // when batched), so the per-procedure limiters match on names, not on a mount path.
   app.use("/api/trpc", trpcProcedureLimiter(authLimiter));
+  app.use("/api/trpc", trpcProcedureLimiter(submitLimiter));
   app.use("/api/trpc", trpcProcedureLimiter(uploadLimiter));
+  app.use("/api/trpc", trpcProcedureLimiter(publicUploadHourlyLimiter));
   app.use("/api/trpc", trpcProcedureLimiter(publicLimiter));
   app.use("/api/trpc", apiLimiter);
   app.use(

@@ -258,13 +258,8 @@ export default function PublicBookingPage() {
 
       setLeadToken(result.leadToken);
 
-      if (result.existingUser) {
-        // User already has an account — skip auth, go straight to complete
-        setPageState("complete");
-        setLocation("/conversations");
-      } else {
-        setPageState("success");
-      }
+      // The answer is the same for every address; the claim step below shows claimLead's words.
+      setPageState("success");
     } catch (err: any) {
       console.error("[PublicBooking] Submit failed:", err);
       setSubmitError(err?.message || "Something went wrong. Please try again.");

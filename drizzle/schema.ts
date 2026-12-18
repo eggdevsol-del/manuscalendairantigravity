@@ -3364,3 +3364,30 @@ export const userBlocks = mysqlTable(
     index("user_blocks_blocked").on(t.blockedId),
   ]
 );
+
+// lane b6-claim-link (server/migrations/20261220-lead-claim-links.sql): one row per emailed claim link
+// for a signed-out request. The row holds a random nonce, never the link: the link's MAC is rebuilt
+// from the nonce and the server secret (server/services/leadClaim.ts). Single use (usedAt), seven
+// days. No foreign key, like waitlist_entries; account deletion removes the person's rows.
+export const leadClaimLinks = mysqlTable(
+  "lead_claim_links",
+  {
+    id: int().autoincrement().primaryKey(),
+    leadId: int().notNull(),
+    email: varchar({ length: 320 }).notNull(),
+    nonce: varchar({ length: 64 }).notNull(),
+    expiresAt: datetime({ mode: "string" }).notNull(),
+    usedAt: datetime({ mode: "string" }),
+    usedByUserId: varchar({ length: 64 }),
+    createdAt: datetime({ mode: "string" })
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+  },
+  t => [
+    index("lead_claim_email").on(t.email, t.createdAt),
+    index("lead_claim_lead").on(t.leadId),
+  ]
+);
+
+export type SelectLeadClaimLink = InferSelectModel<typeof leadClaimLinks>;
+// end lane b6-claim-link

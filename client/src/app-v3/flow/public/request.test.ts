@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { UNDERAGE_MESSAGE } from "@shared/age";
 import {
+  MAX_IDEA,
   MAX_PHOTOS,
-  MAX_PLACEMENT_PHOTOS,
   NOT_SURE,
+  accountNeedsDob,
   blankDraft,
   cleanPhone,
   consultationInput,
@@ -98,6 +99,7 @@ describe("what is left before sending", () => {
   });
   it("only needs the idea when signed in", () => {
     expect(missing(blankDraft(), true, today)).toEqual(["idea"]);
+    expect(missing(blankDraft(), true, today, false)).toEqual(["idea"]);
     const d = { ...blankDraft(), idea: "A fern" };
     expect(sendHint(d, ["idea"], today)).toBe(
       "Add 4 more characters to your idea"
@@ -112,6 +114,24 @@ describe("what is left before sending", () => {
     expect(sendHint(young, missing(young, false, today), today)).toBe(
       UNDERAGE_MESSAGE
     );
+  });
+});
+
+describe("a signed-in account with no birthday", () => {
+  it("needs a date of birth, once, and 18 or over", () => {
+    expect(missing(blankDraft(), true, today, true)).toEqual(["idea", "dob"]);
+    const d = ready({ name: "", email: "", phone: "", terms: false });
+    expect(missing(d, true, today, true)).toEqual([]);
+    const young = ready({ year: "2010" });
+    expect(missing(young, true, today, true)).toEqual(["dob"]);
+    expect(sendHint(young, ["dob"], today)).toBe(UNDERAGE_MESSAGE);
+  });
+  it("is told apart by auth.me's birthday", () => {
+    expect(accountNeedsDob(null)).toBe(false);
+    expect(accountNeedsDob({ birthday: null })).toBe(true);
+    expect(accountNeedsDob({})).toBe(true);
+    expect(accountNeedsDob({ birthday: "0000-00-00 00:00:00" })).toBe(true);
+    expect(accountNeedsDob({ birthday: "1990-04-02 00:00:00" })).toBe(false);
   });
 });
 
@@ -141,24 +161,51 @@ describe("what is sent", () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
     );
   });
-  it("leaves style and placement to the server's own lines when signed in", () => {
+  it("leaves the detail lines to the server and sends photos apart when signed in", () => {
     const d = ready({ styles: ["Fine line", "Botanical"], placement: "" });
     expect(
       consultationInput(d, {
         artistId: "a1",
         senderName: "Sam Carter",
-        referenceUrls: [],
+        referenceUrls: ["https://x/1.jpg"],
+        placementUrls: ["https://x/arm.jpg"],
       })
     ).toEqual({
       requestId: d.requestId,
       artistId: "a1",
       subject: "Booking request from Sam Carter",
-      description:
-        "A fine-line fern behind my ear\nSize: Medium (10-20 cm)\nTimeframe: Flexible",
+      description: "A fine-line fern behind my ear",
       placement: undefined,
       style: "Fine line, Botanical",
-      referenceUrls: [],
+      size: "Medium (10-20 cm)",
+      timeframe: "Flexible",
+      acceptedTerms: true,
+      referenceUrls: ["https://x/1.jpg"],
+      placementUrls: ["https://x/arm.jpg"],
     });
+  });
+  it("sends a full-length idea as it is and the service on its own, for the server to add", () => {
+    const d = ready({ idea: "x".repeat(MAX_IDEA), service: "Fine-line piece" });
+    const sent = consultationInput(d, { artistId: "a1", referenceUrls: [] });
+    // The server takes 2000 characters of the client's own words, as the box allows.
+    expect(sent.description).toBe("x".repeat(MAX_IDEA));
+    expect(sent.description.length).toBeLessThanOrEqual(2000);
+    expect(sent.service).toBe("Fine-line piece");
+    expect(
+      consultationInput(ready(), { artistId: "a1", referenceUrls: [] }).service
+    ).toBeUndefined();
+  });
+  it("sends the date of birth only when the account has none", () => {
+    const d = ready();
+    const o = { artistId: "a1", senderName: "Sam", referenceUrls: [] };
+    expect(consultationInput(d, o)).not.toHaveProperty("birthdate");
+    expect(consultationInput(d, { ...o, needsDob: false })).not.toHaveProperty(
+      "birthdate"
+    );
+    expect(consultationInput(d, { ...o, needsDob: true }).birthdate).toBe(
+      "1995-07-04"
+    );
+    expect(consultationInput(d, o).placementUrls).toBeUndefined();
   });
 });
 
@@ -171,7 +218,8 @@ describe("photos of where it goes", () => {
       { key: "b", kind: "file", file, where: true },
     ];
     expect(photoCounts(photos)).toEqual({ ideas: 2, where: 1 });
-    expect(MAX_PHOTOS + MAX_PLACEMENT_PHOTOS).toBe(10);
+    // one cap of 10, counted across inspiration and where it goes together
+    expect(MAX_PHOTOS).toBe(10);
     const input = publicInput(ready(), {
       slug: "mia-rossi",
       referenceUrls: ["https://x/1.jpg"],

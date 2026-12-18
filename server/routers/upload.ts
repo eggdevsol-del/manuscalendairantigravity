@@ -1,7 +1,25 @@
 import { router, protectedProcedure } from "../_core/trpc";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { MediaService } from "../services/media.service";
+import {
+  INVALID_UPLOAD_TYPE,
+  MediaService,
+  MediaUploadError,
+} from "../services/media.service";
 import { generateObjectKey, getPresignedUploadUrl } from "../lib/r2";
+
+// A folder is one plain path segment: letters, digits, "-" and "_".
+const folderName = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/, "Choose a simple folder name.");
+
+/** Refusals from the media checks reach the person as BAD_REQUEST. */
+function badRequest(error: unknown): never {
+  if (error instanceof TRPCError) throw error;
+  if (error instanceof MediaUploadError)
+    throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+  throw error;
+}
 
 export const uploadRouter = router({
   /**
@@ -12,24 +30,27 @@ export const uploadRouter = router({
   getUploadUrl: protectedProcedure
     .input(
       z.object({
-        filename: z.string(),
-        contentType: z.string(),
-        folder: z.string().default("uploads"),
+        filename: z.string().max(255),
+        contentType: z.string().max(255),
+        folder: folderName.default("uploads"),
       })
     )
     .mutation(async ({ input }) => {
-      // Validate file type
-      if (!MediaService.isValidType(input.contentType)) {
-        throw new Error(
-          "Invalid file type. Only images and videos are allowed."
-        );
+      // Images and videos only, never SVG. The signed type is the bare
+      // checked one, so the stored Content-Type is exactly what was allowed.
+      const contentType = MediaService.normaliseType(input.contentType);
+      if (!contentType) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: INVALID_UPLOAD_TYPE,
+        });
       }
 
       // Generate a unique key and get presigned URL
       const key = generateObjectKey(input.folder, input.filename);
       const { uploadUrl, publicUrl } = await getPresignedUploadUrl(
         key,
-        input.contentType
+        contentType
       );
 
       return { uploadUrl, publicUrl, key };
@@ -71,11 +92,13 @@ export const uploadRouter = router({
         contentType = "image/png";
       }
 
-      // Validate type
-      if (!MediaService.isValidType(contentType)) {
-        throw new Error(
-          "Invalid file type. Only images and videos are allowed."
-        );
+      // Validate type: images and videos only, never SVG.
+      const storedType = MediaService.normaliseType(contentType);
+      if (!storedType) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: INVALID_UPLOAD_TYPE,
+        });
       }
 
       // Add folder prefix to filename if specified
@@ -87,8 +110,8 @@ export const uploadRouter = router({
       const url = await MediaService.saveBase64(
         fileData,
         fileName,
-        contentType
-      );
+        storedType
+      ).catch(badRequest);
 
       return {
         url,

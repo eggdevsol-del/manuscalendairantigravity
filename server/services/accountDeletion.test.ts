@@ -224,6 +224,8 @@ describe("every table that points at a user has a decision", () => {
       schema.offerDeliveries,
       schema.offerSmsChallenges,
       schema.rescheduleRequests,
+      // lane b6-claim-link: emailed claim links hold an address and a lead id, no foreign key
+      schema.leadClaimLinks,
     ];
     const undecided = Object.entries(schema)
       .filter(([, table]) => is(table, MySqlTable))
@@ -453,6 +455,9 @@ describe("deleteAccount", () => {
         const { params } = write.where;
         if (byParent.has(write.table))
           expect(params, name).toEqual([byParent.get(write.table)]);
+        // claim links: the person's own address, or a lead that is theirs (9, read above)
+        else if (write.table === schema.leadClaimLinks)
+          expect(params, name).toEqual(["ada@example.com", 9]);
         else if (params.includes(u) || params.includes(`client:${u}`))
           expect(
             params.every(p => p === u || p === `client:${u}`),
@@ -460,6 +465,35 @@ describe("deleteAccount", () => {
           ).toBe(true);
         else expect([[5], [9]], name).toContainEqual(params);
       }
+    });
+
+    it("removes emailed claim links to the person's address and on their leads", async () => {
+      fixture.rows.set(schema.leads, [{ id: 9 }, { id: 11 }]);
+      await deleteAccount(u);
+      // the leads are read as client or artist, before they are scrubbed or deleted
+      const claims = writesTo(schema.leadClaimLinks);
+      expect(claims.map(w => w.where)).toEqual([
+        {
+          sql: `(${col(schema.leadClaimLinks.email)} = ? or ${col(
+            schema.leadClaimLinks.leadId
+          )} in (?, ?))`,
+          params: ["ada@example.com", 9, 11],
+        },
+      ]);
+      expect(
+        fixture.writes.findIndex(w => w.table === schema.leadClaimLinks)
+      ).toBe(0);
+    });
+
+    it("removes claim links by address alone when the person has no leads", async () => {
+      fixture.rows.set(schema.leads, []);
+      await deleteAccount(u);
+      expect(writesTo(schema.leadClaimLinks).map(w => w.where)).toEqual([
+        {
+          sql: `${col(schema.leadClaimLinks.email)} = ?`,
+          params: ["ada@example.com"],
+        },
+      ]);
     });
 
     it("scrubs only this person's users row", async () => {

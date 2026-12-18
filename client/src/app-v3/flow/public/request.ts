@@ -4,7 +4,8 @@
  *
  * Signed out, a request goes to funnel.submitPublicBooking (server/routers/funnel.ts). That procedure
  * never reads or links an existing account: it only stores what was typed, and the person claims the
- * request afterwards (auth.claimLead). Signed in, it goes to consultations.create for the account itself.
+ * request afterwards from the link emailed to them. Signed in, it goes to consultations.create for the
+ * account itself.
  */
 import { isAdult, parseDateOfBirth, UNDERAGE_MESSAGE } from "@shared/age";
 import { OPENING_GONE, REQUESTS_PAUSED } from "@shared/publicOpenings";
@@ -13,12 +14,11 @@ import { dayKeyOf, dayLabel, timeLabel } from "../scheduling";
 export { OPENING_GONE, REQUESTS_PAUSED };
 
 /**
- * Photos a request can carry, and the largest file: the limits the request form has always had. Up to 5
- * for inspiration (a piece of the artist's own work counts as one) and up to 5 of where it goes, which
- * the artist sees as their own "Placement Photos" grid.
+ * Photos a request can carry, and the largest file. Up to 10 in all, counted across inspiration (a piece
+ * of the artist's own work counts as one) and photos of where it goes, which the artist sees as their
+ * own "Placement Photos" grid. The server holds the same cap (requestPhotos.ts).
  */
-export const MAX_PHOTOS = 5;
-export const MAX_PLACEMENT_PHOTOS = 5;
+export const MAX_PHOTOS = 10;
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 /** The shortest idea the server accepts (funnel.ts: description min 10). */
 export const MIN_IDEA = 10;
@@ -263,14 +263,22 @@ const ONE: Record<Missing, string> = {
   terms: "Tick the terms to send",
 };
 
+/**
+ * What is still needed before Send. Signed in, only the idea, plus a date of birth when the account has
+ * none yet (`needsDob`): the 18+ rule holds for every request.
+ */
 export function missing(
   d: RequestDraft,
   signedIn: boolean,
-  today: Date = new Date()
+  today: Date = new Date(),
+  needsDob = false
 ): Missing[] {
   const left: Missing[] = [];
   if (d.idea.trim().length < MIN_IDEA) left.push("idea");
-  if (signedIn) return left;
+  if (signedIn) {
+    if (needsDob && !dobState(d, today).ok) left.push("dob");
+    return left;
+  }
   if (!splitName(d.name)) left.push("name");
   if (!validEmail(d.email)) left.push("email");
   if (!validPhone(d.phone)) left.push("phone");
@@ -393,30 +401,48 @@ export function zoneWords(timeZone: string): string {
 }
 
 /**
- * The input of consultations.create. The server writes the style and placement lines into the
- * description itself, so only what it has no field for (service, size, timeframe) is added here. It has
- * no placement grid, so the caller puts photos of where it goes after the inspiration in referenceUrls,
- * as the request form has always sent them.
+ * The input of consultations.create. The server writes the style, placement, size, timeframe and
+ * requested service lines into the description itself (so the idea alone fits its 2000, as the box does), and sends the photos to the thread as their own grids (inspiration and
+ * where it goes, as the public form does). The date of birth goes only when the account has none yet
+ * (`needsDob`), and the server keeps it there.
  */
 export function consultationInput(
   d: RequestDraft,
-  o: { artistId: string; senderName?: string | null; referenceUrls: string[] }
+  o: {
+    artistId: string;
+    senderName?: string | null;
+    referenceUrls: string[];
+    placementUrls?: string[];
+    needsDob?: boolean;
+  }
 ) {
+  const birthdate = o.needsDob ? dobText(d) : "";
   return {
     requestId: d.requestId,
     artistId: o.artistId,
     subject: "Booking request from " + (o.senderName || "Client"),
-    description: [
-      ideaWithService(d),
-      d.size && "Size: " + d.size,
-      d.when && "Timeframe: " + d.when,
-    ]
-      .filter(Boolean)
-      .join("\n"),
+    // The idea alone, so it fits the server's 2000 as the box does; the server adds the service line.
+    description: d.idea.trim(),
+    service: d.service || undefined,
     placement: d.placement || undefined,
     style: (d.styles.length ? d.styles : [NOT_SURE]).join(", "),
+    size: d.size || undefined,
+    timeframe: d.when || undefined,
+    acceptedTerms: true,
     referenceUrls: o.referenceUrls,
+    placementUrls: o.placementUrls?.length ? o.placementUrls : undefined,
+    ...(birthdate ? { birthdate } : {}),
   };
+}
+
+/** Whether a signed-in account still needs a date of birth before it can send a request. */
+export function accountNeedsDob(
+  user: { birthday?: string | Date | null } | null | undefined
+): boolean {
+  if (!user) return false;
+  const b = user.birthday;
+  if (b instanceof Date) return Number.isNaN(b.getTime());
+  return !parseDateOfBirth(typeof b === "string" ? b.slice(0, 10) : "");
 }
 
 /** A picked file that can go on the request, or why not. */

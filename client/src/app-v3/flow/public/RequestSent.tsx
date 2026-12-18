@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { trpc } from "@/lib/trpc";
 import { Button, Steps } from "../controls";
 import { Icon } from "../icons";
 import { Postcard } from "../Photo";
@@ -6,6 +7,40 @@ import { Ring } from "../Ring";
 import { SheetFoot } from "../Sheet";
 import { ClaimAccount } from "./ClaimAccount";
 import { sizeLabel } from "./request";
+import { readableError } from "../useConfirmed";
+
+/**
+ * "Send it again": asks for the emailed link once more. The server always answers the same (it keeps
+ * its own 3-a-day cap per address), so this says only that it was asked for.
+ */
+function SendAgain({ token }: { token: string }) {
+  const resend = trpc.auth.resendClaimLink.useMutation();
+  return (
+    <div className="pa-claim-form">
+      <Button
+        kind="quiet"
+        small
+        icon="send"
+        disabled={resend.isPending}
+        onClick={() => {
+          if (!resend.isPending) resend.mutate({ leadToken: token });
+        }}
+      >
+        {resend.isPending ? "Sending…" : "Send it again"}
+      </Button>
+      <p role="status" className="tf-sub">
+        {resend.isSuccess
+          ? "On its way. It can take a minute, so check spam too. We send at most 3 a day."
+          : ""}
+      </p>
+      {resend.error ? (
+        <p role="alert" className="pa-error">
+          {readableError(resend.error)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 /** What was just sent, kept on this screen only: the postcard is drawn from it, not fetched. */
 export interface SentRequest {
@@ -17,9 +52,14 @@ export interface SentRequest {
   sender: string;
   /** Signed in: the conversation the request opened. */
   conversationId?: number;
-  /** Signed out: the token auth.claimLead takes, and the email it was sent with. */
+  /**
+   * Signed out: the request's token (auth.resendClaimLink, auth.claimLead) and the email it was sent
+   * with. The emailed link is how a new sender follows it; nothing here says whether that address
+   * already has an account.
+   */
   leadToken?: string;
   email?: string;
+  /** Ignored: the server no longer says whether the address has an account. Kept for older callers. */
   existingUser?: boolean;
 }
 
@@ -100,18 +140,18 @@ export function RequestSent({
         <>
           <p className="pa-sent-link">
             <span className="pa-fact-icon" aria-hidden="true">
-              <Icon name="link" size={20} />
+              <Icon name="send" size={20} />
             </span>
             <span>
-              Your request is saved. To follow it and see {first}’s reply,{" "}
-              {sent.existingUser ? "sign in" : "make an account"} with{" "}
+              We’ve emailed you a link, no password needed. Open it to follow
+              your request and see {first}’s reply. It went to{" "}
               <strong>{sent.email}</strong>.
             </span>
           </p>
+          <SendAgain token={sent.leadToken} />
           <ClaimAccount
             token={sent.leadToken}
             email={sent.email ?? ""}
-            existing={!!sent.existingUser}
             hideEmail
           />
           <SheetFoot>

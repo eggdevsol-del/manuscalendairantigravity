@@ -7,6 +7,8 @@ import { withDatabaseTransaction } from "../services/core";
 import { getAuthSecret } from "../_core/auth-secret";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { assertTakingRequests } from "../services/bookingRequestsOpen";
+import { checkRequestPhotos } from "../services/requestPhotos";
+import { issueClaimLink } from "../services/leadClaim";
 import {
   currentOpening,
   openingStillFree,
@@ -1600,39 +1602,24 @@ export const funnelRouter = router({
   uploadPublicImage: publicProcedure
     .input(
       z.object({
-        base64: z.string(),
-        filename: z.string(),
-        folder: z.string().default("consultations"),
+        // a 10 MB photo is about 13.4 million characters of base64; saveRequestImage checks the bytes
+        base64: z.string().max(14_000_000),
+        // kept for older callers and ignored: the stored name and folder come from the photo itself
+        filename: z.string().max(255),
+        folder: z.string().max(50).default("consultations"),
       })
     )
     .mutation(async ({ input }) => {
-      const { MediaService } = await import("../services/media.service");
-
-      let fileData = input.base64;
-      let contentType = "image/png";
-
-      if (fileData.startsWith("data:")) {
-        const match = fileData.match(/^data:([^;]+);base64,/);
-        if (match) {
-          contentType = match[1];
-          fileData = fileData.replace(/^data:[^;]+;base64,/, "");
-        }
+      const { MediaService, MediaUploadError } =
+        await import("../services/media.service");
+      try {
+        const url = await MediaService.saveRequestImage(input.base64);
+        return { url, success: true };
+      } catch (error) {
+        if (error instanceof MediaUploadError)
+          throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+        throw error;
       }
-
-      if (!MediaService.isValidType(contentType)) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Invalid file type. Only images are allowed.",
-        });
-      }
-
-      const fileName = `${input.folder}/${Date.now()}-${input.filename}`;
-      const url = await MediaService.saveBase64(
-        fileData,
-        fileName,
-        contentType
-      );
-      return { url, success: true };
     }),
 
   /**
@@ -1671,8 +1658,9 @@ export const funnelRouter = router({
         placement: z.string().optional(),
         size: z.string().optional(),
         timeframe: z.string().optional(),
-        referenceUrls: z.array(z.string()).optional(),
-        placementUrls: z.array(z.string()).optional(),
+        // at most 10 photos across both lists, each ours or the artist's own work (checkRequestPhotos)
+        referenceUrls: z.array(z.string().max(2048)).max(10).optional(),
+        placementUrls: z.array(z.string().max(2048)).max(10).optional(),
         // A preferred time from the artist's public openings, for one of their services. Checked
         // against the openings again here; it holds nothing and takes no money.
         requestedStart: z.string().datetime({ offset: true }).optional(),
@@ -1685,6 +1673,15 @@ export const funnelRouter = router({
       // booking and payment write takes it) or a pooled connection. Refused only after the replay
       // branch below, so a retry of a request already sent still gets its answer.
       const picked = await pickedOpening(input);
+      // 1. Look up artist by slug. A name an artist moved away from still reaches that artist (and
+      // only them: no one else can take it), so a form opened from an old link is not lost. Read
+      // before the transaction, so the artist's lock is its first statement: InnoDB fixes a
+      // transaction's snapshot at its first plain read, so every plain read after the lock (the
+      // retry lookup, the diary) sees what the request we waited for committed.
+      const pool = await getDb();
+      const found = pool
+        ? await findArtistBySlug(pool, input.artistSlug)
+        : null;
       return withDatabaseTransaction(async db => {
         const { calendarDateInTimeZone, isAdult, UNDERAGE_MESSAGE } =
           await import("../../shared/age");
@@ -1699,23 +1696,21 @@ export const funnelRouter = router({
         const jwt = (await import("jsonwebtoken")).default;
         const JWT_SECRET = getAuthSecret();
 
-        // 1. Look up artist by slug. A name an artist moved away from still reaches that artist (and
-        // only them: no one else can take it), so a form opened from an old link is not lost.
-        const settings = (await findArtistBySlug(db, input.artistSlug))
-          ?.settings;
-        if (!settings) {
-          throw new TRPCError({
+        const notFound = () =>
+          new TRPCError({
             code: "NOT_FOUND",
             message: "This booking page could not be found.",
           });
-        }
+        const named = found?.settings;
+        if (!named) throw notFound();
         // "Today" is the date at the artist's studio, not the server's.
-        if (!isAdult(birthdate, calendarDateInTimeZone(settings.timeZone)))
+        if (!isAdult(birthdate, calendarDateInTimeZone(named.timeZone)))
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: UNDERAGE_MESSAGE,
           });
-        const artistId = settings.userId;
+        const artistId = named.userId;
+        // The transaction's first statement (see above).
         const [artist] = await db
           .select({ id: schema.users.id, role: schema.users.role })
           .from(schema.users)
@@ -1727,8 +1722,15 @@ export const funnelRouter = router({
             code: "CONFLICT",
             message: "This artist is not available for booking requests.",
           });
+        // the artist's settings as they are now, under the lock (paused page, hours, time zone)
+        const settings = await db.query.artistSettings.findFirst({
+          where: eq(schema.artistSettings.userId, artistId),
+        });
+        if (!settings) throw notFound();
         const sourceDetails = `/book/${input.artistSlug}${input.requestId ? `#${input.requestId}` : ""}`;
         if (input.requestId) {
+          // A plain read after the artist's lock, so it sees the original of a retry that waited
+          // behind it (and no lock on the artist's leads, which a claim of one of them takes).
           const previous = await db.query.leads.findFirst({
             where: and(
               eq(schema.leads.artistId, artistId),
@@ -1736,10 +1738,9 @@ export const funnelRouter = router({
               eq(schema.leads.clientEmail, input.email.toLowerCase())
             ),
           });
+          // A retry answers with the request already sent, and sends no second email. It never reads
+          // whether the address has an account: the answer is the same for every email.
           if (previous?.conversationId && previous.consultationId) {
-            const existingUser = await db.query.users.findFirst({
-              where: eq(schema.users.email, input.email.toLowerCase()),
-            });
             return {
               success: true,
               leadId: previous.id,
@@ -1753,7 +1754,6 @@ export const funnelRouter = router({
                 JWT_SECRET,
                 { expiresIn: "7d" }
               ),
-              existingUser: !!existingUser,
             };
           }
         }
@@ -1783,10 +1783,13 @@ export const funnelRouter = router({
           requestedStart = start;
         }
 
-        // 2. Check if email already has an account
-        const existingUser = await db.query.users.findFirst({
-          where: eq(schema.users.email, input.email.toLowerCase()),
-        });
+        // 2. At most 10 photos, each uploaded here or the artist's own work; duplicates dropped.
+        const photos = await checkRequestPhotos(
+          db,
+          artistId,
+          input.referenceUrls ?? [],
+          input.placementUrls ?? []
+        );
 
         const now = new Date();
         const nowFormatted = formatDateForMySQL(now);
@@ -1820,8 +1823,8 @@ export const funnelRouter = router({
           source: "funnel",
           sourceDetails,
           status: "new",
-          // Typing an email proves nothing: the lead, consultation and
-          // conversation stay unlinked until auth.claimLead checks the password.
+          // Typing an email proves nothing: the lead, consultation and conversation stay
+          // unlinked until the emailed link, Google or the account's own password claims them.
           clientId: null,
           clientName: fullName,
           clientFirstName: input.firstName,
@@ -1833,11 +1836,11 @@ export const funnelRouter = router({
           projectType: "Tattoo Consultation",
           projectDescription: input.description,
           stylePreferences: JSON.stringify(input.styles),
-          referenceImages: input.referenceUrls?.length
-            ? JSON.stringify(input.referenceUrls)
+          referenceImages: photos.referenceUrls.length
+            ? JSON.stringify(photos.referenceUrls)
             : null,
-          bodyPlacementImages: input.placementUrls?.length
-            ? JSON.stringify(input.placementUrls)
+          bodyPlacementImages: photos.placementUrls.length
+            ? JSON.stringify(photos.placementUrls)
             : null,
           placement: input.placement || null,
           estimatedSize: input.size || null,
@@ -1910,8 +1913,8 @@ export const funnelRouter = router({
           createdAt: nowFormatted,
         });
         for (const [type, images, label] of [
-          ["reference_grid", input.referenceUrls, "Reference Images"],
-          ["placement_grid", input.placementUrls, "Placement Photos"],
+          ["reference_grid", photos.referenceUrls, "Reference Images"],
+          ["placement_grid", photos.placementUrls, "Placement Photos"],
         ] as const) {
           if (images?.length)
             await db.insert(schema.messages).values({
@@ -1933,7 +1936,16 @@ export const funnelRouter = router({
           }),
         });
 
-        // 11. Sign a lead token
+        // The typed address gets one emailed link to follow the request (at most 3 a day per address).
+        // Only the row id goes in the outbox; the link is rebuilt from the row when it is sent.
+        await issueClaimLink(db, {
+          leadId,
+          email: input.email.toLowerCase(),
+          now,
+        });
+
+        // 11. Sign a lead token. It proves this submission only (Google claim, or the password of an
+        // existing client account); it is not a sign-in credential.
         const leadToken = jwt.sign(
           { leadId, email: input.email.toLowerCase(), conversationId },
           JWT_SECRET,
@@ -1945,7 +1957,6 @@ export const funnelRouter = router({
           leadId,
           conversationId,
           leadToken,
-          existingUser: !!existingUser,
         };
       });
     }),
