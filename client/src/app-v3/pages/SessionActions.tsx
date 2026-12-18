@@ -15,6 +15,7 @@ import {
   availableSessionActions,
   type SessionActionMode,
 } from "../flow/sitting/sessionRules";
+import { toast } from "../flow/Toast";
 interface Session {
   id: number;
   startsAt: string;
@@ -136,13 +137,21 @@ export function SessionActions({
       } else if (mode === "no-show")
         await update.mutateAsync({ id: s.id, status: "no-show" });
       else if (mode === "finish") {
-        if (s.remainingCents > 0)
-          await request.mutateAsync({
+        if (s.remainingCents > 0) {
+          const result = await request.mutateAsync({
             appointmentId: s.id,
             amountCents: s.remainingCents,
             completeSession: true,
           });
-        else
+          // the sitting is finished, but the last link could not be closed yet, so none was sent
+          const words = (result as { linkRefusal?: unknown } | null)
+            ?.linkRefusal;
+          if (typeof words === "string" && words)
+            toast(`Sitting finished. No new link was sent. ${words}`, {
+              tone: "attention",
+              ms: 8000,
+            });
+        } else
           await update.mutateAsync({
             id: s.id,
             status: "completed",

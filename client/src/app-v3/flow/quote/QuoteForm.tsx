@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -56,7 +57,11 @@ import { DEPOSIT_RANGE } from "../settings/depositExample";
 import { SlideBar, type SlideBarHandle } from "../SlideBar";
 import { readableError, useConfirmed } from "../useConfirmed";
 import { CalendarPick } from "../calendar/CalendarPick";
-import { DayPick } from "./DayPick";
+import { DayPick, QuoteTimeContext } from "./DayPick";
+import {
+  FREE_SLOT_WINDOW_DAYS,
+  useServerFreeTime,
+} from "../calendar/useRiverData";
 import {
   MAX_SITTINGS,
   clearOfBookings,
@@ -76,6 +81,7 @@ import {
   serviceForRequest,
   suggestStarts,
   withOverrides,
+  withServerBusy,
   type QuoteDates,
   type QuoteService,
   type RhythmChoice,
@@ -354,14 +360,29 @@ export function QuoteForm({
     ],
     [calendar.data, refused]
   );
+  // what the server holds over the next eight weeks (held move requests, live offers, the connected
+  // calendar) joins the diary, so the first suggestions are times the server will take; held times
+  // lapse within days, so eight weeks covers them. The server checks again when the quote is sent.
+  const { excludePlanId } = useContext(QuoteTimeContext);
+  const [serverFrom] = useState(() => Date.now());
+  const server = useServerFreeTime({
+    from: serverFrom,
+    to: serverFrom + FREE_SLOT_WINDOW_DAYS * DAY_MS,
+    minutes,
+    excludePlanId,
+  });
   const ctx = useMemo<ScheduleContext>(
-    () => ({
-      workSchedule: data?.workSchedule,
-      timeZone: zone,
-      now,
-      busy,
-    }),
-    [data?.workSchedule, zone, now, busy]
+    () =>
+      withServerBusy(
+        {
+          workSchedule: data?.workSchedule,
+          timeZone: zone,
+          now,
+          busy,
+        },
+        server.busy
+      ),
+    [data?.workSchedule, zone, now, busy, server.busy]
   );
   const rules = offer?.rules;
   const from = useMemo(

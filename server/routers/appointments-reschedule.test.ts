@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({
   update: vi.fn(),
   message: vi.fn(),
   overlap: vi.fn(),
+  conflict: vi.fn(),
   insert: vi.fn(),
   settings: {} as any,
   offer: {} as any,
@@ -16,6 +17,7 @@ vi.mock("../db", () => ({
   updateAppointment: m.update,
   createMessage: m.message,
   checkAppointmentOverlap: m.overlap,
+  findAppointmentConflict: m.conflict,
 }));
 vi.mock("../services/core", () => ({
   withDatabaseTransaction: async (fn: any) =>
@@ -69,6 +71,7 @@ beforeEach(() => {
     endTime: "2027-01-05T00:00:00Z",
   };
   m.overlap.mockResolvedValue(false);
+  m.conflict.mockResolvedValue(null);
   m.settings = { workSchedule: "{}", timeZone: "Australia/Brisbane" };
   m.offer = {
     rulesJson: JSON.stringify({
@@ -110,8 +113,45 @@ it("keeps confirmed pricing with explicit override and queues a client push", as
 });
 it("rejects an occupied slot before any write", async () => {
   m.overlap.mockResolvedValue(true);
-  await expect(caller().reschedule(input)).rejects.toThrow("already booked");
+  m.conflict.mockResolvedValue({ kind: "sitting" });
+  await expect(caller().reschedule(input)).rejects.toMatchObject({
+    code: "CONFLICT",
+    message: "This time is already booked.",
+  });
   expect(m.update).not.toHaveBeenCalled();
+  // the sitting being moved never clashes with itself
+  expect(m.overlap).toHaveBeenCalledWith(
+    "artist",
+    new Date(input.newStartTime),
+    new Date(input.newEndTime),
+    4
+  );
+});
+it("says a held move request holds the time, until when, on the artist's clock", async () => {
+  m.overlap.mockResolvedValue(true);
+  m.conflict.mockResolvedValue({
+    kind: "hold",
+    expiresAt: new Date("2027-02-01T05:00:00Z"),
+  });
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    await expect(caller().reschedule(input)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "This time is held for a move request until Mon 1 Feb, 3:00 pm.",
+    });
+  } finally {
+    process.env.TZ = zone;
+  }
+  expect(m.update).not.toHaveBeenCalled();
+});
+it("still refuses calmly when the clash has gone by the time it is described", async () => {
+  m.overlap.mockResolvedValue(true);
+  m.conflict.mockResolvedValue(null);
+  await expect(caller().reschedule(input)).rejects.toMatchObject({
+    code: "CONFLICT",
+    message: "This time is already booked.",
+  });
 });
 describe("outside business hours", () => {
   // The new time is Wednesday 9:00–10:00 am in Brisbane; the artist only works Mondays.

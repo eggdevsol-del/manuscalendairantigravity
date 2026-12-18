@@ -105,7 +105,12 @@ type Result = {
   status: string | null;
   amountCents: number;
   currency: string;
+  /** The server's words when it found a refund already on its way. */
+  note?: string;
 };
+
+/** The server's refusal while an earlier refund of the payment can still land. */
+const ON_ITS_WAY = /already on its way/i;
 
 function amountWords(cents: number, currency: string) {
   return currency.toLowerCase() === "aud"
@@ -186,9 +191,22 @@ function PaymentBody({ p, onClose }: { p: PaymentView; onClose: () => void }) {
       );
       return { ok: true };
     } catch (error) {
+      const words = readableError(error);
+      if (ON_ITS_WAY.test(words)) {
+        // nothing new was sent, and one is already with Stripe: say so, and offer no second slide
+        setResult({
+          success: false,
+          status: "pending",
+          amountCents: amount,
+          currency,
+          note: words,
+        });
+        void utils.payouts.invalidate();
+        return { ok: true };
+      }
       refundsSent.delete(p.id);
       void preview.refetch();
-      return { ok: false, error: readableError(error) };
+      return { ok: false, error: words };
     }
   };
 
@@ -247,20 +265,28 @@ function PaymentBody({ p, onClose }: { p: PaymentView; onClose: () => void }) {
             ? `Stripe accepted the refund of ${amountWords(result.amountCents, result.currency)}`
             : failedRefund
               ? "Stripe did not refund this payment. Nothing was sent back."
-              : result.status === "requires_action"
-                ? "Stripe needs the client’s bank to confirm. This page updates when it does."
-                : "Refund pending at Stripe"}
+              : result.note
+                ? result.note
+                : result.status === "requires_action"
+                  ? "Stripe needs the client’s bank to confirm. This page updates when it does."
+                  : "Refund pending at Stripe"}
         </StatusLine>
         {failedRefund ? (
-          <Button
-            block
-            onClick={() => {
-              setResult(null);
-              void preview.refetch();
-            }}
-          >
-            Check again
-          </Button>
+          <>
+            <p className="tf-money-note">
+              Try again: check the amount with Stripe, then slide to refund it
+              again.
+            </p>
+            <Button
+              block
+              onClick={() => {
+                setResult(null);
+                void preview.refetch();
+              }}
+            >
+              Check again
+            </Button>
+          </>
         ) : (
           <>
             <p className="tf-money-note">

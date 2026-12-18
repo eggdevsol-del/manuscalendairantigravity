@@ -9,6 +9,8 @@ import {
   monthCaption,
   monthInRange,
   pickDay,
+  readBoard,
+  readHolds,
   readOffers,
   readRows,
   shortRange,
@@ -470,5 +472,262 @@ describe("loading in chunks", () => {
       expect(chunksOfDay(b, WED, zone)).toEqual([0]);
     }
     expect(chunksOfDay(b, "2027-01-11", "Pacific/Pago_Pago")).toEqual([0, 1]);
+  });
+});
+
+describe("quotes waiting for a deposit and held moves", () => {
+  const board = readBoard([
+    {
+      planId: 4,
+      conversationId: 9,
+      clientName: "Olivia Hart",
+      sessionIndex: 1,
+      startsAt: iso(THU, 14),
+      durationMinutes: 120,
+    },
+    // the same sitting from an overlapping query is drawn once
+    {
+      planId: 4,
+      conversationId: 9,
+      clientName: "Olivia Hart",
+      sessionIndex: 1,
+      startsAt: iso(THU, 14),
+      durationMinutes: 120,
+    },
+    {
+      planId: 4,
+      clientName: "Olivia Hart",
+      sessionIndex: 2,
+      startsAt: iso("2027-01-07", 14),
+      durationMinutes: 120,
+    },
+    { planId: 5, sessionIndex: 1, startsAt: "soon", durationMinutes: 60 },
+  ]);
+
+  it("reads one block per proposed sitting, known by plan and sitting", () => {
+    expect(board).toEqual([
+      {
+        key: "plan:4:1",
+        kind: "pending",
+        title: "Waiting for a deposit",
+        who: "Olivia",
+        planId: 4,
+        conversationId: 9,
+        start: at(THU, 14),
+        end: at(THU, 16),
+      },
+      expect.objectContaining({ key: "plan:4:2", conversationId: null }),
+    ]);
+  });
+
+  it("draws a waiting quote in the day and keeps free time from under it", () => {
+    const day = buildDay(
+      input({ busy: board.filter(b => b.key === "plan:4:1") })
+    );
+    expect(day.segments.map(g => [g.kind, g.s, g.e])).toEqual([
+      ["free", 600, 780],
+      ["break", 780, 810],
+      ["gap", 810, 840],
+      ["busy", 840, 960],
+      ["free", 960, 1080],
+    ]);
+    expect(day.freeMinutes).toBe(330);
+  });
+
+  it("counts waiting quotes in the month's caption, never as money", () => {
+    const list = sitting({ startTime: iso(THU, 10), endTime: iso(THU, 12) });
+    expect(monthCaption("2026-12", list, ZONE, WED, true, board)).toBe(
+      "2026, A$800 across 1 sitting, 1 waiting on a deposit"
+    );
+    expect(monthCaption("2027-01", [], ZONE, WED, true, board)).toBe(
+      "2027, nothing booked yet, 1 waiting on a deposit"
+    );
+    expect(monthCaption("2027-02", [], ZONE, WED, true, board)).toBe(
+      "2027, nothing booked yet"
+    );
+    // a connected-calendar event is not a quote
+    expect(
+      monthCaption("2026-12", [], ZONE, WED, true, [
+        { key: "x", title: "Busy", start: at(THU, 10), end: at(THU, 11) },
+      ])
+    ).toBe("2026, nothing booked yet");
+  });
+
+  it("reads only held move requests from the server's busy time, in the artist's words", () => {
+    const held = readHolds(
+      [
+        {
+          kind: "hold",
+          appointmentId: 3,
+          start: iso(THU, 11),
+          end: iso(THU, 12),
+          expiresAt: iso(WED, 18),
+        },
+        { kind: "sitting", start: iso(THU, 10), end: iso(THU, 11) },
+        { kind: "offer", start: iso(THU, 15), end: iso(THU, 16) },
+        { kind: "hold", start: iso(THU, 16), end: iso(THU, 16) },
+      ],
+      ZONE,
+      at(WED, 8, 40)
+    );
+    expect(held).toEqual([
+      {
+        key: `hold:3:${at(THU, 11)}`,
+        kind: "hold",
+        title: "Held until Today 6:00 pm",
+        start: at(THU, 11),
+        end: at(THU, 12),
+      },
+    ]);
+  });
+
+  it("draws an older unpaid proposed time as waiting for a deposit, never as a sitting or money", () => {
+    const read = readRows([
+      {
+        id: 1,
+        clientName: "Hana Sato",
+        startTime: iso(THU, 10),
+        endTime: iso(THU, 12),
+        status: "confirmed",
+        totalExpectedAmountCents: 80000,
+      },
+      // proposed from the old chat months ago; the client never paid
+      {
+        id: 7,
+        clientName: "Mia Chen",
+        conversationId: 3,
+        startTime: iso(THU, 14),
+        endTime: iso(THU, 16),
+        status: "pending",
+        totalExpectedAmountCents: 80000,
+      },
+      {
+        id: 8,
+        clientName: "Mia Chen",
+        startTime: iso("2027-01-07", 14),
+        endTime: iso("2027-01-07", 16),
+        status: "pending",
+        totalExpectedAmountCents: 80000,
+      },
+    ]);
+    expect(read.sittings.map(s => s.id)).toEqual([1]);
+    expect(read.busy[0]).toEqual({
+      key: "appt:7",
+      kind: "pending",
+      title: "Waiting for a deposit",
+      who: "Mia",
+      conversationId: 3,
+      start: at(THU, 14),
+      end: at(THU, 16),
+    });
+    expect(
+      monthCaption("2026-12", read.sittings, ZONE, WED, true, read.busy)
+    ).toBe("2026, A$800 across 1 sitting, 1 waiting on a deposit");
+    expect(monthCaption("2026-12", read.sittings, ZONE, WED, true)).toBe(
+      "2026, A$800 across 1 sitting"
+    );
+    // it still holds the time: no free time is drawn under it
+    const day = buildDay(
+      input({ sittings: read.sittings, busy: read.busy.slice(0, 1) })
+    );
+    expect(day.cents).toBe(80000);
+    expect(day.segments.map(g => [g.kind, g.s, g.e])).toContainEqual([
+      "busy",
+      840,
+      960,
+    ]);
+  });
+
+  it("draws an accepted waitlist offer once, not again as its quote", () => {
+    const offers = readOffers(
+      [
+        {
+          id: 4,
+          conversationId: 9,
+          name: "Olivia Hart",
+          status: "accepted",
+          planStatus: "pending",
+          sessionPlanId: 4,
+          startsAt: iso(THU, 14),
+          durationMinutes: 120,
+        },
+      ],
+      at(WED, 9)
+    );
+    expect(offers[0].people[0]).toMatchObject({ accepted: true, planId: 4 });
+    const quote = board.filter(b => b.key === "plan:4:1");
+    const day = buildDay(input({ busy: quote, offers }));
+    expect(day.segments.map(g => g.kind)).toEqual([
+      "free",
+      "break",
+      "gap",
+      "offer",
+      "free",
+    ]);
+    // another client's quote at another time is still drawn
+    const other = [{ ...quote[0], key: "plan:6:1", planId: 6 }];
+    expect(
+      buildDay(input({ busy: other, offers })).segments.filter(
+        g => g.kind === "busy"
+      )
+    ).toHaveLength(1);
+    // and pick mode keeps one landmark for it, not two
+    const pick = pickDay({
+      key: THU,
+      zone: ZONE,
+      now: at(WED, 8, 40),
+      workSchedule: schedule,
+      minutes: 60,
+      sittings: [],
+      busy: quote,
+      offers,
+    });
+    expect(pick.items.filter(it => it.kind === "busy")).toHaveLength(0);
+  });
+
+  it("lights only the starts the server returned, and shows held time as a landmark between them", () => {
+    const held = readHolds(
+      [
+        {
+          kind: "hold",
+          appointmentId: 3,
+          start: iso(THU, 11),
+          end: iso(THU, 12),
+          expiresAt: iso(WED, 18),
+        },
+      ],
+      ZONE,
+      at(WED, 8, 40)
+    );
+    const base = {
+      key: THU,
+      zone: ZONE,
+      now: at(WED, 8, 40),
+      workSchedule: schedule,
+      minutes: 60,
+      sittings: [],
+      busy: held,
+      offers: [],
+    };
+    const all = pickDay(base);
+    expect(all.items.map(it => it.kind)).toEqual(["slots", "busy", "slots"]);
+    const starts = all.items.flatMap(it =>
+      it.kind === "slots" ? it.slots : []
+    );
+    expect(starts.map(t => scheduling.timeLabel(t, ZONE))).not.toContain(
+      "11:00 am"
+    );
+    const some = pickDay({
+      ...base,
+      allowed: new Set([at(THU, 10), at(THU, 15), at(THU, 11)]),
+    });
+    expect(
+      some.items
+        .flatMap(it => (it.kind === "slots" ? it.slots : []))
+        .map(t => scheduling.timeLabel(t, ZONE))
+    ).toEqual(["10:00 am", "3:00 pm"]);
+    expect(
+      pickDay({ ...base, busy: [], allowed: new Set<number>() }).thin
+    ).toBe("Nothing free");
   });
 });

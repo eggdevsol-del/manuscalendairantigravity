@@ -5,7 +5,8 @@
  *   <InfoSheet />      who, the way to the booking, the artist's tools, Report and Block
  *   <ReportForm />, <ReportSheet />   the reasons the Terms promise (shared/safety)
  *   <PlanCard />       a quote: the shared ProposalPreview while it is open, a calm list once booked
- *   Cards              request, photos, balance request, reschedule, legacy proposal, studio invite, pills
+ *   Cards              request, photos, balance request, reschedule, legacy proposal, studio invite,
+ *                      forms reminder, pills
  *   threadData         times, the pinned line, runs and day lines, the request summary, quick words
  *   kindOf, isWritten, isOwnMessage  what a message is and whose it is
  *
@@ -14,6 +15,7 @@
  */
 export {
   CardFrame,
+  FormsReminderLine,
   InviteCard,
   LegacyBookingCard,
   PaymentRequestCard,

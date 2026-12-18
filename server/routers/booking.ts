@@ -6,7 +6,7 @@ import { requireConversationAccess } from "../services/access";
 import { offerRulesSchema } from "../../shared/offerRules";
 import { requireOffersEnabled } from "../services/offerAvailability";
 import * as schema from "../../drizzle/schema";
-import { eq, and, gt } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { fromZonedTime } from "date-fns-tz";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -14,6 +14,10 @@ import { artistProcedure, router, publicProcedure } from "../_core/trpc";
 import * as db from "../db";
 import * as BookingService from "../services/booking.service";
 import { checkAndApplyNewClient } from "./promotions";
+import { busyRanges } from "../services/busyTime";
+
+/** How far ahead suggestions look for busy time when no completion date bounds them. */
+const SEARCH_HORIZON_MS = 5 * 366 * 24 * 3600000;
 
 export const bookingRouter = router({
   checkAvailability: artistProcedure
@@ -132,48 +136,25 @@ export const bookingRouter = router({
           });
         }
 
-        // 3. Fetch Existing Appointments
-        // Use getAppointmentsForUser which supports fromDate
-        // CAUTION: It evaluates based on startTime >= searchStart.
-        // We MUST search from start of day to ensure we catch currently overlapping
-        // "in progress" appointments that started before the exact current time!
+        // 3. Busy time, by overlap, from the one source every writer checks: a sitting that began
+        // before the search started still blocks the time it covers. Held moves, live waitlist offers
+        // and the connected calendar are busy too, so no suggestion lands on them.
         const searchStart = new Date(startDate);
         searchStart.setHours(0, 0, 0, 0);
-
-        const rawAppointments = await db.getArtistCalendar(
+        const busyDb = await db.getDb();
+        if (!busyDb) throw new Error("Database unavailable");
+        const busy = await busyRanges(
+          busyDb,
           resolvedArtistId,
-          searchStart
+          new Date(+searchStart - 24 * 3600000),
+          completedBy && +completedBy > +searchStart
+            ? completedBy
+            : new Date(+searchStart + SEARCH_HORIZON_MS),
+          { includeExternal: true }
         );
-
-        const existingAppointments = rawAppointments
-          .filter(a => a.status !== "cancelled" && a.status !== "rejected")
-          .map(a => ({
-            ...a,
-            startTime: new Date(a.startTime),
-            endTime: new Date(a.endTime),
-          }));
-
-        const holdDb = await db.getDb();
-        if (!holdDb) throw new Error("Database unavailable");
-        const holds = await holdDb
-          .select({
-            startTime: schema.rescheduleRequests.startsAt,
-            endTime: schema.rescheduleRequests.endsAt,
-          })
-          .from(schema.rescheduleRequests)
-          .where(
-            and(
-              eq(schema.rescheduleRequests.artistId, resolvedArtistId),
-              eq(schema.rescheduleRequests.status, "pending"),
-              gt(
-                schema.rescheduleRequests.expiresAt,
-                new Date().toISOString().slice(0, 19).replace("T", " ")
-              )
-            )
-          );
-        const heldIntervals = holds.map(h => ({
-          startTime: new Date(h.startTime.replace(" ", "T") + "Z"),
-          endTime: new Date(h.endTime.replace(" ", "T") + "Z"),
+        const existingAppointments = busy.map(range => ({
+          startTime: range.start,
+          endTime: range.end,
         }));
         // 4. Calculate Dates
         const dates = BookingService.calculateProjectDates({
@@ -184,7 +165,7 @@ export const bookingRouter = router({
           completedBy,
           sittingMonths: rules?.sittingMonths,
           workSchedule,
-          existingAppointments: [...existingAppointments, ...heldIntervals],
+          existingAppointments,
           timeZone: input.timeZone,
         });
 

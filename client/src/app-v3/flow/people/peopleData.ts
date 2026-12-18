@@ -22,9 +22,25 @@ export interface PersonInput {
   id: string;
   name?: string | null;
   avatar?: string | null;
+  /** A confirmed sitting ahead, as the calendar shows them. */
   hasUpcoming?: boolean | null;
+  /** A sitting ahead that is not confirmed yet (its deposit is not paid). */
+  hasPendingBooking?: boolean | null;
   hasLead?: boolean | null;
   profileAvailable?: boolean | null;
+  /** When they first wrote to the artist, ISO. */
+  addedAt?: string | null;
+  /** Their latest project, counted over every sitting the server has, not only the calendar's. */
+  project?: {
+    sessionPlanId?: number | null;
+    name?: string | null;
+    done: number;
+    total: number;
+  } | null;
+  /** A quote is out and not answered yet. */
+  quoteSent?: boolean | null;
+  /** Waiting for an earlier time, or offered one. */
+  onWaitlist?: boolean | null;
 }
 
 export interface Project {
@@ -51,7 +67,17 @@ export interface PersonSummary {
   unconfirmed: boolean;
   /** The calendar could not be read, but the client list says a sitting is coming up. */
   comingUp: boolean;
+  /**
+   * The calendar was read and shows no sitting for them, but the client list counts a confirmed one:
+   * it is further out than the calendar reaches.
+   */
+  bookedBeyond: boolean;
   hasLead: boolean;
+  /** A quote is out and not answered yet. */
+  quoteSent: boolean;
+  onWaitlist: boolean;
+  /** When they first wrote to the artist, in ms; null when not known. */
+  addedAt: number | null;
   /** Why they are due back, when they are. */
   reason: string | null;
 }
@@ -112,6 +138,36 @@ function projectOf(
   };
 }
 
+/** The server's count of their latest project, which sees sittings the calendar's range does not. */
+function listedProject(
+  listed: NonNullable<PersonInput["project"]>,
+  ref: HomeSitting | null,
+  hasNext: boolean
+): Project | null {
+  const total = Math.max(1, Math.floor(listed.total) || 0);
+  const done = Math.min(total, Math.max(0, Math.floor(listed.done) || 0));
+  const name =
+    (ref &&
+    listed.sessionPlanId != null &&
+    ref.sessionPlanId === listed.sessionPlanId
+      ? ref.service
+      : listed.name?.trim()) ||
+    ref?.service ||
+    "Project";
+  return {
+    name,
+    done,
+    total,
+    progress: done / total,
+    unfinished: total > 1 && done < total && !hasNext,
+  };
+}
+
+const timeOf = (iso?: string | null) => {
+  const t = iso ? new Date(iso).getTime() : NaN;
+  return Number.isFinite(t) ? t : null;
+};
+
 /** One person: their sittings in the calendar, and what the client list says. */
 export function summarise(
   person: PersonInput,
@@ -130,13 +186,22 @@ export function summarise(
       .filter(s => s.status === "completed" && s.start <= now)
       .sort((a, b) => b.start - a.start)[0] ?? null;
   const ref = next ?? last;
-  const project = ref ? projectOf(ref, mine, !!next) : null;
+  // the list counts a confirmed sitting the calendar's range does not reach (a year or more out)
+  const bookedBeyond = calendarReady && !next && !!person.hasUpcoming;
+  const booked = !!next || bookedBeyond;
+  const project = person.project
+    ? listedProject(person.project, ref, booked)
+    : ref
+      ? projectOf(ref, mine, booked)
+      : null;
   const name = (person.name || "").trim() || "Client";
-  // the server's hasUpcoming counts confirmed sittings too, so only the calendar can say one is not
-  const unconfirmed = calendarReady && !next && !!person.hasUpcoming;
-  const comingUp = !calendarReady && !!person.hasUpcoming;
+  // the calendar shows confirmed sittings only; the list says when one is waiting on its deposit
+  const unconfirmed = calendarReady && !booked && !!person.hasPendingBooking;
+  const comingUp =
+    !calendarReady && !!(person.hasUpcoming || person.hasPendingBooking);
   let reason: string | null = null;
-  if (!next && !unconfirmed && !comingUp) {
+  // a quote that is out already asks them back: suggesting it again is noise
+  if (!booked && !unconfirmed && !comingUp && !person.quoteSent) {
     if (project?.unfinished)
       reason = `${project.name} unfinished, ${project.done} of ${project.total} done`;
     else if (last && dayDiff(now, last.start) >= DUE_BACK_DAYS)
@@ -152,14 +217,19 @@ export function summarise(
     project,
     unconfirmed,
     comingUp,
+    bookedBeyond,
     hasLead: !!person.hasLead,
+    quoteSent: !!person.quoteSent,
+    onWaitlist: !!person.onWaitlist,
+    addedAt: timeOf(person.addedAt),
     reason,
   };
 }
 
 /**
  * People in calm rows: booked this week, this month, later; then due back (a project left unfinished,
- * or a last sitting about 12 weeks ago), then everyone else. Someone just added comes first in their row.
+ * or a last sitting about 12 weeks ago), then everyone else, newest first. Someone just added comes
+ * first in their row.
  */
 export function readPeople(
   clients: (PersonInput | null | undefined)[],
@@ -187,16 +257,26 @@ export function readPeople(
       const n = Math.max(0, dayDiff(s.next.start, now));
       if (n < BOOKED_DAYS) bookedCount++;
       key = n < 7 ? "thisWeek" : n < 31 ? "thisMonth" : "later";
-    } else key = s.reason ? "dueBack" : "other";
+    } else
+      // a confirmed sitting past the calendar's year is booked, so Later, never "Not booked yet"
+      key = s.bookedBeyond ? "later" : s.reason ? "dueBack" : "other";
     groups[key].push(s);
     groupOf.set(s.id, key);
   }
+  // sittings past the calendar's year have no date here: they come last in Later
   for (const key of ["thisWeek", "thisMonth", "later"] as const)
-    groups[key].sort((a, b) => a.next!.start - b.next!.start);
+    groups[key].sort(
+      (a, b) => (a.next?.start ?? Infinity) - (b.next?.start ?? Infinity)
+    );
   groups.dueBack.sort(
     (a, b) => (a.last?.start ?? Infinity) - (b.last?.start ?? Infinity)
   );
-  groups.other.sort((a, b) => a.name.localeCompare(b.name));
+  // the newest people first; anyone whose date is not known after them, by name
+  groups.other.sort(
+    (a, b) =>
+      (b.addedAt ?? -Infinity) - (a.addedAt ?? -Infinity) ||
+      a.name.localeCompare(b.name)
+  );
   if (justAdded) {
     for (const list of Object.values(groups)) {
       const i = list.findIndex(p => p.id === justAdded);
@@ -228,7 +308,9 @@ export function projectText(project: Project | null): string {
 /** Why someone not booked is in their row, in a few words. */
 export function otherText(s: PersonSummary): string {
   if (s.unconfirmed) return "Not confirmed yet";
-  if (s.comingUp) return "Has a sitting coming up";
+  if (s.comingUp || s.bookedBeyond) return "Has a sitting coming up";
+  if (s.quoteSent) return "Quote sent";
+  if (s.onWaitlist) return "On the waitlist";
   if (s.hasLead) return "Sent a request";
   return "Not booked";
 }

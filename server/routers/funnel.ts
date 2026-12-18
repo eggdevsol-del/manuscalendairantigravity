@@ -1,6 +1,7 @@
 import { artistCanAcceptPayments } from "../services/artistPaymentReadiness";
 import { offersEnabled } from "../services/offerAvailability";
 import { startOfferBalance, cancelOfferBalance } from "../services/offerBalance";
+import { paymentRequestLapsed } from "../services/paymentRequestClose";
 import { withDatabaseTransaction } from "../services/core";
 import { getAuthSecret } from "../_core/auth-secret";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
@@ -21,6 +22,7 @@ import {
 import { getDb } from "../db";
 import * as schema from "../../drizzle/schema";
 import { eq, and, desc, inArray } from "drizzle-orm";
+import { TRPCError } from "@trpc/server";
 import {
   deriveTagLabels,
   calculatePriorityScore,
@@ -283,7 +285,10 @@ export const funnelRouter = router({
       const { verifyDepositToken } = await import("../services/depositToken");
       const result = verifyDepositToken(input.token);
       if (!result.valid) {
-        throw new Error("Invalid or expired deposit link");
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Invalid or expired deposit link",
+        });
       }
 
       const db = await getDb();
@@ -294,11 +299,18 @@ export const funnelRouter = router({
       });
 
       if (!lead || !lead.depositAmount) {
-        throw new Error("Deposit information not found");
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message:
+            "This deposit could not be found. Ask your artist for a new link.",
+        });
       }
 
       if (lead.depositVerifiedAt) {
-        throw new Error("Deposit has already been paid");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This deposit has already been paid.",
+        });
       }
 
       // Get artist settings for Connect routing and tier (SSOT)
@@ -333,11 +345,12 @@ export const funnelRouter = router({
           dayRateCents * (enforcedDepositPercent / 100)
         );
         if (lead.depositAmount < minDepositCents) {
-          throw new Error(
-            `Deposit amount ($${(lead.depositAmount / 100).toFixed(2)}) is below the ` +
-              `minimum required deposit of ${enforcedDepositPercent}% ` +
-              `($${(minDepositCents / 100).toFixed(2)}) for ${tier} tier.`
-          );
+          throw new TRPCError({
+            code: "CONFLICT",
+            message:
+              `This deposit ($${(lead.depositAmount / 100).toFixed(2)}) is below the minimum ` +
+              `of $${(minDepositCents / 100).toFixed(2)}. Nothing was charged. Ask your artist for a new link.`,
+          });
         }
       }
 
@@ -350,9 +363,15 @@ export const funnelRouter = router({
         !artistSettingsRow?.stripeConnectAccountId ||
         !(await artistCanAcceptPayments(artistSettingsRow))
       )
-        throw new Error("Your artist needs to finish payment setup.");
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Your artist needs to finish payment setup.",
+        });
       if (lead.depositVerifiedAt)
-        throw new Error("This deposit has already been paid.");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This deposit has already been paid.",
+        });
       const sittingIds = await assertDepositCoversBooking(
         db,
         lead,
@@ -507,18 +526,26 @@ export const funnelRouter = router({
       const booking = await db.query.appointments.findFirst({
         where: eq(schema.appointments.id, input.bookingId),
       });
-      if (!booking) throw new Error("Booking not found");
+      // A missing booking, a link that does not match and a booking that is not the caller's are
+      // refused alike, so nobody can learn which booking ids exist.
+      const unavailable = () =>
+        new TRPCError({
+          code: "NOT_FOUND",
+          message:
+            "This payment link isn't available. Ask your artist for a new link.",
+        });
+      if (!booking) throw unavailable();
 
       // Verify token or auth
       if (input.balanceToken) {
         const { verifyBalanceToken } = await import("../services/depositToken");
         const tokenResult = verifyBalanceToken(input.balanceToken);
         if (!tokenResult.valid || tokenResult.bookingId !== input.bookingId) {
-          throw new Error("Invalid or expired payment link");
+          throw unavailable();
         }
       } else {
         if (!ctx.user || ctx.user.id !== booking.clientId) {
-          throw new Error("Not authorized");
+          throw unavailable();
         }
       }
 
@@ -529,10 +556,16 @@ export const funnelRouter = router({
 
       // Validate booking is in correct state
       if (booking.paymentStatus === "fully_paid") {
-        throw new Error("This booking has already been fully paid");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This booking has already been fully paid.",
+        });
       }
       if (booking.paymentStatus === "refunded") {
-        throw new Error("This booking has been refunded");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This booking has been refunded.",
+        });
       }
 
       // Self-healing: backfill remainingBalanceCents for legacy appointments
@@ -566,7 +599,10 @@ export const funnelRouter = router({
       }
 
       if (remaining <= 0) {
-        throw new Error("No balance remaining on this booking");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "No balance is left to pay on this booking.",
+        });
       }
 
       // Get artist settings for tier + Connect
@@ -600,7 +636,10 @@ export const funnelRouter = router({
         !artistSettingsRow?.stripeConnectAccountId ||
         !(await artistCanAcceptPayments(artistSettingsRow))
       )
-        throw new Error("Your artist needs to finish payment setup.");
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Your artist needs to finish payment setup.",
+        });
       // Made under the sitting's lock so it cannot cross with cash being recorded.
       const { openBalanceIntent } =
         await import("../services/paymentRequestClose");
@@ -628,9 +667,10 @@ export const funnelRouter = router({
           })
       );
       if (!checkoutResult)
-        throw new Error(
-          "This balance has just changed. Refresh to see what is still owed."
-        );
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This balance has just changed. Refresh before paying.",
+        });
 
       return {
         url: null as string | null,
@@ -659,19 +699,27 @@ export const funnelRouter = router({
       const booking = await database.query.appointments.findFirst({
         where: eq(schema.appointments.id, input.bookingId),
       });
-      if (
-        !booking ||
-        booking.status === "cancelled" ||
-        (booking.remainingBalanceCents || 0) <= 0
-      )
-        throw new Error("This booking is not awaiting payment.");
+      // Who may ask is checked first, and a missing booking is refused the same way, so a caller
+      // without the link learns nothing about whether a booking exists or what it owes.
       const { verifyBalanceToken } = await import("../services/depositToken");
       const token = input.token ? verifyBalanceToken(input.token) : null;
       if (
-        ctx.user?.id !== booking.clientId &&
-        !(token?.valid && token.bookingId === booking.id)
+        !booking ||
+        (ctx.user?.id !== booking.clientId &&
+          !(token?.valid && token.bookingId === booking.id))
       )
-        throw new Error("Invalid or expired balance link");
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Invalid or expired balance link",
+        });
+      if (
+        booking.status === "cancelled" ||
+        (booking.remainingBalanceCents || 0) <= 0
+      )
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This booking is not awaiting payment.",
+        });
       const [settings] = await database
         .select()
         .from(schema.paymentMethodSettings)
@@ -681,7 +729,10 @@ export const funnelRouter = router({
           ? settings?.bankEnabled
           : settings?.cashEnabled) !== 1
       )
-        throw new Error("This payment method is not offered by your artist.");
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This payment method is not offered by your artist.",
+        });
       return database.transaction(async tx => {
         const [locked] = await tx
           .select()
@@ -727,7 +778,10 @@ export const funnelRouter = router({
       const { verifyDepositToken } = await import("../services/depositToken");
       const result = verifyDepositToken(input.token);
       if (!result.valid) {
-        throw new Error("Invalid or expired deposit link");
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Invalid or expired deposit link",
+        });
       }
 
       const db = await getDb();
@@ -737,7 +791,10 @@ export const funnelRouter = router({
         where: eq(schema.leads.id, result.leadId),
       });
       if (!lead || lead.depositVerifiedAt)
-        throw new Error("This deposit is no longer awaiting payment.");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This deposit is no longer awaiting payment.",
+        });
       const [settings] = await db
         .select()
         .from(schema.paymentMethodSettings)
@@ -747,7 +804,10 @@ export const funnelRouter = router({
           ? settings?.bankEnabled
           : settings?.cashEnabled) !== 1
       )
-        throw new Error("This payment method is not offered by your artist.");
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This payment method is not offered by your artist.",
+        });
       const now = formatDateForMySQL(new Date());
 
       if (input.paymentMethod === "bank") {
@@ -802,7 +862,10 @@ export const funnelRouter = router({
       });
 
       if (!lead) {
-        throw new Error("Lead not found");
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "This request could not be found.",
+        });
       }
 
       // Update deposit amount on lead
@@ -851,12 +914,12 @@ export const funnelRouter = router({
         where: eq(schema.conversations.id, input.conversationId),
       });
 
-      if (!conversation) throw new Error("Conversation not found");
-
-      // Verify the caller is the client of this conversation
-      if (conversation.clientId !== ctx.user.id) {
-        throw new Error("Not authorized");
-      }
+      // Missing and not the caller's are refused alike, so conversation ids cannot be probed.
+      if (!conversation || conversation.clientId !== ctx.user.id)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "This conversation could not be found.",
+        });
 
       // Both ids come from the client, so each must belong to this
       // conversation before any deposit figure is read from it.
@@ -872,7 +935,7 @@ export const funnelRouter = router({
           proposalMsg.senderId !== conversation.artistId ||
           proposalMsg.messageType !== "appointment_request")
       ) {
-        throw new Error("Not authorized");
+        throw new TRPCError({ code: "FORBIDDEN", message: "Not authorized" });
       }
       const proposal = proposalMsg
         ? await proposalDeposit(db, conversation, proposalMsg)
@@ -889,7 +952,7 @@ export const funnelRouter = router({
           sitting.clientId !== ctx.user.id ||
           sitting.conversationId !== conversation.id)
       ) {
-        throw new Error("Not authorized");
+        throw new TRPCError({ code: "FORBIDDEN", message: "Not authorized" });
       }
 
       // An open proposal is always paid in full; the sitting id sent with it
@@ -897,7 +960,10 @@ export const funnelRouter = router({
       // when the artist moved it and it is waiting for a new deposit.
       const payingProposal = proposal?.payable ? proposal : null;
       if (!payingProposal && proposalMsg && !sitting)
-        throw new Error("This proposal is no longer awaiting a deposit.");
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This proposal is no longer awaiting a deposit.",
+        });
       if (!payingProposal && sitting) {
         const awaitingDeposit =
           sitting.status === "pending" &&
@@ -913,7 +979,10 @@ export const funnelRouter = router({
             ),
           }));
         if (!awaitingDeposit)
-          throw new Error("This sitting is not awaiting a deposit.");
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This sitting is not awaiting a deposit.",
+          });
       }
 
       // Paying confirms every pending sitting in the conversation, so none
@@ -927,11 +996,13 @@ export const funnelRouter = router({
         row => !coveredIds.includes(row.id)
       );
       if (uncovered)
-        throw new Error(
-          proposalMsg || sitting
-            ? "You have other dates on hold with this artist. Ask them to withdraw the proposals you are not taking, then pay again."
-            : "Open the proposal you are paying for, then try again."
-        );
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            proposalMsg || sitting
+              ? "You have other dates on hold with this artist. Ask them to withdraw the proposals you are not taking, then pay again."
+              : "Open the proposal you are paying for, then try again.",
+        });
 
       // Get the lead from the conversation
       let lead = undefined;
@@ -1147,7 +1218,11 @@ export const funnelRouter = router({
           eq(schema.leads.artistId, ctx.user.id)
         ),
       });
-      if (!lead) throw new Error("This request could not be found.");
+      if (!lead)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "This request could not be found.",
+        });
       const list = (value: string | null): string[] => {
         try {
           const parsed: unknown = JSON.parse(value || "[]");
@@ -1269,7 +1344,10 @@ export const funnelRouter = router({
       });
 
       if (!lead) {
-        throw new Error("Lead not found");
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "This request could not be found.",
+        });
       }
 
       // Update status
@@ -1456,7 +1534,10 @@ export const funnelRouter = router({
       }
 
       if (!MediaService.isValidType(contentType)) {
-        throw new Error("Invalid file type. Only images are allowed.");
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Invalid file type. Only images are allowed.",
+        });
       }
 
       const fileName = `${input.folder}/${Date.now()}-${input.filename}`;
@@ -1531,7 +1612,10 @@ export const funnelRouter = router({
           ),
         });
         if (!settings) {
-          throw new Error("Artist not found");
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "This booking page could not be found.",
+          });
         }
         // "Today" is the date at the artist's studio, not the server's.
         if (!isAdult(birthdate, calendarDateInTimeZone(settings.timeZone)))
@@ -1547,7 +1631,10 @@ export const funnelRouter = router({
           .limit(1)
           .for("update");
         if (!artist || !["artist", "admin"].includes(artist.role))
-          throw new Error("This artist is not available for booking requests.");
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This artist is not available for booking requests.",
+          });
         const sourceDetails = `/book/${input.artistSlug}${input.requestId ? `#${input.requestId}` : ""}`;
         if (input.requestId) {
           const previous = await db.query.leads.findFirst({
@@ -1763,6 +1850,9 @@ export const funnelRouter = router({
       if (!request) return { error: "not_found" };
       if (request.status === "paid") return { error: "already_paid" };
       if (request.status === "cancelled") return { error: "cancelled" };
+      // A pending link past its 48 hours reads as lapsed before the hourly close marks it.
+      if (request.status === "expired" || paymentRequestLapsed(request))
+        return { error: "expired" };
 
       // Fetch appointment, artist, client details
       const appointment = await db.query.appointments.findFirst({
@@ -1836,6 +1926,7 @@ export const funnelRouter = router({
             request?.status === "paid" ? "already_paid" : "invalid_request",
         };
       }
+      if (paymentRequestLapsed(request)) return { error: "expired" };
 
       if (offersEnabled()) {
         const result = await withDatabaseTransaction(tx => startOfferBalance(tx, request.appointmentId, request.clientId, null, request.id));
@@ -1947,6 +2038,8 @@ export const funnelRouter = router({
           !sitting ||
           !fresh ||
           fresh.status !== "pending" ||
+          // a session made across the 48 hour mark is expired, never handed out
+          paymentRequestLapsed(fresh) ||
           sitting.status === "cancelled" ||
           fresh.amountCents >
             Math.max(

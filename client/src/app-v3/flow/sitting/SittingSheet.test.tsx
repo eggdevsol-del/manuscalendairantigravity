@@ -7,6 +7,9 @@ const m = vi.hoisted(() => ({
   summary: null as any,
   rows: [] as any[] | null,
   calError: null as Error | null,
+  notes: [] as any[] | null,
+  notesFor: [] as unknown[],
+  remind: vi.fn(),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "mara", role: "artist" } }),
@@ -52,6 +55,34 @@ vi.mock("@/lib/trpc", () => {
         })),
       },
       projects: { summary: query(() => m.summary) },
+      clientProfile: {
+        getClientNotes: {
+          useQuery: (input: unknown) => {
+            m.notesFor.push(input);
+            return { data: m.notes ?? undefined, isLoading: !m.notes };
+          },
+        },
+      },
+      forms: {
+        remind: {
+          useMutation: () => ({
+            isPending: false,
+            mutate: (
+              vars: unknown,
+              opts: {
+                onSuccess?: (d: unknown) => void;
+                onError?: (e: unknown) => void;
+              }
+            ) => {
+              try {
+                opts.onSuccess?.(m.remind(vars));
+              } catch (error) {
+                opts.onError?.(error);
+              }
+            },
+          }),
+        },
+      },
       appointments: {
         getArtistCalendar: query(
           () => m.rows,
@@ -138,6 +169,10 @@ beforeEach(() => {
   m.summary = summary();
   m.rows = [row()];
   m.calError = null;
+  m.notes = [];
+  m.notesFor = [];
+  m.remind.mockReset();
+  m.remind.mockReturnValue({ remindedAt: new Date().toISOString() });
   resetSittingStore();
 });
 afterEach(() => {
@@ -379,5 +414,91 @@ describe("a client in the chair", () => {
     expect(
       screen.queryByRole("button", { name: "Move Hana’s sitting" })
     ).toBeNull();
+  });
+});
+
+describe("before the sitting", () => {
+  // Wednesday 3 February, the day before Hana's sitting
+  beforeEach(() => {
+    vi.setSystemTime(bne(3, 15));
+    m.summary = {
+      ...summary(),
+      forms: [
+        { id: 1, appointmentId: 1, status: "signed" },
+        { id: 2, appointmentId: 1, status: "pending" },
+        { id: 3, appointmentId: 1, status: "pending" },
+      ],
+    };
+  });
+
+  it("shows the artist's newest note about the client, read when the sheet opens", () => {
+    m.notes = [
+      {
+        id: "n2",
+        note: "Prefers a break every hour",
+        createdAt: "2027-02-01 01:00:00",
+      },
+      { id: "n1", note: "Old note", createdAt: "2026-11-01 01:00:00" },
+    ];
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    const note = screen.getByRole("region", { name: "Your note" });
+    expect(note).toHaveTextContent("Prefers a break every hour");
+    expect(note).toHaveTextContent("Only you see this.");
+    expect(note).not.toHaveTextContent("Old note");
+    expect(m.notesFor).toContainEqual({ clientId: "hana" });
+  });
+
+  it("shows no note card when there are no notes", () => {
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(screen.queryByRole("region", { name: "Your note" })).toBeNull();
+  });
+
+  it("reminds the client to sign, once, and says so", () => {
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(screen.getByText("2 forms to sign")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remind Hana to sign the forms" })
+    );
+    expect(m.remind).toHaveBeenCalledWith({ appointmentId: 1 });
+    expect(screen.getByRole("status")).toHaveTextContent("Reminder sent");
+    expect(
+      screen.getByRole("button", { name: "Reminder sent to Hana" })
+    ).toBeDisabled();
+  });
+
+  it("shows the server's words when they were reminded today", () => {
+    m.remind.mockImplementation(() => {
+      throw Object.assign(
+        new Error("You reminded them at 9:00 am on Wed 3 Feb."),
+        { data: { code: "TOO_MANY_REQUESTS" } }
+      );
+    });
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remind Hana to sign the forms" })
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "You reminded them at 9:00 am on Wed 3 Feb."
+    );
+    // it can be tried again later; nothing claims it was sent
+    expect(
+      screen.getByRole("button", { name: "Remind Hana to sign the forms" })
+    ).not.toBeDisabled();
+  });
+
+  it("offers no reminder once every form is signed, or for a sitting not confirmed", () => {
+    m.summary = summary();
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(screen.queryByRole("button", { name: /Remind Hana/ })).toBeNull();
   });
 });

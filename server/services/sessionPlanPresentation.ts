@@ -115,9 +115,20 @@ async function paymentState(id: string) {
     return "unverified";
   }
 }
-export async function readPresentedPlans<T extends Plan>(db: any, plans: T[]) {
+/**
+ * Plans as presented from the database alone: replaced and duplicate proposals and plans whose deposit
+ * is recorded on a sitting are marked, with no call to the payment provider. For cheap read-only lists
+ * (the calendar's pending board); anything that takes money uses readPresentedPlans.
+ */
+export async function readPresentedPlansFromDatabase<T extends Plan>(
+  db: any,
+  plans: T[]
+) {
   if (!plans.length) return [];
-  const evidence = await db
+  return presentSessionPlans(plans, await readEvidence(db, plans));
+}
+async function readEvidence(db: any, plans: Plan[]): Promise<Evidence[]> {
+  return db
     .select({
       sessionPlanId: schema.appointments.sessionPlanId,
       depositPaid: schema.appointments.depositPaid,
@@ -130,6 +141,10 @@ export async function readPresentedPlans<T extends Plan>(db: any, plans: T[]) {
         plans.map(p => p.id)
       )
     );
+}
+export async function readPresentedPlans<T extends Plan>(db: any, plans: T[]) {
+  if (!plans.length) return [];
+  const evidence = await readEvidence(db, plans);
   const presented = presentSessionPlans(plans, evidence);
   const result = [];
   // Only pending, otherwise-payable intents need provider verification; accepted plans use database evidence.

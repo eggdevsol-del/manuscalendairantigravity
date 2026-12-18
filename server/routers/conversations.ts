@@ -14,6 +14,76 @@ import { messagingBlocked } from "../services/safety";
 
 const isArtistRole = (role: string) => role === "artist" || role === "admin";
 
+/** A database time ("YYYY-MM-DD HH:MM:SS", UTC) or an ISO string, as ms; NaN when unreadable. */
+const utcMs = (value: string | Date | null | undefined) => {
+  if (!value) return NaN;
+  if (value instanceof Date) return value.getTime();
+  const text = String(value).trim();
+  return new Date(
+    /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(" ", "T")}Z`
+  ).getTime();
+};
+
+/** How far a client's latest project has come, for the ring on People. */
+export interface ClientProject {
+  sessionPlanId: number | null;
+  /** The project's name, else the sitting's title. */
+  name: string;
+  done: number;
+  total: number;
+}
+
+/**
+ * The client's latest project: their sittings that are not cancelled, grouped by quote (sessionPlanId),
+ * else by project name, else each on its own; the group with the latest start wins. done counts its
+ * completed sittings; total is the larger of the planned number and the sittings it has.
+ */
+export function latestProject(
+  sittings: readonly {
+    id: number;
+    status: string;
+    startTime: string;
+    title?: string | null;
+    projectName?: string | null;
+    sessionPlanId?: number | null;
+    sessionTotal?: number | null;
+  }[]
+): ClientProject | null {
+  const groups = new Map<string, (typeof sittings)[number][]>();
+  for (const s of sittings) {
+    if (s.status === "cancelled") continue;
+    const name = s.projectName?.trim();
+    const key =
+      s.sessionPlanId != null
+        ? `plan:${s.sessionPlanId}`
+        : name
+          ? `name:${name.toLowerCase()}`
+          : `one:${s.id}`;
+    const list = groups.get(key);
+    if (list) list.push(s);
+    else groups.set(key, [s]);
+  }
+  let latest: (typeof sittings)[number][] | null = null;
+  let latestAt = -Infinity;
+  for (const list of Array.from(groups.values())) {
+    const at = Math.max(
+      ...list.map(s => utcMs(s.startTime)).filter(Number.isFinite)
+    );
+    if (at > latestAt) {
+      latestAt = at;
+      latest = list;
+    }
+  }
+  if (!latest) return null;
+  const named = latest.find(s => s.projectName?.trim()) ?? latest[0];
+  return {
+    sessionPlanId: latest[0].sessionPlanId ?? null,
+    name: named.projectName?.trim() || named.title || "Sitting",
+    done: latest.filter(s => s.status === "completed").length,
+    total: Math.max(latest.length, ...latest.map(s => s.sessionTotal ?? 0)),
+  };
+}
+
 export const conversationsRouter = router({
   list: protectedProcedure.query(async ({ ctx }) => {
     const convos = await db.getConversationsForUser(ctx.user.id, ctx.user.role);
@@ -376,7 +446,52 @@ export const conversationsRouter = router({
         allLeads.map(l => l.clientId).filter(Boolean)
       );
 
-      const now = new Date().toISOString();
+      // A quote out and a place on the waitlist, both with this artist only. These are labels: if
+      // they cannot be read the list still shows, without them.
+      let quoteSent = new Set<string>();
+      let onWaitlist = new Set<string>();
+      try {
+        const [plans, waiting] = await Promise.all([
+          database
+            .select({ clientId: schema.sessionPlans.clientId })
+            .from(schema.sessionPlans)
+            .where(
+              and(
+                eq(schema.sessionPlans.artistId, ctx.user.id),
+                inArray(schema.sessionPlans.clientId, clientIds),
+                eq(schema.sessionPlans.status, "pending")
+              )
+            ),
+          database
+            .select({ clientId: schema.waitlistEntries.clientId })
+            .from(schema.waitlistEntries)
+            .where(
+              and(
+                eq(schema.waitlistEntries.artistId, ctx.user.id),
+                inArray(schema.waitlistEntries.clientId, clientIds),
+                inArray(schema.waitlistEntries.status, ["waiting", "offered"])
+              )
+            ),
+        ]);
+        quoteSent = new Set(plans.map(p => p.clientId));
+        onWaitlist = new Set(waiting.map(w => w.clientId));
+      } catch (error) {
+        console.error(
+          "[getClients] Quote and waitlist labels not read:",
+          error
+        );
+      }
+
+      // When each person first started a conversation with this artist.
+      const addedAt = new Map<string, number>();
+      for (const c of convos) {
+        const at = utcMs(c.createdAt);
+        if (!c.clientId || !Number.isFinite(at)) continue;
+        const known = addedAt.get(c.clientId);
+        if (known === undefined || at < known) addedAt.set(c.clientId, at);
+      }
+
+      const now = Date.now();
       // Contact and personal details only for people the artist really works with.
       const { related } = await getClientRelationships(
         database,
@@ -426,18 +541,18 @@ export const conversationsRouter = router({
 
           let tlv = 0;
           let sittings = 0;
+          // confirmed only, as the calendar shows them; a date still waiting on its deposit is pending
           let hasUpcoming = false;
+          let hasPendingBooking = false;
 
           for (const appt of clientAppts) {
             if (appt.status === "completed") {
               sittings += 1;
             }
-            // Check for upcoming appointments
-            if (
-              (appt.status === "confirmed" || appt.status === "pending") &&
-              appt.startTime > now
-            ) {
-              hasUpcoming = true;
+            // Read as instants: the stored "YYYY-MM-DD HH:MM:SS" does not sort against ISO text
+            if (utcMs(appt.startTime) > now) {
+              if (appt.status === "confirmed") hasUpcoming = true;
+              else if (appt.status === "pending") hasPendingBooking = true;
             }
             // amountPaid is stored as whole dollars (int), not cents
             if (appt.clientPaid === 1 && appt.amountPaid) {
@@ -471,9 +586,16 @@ export const conversationsRouter = router({
             tlv,
             sittings,
             hasUpcoming,
+            hasPendingBooking,
             hasLead: clientsWithLeads.has(clientId),
             hasPushSubscription,
             profileAvailable,
+            addedAt: addedAt.has(clientId)
+              ? new Date(addedAt.get(clientId)!).toISOString()
+              : null,
+            project: latestProject(clientAppts),
+            quoteSent: quoteSent.has(clientId),
+            onWaitlist: onWaitlist.has(clientId),
           };
         })
       );

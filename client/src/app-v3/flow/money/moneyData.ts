@@ -65,6 +65,8 @@ export interface LedgerEntry {
   createdAt?: string | null;
   stripePaymentId?: string | null;
   clientName?: string | null;
+  /** The artist's own purchase from a supplier: spending, not a payment to them. */
+  isSupplyPurchase?: boolean | null;
 }
 
 export interface PaymentView {
@@ -94,7 +96,7 @@ export interface PaymentView {
   /** The server can be asked for a refund preview of this row. */
   refundable: boolean;
   tone: Tone;
-  /** The state in a few words: "Paid out", "Not paid out yet", "Cash". */
+  /** The state in a few words: "Paid out", "Not paid out yet", "In hand". */
   state: string;
   /** The ledger's payout status as the server sent it ("pending" when it sent none). */
   payoutStatus: string;
@@ -132,9 +134,12 @@ export const REFUNDABLE_TYPES = [
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || "Client";
 
-/** A ledger row in the words of the Money screen. Payouts to the bank are not payments and give null. */
+/**
+ * A ledger row in the words of the Money screen. Payouts to the bank and the artist's own supply purchases
+ * are not payments to the artist and give null.
+ */
 export function readPayment(e: LedgerEntry): PaymentView | null {
-  if (!e || e.type === "payout") return null;
+  if (!e || e.type === "payout" || e.isSupplyPurchase) return null;
   const at = e.createdAt ? instant(e.createdAt).getTime() : NaN;
   if (!Number.isFinite(at)) return null;
   const method = String(e.paymentMethod || "card").toLowerCase();
@@ -149,9 +154,15 @@ export function readPayment(e: LedgerEntry): PaymentView | null {
   const [tone, state]: [Tone, string] = isRefund
     ? ["attention", "Sent back"]
     : e.type === "dispute"
-      ? ["attention", "Disputed"]
+      ? // a dispute is written twice: held when it opens, then taken (negative) or released (zero)
+        amount < 0
+        ? ["attention", "Dispute lost"]
+        : amount === 0
+          ? ["paid", "Dispute won"]
+          : ["attention", "Disputed"]
       : offPlatform
-        ? ["paid", method === "cash" ? "Cash" : "Bank transfer"]
+        ? // cash and bank transfers are with the artist already: never waiting for a payout
+          ["paid", "In hand"]
         : (PAYOUT[e.payoutStatus || "pending"] ?? PAYOUT.pending);
   return {
     id: e.id,
@@ -208,6 +219,31 @@ export function planFeeLine(p: PaymentView): string {
     : "Plan fee, none on your plan";
 }
 
+/**
+ * The payment history the Money screen reads: everything up to the end of this week, in the artist's own
+ * zone (the device's), sent as an instant. There is no start, so the pages walk back through every
+ * payment: Recent payments lists a quiet artist's last payments however old they are, and the river's
+ * weeks are filled from the same pages (a week the pages do not reach yet is shown as partial).
+ */
+export function historyRange(now: number): { to: string } {
+  return { to: new Date(plusDays(mondayOf(now), 7)).toISOString() };
+}
+
+/** Pages of payment history as one list, in page order, each row once (a row can move pages on refresh). */
+export function mergeEntryPages<T extends { id: number }>(
+  pages: readonly ({ entries?: readonly T[] | null } | null | undefined)[]
+): T[] {
+  const seen = new Set<number>();
+  const out: T[] = [];
+  for (const page of pages)
+    for (const e of page?.entries ?? [])
+      if (!seen.has(e.id)) {
+        seen.add(e.id);
+        out.push(e);
+      }
+  return out;
+}
+
 /** Payment rows under small day lines ("Yesterday", "Fri 11 Dec"), newest first. */
 export function byDay(payments: readonly PaymentView[], now: number) {
   const groups: { key: string; label: string; payments: PaymentView[] }[] = [];
@@ -237,7 +273,7 @@ export interface MoneyWeek {
   bookedCents: number;
   /** The confirmed sittings still to come, in time order. */
   coming: HomeSitting[];
-  /** Payments recorded that week, newest first (cash included). */
+  /** Payments recorded that week, newest first (cash and bank transfers included). */
   payments: PaymentView[];
   cashCents: number;
 }
@@ -341,8 +377,9 @@ export function weekWords(
         : "Nothing booked yet",
     };
   }
+  // cash and bank transfers the artist took themselves
   const cash = w.cashCents
-    ? ` Plus ${formatAudShort(w.cashCents)} in cash.`
+    ? ` Plus ${formatAudShort(w.cashCents)} in hand.`
     : "";
   if (w.offset === 0) {
     return {

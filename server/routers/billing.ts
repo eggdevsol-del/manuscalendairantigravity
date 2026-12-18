@@ -14,6 +14,19 @@ import {
 } from "../services/stripe";
 import { artistSettings } from "../../drizzle/schema";
 
+/** Subscription states that are paying for Pro now. */
+const LIVE_SUBSCRIPTION = ["active", "trialing"];
+/** The end of the paid period: on the item in current API versions, on the subscription in older ones. */
+function subscriptionPeriodEnd(sub: {
+  items?: { data?: { current_period_end?: number }[] };
+}): number | null {
+  return (
+    sub.items?.data?.[0]?.current_period_end ??
+    (sub as { current_period_end?: number }).current_period_end ??
+    null
+  );
+}
+
 export const billingRouter = router({
   artistOffer: protectedProcedure.query(async () => {
     const id = process.env.STRIPE_PRO_PRICE_ID;
@@ -383,6 +396,122 @@ export const billingRouter = router({
         }
       })
     ),
+
+  /**
+   * Switches the artist's own plan. Free cancels the Pro renewal at the end of the paid period (no refund,
+   * proration or invoice: Pro stays until then, as in the billing portal). Pro undoes that, or asks the
+   * client to open the paid checkout when there is no live subscription. Only cancel_at_period_end is
+   * ever changed here: never subscriptions.cancel, never a charge. The tier itself still follows the
+   * customer.subscription.* webhooks.
+   */
+  changeArtistPlan: protectedProcedure
+    .input(z.object({ to: z.enum(["free", "pro"]) }))
+    .mutation(async ({ ctx, input }) => {
+      if (ctx.user.role !== "artist")
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Only artists can change artist plans.",
+        });
+      return withDatabaseTransaction(async db => {
+        // one switch at a time per artist: taps from two devices wait here
+        const [settings] = await db
+          .select()
+          .from(artistSettings)
+          .where(eq(artistSettings.userId, ctx.user.id))
+          .for("update");
+        if (settings && (await effectivePaymentTier(settings)) === "top")
+          throw new TRPCError({
+            code: "CONFLICT",
+            message:
+              "Your studio plan includes Pro. Manage it from your studio.",
+          });
+        const subscription = settings?.stripeSubscriptionId
+          ? await stripe.subscriptions
+              .retrieve(settings.stripeSubscriptionId)
+              .catch((error: { code?: string }) => {
+                // a subscription Stripe no longer has is no live subscription
+                if (error?.code === "resource_missing") return null;
+                throw error;
+              })
+          : null;
+        const live =
+          subscription && LIVE_SUBSCRIPTION.includes(subscription.status)
+            ? subscription
+            : null;
+        if (!live) {
+          if (input.to === "pro") return { checkout: true as const };
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "You are already on Free.",
+          });
+        }
+        const periodEnd = subscriptionPeriodEnd(live);
+        const endsAt = periodEnd
+          ? new Date(periodEnd * 1000).toISOString()
+          : null;
+        const cancelling = live.cancel_at_period_end || !!live.cancel_at;
+        // every switch bumps a counter on the subscription, so a later switch in the same period gets
+        // a fresh key while a retried request (same counter) is answered once
+        const seq = Number(live.metadata?.tattoiPlanSwitch) || 0;
+        const metadata = { tattoiPlanSwitch: String(seq + 1) };
+        if (input.to === "free") {
+          if (!cancelling)
+            await stripe.subscriptions.update(
+              live.id,
+              { cancel_at_period_end: true, metadata },
+              {
+                idempotencyKey: `artist-plan-${live.id}-end-${periodEnd}-${seq}`,
+              }
+            );
+          const ends =
+            !cancelling || live.cancel_at_period_end
+              ? endsAt
+              : new Date(live.cancel_at! * 1000).toISOString();
+          return {
+            tier: "pro" as const,
+            endsAt: ends,
+            cancelAtPeriodEnd: true,
+          };
+        }
+        if (cancelling) {
+          await stripe.subscriptions.update(
+            live.id,
+            live.cancel_at_period_end
+              ? { cancel_at_period_end: false, metadata }
+              : { cancel_at: "", metadata },
+            {
+              idempotencyKey: `artist-plan-${live.id}-keep-${periodEnd}-${seq}`,
+            }
+          );
+          // A studio may have taken the artist on while this ran. Its job that stops their own renewal
+          // does not wait for this lock: if it read the subscription before the update above it saw the
+          // renewal already ending and left it. effectivePaymentTier reads outside this transaction, so it
+          // sees that studio now; when it does, the renewal is ended again, so the artist never pays twice.
+          if ((await effectivePaymentTier(settings)) === "top") {
+            await stripe.subscriptions.update(
+              live.id,
+              {
+                cancel_at_period_end: true,
+                metadata: { tattoiPlanSwitch: String(seq + 2) },
+              },
+              {
+                idempotencyKey: `artist-plan-${live.id}-studio-${periodEnd}-${seq}`,
+              }
+            );
+            throw new TRPCError({
+              code: "CONFLICT",
+              message:
+                "Your studio plan includes Pro. Manage it from your studio.",
+            });
+          }
+        }
+        return {
+          tier: "pro" as const,
+          endsAt,
+          cancelAtPeriodEnd: false,
+        };
+      });
+    }),
 
   /**
    * Creates a portal session for an Artist.

@@ -786,3 +786,7 @@ html.tf-has-toast .tf-root .tf-cal-float.is-on .tf-cal-today {
   flex: none;
   white-space: nowrap;
 }
+/* the quotes or held times could not be read: said quietly, the river still draws */
+.tf-root .tf-cal-trouble--quiet {
+  color: var(--ink-2);
+}

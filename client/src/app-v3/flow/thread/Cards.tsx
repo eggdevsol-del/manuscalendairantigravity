@@ -60,6 +60,43 @@ export function Pill({ text }: { text: string }) {
   );
 }
 
+/** The line forms.remind writes: metadata `{ type: "forms_reminder", appointmentId, pendingForms }`. */
+export const isFormsReminder = (metadata: Meta | null | undefined) =>
+  metadata?.type === "forms_reminder";
+
+/**
+ * A forms reminder in the stream: the server's words, centred like any system line. The client also
+ * gets the way to their forms for that sitting; the artist sees only that it was sent.
+ */
+export function FormsReminderLine({
+  text,
+  metadata,
+  side,
+  conversationId,
+}: {
+  text: string;
+  metadata: Meta;
+  side: Side;
+  conversationId: number;
+}) {
+  const sittingId = Number(metadata.appointmentId) || 0;
+  const href =
+    side === "client" && sittingId && conversationId
+      ? `/projects/${conversationId}?session=${sittingId}&action=forms`
+      : null;
+  return (
+    <div className="tf-thr-pill" role="note" aria-label="Forms reminder">
+      <Icon name="sign" size={16} />
+      <span>{text}</span>
+      {href ? (
+        <Button small href={href} aria-label="Sign the forms for this sitting">
+          Sign the forms
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Photos sent with a request (reference_grid, placement_grid). Each opens full size. */
 export function PhotoSet({ urls, label }: { urls: string[]; label: string }) {
   return (

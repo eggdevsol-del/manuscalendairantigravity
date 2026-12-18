@@ -3,7 +3,11 @@ import {
   confirmedOutsideHoursInput,
   requireHoursConfirmed,
 } from "../services/businessHoursGuard";
-import { hasRescheduleHold } from "../services/rescheduleHolds";
+import {
+  conflictMessage,
+  firstBusyConflict,
+  WRITER_KINDS,
+} from "../services/busyTime";
 import { offersEnabled } from "../services/offerAvailability";
 import { fulfillSessionPlan } from "../services/sessionPlanFulfillment";
 import {
@@ -15,10 +19,15 @@ import {
 } from "../services/offerCheckout";
 import {
   readPresentedPlans,
+  readPresentedPlansFromDatabase,
   sessionPlanSignature,
 } from "../services/sessionPlanPresentation";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
-import { calculateTransactionFees, resolvePaymentTier } from "../domain/fees";
+import {
+  calculateTransactionFees,
+  requireTierDeposit,
+  resolvePaymentTier,
+} from "../domain/fees";
 import { withDatabaseTransaction } from "../services/core";
 import { stripe } from "../services/stripe";
 import {
@@ -28,11 +37,67 @@ import {
 } from "../services/access";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { protectedProcedure, router } from "../_core/trpc";
+import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { eq, and, desc, inArray, ne, lt, gt } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { createDepositPaymentIntent } from "../services/paymentIntents";
+
+/** One proposed sitting of a quote still waiting for its deposit, as the calendar draws it. */
+export interface BoardItem {
+  planId: number;
+  conversationId: number | null;
+  clientId: string;
+  clientName: string | null;
+  clientAvatar: string | null;
+  sessionIndex: number;
+  startsAt: string;
+  durationMinutes: number;
+  estimateCents: number;
+  depositCents: number;
+  planDepositTotalCents: number;
+  createdAt: string | null;
+  /** When the quote lets its dates go; null until quotes can expire. */
+  expiresAt: string | null;
+  /** When the client was last reminded; null until reminders are sent. */
+  nudgedAt: string | null;
+  /** A checkout was started for it. */
+  hasCheckout: boolean;
+  status: "pending";
+}
+
+/** The database's UTC "YYYY-MM-DD HH:mm:ss" (or an ISO string) as a Date. */
+const readStamp = (value: string) =>
+  new Date(
+    /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(" ", "T")}Z`
+  );
+
+/** The studio rule getArtistCalendar uses: an active owner or manager of the artist's active studio. */
+async function requireStudioManagerOf(
+  dbRef: any,
+  userId: string,
+  artistId: string
+) {
+  const member = await dbRef.query.studioMembers.findFirst({
+    where: (sm: any, { eq, and }: any) =>
+      and(eq(sm.userId, artistId), eq(sm.status, "active")),
+  });
+  const requester = member?.studioId
+    ? await dbRef.query.studioMembers.findFirst({
+        where: (sm: any, { eq, and }: any) =>
+          and(eq(sm.studioId, member.studioId), eq(sm.userId, userId)),
+      })
+    : null;
+  if (
+    !requester ||
+    requester.status !== "active" ||
+    (requester.role !== "owner" && requester.role !== "manager")
+  )
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Not authorized to view this calendar",
+    });
+}
 
 export const sessionPlansRouter = router({
   cancelOfferCheckout: protectedProcedure
@@ -167,9 +232,12 @@ export const sessionPlansRouter = router({
         const settings = await dbRef.query.artistSettings.findFirst({
           where: eq(schema.artistSettings.userId, artistId),
         });
+        const tier = await effectivePaymentTier(settings);
+        // A plan that fixes the deposit is held to it here, on what was sent, before any offer discount.
+        requireTierDeposit(tier, input.sessions);
         const platformFeeCents = calculateTransactionFees(
           depositTotalCents,
-          await effectivePaymentTier(settings)
+          tier
         ).platformFeeCents;
         const sorted = [...input.sessions].sort(
           (a, b) => +new Date(a.startsAt) - +new Date(b.startsAt)
@@ -211,11 +279,14 @@ export const sessionPlansRouter = router({
         for (const session of sorted) {
           const start = new Date(session.startsAt);
           const end = new Date(+start + session.durationMinutes * 60000);
-          const mysql = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
-          const conflicts = await dbRef.select({ id: schema.appointments.id }).from(schema.appointments)
-            .where(and(eq(schema.appointments.artistId, artistId), ne(schema.appointments.status, "cancelled"), lt(schema.appointments.startTime, mysql(end)), gt(schema.appointments.endTime, mysql(start)))).limit(1);
-          if (conflicts.length || await hasRescheduleHold(dbRef, artistId, start, end))
-            throw new TRPCError({ code: "CONFLICT", message: "A proposed sitting conflicts with an existing booking or reserved reschedule. Choose another time." });
+          const clash = await firstBusyConflict(dbRef, artistId, start, end, {
+            kinds: WRITER_KINDS,
+          });
+          if (clash)
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: conflictMessage(clash, settings?.timeZone),
+            });
         }
 
         // Serialize retries for this client/artist relationship and reuse an identical proposal.
@@ -443,22 +514,18 @@ export const sessionPlansRouter = router({
               : item.startsAt.replace(" ", "T") + "Z"
           );
           const end = new Date(+start + item.durationMinutes * 60000);
-          const stamp = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
-          const occupied = await dbRef.select({ id: schema.appointments.id }).from(schema.appointments)
-            .where(and(eq(schema.appointments.artistId, plan.artistId), ne(schema.appointments.status, "cancelled"), lt(schema.appointments.startTime, stamp(end)), gt(schema.appointments.endTime, stamp(start)))).limit(1);
-          if (occupied.length) throw new TRPCError({ code: "CONFLICT", message: "This sitting is no longer available. Ask your artist for another date before paying." });
-          if (
-            await hasRescheduleHold(
-              dbRef,
-              plan.artistId,
-              start,
-              new Date(+start + item.durationMinutes * 60000)
-            )
-          )
+          // this proposal's own dates never block it, once quotes hold time
+          const clash = await firstBusyConflict(dbRef, plan.artistId, start, end, {
+            kinds: WRITER_KINDS,
+            excludePlanIds: [plan.id],
+          });
+          if (clash)
             throw new TRPCError({
               code: "CONFLICT",
               message:
-                "This sitting time is temporarily held for a reschedule. Ask your artist for another date.",
+                clash.kind === "hold"
+                  ? "This sitting time is temporarily held for a reschedule. Ask your artist for another date."
+                  : "This sitting is no longer available. Ask your artist for another date before paying.",
             });
         }
         if (!plan.stripeSessionId)
@@ -780,6 +847,98 @@ export const sessionPlansRouter = router({
 
     return readPresentedPlans(dbRef, plans);
   }),
+
+  /**
+   * The artist's quotes still waiting for a deposit, one row per proposed sitting, for the calendar.
+   * Replaced or duplicate proposals and plans whose deposit is already recorded are left out
+   * (presentSessionPlans), so a replaced quote is never drawn twice. Sittings are kept when they
+   * overlap the window. Read-only and cheap: the database only, no payment provider calls.
+   * A studio owner or manager may read one of their active artists' board; nobody else's.
+   */
+  artistBoard: artistProcedure
+    .input(
+      z
+        .object({
+          from: z.date().optional(),
+          to: z.date().optional(),
+          artistId: z.string().max(64).optional(),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const dbRef = await db.getDb();
+      if (!dbRef) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      if (input?.from && input?.to && !(+input.to > +input.from))
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Choose an end after the start.",
+        });
+      const artistId = input?.artistId ?? ctx.user.id;
+      if (artistId !== ctx.user.id)
+        await requireStudioManagerOf(dbRef, ctx.user.id, artistId);
+
+      const pending = await dbRef.query.sessionPlans.findMany({
+        where: and(
+          eq(schema.sessionPlans.artistId, artistId),
+          eq(schema.sessionPlans.status, "pending")
+        ),
+        with: { items: true, client: { columns: publicUserColumns } },
+        orderBy: desc(schema.sessionPlans.createdAt),
+      });
+      if (!pending.length) return { items: [] as BoardItem[] };
+      // a pending copy of a plan that was paid is a duplicate: the paid ones are needed to see that
+      const settled = await dbRef.query.sessionPlans.findMany({
+        where: and(
+          eq(schema.sessionPlans.artistId, artistId),
+          eq(schema.sessionPlans.status, "accepted"),
+          inArray(schema.sessionPlans.clientId, [
+            ...new Set(pending.map(p => p.clientId)),
+          ])
+        ),
+        with: { items: true },
+      });
+      const presented = await readPresentedPlansFromDatabase(dbRef, [
+        ...pending,
+        ...settled,
+      ] as (typeof pending)[number][]);
+      const from = input?.from ? +input.from : -Infinity;
+      const to = input?.to ? +input.to : Infinity;
+      const items: BoardItem[] = [];
+      for (const plan of presented) {
+        if (plan.status !== "pending" || !plan.requiresDeposit) continue;
+        for (const item of plan.items ?? []) {
+          const start = +readStamp(item.startsAt);
+          if (!Number.isFinite(start)) continue;
+          const end = start + item.durationMinutes * 60000;
+          if (!(start < to && end > from)) continue;
+          items.push({
+            planId: plan.id,
+            conversationId: plan.conversationId ?? null,
+            clientId: plan.clientId,
+            clientName: plan.client?.name ?? null,
+            clientAvatar: plan.client?.avatar ?? null,
+            sessionIndex: item.sessionIndex,
+            startsAt: new Date(start).toISOString(),
+            durationMinutes: item.durationMinutes,
+            estimateCents: item.estimateCents,
+            depositCents: item.depositCents,
+            planDepositTotalCents: plan.depositTotalCents,
+            createdAt: plan.createdAt
+              ? readStamp(plan.createdAt).toISOString()
+              : null,
+            expiresAt: null,
+            nudgedAt: null,
+            hasCheckout: !!plan.stripeSessionId,
+            status: "pending",
+          });
+        }
+      }
+      items.sort(
+        (a, b) =>
+          a.startsAt.localeCompare(b.startsAt) || a.planId - b.planId
+      );
+      return { items };
+    }),
 
   /**
    * Get a single session plan by ID with full details.

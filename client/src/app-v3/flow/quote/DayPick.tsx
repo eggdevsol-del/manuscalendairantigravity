@@ -1,22 +1,48 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { formatInTimeZone } from "date-fns-tz";
 import { Button, Chip, StatusLine } from "../controls";
 import { cx } from "../cx";
 import { FillBar } from "../FillBar";
 import { prefersReducedMotion } from "../motion";
 import {
+  addDays,
   dayHours,
   dayKeyOf,
   dayLabel,
   durationLabel,
   instantAt,
+  instantMs,
   minuteOfDay,
   scheduleZone,
   slotFits,
   timeLabel,
   type ScheduleContext,
 } from "../scheduling";
-import { checkHandTime, many, stripDays, STRIP_DAYS } from "./quotePlan";
+import { useServerFreeTime } from "../calendar/useRiverData";
+import {
+  checkHandTime,
+  many,
+  serverAccept,
+  stripDays,
+  STRIP_DAYS,
+  withServerBusy,
+} from "./quotePlan";
+
+/**
+ * What the Quote sheet knows about the quote being written: the quote it replaces, if any, whose own
+ * dates never block the new one. Provided by QuoteSheetHost.
+ */
+export const QuoteTimeContext = createContext<{
+  excludePlanId?: number | null;
+}>({});
 
 /** The hand-set time bar runs from 6:00 am to 10:00 pm in half hours. */
 const BAR_FROM = 360;
@@ -41,14 +67,36 @@ export interface DayPickProps {
  * chooses; the button under it puts the time on the quote, and always says which.
  */
 export function DayPick({
-  ctx,
+  ctx: given,
   minutes,
   chosen,
-  accept,
+  accept: offerAccept,
   onChoose,
   id,
 }: DayPickProps) {
-  const zone = scheduleZone(ctx.timeZone);
+  const zone = scheduleZone(given.timeZone);
+  const { excludePlanId } = useContext(QuoteTimeContext);
+  // the strip's eight weeks as the server sees them: only its starts light up, and what it holds
+  // (held move requests, offers, the connected calendar) counts as taken for a time set by hand
+  const [today] = useState(() => dayKeyOf(instantMs(given.now), zone));
+  const server = useServerFreeTime({
+    from: instantAt(today, 0, zone),
+    to: instantAt(addDays(today, STRIP_DAYS), 0, zone),
+    minutes,
+    excludePlanId,
+  });
+  const ctx = useMemo(
+    () => withServerBusy(given, server.busy),
+    [given, server.busy]
+  );
+  const accept = useMemo(
+    () =>
+      serverAccept(
+        offerAccept,
+        server.ready && !server.error ? server.allowed : null
+      ),
+    [offerAccept, server.ready, server.error, server.allowed]
+  );
   const days = useMemo(
     () => stripDays(ctx, minutes, STRIP_DAYS, accept),
     [ctx, minutes, accept]
@@ -95,7 +143,8 @@ export function DayPick({
     BAR_FROM + Math.round((handStart - BAR_FROM) / BAR_STEP) * BAR_STEP;
   const at = instantAt(picked.dayKey, snapped, zone);
   const check = checkHandTime(ctx, at, minutes);
-  const offerOk = !accept || accept(at);
+  // a time set by hand answers to the offer's dates only; the server judges the rest when it is sent
+  const offerOk = !offerAccept || offerAccept(at);
   const onQuote = chosen === at;
   const dayWords = (key: string) =>
     dayLabel(instantAt(key, 720, zone), zone, ctx.now);

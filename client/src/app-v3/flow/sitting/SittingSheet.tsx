@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link, useLocation } from "wouter";
 import { getAssetUrl } from "@/lib/assets";
+import { trpc } from "@/lib/trpc";
 import { Button, Card, StatusDot } from "../controls";
 import { cx } from "../cx";
 import { Figure, Money } from "../Figure";
@@ -21,16 +22,20 @@ import * as scheduling from "../scheduling";
 import { SplitBar } from "../SplitBar";
 import { MoreSheet, type MoreMode } from "./MoreSheet";
 import { MoveSheet } from "./MoveSheet";
+import { RemindForms } from "./RemindForms";
 import { sittingActions } from "./sessionRules";
 import {
   balanceWords,
+  canRemindForms,
   depositPayment,
   fillHref,
   firstOf,
+  latestNote,
   readiness,
   timeIsFree,
   whatLine,
   whenLine,
+  type NoteLike,
   type SittingRef,
   type SittingView,
 } from "./sittingData";
@@ -42,8 +47,10 @@ import {
   useOpenSitting,
 } from "./sittingStore";
 import { useSitting, type SittingData } from "./useSitting";
+import { fmtDay } from "../home/homeData";
 import "../home/home.css";
 import "./sitting.css";
+import "./remind.css";
 
 function Hero({
   v,
@@ -119,6 +126,65 @@ function Readiness({ v }: { v: SittingView }) {
         </div>
       ))}
     </div>
+  );
+}
+
+/** Forms still to sign before a confirmed sitting, and a way to remind the client. */
+function FormsToSign({
+  v,
+  onChanged,
+}: {
+  v: SittingView;
+  onChanged: () => void;
+}) {
+  const left = v.forms?.unsigned ?? 0;
+  const first = firstOf(v);
+  return (
+    <Card tight className="tf-sit-forms">
+      <span className="tf-grow tf-sit-forms-text">
+        <span className="tf-sit-forms-line">
+          {left === 1 ? "1 form to sign" : `${left} forms to sign`}
+        </span>
+        <span className="tf-cap">
+          Remind them sends {first} a message and a notification.
+        </span>
+      </span>
+      <RemindForms
+        appointmentId={v.id}
+        first={first}
+        small
+        onChanged={onChanged}
+      />
+    </Card>
+  );
+}
+
+/** The artist's newest note about the client, read when the sheet opens. Only the artist sees it. */
+function LatestNote({ clientId, now }: { clientId: string; now: number }) {
+  // a host that cannot reach the notes API (a test double without it) draws nothing
+  const api = (trpc as { clientProfile?: { getClientNotes?: unknown } })
+    .clientProfile?.getClientNotes;
+  return api ? <LatestNoteCard clientId={clientId} now={now} /> : null;
+}
+
+function LatestNoteCard({ clientId, now }: { clientId: string; now: number }) {
+  const notes = trpc.clientProfile.getClientNotes.useQuery(
+    { clientId },
+    // a person who is not one of the artist's clients has no notes to read
+    { retry: (count, error) => error?.data?.code !== "FORBIDDEN" && count < 2 }
+  );
+  const note = latestNote(notes.data as NoteLike[] | undefined);
+  if (!note) return null;
+  return (
+    <Card tight className="tf-sit-note" role="region" aria-label="Your note">
+      <span className="tf-over">Your note</span>
+      <p className="tf-sit-note-text">{note.text}</p>
+      <span className="tf-cap">
+        {note.at != null
+          ? `${fmtDay(note.at, now)}. Only you see this.`
+          : "Only you see this."}
+      </span>
+    </Card>
   );
 }
 
@@ -433,11 +499,16 @@ export function SittingBody({
     !inPage && v.conversationId
       ? `/projects/${v.conversationId}?session=${v.id}`
       : undefined;
+  const clientId = v.home.clientId ?? data.summary?.client?.id ?? null;
 
   return (
     <div className={cx("tf-sit", inPage && "tf-sit--page")}>
       <Hero v={shown} now={now} inPage={inPage} />
       <Readiness v={shown} />
+      {canRemindForms(shown, now) ? (
+        <FormsToSign v={shown} onChanged={data.refresh} />
+      ) : null}
+      {clientId ? <LatestNote clientId={clientId} now={now} /> : null}
       <Balance v={shown} now={now} />
       {live ? (
         <NowCard

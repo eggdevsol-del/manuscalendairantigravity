@@ -89,6 +89,10 @@ export const appointments = mysqlTable(
     sessionPlanId: int(), // FK to sessionPlans — added as column, relation handled separately
     completedAt: timestamp({ mode: "string" }), // When sitting was marked complete
     aftercareTemplateId: int(), // Artist's aftercare template at time of completion
+    // lane b1-people-forms-notify (server/migrations/20261219-forms-reminder.sql): when the client was
+    // last reminded to sign this sitting's forms, by the artist's Remind them or the day-before job
+    formsRemindedAt: datetime({ mode: "string" }),
+    // end lane b1-people-forms-notify
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
     updatedAt: timestamp({ mode: "string" }).default(sql`(now())`),
   },
@@ -1959,6 +1963,14 @@ export const paymentLedger = mysqlTable(
     index("ledger_artist_idx").on(table.artistId),
     index("ledger_type_idx").on(table.transactionType),
     index("ledger_stripe_idx").on(table.stripePaymentId),
+    // lane b1-money-reports (server/migrations/20261219-ledger-history-index.sql): payment history
+    // pages an artist's rows newest first by (createdAt, id)
+    index("ledger_artist_created_idx").on(
+      table.artistId,
+      table.createdAt,
+      table.id
+    ),
+    // end lane b1-money-reports
   ]
 );
 
@@ -1997,6 +2009,10 @@ export const paymentRequests = mysqlTable(
     index("pr_client_idx").on(table.clientId),
     index("pr_token_idx").on(table.token),
     index("pr_status_idx").on(table.status),
+    // lane b1-pay-links-close (server/migrations/20261219-payment-request-expiry-index.sql): finds
+    // pending links past their expiry for the hourly close
+    index("pr_status_expires_idx").on(table.status, table.expiresAt),
+    // end lane b1-pay-links-close
   ]
 );
 
@@ -2713,53 +2729,69 @@ export type SelectSupplierOrderItem = InferSelectModel<
 // A session plan groups one or more proposed sessions sent by an artist to a client.
 // Status lifecycle: pending → accepted (on deposit payment) | declined | withdrawn | refunded
 
-export const sessionPlans = mysqlTable("sessionPlans", {
-  id: int().autoincrement().primaryKey(),
-  artistId: varchar({ length: 64 })
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  clientId: varchar({ length: 64 })
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  conversationId: int().references(() => conversations.id, {
-    onDelete: "cascade",
-  }),
-  projectName: varchar({ length: 60 }),
-  projectNameAttempts: int().notNull().default(0),
-  projectNameRetryAt: datetime({ mode: "string" }),
-  status: mysqlEnum([
-    "pending",
-    "accepted",
-    "declined",
-    "withdrawn",
-    "refunded",
-  ])
-    .default("pending")
-    .notNull(),
-  totalEstimateCents: int().notNull(),
-  depositTotalCents: int().notNull(),
-  platformFeeCents: int().default(0),
-  stripeSessionId: varchar({ length: 255 }),
-  messageId: int().references(() => messages.id, { onDelete: "set null" }),
-  acceptedAt: timestamp({ mode: "string" }),
-  createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
-});
+export const sessionPlans = mysqlTable(
+  "sessionPlans",
+  {
+    id: int().autoincrement().primaryKey(),
+    artistId: varchar({ length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: varchar({ length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    conversationId: int().references(() => conversations.id, {
+      onDelete: "cascade",
+    }),
+    projectName: varchar({ length: 60 }),
+    projectNameAttempts: int().notNull().default(0),
+    projectNameRetryAt: datetime({ mode: "string" }),
+    status: mysqlEnum([
+      "pending",
+      "accepted",
+      "declined",
+      "withdrawn",
+      "refunded",
+    ])
+      .default("pending")
+      .notNull(),
+    totalEstimateCents: int().notNull(),
+    depositTotalCents: int().notNull(),
+    platformFeeCents: int().default(0),
+    stripeSessionId: varchar({ length: 255 }),
+    messageId: int().references(() => messages.id, { onDelete: "set null" }),
+    acceptedAt: timestamp({ mode: "string" }),
+    createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
+  },
+  table => [
+    // lane b1-busy-time (server/migrations/20261219-plan-board-index.sql): the calendar's pending board
+    index("sp_artist_status").on(table.artistId, table.status),
+    // end lane b1-busy-time
+  ]
+);
 
-export const sessionPlanItems = mysqlTable("sessionPlanItems", {
-  id: int().autoincrement().primaryKey(),
-  sessionPlanId: int()
-    .notNull()
-    .references(() => sessionPlans.id, { onDelete: "cascade" }),
-  sessionIndex: int().notNull(),
-  startsAt: datetime({ mode: "string" }).notNull(),
-  durationMinutes: int().notNull(),
-  estimateCents: int().notNull(),
-  depositCents: int().notNull(),
-  appointmentId: int().references(() => appointments.id, {
-    onDelete: "set null",
-  }),
-  createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
-});
+export const sessionPlanItems = mysqlTable(
+  "sessionPlanItems",
+  {
+    id: int().autoincrement().primaryKey(),
+    sessionPlanId: int()
+      .notNull()
+      .references(() => sessionPlans.id, { onDelete: "cascade" }),
+    sessionIndex: int().notNull(),
+    startsAt: datetime({ mode: "string" }).notNull(),
+    durationMinutes: int().notNull(),
+    estimateCents: int().notNull(),
+    depositCents: int().notNull(),
+    appointmentId: int().references(() => appointments.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
+  },
+  table => [
+    // lane b1-busy-time (server/migrations/20261219-busy-time-indexes.sql): busy time by start
+    index("spi_starts_idx").on(table.startsAt),
+    // end lane b1-busy-time
+  ]
+);
 
 export const sessionPlansRelations = relations(
   sessionPlans,
@@ -3066,6 +3098,9 @@ export const rescheduleRequests = mysqlTable(
   t => [
     index("reschedule_hold_artist").on(t.artistId, t.status, t.expiresAt),
     index("reschedule_booking").on(t.appointmentId),
+    // lane b1-busy-time (server/migrations/20261219-busy-time-indexes.sql): held moves by window
+    index("reschedule_window_idx").on(t.artistId, t.status, t.startsAt),
+    // end lane b1-busy-time
   ]
 );
 

@@ -200,3 +200,52 @@ describe("connected artist practice outcomes", () => {
     expect(state.sandbox?.actionProgress.example.label).toBe("Create offer");
   });
 });
+describe("practice answers for the free-times, forms and People additions", () => {
+  it("answers appointments.freeSlots and sessionPlans.artistBoard as the server shapes them", () => {
+    const state = seedPractice();
+    const from = new Date(Date.now() + 86400000).toISOString();
+    const to = new Date(Date.now() + 8 * 86400000).toISOString();
+    const free = query(state, "appointments.freeSlots", {
+      from,
+      to,
+      minutes: 60,
+    });
+    expect(typeof free.timeZone).toBe("string");
+    expect(Array.isArray(free.slots)).toBe(true);
+    expect(Array.isArray(free.busy)).toBe(true);
+    for (const slot of free.slots) {
+      expect(slot.start >= from && slot.start < to).toBe(true);
+      expect(Date.parse(slot.end) - Date.parse(slot.start)).toBe(3600000);
+    }
+    expect(query(state, "sessionPlans.artistBoard", { from, to })).toEqual({
+      items: [],
+    });
+  });
+  it("reminds about forms once a sitting, refusing the second calmly", () => {
+    let state = seedPractice();
+    const first = mutate(state, "forms.remind", { appointmentId: 1 });
+    state = first.state;
+    expect(typeof first.data.remindedAt).toBe("string");
+    let refused: any;
+    try {
+      mutate(state, "forms.remind", { appointmentId: 1 });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused?.error?.data?.code).toBe("TOO_MANY_REQUESTS");
+    // another sitting is its own reminder
+    expect(
+      mutate(state, "forms.remind", { appointmentId: 2 }).data.remindedAt
+    ).toBeTruthy();
+  });
+  it("gives People the getClients fields", () => {
+    const [person] = query(seedPractice(), "conversations.getClients", {});
+    expect(person).toMatchObject({
+      hasPendingBooking: false,
+      addedAt: null,
+      project: null,
+      quoteSent: false,
+      onWaitlist: false,
+    });
+  });
+});

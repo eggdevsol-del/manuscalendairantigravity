@@ -22,6 +22,7 @@ import {
   type SittingView,
 } from "./sittingData";
 import { CalendarPick } from "../calendar/CalendarPick";
+import { useServerFreeTime } from "../calendar/useRiverData";
 import { TypedTime } from "./TypedTime";
 import type { SittingData } from "./useSitting";
 
@@ -43,6 +44,32 @@ interface MoveVars {
   approval: boolean;
   keepPromotion: boolean;
   confirmed: string[];
+}
+
+const messageOf = (error: unknown) =>
+  error && typeof error === "object" && "message" in error
+    ? String((error as { message: unknown }).message)
+    : "";
+
+/**
+ * The server refused the time because something holds it: a booking, a held move request, a quote or
+ * an offer to the waitlist. Its words say which.
+ */
+export function isClash(error: unknown): boolean {
+  return (
+    isTakenError(error) ||
+    /held for a move request|offered to someone on your waitlist/i.test(
+      messageOf(error)
+    )
+  );
+}
+
+/** The server's words for a clash, or plain words when it gave none. */
+export function clashWords(error: unknown): string {
+  const words = messageOf(error).trim();
+  if (!words || /^internal/i.test(words))
+    return "That time has just been taken.";
+  return /[.!?]$/.test(words) ? words : `${words}.`;
 }
 
 export interface MoveSheetProps {
@@ -94,6 +121,13 @@ function MoveBody({
     { artistId: user?.id ?? "", startDate: span.start, endDate: span.end },
     { enabled: !!user?.id }
   );
+  // the starts the server would take and what holds the rest: held moves and offers included
+  const server = useServerFreeTime({
+    from: +span.start,
+    to: Math.max(+span.end, s.start + (MOVE_LOOK_AHEAD_DAYS + 2) * DAY),
+    minutes,
+    excludeAppointmentId: v.id,
+  });
   const reschedule = trpc.appointments.reschedule.useMutation();
   const workSchedule = data.settings?.workSchedule;
   const ctx = useMemo<scheduling.ScheduleContext>(
@@ -101,22 +135,34 @@ function MoveBody({
       workSchedule,
       timeZone: zone,
       now,
-      busy: scheduling.busyFromSittings(
-        ((calendar.data ?? []) as Record<string, any>[]).filter(
-          r => r?.startTime
-        ) as {
-          id: number;
-          startTime: string;
-          endTime?: string;
-          status?: string;
-        }[]
-      ),
+      busy: [
+        ...scheduling.busyFromSittings(
+          ((calendar.data ?? []) as Record<string, any>[]).filter(
+            r => r?.startTime
+          ) as {
+            id: number;
+            startTime: string;
+            endTime?: string;
+            status?: string;
+          }[]
+        ),
+        ...server.busy,
+      ],
       excludeAppointmentId: v.id,
     }),
-    [workSchedule, zone, now, calendar.data, v.id]
+    [workSchedule, zone, now, calendar.data, server.busy, v.id]
   );
-  const ready = !!calendar.data && !!data.settings;
+  // the server could not say which starts it would take: the times come from the calendar and the
+  // hours alone, and the move is still checked by the server when it is sent
+  const serverDown = !!server.error && !server.noHours;
+  // with no working hours the server has no times to give; a time picked by hand still goes
+  const ready =
+    !!calendar.data &&
+    !!data.settings &&
+    (server.ready || server.noHours || serverDown);
   const loadFailed = !!calendar.error || !!data.settingsError;
+  /** Only starts the server returned are suggested, while it can say. */
+  const offered = serverDown ? undefined : (t: number) => server.allowed.has(t);
   const later = useMemo(
     () =>
       ready
@@ -127,11 +173,14 @@ function MoveBody({
               perDay: 2,
               from: s.start,
               days: MOVE_LOOK_AHEAD_DAYS,
+              accept: offered,
             })
             .filter(x => x.start > s.start)
             .slice(0, 6)
         : [],
-    [ready, ctx, minutes, s.start]
+    // offered reads server.allowed
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ready, ctx, minutes, s.start, server.allowed, serverDown]
   );
   const earlier = useMemo(
     () =>
@@ -142,11 +191,13 @@ function MoveBody({
               limit: 6,
               perDay: 2,
               days: MOVE_LOOK_AHEAD_DAYS,
+              accept: offered,
             })
             .filter(x => x.start < s.start)
             .slice(0, 4)
         : [],
-    [ready, ctx, minutes, s.start, now]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ready, ctx, minutes, s.start, now, server.allowed, serverDown]
   );
 
   /** undefined: offer the proposed time. null: nothing chosen. */
@@ -238,14 +289,14 @@ function MoveBody({
         setAwaiting(true);
         return;
       }
-      if (isTakenError(error)) {
+      if (isClash(error)) {
         setChosen(undefined);
         setPicked(null);
         setTerms(null);
-        setNotice(
-          "That time has just been taken. Here are the free times now."
-        );
+        // the server says what holds the time; the free times are read again
+        setNotice(`${clashWords(error)} Here are the free times now.`);
         void calendar.refetch();
+        void server.refetch();
       }
     },
   });
@@ -388,6 +439,7 @@ function MoveBody({
                   small
                   onClick={() => {
                     if (calendar.error) void calendar.refetch();
+                    if (server.error) void server.refetch();
                     data.retry();
                   }}
                 >
@@ -429,6 +481,17 @@ function MoveBody({
               ) : null}
             </div>
           )}
+          {ready && serverDown ? (
+            <div className="tf-sit-inline-error" role="status">
+              <p className="tf-sub">
+                Held times could not be checked just now, so a time here may
+                still be taken. It is checked again when you move.
+              </p>
+              <Button small onClick={() => void server.refetch()}>
+                Check again
+              </Button>
+            </div>
+          ) : null}
           {earlier.length ? (
             <>
               <div className="tf-line tf-line--between tf-sit-other">

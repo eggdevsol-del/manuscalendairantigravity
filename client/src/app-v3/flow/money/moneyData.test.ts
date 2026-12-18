@@ -6,6 +6,9 @@ import {
   CROSSOVER_CENTS,
   byDay,
   bookingFeeWords,
+  historyRange,
+  mergeEntryPages,
+  mondayOf,
   moneyWeeks,
   planCosts,
   planFeeLine,
@@ -63,7 +66,20 @@ describe("payments", () => {
       stripePaymentId: "manual_1",
     })!;
     expect(cash.refundable).toBe(false);
-    expect(cash.state).toBe("Cash");
+    // with the artist already: never "Not paid out yet"
+    expect(cash.state).toBe("In hand");
+    expect(cash.tone).toBe("paid");
+    const bank = readPayment({
+      id: 5,
+      type: "deposit",
+      amountCents: 5000,
+      paymentMethod: "bank",
+      payoutStatus: "pending",
+      createdAt: "2026-12-15 03:10:00",
+      stripePaymentId: "manual_2",
+    })!;
+    expect(bank.state).toBe("In hand");
+    expect(bank.methodLabel).toBe("Bank transfer");
     const refund = readPayment({
       id: 3,
       type: "refund",
@@ -76,6 +92,61 @@ describe("payments", () => {
     expect(refund.netCents).toBe(-9800);
     expect(refund.clientPaidCents).toBe(10500);
     expect(refund.refundable).toBe(false);
+  });
+
+  it("words a dispute as opened, lost or won, and never offers a refund of it", () => {
+    const at = "2026-12-14 03:10:00";
+    const opened = readPayment({
+      id: 5,
+      type: "dispute",
+      amountCents: 4000,
+      paymentMethod: null,
+      payoutStatus: "held",
+      createdAt: at,
+      stripePaymentId: "ch_1",
+    })!;
+    const lost = readPayment({
+      id: 6,
+      type: "dispute",
+      amountCents: -4000,
+      paymentMethod: null,
+      payoutStatus: "held",
+      createdAt: at,
+      stripePaymentId: "ch_1",
+    })!;
+    const won = readPayment({
+      id: 7,
+      type: "dispute",
+      amountCents: 0,
+      paymentMethod: null,
+      payoutStatus: "paid",
+      createdAt: at,
+      stripePaymentId: "ch_2",
+    })!;
+    expect([opened.state, opened.tone]).toEqual(["Disputed", "attention"]);
+    expect([lost.state, lost.tone]).toEqual(["Dispute lost", "attention"]);
+    expect([won.state, won.tone]).toEqual(["Dispute won", "paid"]);
+    expect([opened, lost, won].some(p => p.refundable)).toBe(false);
+  });
+
+  it("leaves out a supply purchase and its refund", () => {
+    const list = readPayments([
+      {
+        id: 1,
+        type: "store_order",
+        amountCents: 7000,
+        createdAt: "2026-12-14 01:00:00",
+        isSupplyPurchase: true,
+      },
+      {
+        id: 2,
+        type: "refund",
+        amountCents: -7000,
+        createdAt: "2026-12-15 01:00:00",
+        isSupplyPurchase: true,
+      },
+    ]);
+    expect(list).toEqual([]);
   });
 
   it("leaves out payouts to the bank and groups the rest by day, newest first", () => {
@@ -107,6 +178,86 @@ describe("payments", () => {
     ]);
     expect(list.map(p => p.id)).toEqual([3, 4, 1]);
     expect(byDay(list, now).map(g => g.payments.length)).toEqual([2, 1]);
+  });
+});
+
+describe("payment history pages", () => {
+  const entry = (id: number, createdAt: string, o: object = {}) => ({
+    id,
+    type: "deposit",
+    amountCents: 10000,
+    artistFeeCents: 200,
+    paymentMethod: "card",
+    payoutStatus: "pending",
+    createdAt,
+    stripePaymentId: `pi_${id}`,
+    ...o,
+  });
+
+  it("asks for every payment up to the end of this week, in local time", () => {
+    const range = historyRange(now);
+    const { to } = range;
+    const monday = mondayOf(now);
+    // no start: a quiet artist's last payments are read however old they are
+    expect(range).not.toHaveProperty("from");
+    expect(new Date(to).getTime()).toBe(new Date(2026, 11, 21).getTime());
+    expect(new Date(to).getTime()).toBeGreaterThan(monday);
+    // the same week asks for the same range, so the pages are not fetched again
+    expect(historyRange(now + 3 * 3600000)).toEqual(historyRange(now));
+  });
+
+  it("appends Show more's page to the list, each row once", () => {
+    const first = {
+      entries: [
+        entry(9, "2026-12-15 01:00:00"),
+        entry(8, "2026-12-10 01:00:00"),
+      ],
+    };
+    const second = {
+      entries: [
+        entry(8, "2026-12-10 01:00:00"),
+        entry(7, "2026-12-02 01:00:00"),
+      ],
+    };
+    expect(mergeEntryPages([first, second]).map(e => e.id)).toEqual([9, 8, 7]);
+    expect(mergeEntryPages([undefined, { entries: null }])).toEqual([]);
+  });
+
+  it("buckets ranged rows into their weeks, with cash in hand and supply purchases left out", () => {
+    const payments = readPayments(
+      mergeEntryPages([
+        {
+          entries: [
+            entry(1, iso(-1).slice(0, 19).replace("T", " ")),
+            entry(2, iso(-7).slice(0, 19).replace("T", " "), {
+              paymentMethod: "cash",
+              artistFeeCents: 0,
+            }),
+            entry(3, iso(-8).slice(0, 19).replace("T", " "), {
+              type: "store_order",
+              isSupplyPurchase: true,
+            }),
+            entry(4, iso(-55).slice(0, 19).replace("T", " ")),
+          ],
+        },
+      ])
+    );
+    const weeks = moneyWeeks({
+      daily: [],
+      sittings: [],
+      payments,
+      tier: "free",
+      now,
+    });
+    const byOffset = (o: number) => weeks.find(w => w.offset === o)!;
+    expect(byOffset(0).payments.map(p => p.id)).toEqual([1]);
+    expect(byOffset(-1).payments.map(p => p.id)).toEqual([2]);
+    expect(byOffset(-1).cashCents).toBe(10000);
+    expect(weekWords(byOffset(-1), { tier: "free", now }).caption).toBe(
+      "Earned after fees, card and wallet. Plus A$100 in hand."
+    );
+    expect(byOffset(-8).payments.map(p => p.id)).toEqual([4]);
+    expect(payments.some(p => p.id === 3)).toBe(false);
   });
 });
 

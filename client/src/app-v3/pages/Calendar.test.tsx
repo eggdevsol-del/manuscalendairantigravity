@@ -133,13 +133,40 @@ vi.mock("@/lib/trpc", () => {
         })),
       },
       projects: { summary: query(() => undefined) },
+      billing: { subscriptionStatus: query(() => ({ tier: "free" })) },
       useQueries: (build: any) =>
         build({
           appointments: {
             getArtistCalendar: calendar,
             getStudioCalendar: calendar,
+            freeSlots: (input: any, opts: any) => ({
+              input,
+              opts,
+              kind: "free",
+            }),
           },
-        }).map(({ input, opts }: any) => {
+          sessionPlans: {
+            artistBoard: (input: any, opts: any) => ({
+              input,
+              opts,
+              kind: "board",
+            }),
+          },
+        }).map(({ input, opts, kind }: any) => {
+          // quotes waiting for a deposit and held move requests: none in these tests
+          if (kind)
+            return {
+              data:
+                opts?.enabled === false
+                  ? undefined
+                  : kind === "board"
+                    ? { items: [] }
+                    : { timeZone: ZONE, slots: [], busy: [] },
+              dataUpdatedAt: 1,
+              isLoading: false,
+              error: null,
+              refetch: vi.fn(),
+            };
           if (opts?.enabled !== false) m.calendarInputs.push(input);
           return {
             data:

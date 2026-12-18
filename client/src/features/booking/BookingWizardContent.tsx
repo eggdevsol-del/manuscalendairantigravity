@@ -1,4 +1,9 @@
-import { calculateTransactionFees, type TransactionFees } from "@shared/fees";
+import {
+  calculateTransactionFees,
+  resolveDepositPercentage,
+  resolvePaymentTier,
+  type TransactionFees,
+} from "@shared/fees";
 import React, { useState, useEffect, useMemo } from "react";
 import {
   Clock,
@@ -298,6 +303,10 @@ export function BookingWizardContent({
     );
 
   const effectiveSettings = dynamicArtistSettings || artistSettings;
+  // The tier payments use now (a lapsed Pro is Free): the server refuses any other deposit.
+  const paymentPlan = trpc.billing.subscriptionStatus.useQuery(undefined, {
+    retry: false,
+  });
 
   // Services are stored as a JSON string on the settings object
   const effectiveServices = useMemo(() => {
@@ -529,11 +538,17 @@ export function BookingWizardContent({
     const pricePerSittingCents = Math.round(Number(selectedService.price) * 100);
     const durationMinutes = Number(selectedService.duration) || 60;
 
-    // Enforce 25% for Free tier (SSOT alignment)
+    // The tier is still loading: never work out a deposit from a guess
+    if (paymentPlan.isLoading) return;
+    // Free fixes the deposit; the tier comes from billing (saved tier only if billing did not answer)
     const rawPercent = Number(effectiveSettings?.depositPercentage ?? 25);
-    const dbTier = effectiveSettings?.subscriptionTier?.toLowerCase();
-    const isFreeTier = dbTier === "free" || dbTier === "basic" || !dbTier;
-    const depositPercent = isFreeTier ? 25 : rawPercent;
+    const depositPercent = resolveDepositPercentage(
+      resolvePaymentTier(
+        (paymentPlan.data?.tier as string | undefined) ??
+          effectiveSettings?.subscriptionTier?.toLowerCase()
+      ),
+      rawPercent
+    );
 
     // Build session items from the selected dates
     const sessions = datesToUse.map((date: string | Date, idx: number) => ({

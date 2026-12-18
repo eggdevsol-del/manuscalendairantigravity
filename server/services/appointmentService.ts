@@ -1,4 +1,10 @@
-import { hasRescheduleHold } from "./rescheduleHolds";
+import {
+  conflictMessage,
+  firstBusyConflict,
+  WRITER_KINDS,
+  type BusyOptions,
+  type BusyRange,
+} from "./busyTime";
 import { offersEnabled } from "./offerAvailability";
 import { cancelOfferBalance } from "./offerBalance";
 import { restoreCancelledOfferCredit } from "./offerRestoration";
@@ -15,9 +21,6 @@ import {
   eq,
   gte,
   lte,
-  gt,
-  lt,
-  ne,
   sql,
   or,
   inArray,
@@ -121,11 +124,8 @@ export async function createAppointment(appointment: InsertAppointment) {
     const end = new Date(toISO(appointment.endTime));
     if (!Number.isFinite(+start) || !(end > start))
       throw new Error("Invalid appointment interval");
-    if (
-      appointment.status !== "cancelled" &&
-      (await checkAppointmentOverlap(appointment.artistId, start, end))
-    )
-      throw new Error("This time is already booked.");
+    if (appointment.status !== "cancelled")
+      await refuseClash(db, appointment.artistId, start, end);
     appointment = {
       ...appointment,
       startTime: toMySQL(start),
@@ -205,8 +205,7 @@ export async function updateAppointment(
       const end = new Date(toISO(updates.endTime || oldAppt.endTime));
       if (!Number.isFinite(+start) || !(end > start))
         throw new Error("Invalid appointment interval");
-      if (await checkAppointmentOverlap(oldAppt.artistId, start, end, id))
-        throw new Error("This time is already booked.");
+      await refuseClash(db, oldAppt.artistId, start, end, id);
     }
 
     if (updates.price !== undefined && updates.price !== null) {
@@ -1340,51 +1339,69 @@ export async function deleteAllClientsForArtist(
   });
 }
 
+/**
+ * What takes any of [startTime, endTime) for a write, or null when it is free: the first sitting or
+ * held move request (and, once quotes hold time, quote) that overlaps it. The same sources every writer
+ * checked before; live waitlist offers and the connected calendar never block a write here.
+ */
+export async function findAppointmentConflict(
+  artistId: string,
+  startTime: Date,
+  endTime: Date,
+  excludeAppointmentId?: number,
+  opts: BusyOptions = {}
+): Promise<BusyRange | null> {
+  const db = await getDb();
+  if (!db) return null;
+  return firstBusyConflict(db, artistId, startTime, endTime, {
+    kinds: WRITER_KINDS,
+    ...opts,
+    excludeAppointmentId: excludeAppointmentId ?? opts.excludeAppointmentId,
+  });
+}
+
+/**
+ * Refuses a write whose time is taken, with a CONFLICT that says what holds it and until when on the
+ * artist's clock. INTERNAL errors are masked, so a refusal is never one.
+ */
+async function refuseClash(
+  db: any,
+  artistId: string,
+  start: Date,
+  end: Date,
+  excludeAppointmentId?: number
+) {
+  const range = await findAppointmentConflict(
+    artistId,
+    start,
+    end,
+    excludeAppointmentId
+  );
+  if (!range) return;
+  const settings = await db.query.artistSettings.findFirst({
+    where: eq(artistSettings.userId, artistId),
+  });
+  throw new TRPCError({
+    code: "CONFLICT",
+    message: conflictMessage(range, settings?.timeZone),
+  });
+}
+
+/** True when something already takes the time. See findAppointmentConflict. */
 export async function checkAppointmentOverlap(
   artistId: string,
   startTime: Date,
   endTime: Date,
-  excludeAppointmentId?: number
+  excludeAppointmentId?: number,
+  opts?: BusyOptions
 ) {
-  const db = await getDb();
-  if (!db) return false;
-
-  // Overlap logic: (StartA < EndB) and (EndA > StartB)
-  // New appointment: startTime, endTime
-  // Existing: appointments.startTime, appointments.endTime
-
-  // Condition:
-  // appointments.artistId === artistId
-  // AND appointments.startTime < endTime
-  // AND appointments.endTime > startTime
-  // AND appointments.status != 'cancelled'
-
-  // We use 'lt' and 'gt' which need to be imported
-  const conditions = [
-    eq(appointments.artistId, artistId),
-    lt(appointments.startTime, toMySQL(endTime)),
-    gt(appointments.endTime, toMySQL(startTime)),
-    ne(appointments.status, "cancelled"),
-  ];
-
-  if (excludeAppointmentId) {
-    conditions.push(ne(appointments.id, excludeAppointmentId));
-  }
-
-  const conflicts = await db
-    .select({ id: appointments.id })
-    .from(appointments)
-    .where(and(...conditions))
-    .limit(1);
-
-  if (conflicts.length) return true;
-  return hasRescheduleHold(
-    db,
+  return !!(await findAppointmentConflict(
     artistId,
     startTime,
     endTime,
-    excludeAppointmentId
-  );
+    excludeAppointmentId,
+    opts
+  ));
 }
 
 /**

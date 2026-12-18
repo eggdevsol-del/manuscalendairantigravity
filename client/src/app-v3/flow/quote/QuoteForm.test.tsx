@@ -17,7 +17,7 @@ vi.mock("../../data/useSavedDays", async () =>
   (await import("./quoteTestKit")).savedDaysModule(m)
 );
 vi.mock("@/_core/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { id: "artist-1" } }),
+  useAuth: () => ({ user: { id: "artist-1", role: "artist" } }),
 }));
 vi.mock("@/lib/platform", () => ({ isNativeApp: () => m.native }));
 vi.mock("../calendar/CalendarPick", () => ({ CalendarPick: () => null }));
@@ -375,6 +375,26 @@ describe("a quote in a conversation", () => {
     expect(m.create.mock.calls[1][0].sessions[0].startsAt).toBe(
       new Date(at("2026-03-03", 16)).toISOString()
     );
+  });
+
+  it("never suggests a time the server holds for a move request", () => {
+    // the diary shows nothing at 2:00 pm on Tuesday, but a move request holds it until 4
+    m.serverBusy = [
+      {
+        kind: "hold",
+        start: new Date(at("2026-03-03", 14)).toISOString(),
+        end: new Date(at("2026-03-03", 16)).toISOString(),
+        appointmentId: 5,
+        planId: null,
+        entryId: null,
+        offerGroupId: null,
+        clientId: null,
+        clientName: null,
+        expiresAt: null,
+      },
+    ];
+    mount({ conversationId: 9 });
+    expect(chosen()).toBe("Tomorrow4:00 pm");
   });
 
   it("clears the refusal once the artist changes the quote", async () => {

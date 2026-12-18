@@ -346,6 +346,16 @@ describe("Move", () => {
       )
     ).toBe(true);
     expect(
+      isTakenError(
+        new Error("This time is held for a move request until 3:00 pm.")
+      )
+    ).toBe(true);
+    expect(
+      isTakenError(
+        new Error("This time has been offered to someone on your waitlist.")
+      )
+    ).toBe(true);
+    expect(
       isTakenError(new Error("Only confirmed sittings can be rescheduled."))
     ).toBe(false);
   });

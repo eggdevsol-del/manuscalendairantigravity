@@ -5,6 +5,7 @@ import { quoteOffer, offerEligibility } from "./offerRules";
 import { z } from "zod";
 import type { PracticeState } from "./practice";
 import { PRACTICE_REFERENCE } from "./practiceMedia";
+import { practiceArtistBoard, practiceFreeSlots } from "./practiceFreeTime";
 export const BUSINESS_QUERIES = [
   "dashboard.getArtistOverview",
   "dashboard.getUpcomingWeek",
@@ -15,6 +16,8 @@ export const BUSINESS_QUERIES = [
   "dashboardTasks.getQuickStats",
   "appointments.getArtistCalendar",
   "appointments.getStudioCalendar",
+  "appointments.freeSlots",
+  "sessionPlans.artistBoard",
   "appointments.getByConversation",
   "appointments.getProposalForAppointment",
   "funnel.getLeads",
@@ -752,6 +755,10 @@ export function queryBusinessControl(
         postCount: 3,
         followersCount: 100,
       };
+    case "appointments.freeSlots":
+      return practiceFreeSlots(c.settings, c.sessions, input);
+    case "sessionPlans.artistBoard":
+      return practiceArtistBoard();
     case "waitlist.list":
       return (
         b.waitlist ?? [

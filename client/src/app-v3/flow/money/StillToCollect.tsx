@@ -5,18 +5,26 @@ import { AvatarOrb } from "../Ring";
 import { Button, Card, SectionLabel, StatusLine } from "../controls";
 import { Icon } from "../icons";
 import { SlideBar, type SlideBarHandle } from "../SlideBar";
-import { useConfirmed } from "../useConfirmed";
+import { readableError, useConfirmed } from "../useConfirmed";
 import { formatAud, formatAudShort } from "../money";
 import { fmtDate, fmtDay, type HomeSitting } from "../home/homeData";
 import { openSitting } from "../sitting";
 import { Amount } from "./Payments";
 
-/** The server refuses a second link while one is pending, also one past its 48 hours. */
+/** The server refuses a second link while one is pending and still within its 48 hours. */
 function isLinkOnFile(error: unknown): boolean {
   const e = error as { data?: { code?: string }; message?: string } | null;
   return (
     e?.data?.code === "CONFLICT" && /already pending/i.test(e.message ?? "")
   );
+}
+
+/** Any other CONFLICT, such as a card payment going through on the lapsed link, in its own words. */
+function conflictWords(error: unknown): string | null {
+  const e = error as { data?: { code?: string }; message?: string } | null;
+  return e?.data?.code === "CONFLICT" && !isLinkOnFile(error)
+    ? readableError(error)
+    : null;
 }
 
 /** How many conversations are checked for an open payment link. The rest say so. */
@@ -111,6 +119,16 @@ export function StillToCollect({
       return next;
     });
   const [cashFor, setCashFor] = useState<number | null>(null);
+  // the server's words when it refused a new link, by sitting, until the next try
+  const [refused, setRefused] = useState<Map<number, string>>(new Map());
+  const noteRefusal = (id: number, words: string | null) =>
+    setRefused(prev => {
+      if (!words && !prev.has(id)) return prev;
+      const next = new Map(prev);
+      if (words) next.set(id, words);
+      else next.delete(id);
+      return next;
+    });
   const cashBar = useRef<SlideBarHandle>(null);
   const utils = trpc.useUtils();
   const cashPayment = trpc.dashboard.recordManualPayment.useMutation();
@@ -127,6 +145,8 @@ export function StillToCollect({
             id: number;
             remainingCents?: number;
             pendingRequest?: Pending | null;
+            /** The newest request past its 48 hours the server has not closed yet. */
+            lapsedRequest?: Pending | null;
           }[];
         }
       | undefined;
@@ -137,7 +157,8 @@ export function StillToCollect({
     const row = data.sessions?.find(x => x.id === s.id);
     return {
       state: "ready",
-      pending: row?.pendingRequest ?? null,
+      // a lapsed request is shown as lapsed by its expiry below
+      pending: row?.pendingRequest ?? row?.lapsedRequest ?? null,
       remainingCents:
         typeof row?.remainingCents === "number" ? row.remainingCents : null,
     };
@@ -190,6 +211,7 @@ export function StillToCollect({
         completeSession: false,
       }),
     optimistic: v => {
+      noteRefusal(v.s.id, null);
       toggle(setSending, v.s.id, true);
       return () => toggle(setSending, v.s.id, false);
     },
@@ -199,6 +221,7 @@ export function StillToCollect({
     // a link sent elsewhere in the meantime is refused (CONFLICT): show it as it is now
     onError: (error, v) => {
       if (isLinkOnFile(error)) toggle(setOnFile, v.s.id, true);
+      noteRefusal(v.s.id, conflictWords(error));
       refresh();
     },
     // "Sending" stays until the summary shows the new link, so the row never flickers back
@@ -277,11 +300,15 @@ export function StillToCollect({
               ? l.remainingCents
               : s.remainingCents;
           const isSending = sending.has(s.id);
-          const pending = l.state === "ready" ? l.pending : null;
-          const stuck = !pending && onFile.has(s.id);
-          const expires = pending?.expiresAt
-            ? new Date(pending.expiresAt.replace(" ", "T") + "Z").getTime()
+          const sentLink = l.state === "ready" ? l.pending : null;
+          const expires = sentLink?.expiresAt
+            ? new Date(sentLink.expiresAt.replace(" ", "T") + "Z").getTime()
             : null;
+          // past its 48 hours the link can no longer be paid; sending a new one closes it
+          const lapsed = !!sentLink && expires != null && expires <= now;
+          const pending = lapsed ? null : sentLink;
+          const stuck = !pending && !lapsed && onFile.has(s.id);
+          const refusal = refused.get(s.id);
           const state = isSending
             ? "Sending the payment link"
             : l.state === "loading"
@@ -292,9 +319,11 @@ export function StillToCollect({
                   ? "Open the sitting to collect"
                   : pending
                     ? `Link sent for ${formatAudShort(pending.amountCents)}, not paid yet${expires ? `. It works until ${fmtDate(expires)}` : ""}`
-                    : stuck
-                      ? "An earlier payment link is still on file"
-                      : "No open payment link";
+                    : lapsed
+                      ? "Link lapsed · Send a new one"
+                      : stuck
+                        ? "An earlier payment link is still on file"
+                        : "No open payment link";
           const free =
             l.state === "ready" && !pending && !stuck && !isSending && due > 0;
           return (
@@ -322,9 +351,17 @@ export function StillToCollect({
                 </button>
               </div>
               <p className="tf-money-owed-state">
-                <Icon name={pending || stuck ? "link" : "clock"} size={16} />
+                <Icon
+                  name={pending || stuck || lapsed ? "link" : "clock"}
+                  size={16}
+                />
                 {state}
               </p>
+              {refusal ? (
+                <p className="tf-money-owed-why" role="status">
+                  {refusal}
+                </p>
+              ) : null}
               {pending ? (
                 <p className="tf-money-owed-why">
                   Mark cash is off while this link is open, because {s.first}{" "}

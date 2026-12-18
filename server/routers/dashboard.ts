@@ -1,6 +1,6 @@
 import { withDatabaseTransaction } from "../services/core";
 import { cancelOfferBalance } from "../services/offerBalance";
-import { closeOpenPaymentLinks } from "../services/paymentRequestClose";
+import { closeOpenPaymentLinks, expireLapsedRequests, lapsedCloseRefused, paymentRequestLapsed } from "../services/paymentRequestClose";
 import { router, protectedProcedure } from "../_core/trpc";
 import { z } from "zod";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
@@ -494,16 +494,33 @@ export const dashboardRouter = router({
         await db.update(schema.appointments).set({ aftercareTemplateId: appointment.aftercareTemplateId || template?.id, status: "completed", completedAt: appointment.completedAt || now, actualEndTime: appointment.actualEndTime || now, updatedAt: now }).where(eq(schema.appointments.id, appointment.id));
       }
       // Check there isn't already a pending request for this appointment
-      const existingRequest = await db.query.paymentRequests.findFirst({
+      const findPending = () => db.query.paymentRequests.findFirst({
         where: and(
           eq(schema.paymentRequests.appointmentId, input.appointmentId),
           eq(schema.paymentRequests.status, "pending"),
         ),
       });
+      let existingRequest = await findPending();
+      // A link past its 48 hours is closed under the sitting's lock, so it never blocks a new one
+      // and is never handed back below. A payment going through on it refuses (CONFLICT).
+      const now = new Date();
+      // Finishing a sitting never waits on Stripe: if the lapsed link cannot be closed yet, the
+      // sitting is still finished, no new link is sent and the old one is never handed back.
+      let linkRefusal: string | null = null;
+      if (existingRequest && paymentRequestLapsed(existingRequest, now)) {
+        try {
+          await expireLapsedRequests(db, appointment.id, now);
+        } catch (error) {
+          if (!input.completeSession || !lapsedCloseRefused(error)) throw error;
+          linkRefusal = error instanceof TRPCError ? error.message : "The last payment link for this sitting could not be closed yet. Try sending a new one in a minute.";
+        }
+        existingRequest = await findPending();
+      }
       if (input.completeSession) {
         const { createProcedureLog } = await import("../services/appointmentService");
         await createProcedureLog(input.appointmentId);
       }
+      if (linkRefusal) return { success: true, requestId: null, token: null, paymentUrl: null, linkRefusal };
       if (existingRequest && input.completeSession) return { success: true, requestId: existingRequest.id, token: existingRequest.token, paymentUrl: `${process.env.APP_URL || "https://www.tattoi.app"}/pay/${existingRequest.token}` };
       if (existingRequest) {
         throw new TRPCError({

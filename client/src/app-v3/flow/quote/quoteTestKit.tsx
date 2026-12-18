@@ -43,6 +43,8 @@ export interface QuoteMocks {
   forget: ReturnType<typeof vi.fn>;
   check: ReturnType<typeof vi.fn>;
   invalidate: ReturnType<typeof vi.fn>;
+  /** appointments.freeSlots' busy ranges: held move requests and offers the diary does not show. */
+  serverBusy?: Record<string, unknown>[];
 }
 
 export function freshMocks(m: QuoteMocks) {
@@ -79,6 +81,7 @@ export function freshMocks(m: QuoteMocks) {
   m.forget = vi.fn().mockResolvedValue({ ok: true });
   m.check = vi.fn().mockResolvedValue({ dates: [], totalCost: 0 });
   m.invalidate = vi.fn().mockResolvedValue(undefined);
+  m.serverBusy = [];
 }
 
 /** The tRPC module, as vi.mock("@/lib/trpc") wants it. */
@@ -108,6 +111,19 @@ export function trpcModule(m: QuoteMocks) {
         getClients: q(() => m.clients),
       },
       appointments: { getArtistCalendar: q(() => m.calendar) },
+      // appointments.freeSlots: what the server holds beyond the diary (m.serverBusy)
+      useQueries: (build: (t: any) => unknown[]) =>
+        build({
+          appointments: {
+            freeSlots: (input: any) => ({ input }),
+          },
+        }).map(() => ({
+          data: { timeZone: ZONE, slots: [], busy: m.serverBusy ?? [] },
+          dataUpdatedAt: 1,
+          isLoading: false,
+          error: null,
+          refetch: vi.fn(),
+        })),
       sessionPlans: { getByConversation: q(() => m.plans) },
       useUtils: () => ({
         client: {

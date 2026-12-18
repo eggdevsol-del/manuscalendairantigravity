@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   setOffer: vi.fn(),
   access: vi.fn(),
   conflict: false,
+  hold: null as any,
   settings: {} as any,
 }));
 vi.mock("../db", () => ({ getDb: async () => m.database }));
@@ -36,6 +37,7 @@ const sessions = [
 beforeEach(() => {
   vi.clearAllMocks();
   m.conflict = false;
+  m.hold = null;
   m.settings = { subscriptionTier: "free" };
   m.access.mockResolvedValue({ clientId: "client", artistId: "artist" });
 });
@@ -62,7 +64,7 @@ describe("offer-backed artist proposal", () => {
         offerApplications: { findFirst: async () => null },
       },
       select: () => ({
-        from: (table: any) => ({ where: () => ({ for: async () => [{ id: 1 }], limit: async () => table === s.appointments && m.conflict ? [{id:99}] : [] }) }),
+        from: (table: any) => ({ where: () => ({ for: async () => [{ id: 1 }], limit: async () => table === s.appointments && m.conflict ? [{id:99}] : table === s.rescheduleRequests && m.hold ? [m.hold] : [] }) }),
       }),
       insert: (table: any) => ({
         values: async (value: any) => {
@@ -84,7 +86,10 @@ describe("offer-backed artist proposal", () => {
         confirmedOutsideHours,
       });
     if (conflict) {
-      await expect(operation).rejects.toThrow("conflicts with an existing booking");
+      await expect(operation).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: "This time is already booked.",
+      });
       expect(writes).toEqual([]);
       expect(m.setOffer).not.toHaveBeenCalled();
       return;
@@ -157,5 +162,120 @@ describe("offer-backed artist proposal", () => {
         })
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(m.setOffer).not.toHaveBeenCalled();
+  });
+});
+
+describe("deposits on the artist's plan", () => {
+  const send = (
+    over: Partial<(typeof sessions)[number]>[],
+    settings: any = { subscriptionTier: "free" }
+  ) => {
+    m.settings = settings;
+    const writes: any[] = [];
+    const tx: any = {
+      query: {
+        artistSettings: { findFirst: async () => m.settings },
+        sessionPlans: { findMany: async () => [], findFirst: async () => null },
+        offerApplications: { findFirst: async () => null },
+      },
+      select: () => ({
+        from: (table: any) => ({
+          where: () => ({
+            for: async () => [{ id: 1 }],
+            limit: async () =>
+              table === s.rescheduleRequests && m.hold ? [m.hold] : [],
+          }),
+        }),
+      }),
+      insert: (table: any) => ({
+        values: async (value: any) => {
+          writes.push({ table, value });
+          return [{ insertId: table === s.sessionPlans ? 42 : 43 }];
+        },
+      }),
+      update: () => ({ set: () => ({ where: async () => {} }) }),
+    };
+    m.database = { transaction: async (fn: any) => fn(tx) };
+    const operation = sessionPlansRouter
+      .createCaller({ user: { id: "artist", role: "artist" } } as any)
+      .create({
+        conversationId: 1,
+        clientId: "client",
+        sessions: over.map((o, i) => ({
+          ...sessions[0],
+          sessionIndex: i + 1,
+          startsAt: new Date(
+            Date.parse(sessions[0].startsAt) + i * 7 * 86400000
+          ).toISOString(),
+          ...o,
+        })),
+      });
+    return { operation, writes };
+  };
+
+  it("refuses a Free plan deposit that is not 25% of the sitting, before writing anything", async () => {
+    const { operation, writes } = send([{ depositCents: 3000 }]);
+    await expect(operation).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Free plan deposits are 25% of each sitting's estimate.",
+    });
+    expect(writes).toEqual([]);
+  });
+
+  it("checks every sitting, not only the first", async () => {
+    const { operation, writes } = send([
+      { depositCents: 2500 },
+      { estimateCents: 20000, depositCents: 2500 },
+    ]);
+    await expect(operation).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(writes).toEqual([]);
+  });
+
+  it("takes exactly 25% on Free, rounded as the quote screens round it", async () => {
+    const { operation, writes } = send([
+      { depositCents: 2500 },
+      // 25% of $333.33 is 8333.25 cents: rounds to 8333
+      { estimateCents: 33333, depositCents: 8333 },
+    ]);
+    expect(await operation).toMatchObject({ sessionPlanId: 42 });
+    expect(writes.find(w => w.table === s.sessionPlans).value).toMatchObject({
+      depositTotalCents: 10833,
+    });
+  });
+
+  it("holds a lapsed Pro subscription to the Free deposit", async () => {
+    const { operation } = send([{ depositCents: 5000 }], {
+      subscriptionTier: "pro",
+      subscriptionStatus: "canceled",
+    });
+    await expect(operation).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("lets Pro choose its own deposit", async () => {
+    const { operation } = send([{ depositCents: 5000 }], {
+      subscriptionTier: "pro",
+      stripeSubscriptionId: "sub_1",
+      subscriptionStatus: "active",
+    });
+    expect(await operation).toMatchObject({ sessionPlanId: 42 });
+  });
+
+  it("says a held move request holds the time, on the artist's clock", async () => {
+    m.hold = {
+      id: 5,
+      appointmentId: 8,
+      startsAt: "2027-01-31 23:00:00",
+      endsAt: "2027-02-01 02:00:00",
+      expiresAt: "2027-01-30 06:00:00",
+    };
+    const { operation, writes } = send([{ depositCents: 2500 }], {
+      subscriptionTier: "free",
+      timeZone: "Australia/Sydney",
+    });
+    await expect(operation).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "This time is held for a move request until Sat 30 Jan, 5:00 pm.",
+    });
+    expect(writes).toEqual([]);
   });
 });

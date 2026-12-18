@@ -162,3 +162,48 @@ describe("waitlist offer outside business hours", () => {
     ).toEqual({ offered: true });
   });
 });
+describe("waitlist offer deposit and busy time", () => {
+  const offer = {
+    id: 1,
+    startsAt: "2099-09-10T00:00:00.000Z",
+    durationMinutes: 30,
+    estimateCents: 20000,
+    depositCents: 5000,
+    expiresInHours: 24,
+  };
+  beforeEach(() => {
+    mocks.entry.status = "waiting";
+    Object.assign(mocks.settings, {
+      timeZone: "Australia/Brisbane",
+      workSchedule: JSON.stringify({
+        thursday: { enabled: true, start: "09:00", end: "17:00" },
+      }),
+    });
+  });
+  it("holds a Free plan to 25% of the estimate with the shared rule, before writing", async () => {
+    await expect(
+      caller("artist-a", "artist").offer({ ...offer, depositCents: 6000 })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Free plan deposits are 25% of each sitting's estimate.",
+    });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it("refuses a taken time with the shared words, before writing", async () => {
+    mocks.conflicts = [
+      {
+        id: 4,
+        appointmentId: 9,
+        startsAt: "2099-09-10 00:00:00",
+        endsAt: "2099-09-10 01:00:00",
+        expiresAt: "2099-09-09 06:00:00",
+      },
+    ];
+    const error = await caller("artist-a", "artist")
+      .offer(offer)
+      .catch(e => e);
+    expect(error).toMatchObject({ code: "CONFLICT" });
+    expect(error.message).toBe("This time is already booked.");
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+});

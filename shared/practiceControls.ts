@@ -98,6 +98,7 @@ export const CONTROL_MUTATIONS = [
   "projects.rename",
   "projects.nameProject",
   "forms.updateTemplates",
+  "forms.remind",
   "appointments.update",
   "appointments.reschedule",
   "appointments.cancelSession",
@@ -291,8 +292,15 @@ const nextNoteId = (notes: any[]) =>
       return Math.max(top, k);
     }, 0) + 1
   }`;
-const peopleList = (s: PracticeState) =>
-  people(s).map((p: any) => {
+const peopleList = (s: PracticeState) => {
+  // as the server: a confirmed sitting that has not started yet
+  const now = Date.now();
+  const upcoming = new Set(
+    practiceSessions(s)
+      .filter(a => a.status === "confirmed" && Date.parse(a.startsAt) > now)
+      .map(a => a.clientId)
+  );
+  return people(s).map((p: any) => {
     const profileAvailable = !HELD_BACK.has(p.id);
     return {
       id: p.id,
@@ -306,12 +314,20 @@ const peopleList = (s: PracticeState) =>
       avatar: p.avatar ?? null,
       tlv: Math.round((p.lifetimePaid ?? 0) / 100),
       sittings: p.bookings ?? 0,
-      hasUpcoming: p.id === PRACTICE_CLIENT,
+      hasUpcoming: upcoming.has(p.id),
+      // conversations.getClients' People fields; practice has no unconfirmed booking, quote or
+      // waitlist place of its own to report here
+      hasPendingBooking: false,
+      addedAt: null,
+      project: null,
+      quoteSent: false,
+      onWaitlist: false,
       hasLead: p.id === PRACTICE_CLIENT,
       hasPushSubscription: false,
       profileAvailable,
     };
   });
+};
 /** A refusal shaped as the server sends it, so the app reads its code as it would a live one. */
 const refusal = (code: string, message: string) => ({
   error: { code: -32603, message, data: { code } },
@@ -913,6 +929,20 @@ export function mutatePracticeControl(
     case "forms.updateTemplates":
       b.templates = { ...b.templates, ...raw };
       break;
+    case "forms.remind": {
+      // as the server: one reminder a sitting within 20 hours, the second refused calmly
+      const id = String(Number(raw?.appointmentId) || 1);
+      const reminded = (b.formsReminded ?? {}) as Record<string, string>;
+      if (reminded[id])
+        throw refusal(
+          "TOO_MANY_REQUESTS",
+          "You reminded them earlier today. Practice sends one reminder a sitting."
+        );
+      const at = new Date().toISOString();
+      b.formsReminded = { ...reminded, [id]: at };
+      data = { remindedAt: at };
+      break;
+    }
     case "appointments.update": {
       const id = Number(raw.id) || 1;
       if (raw.status) s.booking.status = raw.status;

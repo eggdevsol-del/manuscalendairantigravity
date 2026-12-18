@@ -7,6 +7,7 @@ import {
 } from "react";
 import { Link } from "wouter";
 import { getAssetUrl } from "@/lib/assets";
+import { trpc } from "@/lib/trpc";
 import { Button, StatusDot, StatusLine, type Tone } from "../controls";
 import { cx } from "../cx";
 import { Icon, type IconName } from "../icons";
@@ -24,6 +25,7 @@ import {
   type Need,
 } from "./homeData";
 import { nb, type Load } from "./HomeTop";
+import { RemindForms } from "../sitting/RemindForms";
 
 export type GroupId =
   | "needs"
@@ -237,18 +239,55 @@ export function NeedsBody({
             <span className="tf-home-need-title">{nb(need.title)}</span>
             <span className="tf-home-need-detail">{nb(need.detail)}</span>
           </div>
-          <Button
-            small
-            {...(onOpen
-              ? { onClick: () => onOpen(need.sitting) }
-              : { href: sittingHref(need.sitting) })}
-            aria-label={`Open: ${need.title}`}
-          >
-            Open
-          </Button>
+          {/* the server reminds only before the sitting starts */}
+          {need.kind === "forms" && need.sitting.start > Date.now() ? (
+            <div className="tf-need-acts">
+              <OpenNeed need={need} onOpen={onOpen} />
+              <NeedRemind need={need} />
+            </div>
+          ) : (
+            <OpenNeed need={need} onOpen={onOpen} />
+          )}
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * Remind them, from Needs you. A reminder already refreshes everything, but "All forms are signed"
+ * means the forms summary this row came from is out of date, so it is read again and the row goes.
+ */
+function NeedRemind({ need }: { need: Need }) {
+  const utils = trpc.useUtils();
+  return (
+    <RemindForms
+      appointmentId={need.sitting.id}
+      first={need.sitting.first}
+      say="toast"
+      small
+      onChanged={() => void utils.projects.summary.invalidate()}
+    />
+  );
+}
+
+function OpenNeed({
+  need,
+  onOpen,
+}: {
+  need: Need;
+  onOpen?: (sitting: HomeSitting) => void;
+}) {
+  return (
+    <Button
+      small
+      {...(onOpen
+        ? { onClick: () => onOpen(need.sitting) }
+        : { href: sittingHref(need.sitting) })}
+      aria-label={`Open: ${need.title}`}
+    >
+      Open
+    </Button>
   );
 }
 

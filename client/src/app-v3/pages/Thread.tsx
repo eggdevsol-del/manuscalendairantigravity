@@ -41,6 +41,7 @@ import {
 import {
   CardFrame,
   Composer,
+  FormsReminderLine,
   InfoSheet,
   InviteCard,
   LegacyBookingCard,
@@ -384,6 +385,15 @@ export function Thread({
         );
       case "pill":
         return <Pill text={text} />;
+      case "forms":
+        return (
+          <FormsReminderLine
+            text={text}
+            metadata={metadata}
+            side={side}
+            conversationId={id}
+          />
+        );
       default:
         return (
           <div className="tf-thr-bubble">
@@ -660,7 +670,10 @@ export function Thread({
             k.kind === "promo" &&
             k.offerId !== activeOffer?.id &&
             offers.some(o => o.id === k.offerId);
-          const pill = k.kind === "pill" || (k.kind === "promo" && !promoCard);
+          const pill =
+            k.kind === "pill" ||
+            k.kind === "forms" ||
+            (k.kind === "promo" && !promoCard);
           const card = !written && !pill;
           return (
             <Fragment key={entry.key}>

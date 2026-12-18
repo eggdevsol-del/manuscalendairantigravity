@@ -217,6 +217,10 @@ export default function LockHome() {
           sessions?: {
             id: number;
             pendingRequest?: { amountCents: number } | null;
+            lapsedRequest?: {
+              amountCents: number;
+              expiresAt?: string | null;
+            } | null;
           }[];
         }
       | undefined;
@@ -232,6 +236,8 @@ export default function LockHome() {
       unsignedForms: waiting,
       pendingRequest:
         summary.sessions?.find(x => x.id === s.id)?.pendingRequest ?? null,
+      lapsedRequest:
+        summary.sessions?.find(x => x.id === s.id)?.lapsedRequest ?? null,
       requestLoad: "ready",
     });
   }

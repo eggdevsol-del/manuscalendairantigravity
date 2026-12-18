@@ -526,7 +526,8 @@ export function isTakenError(error: unknown): boolean {
     error && typeof error === "object" && "message" in error
       ? String((error as { message: unknown }).message)
       : "";
-  return /already booked|held for another client|checking out for this time/i.test(
+  // the server's clash words (server/services/busyTime.ts conflictMessage), held moves and offers too
+  return /already booked|held for another client|checking out for this time|held for a move request|offered to someone on your waitlist/i.test(
     message
   );
 }
@@ -541,3 +542,36 @@ export function isAwaitingError(error: unknown): boolean {
 }
 
 export const MOVE_LOOK_AHEAD_DAYS = 84;
+
+/** One of the artist's notes about a client, as clientProfile.getClientNotes sends it. */
+export interface NoteLike {
+  id: string | number;
+  note?: string | null;
+  createdAt?: string | Date | null;
+}
+
+/** The newest note with words in it, to show on the sitting; null when there is none. */
+export function latestNote(
+  notes: readonly NoteLike[] | null | undefined
+): { id: string; text: string; at: number | null } | null {
+  let best: { id: string; text: string; at: number | null } | null = null;
+  for (const n of notes ?? []) {
+    const text = (n.note ?? "").trim();
+    if (!text) continue;
+    const t = n.createdAt ? ms(n.createdAt) : NaN;
+    const at = Number.isFinite(t) ? t : null;
+    // the server sends the newest first; a note without a date never beats one with
+    if (!best || (at != null && (best.at == null || at > best.at)))
+      best = { id: String(n.id), text, at };
+  }
+  return best;
+}
+
+/** Whether Remind them belongs on the sitting: confirmed, not started, with forms still to sign. */
+export function canRemindForms(v: SittingView, now: number): boolean {
+  return (
+    v.home.status === "confirmed" &&
+    v.home.start > now &&
+    (v.forms?.unsigned ?? 0) > 0
+  );
+}

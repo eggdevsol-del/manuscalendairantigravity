@@ -30,6 +30,7 @@ import {
   thinSlots,
   type DayModel,
   type PickDay,
+  type RiverBusy,
   type RiverSitting,
   type Segment,
 } from "./riverDays";
@@ -179,6 +180,57 @@ function useNowLine(
   return { node, early };
 }
 
+/* ---------------------------------------------------------------- held time */
+
+/**
+ * Time that takes room in the day without being a booked sitting: a quote waiting for its deposit,
+ * a time held for a move request, or an event from a connected calendar. Quiet, and not a button:
+ * the time is not free, and nothing here is booked yet.
+ */
+function HeldBlock({
+  busy,
+  zone,
+  at,
+  height,
+  className,
+}: {
+  busy: RiverBusy;
+  zone: string;
+  at?: Record<string, number>;
+  height?: number;
+  className?: string;
+}) {
+  const range = shortRange(busy.start, busy.end, zone);
+  const sub =
+    busy.kind === "pending"
+      ? `${busy.who ? `${busy.who}’s quote` : "A quote"}, ${range}`
+      : busy.kind === "hold"
+        ? `A move request, ${range}`
+        : `From your connected calendar, ${range}`;
+  return (
+    <div
+      {...at}
+      className={cx(
+        "tf-cal-busy",
+        busy.kind === "pending" && "tf-cal-busy--pending",
+        busy.kind === "hold" && "tf-cal-busy--hold",
+        className
+      )}
+      style={height ? ({ "--h": `${height}px` } as CSSProperties) : undefined}
+    >
+      <b>
+        {busy.kind === "pending" ? (
+          <>
+            <i className="tf-dot tf-dot--waiting" aria-hidden="true" />{" "}
+          </>
+        ) : null}
+        {busy.title}
+      </b>
+      <span>{sub}</span>
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------- one day */
 
 export interface DayViewProps {
@@ -221,22 +273,16 @@ function segmentNode(
       );
     case "busy":
       return (
-        <div
+        <HeldBlock
           key={`b${g.busy.key}`}
-          {...at}
-          className="tf-cal-busy"
-          style={
-            {
-              "--h": `${Math.max(44, Math.round(((g.busy.end - g.busy.start) / 60000) * PX))}px`,
-            } as CSSProperties
-          }
-        >
-          <b>{g.busy.title}</b>
-          <span>
-            From your connected calendar,{" "}
-            {shortRange(g.busy.start, g.busy.end, zone)}
-          </span>
-        </div>
+          busy={g.busy}
+          zone={zone}
+          at={at}
+          height={Math.max(
+            44,
+            Math.round(((g.busy.end - g.busy.start) / 60000) * PX)
+          )}
+        />
       );
     case "offer": {
       const words = offerWords(g.offer, zone, p.now);
@@ -588,6 +634,13 @@ function PickDayViewInner({
                   : undefined
               }
               className={cx("tf-cal-landmark", it.moving && "is-moving")}
+            />
+          ) : it.kind === "busy" ? (
+            <HeldBlock
+              key={`b${it.busy.key}`}
+              busy={it.busy}
+              zone={zone}
+              className="tf-cal-landmark"
             />
           ) : (
             <SlotGroup

@@ -28,7 +28,7 @@ import { formatAud, formatAudShort } from "../money";
 import { hueOf, initialsOf } from "../Ring";
 import { SlideBar, type SlideBarHandle } from "../SlideBar";
 import { toast, undoPill } from "../Toast";
-import { readableError, useConfirmed } from "../useConfirmed";
+import { hasHeld, readableError, useConfirmed } from "../useConfirmed";
 import {
   ARRIVAL_WINDOW,
   adjustRange,
@@ -50,15 +50,43 @@ export interface SittingExtras {
   unsignedForms?: number;
   /** Forms on the sitting at all: none means there is nothing to say about forms. */
   forms?: number;
-  /** The balance request that is out, or null when there is none. */
-  pendingRequest?: { amountCents: number } | null;
+  /** The balance request that is out, or null when there is none. Past `expiresAt` it has lapsed. */
+  pendingRequest?: { amountCents: number; expiresAt?: string | null } | null;
+  /**
+   * The newest request past its 48 hours that the server has not closed yet (projects.summary
+   * leaves it out of `pendingRequest`, so a client is never sent to it). Shown as lapsed.
+   */
+  lapsedRequest?: { amountCents: number; expiresAt?: string | null } | null;
   /** How the project behind the forms and the balance request has loaded. */
   requestLoad?: Load;
 }
 
+/** A request past its 48 hours can no longer be paid; the server closes it when a new one is sent. */
+const hasLapsed = (
+  request: { expiresAt?: string | null } | null | undefined,
+  now: number
+) =>
+  !!request?.expiresAt &&
+  new Date(request.expiresAt.replace(" ", "T") + "Z").getTime() <= now;
+
+/** A CONFLICT is the server saying no in words written for the artist; show them as given. */
+const conflictWords = (error: unknown): string | null =>
+  (error as { data?: { code?: string } } | null)?.data?.code === "CONFLICT"
+    ? readableError(error)
+    : null;
+
 /** The server finishes the sitting but sends no request when nothing was left to pay by then. */
 const nothingSent = (result: unknown) =>
   (result as { requestId?: number | null } | null)?.requestId == null;
+
+/**
+ * The server finished the sitting but could not close the lapsed link yet (a payment on it is
+ * going through, or Stripe did not answer), so it sent no new one. Its words, or null.
+ */
+const linkRefusalOf = (result: unknown): string | null => {
+  const words = (result as { linkRefusal?: unknown } | null)?.linkRefusal;
+  return typeof words === "string" && words ? readableError(words) : null;
+};
 
 export interface NowCardProps {
   sitting: HomeSitting;
@@ -180,6 +208,8 @@ export function NowCard({
   const phase = nowPhase(s, now);
   const [panel, setPanel] = useState<Panel>(null);
   const [noShow, setNoShow] = useState(false);
+  // the server's words when it refused to send the balance request, until the next try
+  const [refusal, setRefusal] = useState<string | null>(null);
   const finishBar = useRef<SlideBarHandle>(null);
   const cashBar = useRef<SlideBarHandle>(null);
   const requestBar = useRef<SlideBarHandle>(null);
@@ -188,6 +218,7 @@ export function NowCard({
   useEffect(() => {
     lastPhase.current = phase;
     setPanel(null);
+    setRefusal(null);
   }, [phase]);
 
   const update = trpc.appointments.update.useMutation();
@@ -250,13 +281,24 @@ export function NowCard({
     doneText: (v, result) =>
       v.dueCents <= 0
         ? "Sitting finished"
-        : nothingSent(result)
-          ? "Sitting finished. Nothing was left to pay"
-          : `${formatAud(v.paysCents)} requested from ${s.first}`,
+        : linkRefusalOf(result)
+          ? "" // said below, as a warning
+          : nothingSent(result)
+            ? "Sitting finished. Nothing was left to pay"
+            : `${formatAud(v.paysCents)} requested from ${s.first}`,
     undoneText: "Not finished. Nothing was sent",
     onUndo: () => finishBar.current?.reset(),
     onError: () => finishBar.current?.reset(),
-    onDone: changed,
+    onDone: result => {
+      const words = linkRefusalOf(result);
+      // never talk over another action's Undo pill: that would end its window early
+      if (words && !hasHeld())
+        toast(`Sitting finished. No new link was sent. ${words}`, {
+          tone: "attention",
+          ms: 8000,
+        });
+      changed();
+    },
   });
 
   /* A finished sitting with no request out: send one. */
@@ -269,13 +311,25 @@ export function NowCard({
       }),
     text: v => `Asking ${s.first} for ${formatAudShort(v.dueCents)}`,
     doneText: (v, result) =>
-      nothingSent(result)
-        ? "Nothing was left to pay"
-        : `${formatAud(v.paysCents)} requested from ${s.first}`,
+      linkRefusalOf(result)
+        ? "" // shown on the card instead
+        : nothingSent(result)
+          ? "Nothing was left to pay"
+          : `${formatAud(v.paysCents)} requested from ${s.first}`,
     undoneText: "Nothing was sent",
     onUndo: () => requestBar.current?.reset(),
-    onError: () => requestBar.current?.reset(),
-    onDone: changed,
+    onError: error => {
+      requestBar.current?.reset();
+      setRefusal(conflictWords(error));
+    },
+    onDone: result => {
+      const words = linkRefusalOf(result);
+      if (words) {
+        requestBar.current?.reset();
+        setRefusal(words);
+      }
+      changed();
+    },
   });
 
   const cash = useConfirmed<number>({
@@ -519,9 +573,16 @@ export function NowCard({
       </>
     );
   } else if (phase === "owing") {
-    const sent = extras?.pendingRequest;
+    // undefined while the request is being looked up; a lapsed one the server still holds counts
+    const out =
+      extras?.pendingRequest === undefined
+        ? undefined
+        : (extras.pendingRequest ?? extras.lapsedRequest ?? null);
+    const lapsed = hasLapsed(out, now);
+    // a lapsed request is no longer out: the card offers to send a new one
+    const sent = lapsed ? null : out;
     // undefined: the request has not been looked up yet, so the card does not offer to send one
-    const known = sent !== undefined;
+    const known = out !== undefined;
     const lookup: "none" | Load = !s.conversationId
       ? "none"
       : known
@@ -531,6 +592,11 @@ export function NowCard({
     over = sent ? "Balance requested" : "Balance to collect";
     body = (
       <>
+        {lapsed ? (
+          <p className="tf-cap" role="status">
+            Link lapsed · Send a new one
+          </p>
+        ) : null}
         {sent ? (
           <Steps
             labels={["Sent", "Paid"]}
@@ -557,18 +623,28 @@ export function NowCard({
             request. Cash can still be recorded here.
           </p>
         ) : null}
+        {refusal ? (
+          <p className="tf-cap" role="status">
+            {refusal}
+          </p>
+        ) : null}
         {known && !sent && panel !== "cash" ? (
           <SlideBar
             ref={requestBar}
-            label={`Slide to request ${formatAudShort(due)}`}
+            label={
+              lapsed
+                ? `Slide to send a new request for ${formatAudShort(due)}`
+                : `Slide to request ${formatAudShort(due)}`
+            }
             held={ask.state === "held"}
             doneLabel={
               ask.state === "held" ? "Requesting in a moment" : "Requested"
             }
             disabled={cash.pending}
-            onConfirm={() =>
-              ask.confirm({ dueCents: due, paysCents: money.clientPaysCents })
-            }
+            onConfirm={() => {
+              setRefusal(null);
+              ask.confirm({ dueCents: due, paysCents: money.clientPaysCents });
+            }}
           />
         ) : null}
         <div className="tf-now-chips">{panelChip("cash", "Paid in cash")}</div>

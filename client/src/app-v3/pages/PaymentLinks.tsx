@@ -34,6 +34,7 @@ import {
   balanceLines,
   refusalOf,
   requestCheckoutRefusal,
+  serverSaid,
   whenText,
   type Refusal,
 } from "../flow/pay/payWords";
@@ -213,7 +214,23 @@ export function PaymentRequestPage() {
         </PayNotice>
       </PayColumn>
     );
-  } else if (data?.error === "expired" || info?.status === "expired") {
+  } else if (waiting) {
+    // A payment sent from here shows as confirming until the server records it, even when the
+    // link reaches its 48 hours (or reads as closed) before Stripe's confirmation lands.
+    body = (
+      <PayColumn state="confirming">
+        {head}
+        <PayConfirming
+          cents={
+            checkout?.total ?? sent.mark?.total ?? info?.fees.clientTotalCents
+          }
+          slow={slow}
+          checking={query.isFetching}
+          onCheck={() => void query.refetch()}
+        />
+      </PayColumn>
+    );
+  } else if (data?.error === "expired") {
     body = (
       <PayColumn state="gone">
         {head}
@@ -244,20 +261,6 @@ export function PaymentRequestPage() {
             Check again
           </Button>
         </PayGone>
-      </PayColumn>
-    );
-  } else if (waiting) {
-    body = (
-      <PayColumn state="confirming">
-        {head}
-        <PayConfirming
-          cents={
-            checkout?.total ?? sent.mark?.total ?? info.fees.clientTotalCents
-          }
-          slow={slow}
-          checking={query.isFetching}
-          onCheck={() => void query.refetch()}
-        />
       </PayColumn>
     );
   } else if (checkout) {
@@ -577,7 +580,10 @@ export function PaymentLinkPage({
         <PayGone
           tone="attention"
           title="This payment link isn’t available"
-          text="It may have expired, or the booking may have changed. Nothing was charged. Ask your artist for a new link."
+          text={
+            serverSaid(query.error) ??
+            "It may have expired, or the booking may have changed. Nothing was charged. Ask your artist for a new link."
+          }
         >
           <Button kind="white" big block onClick={() => void query.refetch()}>
             Try again

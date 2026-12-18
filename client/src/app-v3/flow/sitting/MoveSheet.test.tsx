@@ -9,12 +9,52 @@ const m = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   refetch: vi.fn(),
   calError: null as Error | null,
+  /** Starts the server would take; null: every quarter hour, so the rules here decide. */
+  serverStarts: null as number[] | null,
+  serverBusy: [] as any[],
+  serverError: null as any,
+  freeInputs: [] as any[],
+  freeRefetch: vi.fn(),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "mara", role: "artist" } }),
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    useQueries: (build: any) =>
+      build({
+        appointments: {
+          freeSlots: (input: any, opts: any) => ({ input, opts }),
+        },
+      }).map(({ input, opts }: any) => {
+        if (opts?.enabled === false || m.serverError)
+          return {
+            data: undefined,
+            error: opts?.enabled === false ? null : m.serverError,
+            dataUpdatedAt: 0,
+            isLoading: false,
+            refetch: m.freeRefetch,
+          };
+        m.freeInputs.push(input);
+        const slots: { start: string; end: string }[] = [];
+        for (let t = +input.from; t < +input.to; t += 15 * 60000)
+          if (!m.serverStarts || m.serverStarts.includes(t))
+            slots.push({
+              start: new Date(t).toISOString(),
+              end: new Date(t + input.minutes * 60000).toISOString(),
+            });
+        return {
+          data: {
+            timeZone: "Australia/Brisbane",
+            slots,
+            busy: m.serverBusy,
+          },
+          error: null,
+          dataUpdatedAt: 1,
+          isLoading: false,
+          refetch: m.freeRefetch,
+        };
+      }),
     appointments: {
       getArtistCalendar: {
         useQuery: () => ({
@@ -190,6 +230,11 @@ beforeEach(() => {
   ];
   m.refetch.mockClear();
   m.calError = null;
+  m.serverStarts = null;
+  m.serverBusy = [];
+  m.serverError = null;
+  m.freeInputs = [];
+  m.freeRefetch.mockClear();
   retry.mockClear();
   refresh.mockClear();
   onClose.mockClear();
@@ -345,10 +390,107 @@ describe("Move", () => {
     slide(/Slide to move to/);
     await send();
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "That time has just been taken"
+      "This time is already booked. Here are the free times now."
     );
     expect(m.refetch).toHaveBeenCalled();
+    expect(m.freeRefetch).toHaveBeenCalled();
     expect(screen.queryByText("Moved")).toBeNull();
+  });
+
+  it("shows the server's words when a move request or an offer holds the time, and reads the free times again", async () => {
+    m.answers.push(() => {
+      throw new Error(
+        "This time is held for a move request until Wed 3 Feb, 3:00 pm."
+      );
+    });
+    mount();
+    slide(/Slide to move to/);
+    await send();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This time is held for a move request until Wed 3 Feb, 3:00 pm. Here are the free times now."
+    );
+    expect(m.freeRefetch).toHaveBeenCalled();
+    expect(pressed()).toHaveLength(1);
+  });
+
+  it("suggests only the starts the server returned, asked for without the sitting being moved", () => {
+    m.serverStarts = [bne(9, 13), bne(10, 9)];
+    mount();
+    const group = screen.getByRole("group", { name: "Free times of 3 h" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map(b => b.textContent)
+    ).toEqual(["1:00 pm", "9:00 am"]);
+    expect(m.freeInputs[0]).toMatchObject({
+      minutes: 180,
+      excludeAppointmentId: 1,
+    });
+    expect(
+      m.freeInputs.every(
+        (q: any) => +q.to - +q.from <= 56 * 24 * 3600000 + 3600000
+      )
+    ).toBe(true);
+  });
+
+  it("keeps a time the server holds out of the suggestions", () => {
+    // a move request holds Monday 8 February, 9:00 am to noon
+    m.serverBusy = [
+      {
+        kind: "hold",
+        appointmentId: 5,
+        start: iso(bne(8, 9)),
+        end: iso(bne(8, 12)),
+        expiresAt: iso(bne(3, 9)),
+      },
+    ];
+    m.serverStarts = [bne(8, 9), bne(8, 13), bne(9, 9)];
+    mount();
+    const group = screen.getByRole("group", { name: "Free times of 3 h" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map(b => b.textContent)
+    ).toEqual(["1:00 pm", "9:00 am"]);
+  });
+
+  it("still suggests times from the calendar and hours when the server cannot say, and checks again", async () => {
+    // the practice preview answers this way for a read it does not know
+    m.serverError = {
+      message: "This control is not connected to practice",
+      data: { code: "BAD_REQUEST" },
+    };
+    mount();
+    expect(
+      screen.queryByText("Your free times could not be loaded.")
+    ).toBeNull();
+    const group = screen.getByRole("group", { name: "Free times of 3 h" });
+    // the rules here still hold: Friday is full and the weekend is closed
+    expect(group).not.toHaveTextContent("Fri 5 Feb");
+    expect(group).not.toHaveTextContent("Sat");
+    expect(within(group).queryAllByText("9:00 am").length).toBeGreaterThan(0);
+    expect(pressed()).toHaveLength(1);
+    expect(screen.getByText(/Held times could not be checked/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(m.freeRefetch).toHaveBeenCalled();
+    // the move can still be made; the server checks it when it is sent
+    slide(/Slide to move to/);
+    await send();
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("still lets a time be typed when the server has no working hours to judge by", () => {
+    m.serverError = {
+      message: "Set your working hours first",
+      data: { code: "PRECONDITION_FAILED" },
+    };
+    mount({ schedule: "{}" });
+    expect(
+      screen.queryByText("Your free times could not be loaded.")
+    ).toBeNull();
+    expect(
+      screen.getByText(/your working hours may not be set up/)
+    ).toBeTruthy();
   });
 
   it("asks the client to approve when the move takes a promotion away, then sends the request", async () => {

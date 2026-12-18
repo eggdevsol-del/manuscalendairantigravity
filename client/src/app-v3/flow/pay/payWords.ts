@@ -539,7 +539,7 @@ export interface Refusal {
 const SAID = [
   {
     kind: "gone" as const,
-    test: /no longer pending|no longer available|replaced|already recorded|already fully paid|already paid|temporarily held|refunded/i,
+    test: /no longer pending|no longer available|replaced|already recorded|already fully paid|already paid|already been (fully )?paid|no longer awaiting|not awaiting|no balance is left|could not be found|temporarily held|refunded/i,
   },
   {
     kind: "busy" as const,
@@ -552,18 +552,70 @@ const SAID = [
   { kind: "setup" as const, test: /payment setup|cannot accept a card/i },
 ];
 
+/** The tRPC error code of a failed call, if it has one. */
+export function errorCode(error: unknown): string | undefined {
+  const data =
+    error && typeof error === "object" && "data" in error
+      ? (error as { data?: { code?: unknown } }).data
+      : undefined;
+  return typeof data?.code === "string" ? data.code : undefined;
+}
+
+/**
+ * Refusals the server words for the client, with calm words for when it sends none. Its message is
+ * shown as given for these codes. An INTERNAL_SERVER_ERROR message is the server's general line,
+ * so the client sees the calm words for a payment instead.
+ */
+export const SERVER_WORDS: Readonly<Record<string, Refusal>> = {
+  CONFLICT: {
+    kind: "changed",
+    text: "This payment has just changed. Refresh to see what is still owed. Nothing was charged.",
+  },
+  PRECONDITION_FAILED: {
+    kind: "setup",
+    text: "Your artist has not finished setting up card payments yet. Nothing was charged. Message them to pay another way.",
+  },
+  NOT_FOUND: {
+    kind: "gone",
+    text: "This payment could not be found. Nothing was charged. Ask your artist for a new link.",
+  },
+};
+const NOT_THROUGH: Refusal = {
+  kind: "other",
+  text: "That did not go through. Nothing was charged. Try again in a moment.",
+};
+
+/**
+ * What the server said for a refusal it words itself (CONFLICT, PRECONDITION_FAILED, NOT_FOUND),
+ * else null. Never the general line of a server fault.
+ */
+export function serverSaid(error: unknown): string | null {
+  const code = errorCode(error);
+  if (!code || !(code in SERVER_WORDS)) return null;
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message: unknown }).message || "").trim()
+      : "";
+  return message || SERVER_WORDS[code].text;
+}
+
 /** A server refusal in calm words, read in order: "replaced ... do not pay again" is gone, not busy. The server's message is kept: it is written for the client. */
 export function refusalOf(error: unknown): Refusal {
+  const code = errorCode(error);
+  if (code === "INTERNAL_SERVER_ERROR") return NOT_THROUGH;
   const message =
     error && typeof error === "object" && "message" in error
       ? String((error as { message: unknown }).message || "")
       : typeof error === "string"
         ? error
         : "";
+  const calm = code ? SERVER_WORDS[code] : undefined;
   const text =
-    message.trim() || "That did not go through. Nothing was charged.";
+    message.trim() ||
+    calm?.text ||
+    "That did not go through. Nothing was charged.";
   const hit = SAID.find(s => s.test.test(text));
-  return { kind: hit?.kind ?? "other", text };
+  return { kind: hit?.kind ?? calm?.kind ?? "other", text };
 }
 
 /** The /pay/ checkout's error codes (funnel.createPaymentRequestCheckout) in words. */
@@ -591,6 +643,11 @@ export function requestCheckoutRefusal(code: string): Refusal {
       };
     case "already_paid":
       return { kind: "gone", text: "This payment is already paid." };
+    case "expired":
+      return {
+        kind: "gone",
+        text: "This payment link has lapsed. Nothing was charged. Ask your artist for a new link.",
+      };
     default:
       return {
         kind: "gone",

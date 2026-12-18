@@ -158,6 +158,14 @@ describe("what a message is", () => {
         metadata: '{"type":"reschedule_request","requestId":31}',
       })
     ).toEqual({ kind: "reschedule", requestId: 31 });
+    expect(
+      kindOf({
+        messageType: "system",
+        content: "Reminder sent: 2 forms to sign before the sitting.",
+        metadata:
+          '{"type":"forms_reminder","appointmentId":4,"pendingForms":2}',
+      })
+    ).toEqual({ kind: "forms", appointmentId: 4 });
   });
   it("tells photos, pills, requests and words apart", () => {
     const grid = kindOf({

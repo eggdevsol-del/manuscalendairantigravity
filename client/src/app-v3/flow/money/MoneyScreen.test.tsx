@@ -8,6 +8,14 @@ const m = vi.hoisted(() => ({
   answers: {} as Record<string, Answer>,
   native: false,
   monday: 0,
+  practice: null as null | { simulate: () => void },
+  // payment history: the pages read so far, whether more are left, and what was asked for
+  pages: [] as { entries: unknown[]; nextCursor: string | null }[],
+  hasNext: false,
+  ledgerInputs: [] as any[],
+  ledgerOptions: [] as any[],
+  fetchNext: vi.fn(),
+  sampleEnabled: [] as boolean[],
 }));
 vi.mock("@/lib/platform", () => ({ isNativeApp: () => m.native }));
 vi.mock("../sitting", () => ({ openSitting: vi.fn() }));
@@ -15,7 +23,7 @@ vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "me", name: "Jess Hartley" } }),
 }));
 vi.mock("@/features/practice/PracticeContext", () => ({
-  usePractice: () => null,
+  usePractice: () => m.practice,
 }));
 vi.mock("../../pages/SubscriptionCheckout", () => ({
   SubscriptionCheckoutSheet: () => null,
@@ -52,7 +60,38 @@ vi.mock("@/lib/trpc", () => {
       },
       payouts: {
         nextPayout: q("payout"),
-        payoutHistory: q("history"),
+        payoutHistory: {
+          useQuery: (_input: unknown, opts?: { enabled?: boolean }) => {
+            m.sampleEnabled.push(opts?.enabled !== false);
+            return answer("history");
+          },
+        },
+        ledgerHistory: {
+          useInfiniteQuery: (input: unknown, opts: any) => {
+            m.ledgerInputs.push(input);
+            m.ledgerOptions.push(opts);
+            const a = answer("ledger");
+            // as the server does: rows before a start the screen asks for are not sent
+            const from = (input as { from?: string }).from;
+            const pages = from
+              ? m.pages.map(page => ({
+                  ...page,
+                  entries: page.entries.filter(
+                    (e: any) =>
+                      new Date(e.createdAt.replace(" ", "T") + "Z") >=
+                      new Date(from)
+                  ),
+                }))
+              : m.pages;
+            return {
+              ...a,
+              data: a.isLoading || a.error ? undefined : { pages },
+              hasNextPage: m.hasNext,
+              isFetchingNextPage: false,
+              fetchNextPage: m.fetchNext,
+            };
+          },
+        },
         earningsBreakdown: q("earnings"),
         refundPreview: q("preview"),
         refundTransaction: mutation(),
@@ -140,6 +179,7 @@ const answers = (): Record<string, Answer> => ({
     },
   },
   history: { data: { entries: [], payouts: [], hasMore: false } },
+  ledger: { data: true },
   earnings: { data: { grossCents: 0, daily: [] } },
   status: { data: free },
   offer: { data: { amountCents: 9900 } },
@@ -167,6 +207,28 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   m.answers = answers();
   m.native = false;
+  m.practice = null;
+  m.pages = [{ entries: [], nextCursor: null }];
+  m.hasNext = false;
+  m.ledgerInputs = [];
+  m.ledgerOptions = [];
+  m.sampleEnabled = [];
+  m.fetchNext.mockClear();
+});
+
+const entry = (id: number, createdAt: string, o: object = {}) => ({
+  id,
+  type: "deposit",
+  amountCents: 10000,
+  platformFeeCents: 340,
+  artistFeeCents: 200,
+  netCents: 9800,
+  payoutStatus: "pending",
+  paymentMethod: "card",
+  createdAt,
+  stripePaymentId: `pi_${id}`,
+  clientName: `Client ${id}`,
+  ...o,
 });
 afterEach(() => {
   resetHeld();
@@ -194,36 +256,37 @@ describe("Money screen facts", () => {
     ).toBeTruthy();
   });
 
-  it("leaves cash out of what is not paid out yet when no bank is connected", () => {
+  it("shows the server's not paid out yet as it is, with cash already left out and shown in hand", () => {
+    // the server leaves the A$200 cash out; the screen takes nothing more off
     m.answers.payout = {
-      data: { connected: false, pendingAmountCents: 70000 },
+      data: { connected: false, pendingAmountCents: 50000 },
     };
-    m.answers.history = {
-      data: {
+    m.pages = [
+      {
         entries: [
-          {
-            id: 7,
+          entry(7, "2026-12-16 04:00:00", {
             type: "balance",
             amountCents: 20000,
             platformFeeCents: 0,
             artistFeeCents: 0,
             netCents: 20000,
-            payoutStatus: "pending",
             paymentMethod: "cash",
-            createdAt: "2026-12-16 04:00:00",
             stripePaymentId: "manual_1",
             clientName: "Ava Rossi",
-          },
+          }),
         ],
-        payouts: [],
-        hasMore: false,
+        nextCursor: null,
       },
-    };
+    ];
     mount();
     expect(facts().getByText("Not paid out yet")).toBeTruthy();
     expect(shows("A$500")).toBe(true);
+    expect(shows("A$300")).toBe(false);
     expect(facts().getByText(/Cash not included/)).toBeTruthy();
     expect(facts().getByRole("link", { name: "Connect bank" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Ava Rossi, Balance, .*In hand/ })
+    ).toBeTruthy();
   });
 
   it("does not say Connect bank or show A$0 while the balance loads or Stripe fails", () => {
@@ -286,6 +349,132 @@ describe("Money screen facts", () => {
     expect(screen.queryByText(/after fees, to/)).toBeNull();
     expect(shows("A$980")).toBe(false);
     expect(screen.getByText("Could not load all of your money.")).toBeTruthy();
+  });
+});
+
+describe("Money screen payment history", () => {
+  it("reads the ledger up to the end of this week, in local time, and never the Stripe payout list", () => {
+    mount();
+    const input = m.ledgerInputs[0];
+    // no start, so the pages walk back past the river's eight weeks
+    expect(input.from).toBeUndefined();
+    expect(new Date(input.to).getTime()).toBe(new Date(2026, 11, 21).getTime());
+    expect(input.limit).toBe(50);
+    expect(input.cursor).toBeUndefined();
+    expect(m.ledgerOptions[0].enabled).toBe(true);
+    expect(
+      m.ledgerOptions[0].getNextPageParam({ entries: [], nextCursor: "abc" })
+    ).toBe("abc");
+    expect(
+      m.ledgerOptions[0].getNextPageParam({ entries: [], nextCursor: null })
+    ).toBeUndefined();
+    expect(m.sampleEnabled.every(on => !on)).toBe(true);
+  });
+
+  it("opens the list with Show more, then reads the next page with the next Show more", () => {
+    m.pages = [
+      {
+        entries: Array.from({ length: 8 }, (_, i) =>
+          entry(20 - i, `2026-12-${String(16 - i).padStart(2, "0")} 01:00:00`)
+        ),
+        nextCursor: "page2",
+      },
+    ];
+    m.hasNext = true;
+    mount();
+    const recent = () =>
+      screen
+        .getAllByRole("button", { name: /^Client \d+, Deposit/ })
+        .filter(b =>
+          b
+            .closest(".tf-money-section")
+            ?.textContent?.includes("Recent payments")
+        );
+    expect(recent()).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(recent()).toHaveLength(8);
+    expect(m.fetchNext).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(m.fetchNext).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Show fewer" })).toBeTruthy();
+  });
+
+  it("lists a quiet artist's payments from before the river's eight weeks", () => {
+    // the last payment was more than ten weeks ago
+    m.pages = [
+      {
+        entries: [
+          entry(4, "2026-10-01 01:00:00"),
+          entry(3, "2026-09-20 01:00:00"),
+        ],
+        nextCursor: null,
+      },
+    ];
+    mount();
+    expect(screen.queryByText(/No payments yet/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Client 4,/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Client 3,/ })).toBeTruthy();
+  });
+
+  it("appends the next page's rows to the list", () => {
+    m.pages = [
+      { entries: [entry(9, "2026-12-16 01:00:00")], nextCursor: "page2" },
+      {
+        entries: [
+          entry(9, "2026-12-16 01:00:00"),
+          entry(8, "2026-12-15 01:00:00"),
+        ],
+        nextCursor: null,
+      },
+    ];
+    mount();
+    expect(screen.getAllByRole("button", { name: /^Client 9,/ })).toHaveLength(
+      1
+    );
+    expect(screen.getByRole("button", { name: /^Client 8,/ })).toBeTruthy();
+  });
+
+  it("offers older payments for a week the pages read so far do not reach", () => {
+    m.pages = [
+      { entries: [entry(9, "2026-12-16 01:00:00")], nextCursor: "page2" },
+    ];
+    m.hasNext = true;
+    mount();
+    // one week back on the river, from the keyboard
+    fireEvent.keyDown(
+      screen.getByRole("slider", { name: "Week on the money river" }),
+      {
+        key: "ArrowLeft",
+      }
+    );
+    expect(
+      screen.getByText("This week is older than the payments read so far.")
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load older payments" })
+    );
+    expect(m.fetchNext).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when payment history could not be read, and tries again", () => {
+    m.answers.ledger = { error: new Error("down") };
+    mount();
+    expect(screen.getByText("Could not load your payments.")).toBeTruthy();
+  });
+
+  it("keeps practice on its sample payments", () => {
+    m.practice = { simulate: vi.fn() };
+    m.answers.history = {
+      data: {
+        entries: [entry(5, "2026-12-16 01:00:00")],
+        payouts: [],
+        hasMore: false,
+      },
+    };
+    mount();
+    expect(m.ledgerOptions[0].enabled).toBe(false);
+    expect(m.sampleEnabled[0]).toBe(true);
+    expect(screen.getByRole("button", { name: /^Client 5,/ })).toBeTruthy();
   });
 });
 

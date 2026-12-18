@@ -35,7 +35,7 @@ import {
   type RiverSitting,
   type WaitlistRow,
 } from "./riverDays";
-import type { NamedService } from "./useRiverData";
+import { useServerFreeTime, type NamedService } from "./useRiverData";
 import "./calendar.css";
 
 const HOUR = 3600000;
@@ -499,6 +499,25 @@ function WaitlistCard(
     now + offerHours(block.start, now) * HOUR
   );
 
+  // what the server holds over this time now: a booking, a held move request, another offer
+  const minutes = option?.minutes ?? 0;
+  const server = useServerFreeTime({
+    from: block.start,
+    to: Math.max(block.end, block.start + 15 * 60000),
+    minutes: Math.max(15, minutes),
+    enabled: minutes > 0,
+  });
+  const clash = useMemo(() => {
+    const end = block.start + minutes * 60000;
+    return (
+      server.held.find(
+        b =>
+          Date.parse(String(b.start)) < end &&
+          Date.parse(String(b.end)) > block.start
+      ) ?? null
+    );
+  }, [server.held, block.start, minutes]);
+  const [refused, setRefused] = useState<string | null>(null);
   const offer = trpc.waitlist.offer.useMutation();
   const bar = useRef<SlideBarHandle>(null);
   const [sending, setSending] = useState<OfferVars | null>(null);
@@ -525,12 +544,17 @@ function WaitlistCard(
     onUndo: () => bar.current?.reset(),
     onError: error => {
       bar.current?.reset();
+      const words = String((error as { message?: unknown })?.message ?? "");
       if (
-        /already booked/i.test(
-          String((error as { message?: unknown })?.message ?? "")
+        /already booked|held for a move request|held for another client|offered to someone on your waitlist/i.test(
+          words
         )
-      )
+      ) {
+        // the server says what holds the time; the day and the free times are read again
+        setRefused(words);
+        void server.refetch();
         void p.onConflict();
+      }
     },
     onDone: () => {
       void Promise.resolve(p.onOffered()).finally(() => setSending(null));
@@ -562,7 +586,8 @@ function WaitlistCard(
       </Card>
     );
 
-  const ready = !!picked && !!option && deposit >= 100 && estimate >= 100;
+  const ready =
+    !!picked && !!option && deposit >= 100 && estimate >= 100 && !clash;
   return (
     <Card className="tf-fill-card tf-fill-wait">
       <CardHead
@@ -651,6 +676,17 @@ function WaitlistCard(
             The offer is open until {scheduling.whenLabel(expiresAt, zone, now)}
             . Nothing is charged unless they take it.
           </p>
+          {refused || clash ? (
+            <p className="tf-sub tf-fill-note" role="alert">
+              {refused && !clash
+                ? refused
+                : `${scheduling.busyLabel(clash!, zone, now)}, ${fullRange(
+                    Date.parse(String(clash!.start)),
+                    Date.parse(String(clash!.end)),
+                    zone
+                  )}. Choose a shorter offer or another time.`}
+            </p>
+          ) : null}
           <SlideBar
             ref={bar}
             label={

@@ -1,13 +1,60 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
   clientOffers,
   paymentLedger,
   sessionPlans,
   sessionPlanItems,
+  supplierOrders,
 } from "../../drizzle/schema";
 import { getDb } from "./core";
 import { stripe } from "./stripe";
+
+/** Refund states that mean money may still be on its way back to the client. */
+const IN_FLIGHT = ["pending", "requires_action"];
+/** Refund states that sent nothing: another refund may be asked for. */
+const UNSUCCESSFUL = ["failed", "canceled"];
+export const REFUND_ON_ITS_WAY = "A refund for this payment is already on its way.";
+
+/**
+ * Reads every refund of a charge, newest first. Refuses (CONFLICT) while one is pending or needs the
+ * client's bank, so a second refund is never asked for while the first can still land. Returns the newest
+ * refund Stripe turned down or cancelled, which keys a fresh attempt.
+ */
+export async function assertNoRefundInFlight(
+  chargeId: string
+): Promise<{ lastUnsuccessfulRefundId: string | null }> {
+  let lastUnsuccessfulRefundId: string | null = null;
+  let startingAfter: string | undefined;
+  for (;;) {
+    const page = await stripe.refunds.list({
+      charge: chargeId,
+      limit: 20,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    for (const refund of page.data) {
+      if (IN_FLIGHT.includes(refund.status || ""))
+        throw new TRPCError({ code: "CONFLICT", message: REFUND_ON_ITS_WAY });
+      if (!lastUnsuccessfulRefundId && UNSUCCESSFUL.includes(refund.status || ""))
+        lastUnsuccessfulRefundId = refund.id;
+    }
+    if (!page.has_more || !page.data.length) break;
+    startingAfter = page.data[page.data.length - 1].id;
+  }
+  return { lastUnsuccessfulRefundId };
+}
+
+/**
+ * Two taps in the same state share a key, so Stripe makes one refund. Once a refund is refunded, turned
+ * down or cancelled the state (amount refunded, newest unsuccessful refund) moves on and so does the key.
+ */
+export function artistRefundIdempotencyKey(
+  chargeId: string,
+  alreadyRefundedCents: number,
+  lastUnsuccessfulRefundId: string | null
+): string {
+  return `artist-refund:${chargeId}:${alreadyRefundedCents}:${lastUnsuccessfulRefundId || "none"}`;
+}
 
 /** Preview the whole original charge, including its fee and every bundled session. */
 export async function previewArtistRefund(artistId: string, ledgerId: number) {
@@ -31,6 +78,29 @@ export async function previewArtistRefund(artistId: string, ledgerId: number) {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: "This transaction cannot be refunded here.",
+    });
+  // A store_order row can be the artist's own purchase from a supplier: that is not theirs to refund.
+  let supplyOrderId: unknown = null;
+  try {
+    supplyOrderId = entry.metadata ? JSON.parse(entry.metadata)?.supplierOrderId : null;
+  } catch {}
+  const supplyOrder =
+    entry.transactionType === "store_order"
+      ? supplyOrderId ||
+        (await db.query.supplierOrders.findFirst({
+          where: and(
+            eq(supplierOrders.artistId, artistId),
+            or(
+              eq(supplierOrders.stripePaymentIntentId, entry.stripePaymentId),
+              eq(supplierOrders.stripeCheckoutSessionId, entry.stripePaymentId)
+            )
+          ),
+        }))
+      : null;
+  if (supplyOrder)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "This is a supply order you paid for. The supplier handles its refunds.",
     });
   const payment = entry.stripePaymentId.startsWith("pi_")
     ? await stripe.paymentIntents.retrieve(entry.stripePaymentId)
@@ -124,6 +194,12 @@ export async function requestArtistRefund(
   expectedAmountCents: number
 ) {
   const preview = await previewArtistRefund(artistId, ledgerId);
+  // Asked first: Stripe counts a pending refund in amount_refunded until it fails, so while one is on its
+  // way nothing seems left to refund. Never a second refund while one can still land; a refund Stripe
+  // turned down may be asked for again.
+  const { lastUnsuccessfulRefundId } = await assertNoRefundInFlight(
+    preview.chargeId
+  );
   if (preview.amountCents <= 0)
     throw new TRPCError({
       code: "CONFLICT",
@@ -144,7 +220,11 @@ export async function requestArtistRefund(
       metadata: { artistId, ledgerId: String(ledgerId) },
     },
     {
-      idempotencyKey: `artist-refund:${preview.chargeId}:${preview.alreadyRefundedCents}`,
+      idempotencyKey: artistRefundIdempotencyKey(
+        preview.chargeId,
+        preview.alreadyRefundedCents,
+        lastUnsuccessfulRefundId
+      ),
     }
   );
   // charge.refunded is the only writer of refund ledger and booking adjustments.

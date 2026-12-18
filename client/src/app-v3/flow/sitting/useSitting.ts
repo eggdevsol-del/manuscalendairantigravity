@@ -99,10 +99,12 @@ export function useSitting(ref: SittingRef) {
     [ref.appointmentId, row, summary.data, artistZone, now]
   );
   const utils = trpc.useUtils();
+  // every appointments read: the calendar and the free times and busy ranges (freeSlots) that Move,
+  // the calendar's pick mode and the river draw, so a moved sitting frees its old time everywhere
   const refresh = useCallback(
     () =>
       Promise.all([
-        utils.appointments.getArtistCalendar.invalidate(),
+        utils.appointments.invalidate(),
         utils.projects.summary.invalidate(),
       ]),
     [utils]

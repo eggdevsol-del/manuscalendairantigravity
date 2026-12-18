@@ -3,16 +3,24 @@ import {
   requireHoursConfirmed,
 } from "../services/businessHoursGuard";
 import { artistCanAcceptPayments } from "../services/artistPaymentReadiness";
-import { PAYMENT_TIERS, roundCents } from "../../shared/fees";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { z } from "zod";
-import { and, eq, desc, lt, gt, ne } from "drizzle-orm";
+import { and, eq, desc } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
 import { withDatabaseTransaction, getDb } from "../services/core";
 import { requireArtist, requireConversationAccess } from "../services/access";
 import * as schema from "../../drizzle/schema";
-import { calculateTransactionFees, resolvePaymentTier } from "../domain/fees";
+import {
+  calculateTransactionFees,
+  requireTierDeposit,
+  resolvePaymentTier,
+} from "../domain/fees";
+import {
+  conflictMessage,
+  firstBusyConflict,
+  WRITER_KINDS,
+} from "../services/busyTime";
 import { assertOfferAvailable } from "../domain/waitlist";
 const mysql = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
 const rowId = z.object({ id: z.number().int().positive() });
@@ -151,20 +159,7 @@ export const waitlistRouter = router({
         const settings = await db.query.artistSettings.findFirst({
           where: eq(schema.artistSettings.userId, ctx.user.id),
         });
-        const tier = await effectivePaymentTier(settings);
-        if (
-          !PAYMENT_TIERS[tier].depositCustomisable &&
-          input.depositCents !==
-            roundCents(
-              (input.estimateCents *
-                PAYMENT_TIERS[tier].defaultDepositPercent) /
-                100
-            )
-        )
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "Free plan deposits must be 25% of the session estimate.",
-          });
+        requireTierDeposit(await effectivePaymentTier(settings), [input]);
         const start = new Date(input.startsAt),
           end = new Date(+start + input.durationMinutes * 60000),
           expiry = new Date(
@@ -182,22 +177,15 @@ export const waitlistRouter = router({
           input.confirmedOutsideHours,
           input.timeZone
         );
-        const overlaps = await db
-          .select({ id: schema.appointments.id })
-          .from(schema.appointments)
-          .where(
-            and(
-              eq(schema.appointments.artistId, ctx.user.id),
-              ne(schema.appointments.status, "cancelled"),
-              lt(schema.appointments.startTime, mysql(end)),
-              gt(schema.appointments.endTime, mysql(start))
-            )
-          )
-          .limit(1);
-        if (overlaps.length)
+        // the checks every write makes: sittings and held move requests
+        const clash = await firstBusyConflict(db, ctx.user.id, start, end, {
+          kinds: WRITER_KINDS,
+          excludeEntryIds: [entry.id],
+        });
+        if (clash)
           throw new TRPCError({
             code: "CONFLICT",
-            message: "That time is already booked.",
+            message: conflictMessage(clash, settings?.timeZone),
           });
         await db
           .update(schema.waitlistEntries)
@@ -260,19 +248,14 @@ export const waitlistRouter = router({
               entry.durationMinutes! * 60000
           )
         );
-      const conflicts = await db
-        .select({ id: schema.appointments.id })
-        .from(schema.appointments)
-        .where(
-          and(
-            eq(schema.appointments.artistId, entry.artistId),
-            ne(schema.appointments.status, "cancelled"),
-            lt(schema.appointments.startTime, end),
-            gt(schema.appointments.endTime, startsAt)
-          )
-        )
-        .limit(1);
-      if (conflicts.length)
+      const clash = await firstBusyConflict(
+        db,
+        entry.artistId,
+        new Date(startsAt.replace(" ", "T") + "Z"),
+        new Date(end.replace(" ", "T") + "Z"),
+        { kinds: WRITER_KINDS, excludeEntryIds: [entry.id] }
+      );
+      if (clash)
         throw new TRPCError({
           code: "CONFLICT",
           message:

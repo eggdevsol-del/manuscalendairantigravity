@@ -1,4 +1,5 @@
 import { desc, eq, and, lt, sql } from "drizzle-orm";
+import { TRPCError } from "@trpc/server";
 import {
   consultations,
   conversations,
@@ -22,7 +23,10 @@ export async function createConsultation(
       !consultation.clientId ||
       consultation.clientId === consultation.artistId
     )
-      throw new Error("Choose another artist to send a booking request.");
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "Choose another artist to send a booking request.",
+      });
     // Serialize thread creation for this artist so concurrent requests reuse one thread.
     const [artist] = await db
       .select({ id: users.id, role: users.role })
@@ -31,7 +35,10 @@ export async function createConsultation(
       .limit(1)
       .for("update");
     if (!artist || !["artist", "admin"].includes(artist.role))
-      throw new Error("This artist is not available for booking requests.");
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "This artist is not available for booking requests.",
+      });
     const conversation = await db.query.conversations.findFirst({
       where: and(
         eq(conversations.artistId, consultation.artistId),

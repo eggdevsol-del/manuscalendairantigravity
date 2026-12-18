@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { usePractice } from "@/features/practice/PracticeContext";
 import { trpc } from "@/lib/trpc";
 import { PAYMENT_TIERS, resolvePaymentTier } from "@shared/fees";
 import { MoneyRiver } from "../../design/MoneyRiver";
@@ -24,6 +25,8 @@ import { openSitting } from "../sitting";
 import {
   bookedAheadCents,
   daysBack,
+  historyRange,
+  mergeEntryPages,
   mondayOf,
   moneyWeeks,
   planFeeWords,
@@ -40,9 +43,11 @@ import { PlanCard } from "./PlanCard";
 import { StillToCollect } from "./StillToCollect";
 import "./money.css";
 
-/* Enough payments for the eight weeks of most artists. Each call also lists as many Stripe payouts, so
-   Money keeps it smaller than Payment history's 100. */
-const HISTORY_LIMIT = 40;
+/* Payments are read a page at a time from the ledger for the weeks the river shows (no Stripe call);
+   Show more reads the next, older page. */
+const PAGE = 50;
+/* Practice sample data answers the older payment list only, so practice reads this many from it. */
+const PRACTICE_LIMIT = 40;
 const SHOWN = 6;
 const WEEK_LIMIT = 4;
 /** How far back finished sittings are looked at for what is still to collect. */
@@ -225,7 +230,20 @@ export function MoneyScreen() {
     timeZone: zone,
   });
   const balance = trpc.payouts.nextPayout.useQuery();
-  const history = trpc.payouts.payoutHistory.useQuery({ limit: HISTORY_LIMIT });
+  const practice = usePractice();
+  const range = useMemo(() => historyRange(monday), [monday]);
+  const ledger = trpc.payouts.ledgerHistory.useInfiniteQuery(
+    { ...range, limit: PAGE },
+    {
+      enabled: !practice,
+      getNextPageParam: last => last.nextCursor ?? undefined,
+    }
+  );
+  const sample = trpc.payouts.payoutHistory.useQuery(
+    { limit: PRACTICE_LIMIT },
+    { enabled: !!practice }
+  );
+  const history = practice ? sample : ledger;
   const status = trpc.billing.subscriptionStatus.useQuery();
   const calendar = trpc.appointments.getArtistCalendar.useQuery(
     { artistId: user?.id ?? "", startDate: ahead.start, endDate: ahead.end },
@@ -257,18 +275,29 @@ export function MoneyScreen() {
     () => readCalendar((calendar.data ?? []) as never[]).sittings,
     [calendar.data]
   );
-  const h = history.data as
-    | { entries?: unknown[]; error?: string; hasMore?: boolean }
+  const sampleData = sample.data as
+    | { entries?: unknown[]; error?: string }
     | undefined;
-  const payments = useMemo(
-    () => readPayments((h?.entries ?? []) as never[]),
-    [h?.entries]
+  const entries = useMemo(
+    () =>
+      practice
+        ? (sampleData?.entries ?? [])
+        : mergeEntryPages(ledger.data?.pages ?? []),
+    [practice, sampleData?.entries, ledger.data?.pages]
   );
-  // the list holds the newest HISTORY_LIMIT payments; an older week may be cut short
+  const historyError = practice ? sampleData?.error : undefined;
+  const payments = useMemo(() => readPayments(entries as never[]), [entries]);
+  // older payments are still to be read: a week before the oldest one read may be cut short
+  const hasMore = practice
+    ? entries.length >= PRACTICE_LIMIT
+    : !!ledger.hasNextPage;
+  const loadingMore = !practice && ledger.isFetchingNextPage;
+  const loadMore = () => {
+    if (!practice && ledger.hasNextPage && !ledger.isFetchingNextPage)
+      void ledger.fetchNextPage();
+  };
   const oldest =
-    (h?.entries?.length ?? 0) >= HISTORY_LIMIT && payments.length
-      ? payments[payments.length - 1].at
-      : null;
+    hasMore && payments.length ? payments[payments.length - 1].at : null;
   const weeks = moneyWeeks({
     daily: daily.data?.daily ?? [],
     sittings: upcoming,
@@ -286,7 +315,7 @@ export function MoneyScreen() {
           arrival: new Date(live.nextPayoutArrivalDate).getTime(),
         }
       : null;
-  const partial = oldest != null && oldest > chosen.start;
+  const partial = hasMore && (oldest == null || oldest > chosen.start);
   const words = weekWords(chosen, { tier, payout, partial, now });
   const usesBooked =
     chosen.offset > 0 ||
@@ -301,11 +330,8 @@ export function MoneyScreen() {
   const aheadTo = fmtDate(weeks[weeks.length - 1].end - 86400000).slice(4);
   const loading = daily.isLoading || calendar.isLoading || status.isLoading;
   const failed = daily.error || calendar.error || before.error || status.error;
-  // with no bank connected the server adds up every unpaid ledger row, cash and bank transfers
-  // included; those are already with the artist, so the ones listed here are taken off
-  const offPlatformCents = payments
-    .filter(p => p.offPlatform && !p.isRefund && p.payoutStatus === "pending")
-    .reduce((sum, p) => sum + p.netCents, 0);
+  // the server leaves cash and bank transfers out of what is not paid out yet; say so when some are listed
+  const inHand = payments.some(p => p.offPlatform && !p.isRefund);
 
   const refresh = () => {
     void status.refetch();
@@ -395,11 +421,9 @@ export function MoneyScreen() {
         <PayoutFact
           query={balance}
           ledgerCents={
-            b && !b.connected && !b.error
-              ? Math.max(0, (b.pendingAmountCents ?? 0) - offPlatformCents)
-              : 0
+            b && !b.connected && !b.error ? (b.pendingAmountCents ?? 0) : 0
           }
-          cashLeftOut={offPlatformCents > 0}
+          cashLeftOut={inHand}
           payout={payout}
         />
         {owedError ? (
@@ -459,6 +483,8 @@ export function MoneyScreen() {
         onPayment={setPayment}
         partial={partial}
         known={known}
+        onLoadMore={hasMore && !practice ? loadMore : undefined}
+        loadingMore={loadingMore}
       />
 
       <section className="tf-money-section">
@@ -484,7 +510,7 @@ export function MoneyScreen() {
             <p className="tf-sub" role="status">
               Loading your payments
             </p>
-          ) : history.error || h?.error ? (
+          ) : history.error || historyError ? (
             <div className="tf-money-empty" role="alert">
               <p className="tf-sub">Could not load your payments.</p>
               <Button small onClick={() => void history.refetch()}>
@@ -502,11 +528,26 @@ export function MoneyScreen() {
               onOpen={setPayment}
             />
           )}
-          {payments.length > SHOWN ? (
+          {!history.isLoading &&
+          !history.error &&
+          (payments.length > SHOWN || (more && hasMore && !practice)) ? (
             <div className="tf-money-more">
-              <Button kind="quiet" small onClick={() => setMore(v => !v)}>
-                {more ? "Show fewer" : "Show more"}
-              </Button>
+              {/* the first Show more opens the list; later ones read the next, older page */}
+              {!more || (hasMore && !practice) ? (
+                <Button
+                  kind="quiet"
+                  small
+                  disabled={loadingMore}
+                  onClick={() => (more ? loadMore() : setMore(true))}
+                >
+                  {loadingMore ? "Loading more" : "Show more"}
+                </Button>
+              ) : null}
+              {more ? (
+                <Button kind="quiet" small onClick={() => setMore(false)}>
+                  Show fewer
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </Card>
@@ -567,6 +608,8 @@ function WeekSection({
   onPayment,
   partial,
   known,
+  onLoadMore,
+  loadingMore = false,
 }: {
   w: MoneyWeek;
   now: number;
@@ -577,7 +620,18 @@ function WeekSection({
   partial: boolean;
   /** The plan is read, so booked money after its fee can be shown. */
   known: boolean;
+  /** Reads the next, older page of payments, when there is one. */
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
 }) {
+  const older =
+    partial && onLoadMore ? (
+      <div className="tf-money-more">
+        <Button kind="quiet" small disabled={loadingMore} onClick={onLoadMore}>
+          {loadingMore ? "Loading more" : "Load older payments"}
+        </Button>
+      </div>
+    ) : null;
   const showAll = (count: number) =>
     count > WEEK_LIMIT ? (
       <div className="tf-money-more">
@@ -604,7 +658,7 @@ function WeekSection({
           {!w.payments.length ? (
             <p className="tf-sub">
               {partial
-                ? `This week is older than the ${HISTORY_LIMIT} payments listed here. Payment history has the rest.`
+                ? "This week is older than the payments read so far."
                 : "Nothing came in that week."}
             </p>
           ) : (
@@ -617,7 +671,7 @@ function WeekSection({
               {showAll(w.payments.length)}
               {partial ? (
                 <p className="tf-money-note">
-                  Payment history has the full week.
+                  Older payments from this week are still to be read.
                 </p>
               ) : fee > 0 ? (
                 <p className="tf-money-note">
@@ -627,6 +681,7 @@ function WeekSection({
               ) : null}
             </>
           )}
+          {older}
         </Card>
       </section>
     );

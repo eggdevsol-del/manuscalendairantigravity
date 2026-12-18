@@ -45,6 +45,23 @@ import {
   type RequestPhoto,
 } from "./request";
 
+/**
+ * A refusal that sending again cannot change: the booking page is gone (NOT_FOUND), or the artist
+ * is not taking requests (CONFLICT). The server's own words, or calm ones when it sends none.
+ */
+export function finalRefusal(error: unknown): string | null {
+  const e = error as { data?: { code?: unknown }; message?: unknown } | null;
+  const code = typeof e?.data?.code === "string" ? e.data.code : undefined;
+  const said = typeof e?.message === "string" ? e.message.trim() : "";
+  if (code === "NOT_FOUND")
+    return said && said !== "NOT_FOUND"
+      ? readableError(said)
+      : "This booking page could not be found.";
+  if (code === "CONFLICT" && /not available/i.test(said))
+    return readableError(said);
+  return null;
+}
+
 export interface RequestArtist {
   id: string;
   displayName: string;
@@ -336,6 +353,8 @@ function RequestForm({
   const [seen, setSeen] = useState<Partial<Record<Missing, boolean>>>({});
   const [photoError, setPhotoError] = useState("");
   const [error, setError] = useState("");
+  // the refusal will not change by sending again, so the foot does not invite it
+  const [final, setFinal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [nudge, setNudge] = useState(0);
@@ -411,6 +430,7 @@ function RequestForm({
     busyRef.current = true;
     setBusy(true);
     setError("");
+    setFinal(false);
     try {
       // photos go up at Send, one at a time; a photo already up is not sent twice on a retry
       const files = draft.photos.filter(p => p.kind === "file");
@@ -510,10 +530,13 @@ function RequestForm({
         });
       }
     } catch (e) {
+      const closed = finalRefusal(e);
+      setFinal(!!closed);
       setError(
-        e instanceof Error && e.message
-          ? readableError(e)
-          : "Couldn’t send your request."
+        closed ??
+          (e instanceof Error && e.message
+            ? readableError(e)
+            : "Couldn’t send your request.")
       );
     } finally {
       busyRef.current = false;
@@ -889,8 +912,9 @@ function RequestForm({
       <SheetFoot className="pa-send">
         {error ? (
           <p role="alert" className="pa-error">
-            {error} Your details are still here, and sending again will not make
-            a second request.
+            {final
+              ? `${error} Your details are still here. Check the link with ${first}, or ask them how to book.`
+              : `${error} Your details are still here, and sending again will not make a second request.`}
           </p>
         ) : null}
         <button

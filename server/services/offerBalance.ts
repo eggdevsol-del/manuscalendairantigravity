@@ -13,11 +13,18 @@ import { stripe } from "./stripe";
 import { calculateTransactionFees } from "../domain/fees";
 import { effectivePaymentTier } from "./paymentEntitlements";
 import { withDatabaseTransaction } from "./core";
+import { paymentRequestLapsed } from "./paymentRequestClose";
 const now = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 const iso = (v: string) => (v.includes("T") ? v : v.replace(" ", "T") + "Z");
 const fail = (message: string): never => {
   throw new TRPCError({ code: "CONFLICT", message });
 };
+const LAPSED_LINK =
+  "This payment link has lapsed. Ask your artist for a new link.";
+/** A payment request past its 48 hours, or already closed as expired: it cannot be paid any more. */
+const requestLapsed = (request: any) =>
+  request.status === "expired" ||
+  (request.status === "pending" && paymentRequestLapsed(request));
 export const bookingAmounts = (b: any) => {
   const expected = b.totalExpectedAmountCents ?? (b.price || 0) * 100;
   const paid =
@@ -53,6 +60,13 @@ async function balanceQuote(
       .from(s.paymentRequests)
       .where(eq(s.paymentRequests.id, requestId))
       .for("update");
+    if (
+      request &&
+      request.appointmentId === b.id &&
+      request.clientId === b.clientId &&
+      requestLapsed(request)
+    )
+      fail(LAPSED_LINK);
     if (
       !request ||
       request.appointmentId !== b.id ||
@@ -273,6 +287,16 @@ export async function startOfferBalance(
       fail("Payment is confirming. Do not pay again.");
     if (p.status === "canceled")
       fail("Cancel this checkout before starting again.");
+    if (active.requestId) {
+      // the link this checkout pays may have lapsed since it was opened: read it again under the
+      // lock (appointment, then payment_requests) and never hand back a checkout for a lapsed link
+      const [request] = await db
+        .select()
+        .from(s.paymentRequests)
+        .where(eq(s.paymentRequests.id, active.requestId))
+        .for("update");
+      if (!request || requestLapsed(request)) fail(LAPSED_LINK);
+    }
     return {
       ...JSON.parse(active.quoteJson),
       clientSecret: p.client_secret,

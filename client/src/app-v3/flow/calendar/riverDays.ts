@@ -117,12 +117,84 @@ export interface RiverSitting {
   row: Row;
 }
 
-/** Time blocked by a connected calendar: it takes room in the day but is nobody's sitting. */
+/**
+ * Time that takes room in the day but is not a booked sitting: an event from a connected calendar
+ * (no kind), a quote waiting for its deposit ("pending"), or a time held for a move request ("hold").
+ * The server holds the last two too, so free time never lights up under them.
+ */
 export interface RiverBusy {
   key: string;
   title: string;
   start: number;
   end: number;
+  kind?: "external" | "pending" | "hold";
+  /** Whose it is, for a quote: the client's first name. */
+  who?: string;
+  planId?: number;
+  conversationId?: number | null;
+}
+
+/** A row of sessionPlans.artistBoard: one proposed sitting of a quote still waiting for a deposit. */
+export interface BoardRow {
+  planId: number;
+  conversationId?: number | null;
+  clientName?: string | null;
+  sessionIndex: number;
+  startsAt: string;
+  durationMinutes: number;
+}
+
+/**
+ * Quotes waiting for a deposit as the river draws them: one block per proposed sitting, known by its
+ * plan and sitting, so the same quote from two overlapping queries is drawn once.
+ */
+export function readBoard(rows: readonly BoardRow[] | undefined): RiverBusy[] {
+  const out = new Map<string, RiverBusy>();
+  for (const row of rows ?? []) {
+    const start = ms(row.startsAt);
+    const minutes = Number(row.durationMinutes) || 0;
+    if (!Number.isFinite(start) || minutes <= 0) continue;
+    const key = `plan:${row.planId}:${row.sessionIndex}`;
+    out.set(key, {
+      key,
+      kind: "pending",
+      title: "Waiting for a deposit",
+      who: firstName(row.clientName),
+      planId: row.planId,
+      conversationId: row.conversationId ?? null,
+      start,
+      end: start + minutes * MIN,
+    });
+  }
+  return [...out.values()].sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Times the server holds for a move request, from appointments.freeSlots' busy ranges, as the river
+ * draws them: "Held until Thu 14 Jan, 3:00 pm". Sittings, offers and connected-calendar events in the
+ * same answer are left out: the river already draws those from their own rows.
+ */
+export function readHolds(
+  rows: readonly scheduling.ServerBusy[] | undefined,
+  zone: string,
+  now: number
+): RiverBusy[] {
+  const out = new Map<string, RiverBusy>();
+  for (const row of rows ?? []) {
+    if (row.kind !== "hold") continue;
+    const start = ms(row.start as string);
+    const end = ms(row.end as string);
+    if (!Number.isFinite(start) || !(end > start)) continue;
+    const key = `hold:${row.appointmentId ?? ""}:${start}`;
+    out.set(key, {
+      key,
+      kind: "hold",
+      title: scheduling.busyLabel(row, zone, now),
+      start,
+      end,
+    });
+  }
+  return [...out.values()].sort((a, b) => a.start - b.start);
 }
 
 function toSitting(row: Row): RiverSitting {
@@ -189,6 +261,21 @@ export function readRows(rows: readonly Row[]): {
       const title = String(row.title || "Busy");
       const key = `${start}|${end}|${title}`;
       busy.set(key, { key, title, start, end });
+    } else if (row.status === "pending") {
+      // an older proposed time the client has not paid for: it holds the time, but it is not booked,
+      // so it is never a sitting and never counted in the money
+      const end = row.endTime ? ms(row.endTime) : start + 2 * HOUR;
+      if (!(end > start)) continue;
+      const key = `appt:${Number(row.id)}`;
+      busy.set(key, {
+        key,
+        kind: "pending",
+        title: "Waiting for a deposit",
+        who: firstName(row.clientName || row.client?.name),
+        conversationId: row.conversationId || null,
+        start,
+        end,
+      });
     } else sittings.set(Number(row.id), toSitting(row));
   }
   return {
@@ -212,6 +299,8 @@ export interface WaitlistRow {
   expiresAt?: string | null;
   expired?: boolean;
   planStatus?: string | null;
+  /** The quote made when the person accepted, while its deposit is unpaid. */
+  sessionPlanId?: number | null;
 }
 
 /** A time offered from the waitlist and not yet paid for, as the river draws it. */
@@ -221,7 +310,14 @@ export interface RiverOffer {
   end: number;
   minutes: number;
   /** Who it went to. The server keeps one offer per person; offers for one time are drawn as one row. */
-  people: { id: number; name: string; first: string; accepted: boolean }[];
+  people: {
+    id: number;
+    name: string;
+    first: string;
+    accepted: boolean;
+    /** The quote an accepted offer became, so the river does not draw it a second time. */
+    planId?: number | null;
+  }[];
   /** The soonest any of them lapses, or null once someone has accepted. */
   expiresAt: number | null;
 }
@@ -255,7 +351,13 @@ export function readOffers(
     };
     entry.end = Math.max(entry.end, start + minutes * MIN);
     entry.minutes = Math.round((entry.end - start) / MIN);
-    entry.people.push({ id: w.id, name, first: firstName(name), accepted });
+    entry.people.push({
+      id: w.id,
+      name,
+      first: firstName(name),
+      accepted,
+      planId: accepted ? (w.sessionPlanId ?? null) : null,
+    });
     if (offered) {
       const lapses = ms(w.expiresAt ?? "");
       entry.expiresAt =
@@ -359,6 +461,23 @@ export interface DayModel {
   blocks: (scheduling.FreeBlock & { worthCents: number })[];
 }
 
+/**
+ * Busy time without the quotes an accepted waitlist offer became: the offer row already draws that
+ * time ("accepted, deposit unpaid"), so its quote is not drawn again beside it.
+ */
+export function withoutOfferedPlans(
+  busy: readonly RiverBusy[],
+  offers: readonly RiverOffer[]
+): readonly RiverBusy[] {
+  const plans = new Set<number>();
+  for (const o of offers)
+    for (const p of o.people) if (p.accepted && p.planId) plans.add(p.planId);
+  if (!plans.size) return busy;
+  return busy.filter(
+    b => !(b.kind === "pending" && b.planId && plans.has(b.planId))
+  );
+}
+
 /** Busy ranges for a day's free time: sittings, blocked time and offered times. */
 export function busyFor(
   sittings: readonly RiverSitting[],
@@ -387,7 +506,11 @@ const closedWords = (kind: scheduling.DayKind) =>
       ? "Personal day"
       : "Day off";
 
-export function buildDay(input: DayInput): DayModel {
+export function buildDay(given: DayInput): DayModel {
+  const input = {
+    ...given,
+    busy: withoutOfferedPlans(given.busy, given.offers),
+  };
   const { key, zone, now } = input;
   const today = scheduling.dayKeyOf(now, zone);
   const hours = scheduling.dayHours(input.workSchedule, zone, key);
@@ -547,15 +670,17 @@ export function horizonOf(
 
 /**
  * The caption under the month: "2026, A$15,850 across 25 sittings". Only from days that have loaded;
- * while some of the month is still loading it says the year alone. Unpaid proposals are not on the
- * calendar (the server sends only paid sittings), so nothing here counts deposits still to come.
+ * while some of the month is still loading it says the year alone. Quotes still waiting for a deposit
+ * are counted apart ("3 waiting on a deposit") and never added to the money: nothing is booked yet.
  */
 export function monthCaption(
   month: string,
   sittings: readonly RiverSitting[],
   zone: string,
   todayKey: string,
-  loaded: boolean
+  loaded: boolean,
+  /** Busy time of the month: quotes waiting for a deposit among it are counted, never as money. */
+  busy: readonly RiverBusy[] = []
 ): string {
   const year = month.slice(0, 4);
   if (!loaded) return year;
@@ -566,9 +691,15 @@ export function monthCaption(
     cents += s.estimateCents;
     n++;
   }
+  const waiting = busy.filter(
+    b =>
+      b.kind === "pending" &&
+      monthOf(scheduling.dayKeyOf(b.start, zone)) === month
+  ).length;
+  const deposits = waiting ? `, ${waiting} waiting on a deposit` : "";
   if (n)
-    return `${year}, ${cents ? `${formatAudShort(cents)} across ` : ""}${plural(n, "sitting")}`;
-  return `${year}, ${month < monthOf(todayKey) ? "nothing booked" : "nothing booked yet"}`;
+    return `${year}, ${cents ? `${formatAudShort(cents)} across ` : ""}${plural(n, "sitting")}${deposits}`;
+  return `${year}, ${month < monthOf(todayKey) ? "nothing booked" : "nothing booked yet"}${deposits}`;
 }
 
 /** True when the days from `first` to `last` ("yyyy-MM-dd") cover the whole of `month` ("yyyy-MM"). */
@@ -593,10 +724,16 @@ export interface PickInput {
   busy: readonly RiverBusy[];
   offers: readonly RiverOffer[];
   excludeAppointmentId?: number | null;
+  /**
+   * The starts the server says it would take (appointments.freeSlots). When given, only these light
+   * up; a start the rules here allow but the server does not is left dark.
+   */
+  allowed?: ReadonlySet<number> | null;
 }
 
 export type PickItem =
   | { kind: "sit"; t: number; sitting: RiverSitting; moving: boolean }
+  | { kind: "busy"; t: number; busy: RiverBusy }
   | { kind: "slots"; t: number; slots: number[] };
 
 export interface PickDay {
@@ -621,7 +758,11 @@ export const PICK_LEAD_MINUTES = 60;
  * now), grouped between the day's sittings, which stay as landmarks. The sitting being moved does
  * not block itself, and the time it already has is not offered.
  */
-export function pickDay(input: PickInput): PickDay {
+export function pickDay(given: PickInput): PickDay {
+  const input = {
+    ...given,
+    busy: withoutOfferedPlans(given.busy, given.offers),
+  };
   const { key, zone, now, minutes } = input;
   const today = scheduling.dayKeyOf(now, zone);
   const hours = scheduling.dayHours(input.workSchedule, zone, key);
@@ -643,6 +784,7 @@ export function pickDay(input: PickInput): PickDay {
           .filter(
             t =>
               t !== moving?.start &&
+              (!input.allowed || input.allowed.has(t)) &&
               scheduling.mayPick(scheduling.checkSlot(ctx, t, minutes))
           );
   const base = {
@@ -675,16 +817,30 @@ export function pickDay(input: PickInput): PickDay {
     sitting: s,
     moving: s.id === exclude,
   }));
+  // held time is a quiet landmark too, so a gap in the times has a reason on screen
+  const midnight = dayStart(key, zone);
+  const nextMidnight = dayStart(scheduling.addDays(key, 1), zone);
+  for (const b of input.busy)
+    if (
+      (b.kind === "hold" || b.kind === "pending") &&
+      b.start < nextMidnight &&
+      b.end > midnight
+    )
+      items.push({ kind: "busy", t: Math.max(b.start, midnight), busy: b });
+  const landmarks = items.filter(it => it.kind === "busy").map(it => it.t);
   let group: { kind: "slots"; t: number; slots: number[] } | null = null;
   for (const t of slots) {
     const cut =
       group &&
-      input.sittings.some(
+      (input.sittings.some(
         s =>
           s.id !== exclude &&
           s.start > group!.slots[group!.slots.length - 1] &&
           s.start <= t
-      );
+      ) ||
+        landmarks.some(
+          at => at > group!.slots[group!.slots.length - 1] && at <= t
+        ));
     if (!group || cut) {
       group = { kind: "slots", t, slots: [] };
       items.push(group);
@@ -692,7 +848,8 @@ export function pickDay(input: PickInput): PickDay {
     group.slots.push(t);
   }
   items.sort(
-    (a, b) => a.t - b.t || (a.kind === "sit" ? -1 : b.kind === "sit" ? 1 : 0)
+    (a, b) =>
+      a.t - b.t || (a.kind === "slots" ? 1 : 0) - (b.kind === "slots" ? 1 : 0)
   );
   const note = slots.length
     ? null

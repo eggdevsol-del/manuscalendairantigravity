@@ -19,6 +19,7 @@ import {
   getBalanceOffers,
   settleOfferBalance,
   cancelOfferBalance,
+  startOfferBalance,
 } from "./offerBalance";
 import { restoreCancelledOfferCredit } from "./offerRestoration";
 import { fulfillVoucherPurchase, purchaseVoucher } from "./offerPurchase";
@@ -239,6 +240,104 @@ describe("balance offers", () => {
       "processing"
     );
     expect(m.writes).toEqual([]);
+  });
+  describe("a payment link past its 48 hours", () => {
+    const request = (over: Record<string, any> = {}) => ({
+      id: 7,
+      appointmentId: 1,
+      clientId: "client",
+      status: "pending",
+      amountCents: 3000,
+      expiresAt: "2020-01-01 00:00:00",
+      ...over,
+    });
+    const settings = {
+      stripeConnectAccountId: "acct",
+      stripeConnectOnboardingComplete: 1,
+    };
+    it("refuses to quote a lapsed link, and writes nothing", async () => {
+      const m = memory({
+        appointments: [booking()],
+        payment_requests: [request()],
+        artistSettings: [settings],
+      });
+      await expect(
+        getBalanceOffers(m.db, 1, "client", null, 7)
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: expect.stringMatching(/lapsed/),
+      });
+      expect(m.writes).toEqual([]);
+    });
+    it("refuses a link already closed as expired", async () => {
+      const m = memory({
+        appointments: [booking()],
+        payment_requests: [
+          request({ status: "expired", expiresAt: "2999-01-01 00:00:00" }),
+        ],
+        artistSettings: [settings],
+      });
+      await expect(
+        startOfferBalance(m.db, 1, "client", null, 7)
+      ).rejects.toThrow("lapsed");
+      expect(m.writes).toEqual([]);
+      expect(provider.paymentIntents.create).not.toHaveBeenCalled();
+    });
+    it("still quotes a live link at its own amount", async () => {
+      const m = memory({
+        appointments: [booking()],
+        payment_requests: [request({ expiresAt: "2999-01-01 00:00:00" })],
+        artistSettings: [settings],
+      });
+      const result = await getBalanceOffers(m.db, 1, "client", null, 7);
+      expect(result.quote).toMatchObject({ due: 3000 });
+    });
+    it("never hands back an open checkout for a link that lapsed after it opened", async () => {
+      provider.paymentIntents.retrieve.mockResolvedValue({
+        status: "requires_payment_method",
+        client_secret: "secret",
+      });
+      const m = memory({
+        appointments: [booking()],
+        payment_requests: [request()],
+        offer_balance_checkouts: [
+          {
+            id: 3,
+            bookingId: 1,
+            requestId: 7,
+            offerId: null,
+            paymentId: "pi_open",
+            quoteJson: JSON.stringify({ cashCents: 3000 }),
+          },
+        ],
+      });
+      await expect(
+        startOfferBalance(m.db, 1, "client", null, 7)
+      ).rejects.toThrow("lapsed");
+      expect(m.writes).toEqual([]);
+    });
+    it("says a payment already sent is confirming, before any lapse", async () => {
+      provider.paymentIntents.retrieve.mockResolvedValue({
+        status: "succeeded",
+      });
+      const m = memory({
+        appointments: [booking()],
+        payment_requests: [request()],
+        offer_balance_checkouts: [
+          {
+            id: 3,
+            bookingId: 1,
+            requestId: 7,
+            offerId: null,
+            paymentId: "pi_paid",
+            quoteJson: JSON.stringify({ cashCents: 3000 }),
+          },
+        ],
+      });
+      await expect(
+        startOfferBalance(m.db, 1, "client", null, 7)
+      ).rejects.toThrow("confirming");
+    });
   });
 });
 describe("gift lifecycle", () => {

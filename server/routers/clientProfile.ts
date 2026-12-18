@@ -500,6 +500,9 @@ export const clientProfileRouter = router({
   getClientNotes: protectedProcedure
     .input(z.object({ clientId: z.string() }))
     .query(async ({ ctx, input }) => {
+      // notes are the artist's own writing: never readable as a client
+      if (ctx.user.role !== "artist" && ctx.user.role !== "admin")
+        throw new TRPCError({ code: "FORBIDDEN" });
       const database = await db.getDb();
       if (!database) return [];
       return database
@@ -515,7 +518,12 @@ export const clientProfileRouter = router({
     }),
 
   addClientNote: protectedProcedure
-    .input(z.object({ clientId: z.string(), note: z.string().min(1) }))
+    .input(
+      z.object({
+        clientId: z.string(),
+        note: z.string().trim().min(1).max(5000),
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       const database = await db.getDb();
       if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
@@ -537,10 +545,12 @@ export const clientProfileRouter = router({
   deleteClientNote: protectedProcedure
     .input(z.object({ noteId: z.string() }))
     .mutation(async ({ ctx, input }) => {
+      if (ctx.user.role !== "artist" && ctx.user.role !== "admin")
+        throw new TRPCError({ code: "FORBIDDEN" });
       const database = await db.getDb();
       if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
 
-      await database
+      const [result] = await database
         .delete(clientNotes)
         .where(
           and(
@@ -548,6 +558,12 @@ export const clientProfileRouter = router({
             eq(clientNotes.artistId, ctx.user.id)
           )
         );
+      // another artist's note reads the same as one already gone: nothing says it exists
+      if (!result?.affectedRows)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "That note was already deleted.",
+        });
       return { success: true };
     }),
 

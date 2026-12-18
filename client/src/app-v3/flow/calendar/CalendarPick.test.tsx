@@ -12,6 +12,11 @@ const m = vi.hoisted(() => ({
   appointments: [] as any[],
   waitlist: [] as any[],
   waitlistError: null as Error | null,
+  /** Starts the server would take; null: every quarter hour, so the rules here decide. */
+  serverStarts: null as number[] | null,
+  serverBusy: [] as any[],
+  serverError: null as any,
+  freeInputs: [] as any[],
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "artist", role: "artist" } }),
@@ -25,7 +30,30 @@ vi.mock("@/lib/trpc", () => {
       refetch: vi.fn(),
     }),
   });
-  const calendar = (input: any, opts: any) => ({ input, opts });
+  const calendar = (input: any, opts: any) => ({ input, opts, kind: "cal" });
+  const free = (input: any, opts: any) => ({ input, opts, kind: "free" });
+  const board = (input: any, opts: any) => ({ input, opts, kind: "board" });
+  const answer = ({ input, opts, kind }: any) => {
+    if (opts?.enabled === false) return undefined;
+    if (kind === "board") return { items: [] };
+    if (kind === "free") {
+      m.freeInputs.push(input);
+      if (m.serverError) return undefined;
+      const slots: { start: string; end: string }[] = [];
+      for (let t = +input.from; t < +input.to; t += 15 * 60000)
+        if (!m.serverStarts || m.serverStarts.includes(t))
+          slots.push({
+            start: new Date(t).toISOString(),
+            end: new Date(t + input.minutes * 60000).toISOString(),
+          });
+      return { timeZone: ZONE, slots, busy: m.serverBusy };
+    }
+    return m.appointments.filter(
+      a =>
+        new Date(a.startTime) >= input.startDate &&
+        new Date(a.startTime) < input.endDate
+    );
+  };
   return {
     trpc: {
       artistSettings: {
@@ -43,6 +71,7 @@ vi.mock("@/lib/trpc", () => {
           services: "[]",
         })),
       },
+      billing: { subscriptionStatus: query(() => ({ tier: "free" })) },
       waitlist: {
         list: {
           useQuery: () => ({
@@ -58,19 +87,17 @@ vi.mock("@/lib/trpc", () => {
           appointments: {
             getArtistCalendar: calendar,
             getStudioCalendar: calendar,
+            freeSlots: free,
           },
-        }).map(({ input, opts }: any) => ({
-          data:
-            opts?.enabled === false
-              ? undefined
-              : m.appointments.filter(
-                  a =>
-                    new Date(a.startTime) >= input.startDate &&
-                    new Date(a.startTime) < input.endDate
-                ),
+          sessionPlans: { artistBoard: board },
+        }).map((q: any) => ({
+          data: answer(q),
           dataUpdatedAt: 1,
           isLoading: false,
-          error: null,
+          error:
+            q.kind === "free" && q.opts?.enabled !== false
+              ? m.serverError
+              : null,
           refetch: vi.fn(),
         })),
     },
@@ -85,6 +112,10 @@ beforeEach(() => {
   vi.setSystemTime(at(16, 8, 40));
   m.waitlist = [];
   m.waitlistError = null;
+  m.serverStarts = null;
+  m.serverBusy = [];
+  m.serverError = null;
+  m.freeInputs = [];
   m.appointments = [
     {
       id: 7,
@@ -203,5 +234,114 @@ describe("the calendar in pick mode", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "Offers on your waitlist did not load. Close this and try again."
     );
+  });
+
+  it("glows only the starts the server would take, for the sitting being moved", () => {
+    m.appointments = [];
+    m.serverStarts = [at(17, 14).getTime(), at(24, 10).getTime()];
+    render(
+      <CalendarPick
+        open
+        minutes={60}
+        excludeAppointmentId={7}
+        onPick={() => {}}
+        onClose={() => {}}
+      />
+    );
+    const sheet = screen.getByRole("dialog", { name: "Move to" });
+    const thursday = within(sheet).getByRole("group", {
+      name: "Thursday 17 December",
+    });
+    expect(
+      within(thursday)
+        .getAllByRole("button")
+        .map(b => b.textContent)
+    ).toEqual(["2:00 pm"]);
+    // asked for the visible days, 56 at a time, for this length, leaving the moving sitting out
+    expect(m.freeInputs[0]).toMatchObject({
+      minutes: 60,
+      excludeAppointmentId: 7,
+    });
+    expect(
+      m.freeInputs.every((q: any) => +q.to - +q.from <= 56 * 86400000 + 3600000)
+    ).toBe(true);
+  });
+
+  it("draws a time held for a move request as a landmark, and offers nothing under it", () => {
+    m.appointments = [];
+    m.serverBusy = [
+      {
+        kind: "hold",
+        appointmentId: 30,
+        start: at(17, 14).toISOString(),
+        end: at(17, 16).toISOString(),
+        expiresAt: at(16, 18).toISOString(),
+      },
+    ];
+    render(
+      <CalendarPick open minutes={60} onPick={() => {}} onClose={() => {}} />
+    );
+    const thursday = within(
+      screen.getByRole("dialog", { name: "Pick a time" })
+    ).getByRole("group", { name: "Thursday 17 December" });
+    expect(within(thursday).getByText("Held until Today 6:00 pm")).toBeTruthy();
+    expect(within(thursday).getByText(/A move request/)).toBeTruthy();
+    for (const more of within(thursday).queryAllByRole("button", {
+      name: /Show \d+ more/,
+    }))
+      fireEvent.click(more);
+    const times = within(thursday)
+      .getAllByRole("button")
+      .map(b => b.textContent);
+    // the hour before the break, then nothing until the hold lets go at 4 pm
+    expect(times).toEqual([
+      "10:00 am",
+      "10:30 am",
+      "11:00 am",
+      "11:30 am",
+      "12:00 pm",
+      "4:00 pm",
+      "4:30 pm",
+      "5:00 pm",
+    ]);
+  });
+
+  it("says to set working hours when the server has none, and lights nothing", () => {
+    m.serverError = {
+      message: "Set your working hours first",
+      data: { code: "PRECONDITION_FAILED" },
+    };
+    render(
+      <CalendarPick open minutes={60} onPick={() => {}} onClose={() => {}} />
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Set your working hours first, in Settings, to see free times."
+    );
+    expect(document.querySelectorAll(".tf-cal-slot")).toHaveLength(0);
+  });
+
+  it("still lights the times the rules allow when the server cannot say, and says so", () => {
+    // the practice preview answers this way for a read it does not know
+    m.serverError = {
+      message: "This control is not connected to practice",
+      data: { code: "BAD_REQUEST" },
+    };
+    render(
+      <CalendarPick open minutes={120} onPick={() => {}} onClose={() => {}} />
+    );
+    expect(screen.getByRole("status").textContent).toBe(
+      "Held times could not be checked just now, so a time here may still be taken. It is checked again before anything is sent."
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    // the rules here still hold: Thursday 17 has no room between Theo, the break and Mia
+    expect(
+      screen.getByRole("group", {
+        name: "Thursday 17 December, No room for 2 h",
+      })
+    ).toBeTruthy();
+    const next = screen.getByRole("group", { name: "Thursday 24 December" });
+    const slots = within(next).getAllByRole("button");
+    expect(slots[0].textContent).toBe("10:00 am");
+    expect(slots.map(b => b.textContent)).not.toContain("11:30 am");
   });
 });

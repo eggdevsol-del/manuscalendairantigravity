@@ -595,6 +595,69 @@ export async function createPaymentRequestCheckoutSession(opts: {
 }
 
 /**
+ * Whose takings a disputed charge was: the artist, client and sitting of the payment's original ledger
+ * row, found by the payment intent (or the charge id on older rows). Empty when no row is found or the
+ * payment was the artist's own supply purchase, which is spending, not takings: the dispute row then has
+ * no artist, as before.
+ */
+export async function disputeAttribution(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  dispute: Stripe.Dispute,
+  chargeId: string | undefined
+): Promise<{
+  artistId?: string;
+  clientId?: string | null;
+  bookingId?: number | null;
+}> {
+  let paymentId =
+    typeof dispute.payment_intent === "string"
+      ? dispute.payment_intent
+      : dispute.payment_intent?.id;
+  if (!paymentId && chargeId) {
+    const charge = await stripe.charges.retrieve(chargeId);
+    paymentId =
+      typeof charge.payment_intent === "string"
+        ? charge.payment_intent
+        : charge.payment_intent?.id;
+  }
+  const ids = [paymentId, chargeId].filter((id): id is string => !!id);
+  if (!ids.length) return {};
+  const original = await db.query.paymentLedger.findFirst({
+    where: and(
+      inArray(paymentLedger.stripePaymentId, ids),
+      inArray(paymentLedger.transactionType, [
+        "deposit",
+        "balance",
+        "store_order",
+        "voucher_sale",
+      ])
+    ),
+  });
+  if (!original?.artistId) return {};
+  if (original.transactionType === "store_order") {
+    if ((original.metadata || "").includes('"supplierOrderId"')) return {};
+    const { supplierOrders } = await import("../../drizzle/schema");
+    const supply = original.stripePaymentId
+      ? await db.query.supplierOrders.findFirst({
+          where: and(
+            eq(supplierOrders.artistId, original.artistId),
+            or(
+              eq(supplierOrders.stripePaymentIntentId, original.stripePaymentId),
+              eq(supplierOrders.stripeCheckoutSessionId, original.stripePaymentId)
+            )
+          ),
+        })
+      : null;
+    if (supply) return {};
+  }
+  return {
+    artistId: original.artistId,
+    clientId: original.clientId ?? null,
+    bookingId: original.bookingId ?? null,
+  };
+}
+
+/**
  * Express middleware to handle Stripe Webhook events.
  */
 export async function handleStripeWebhook(req: Request, res: Response) {
@@ -1010,6 +1073,8 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   stripePaymentId:
                     (session.payment_intent as string) || session.id,
                   paymentMethod: session.payment_method_types?.[0] || "card",
+                  // Marks the artist's own supply purchase so takings can exclude it.
+                  metadata: JSON.stringify({ supplierOrderId: orderId }),
                 });
 
                 // Commit fulfilment work with the payment receipt; retry provider failures.
@@ -1533,6 +1598,8 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   artistFeeCents: 0,
                   stripePaymentId: pi.id,
                   paymentMethod: "card",
+                  // Marks the artist's own supply purchase so takings can exclude it.
+                  metadata: JSON.stringify({ supplierOrderId: orderId }),
                 });
 
                 if (order.supplier?.merchantId)
@@ -1841,8 +1908,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               ? dispute.charge
               : dispute.charge?.id;
 
-          // Write dispute ledger entry
+          // Write dispute ledger entry, on the artist whose takings were disputed
           await db.insert(paymentLedger).values({
+            ...(await disputeAttribution(db, dispute, chargeId)),
             transactionType: "dispute",
             amountCents: dispute.amount, // Disputed amount (positive — held)
             platformFeeCents: 0,
@@ -1872,6 +1940,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
 
           // Update ledger: release payout if won, deduct if lost
           await db.insert(paymentLedger).values({
+            ...(await disputeAttribution(db, dispute, chargeId)),
             transactionType: "dispute",
             amountCents: won ? 0 : -dispute.amount, // Lost = deduct from artist
             platformFeeCents: 0,

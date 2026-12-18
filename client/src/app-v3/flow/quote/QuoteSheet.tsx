@@ -1,7 +1,16 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useLocation } from "wouter";
+import { trpc } from "@/lib/trpc";
 import { provideQuoteOpener } from "../calendar/entryPoints";
 import { FlowSheet, type RoutedSheetProps } from "../Sheet";
+import { QuoteTimeContext } from "./DayPick";
 import { QuoteForm } from "./QuoteForm";
 import {
   closeQuote,
@@ -17,6 +26,42 @@ const drawer = () => (hosts.find(h => !h.fallback) ?? hosts[0])?.id;
 const hostListeners = new Set<() => void>();
 const hostsChanged = () => hostListeners.forEach(listener => listener());
 let unprovide: (() => void) | null = null;
+
+/**
+ * The quote a new one for the same conversation replaces: the newest still waiting for its deposit.
+ * Its own dates never block the new quote's free times (appointments.freeSlots excludePlanId).
+ */
+function useReplacedPlan(conversationId: number | null | undefined) {
+  const plans = trpc.sessionPlans.getByConversation.useQuery(
+    { conversationId: conversationId || 0 },
+    { enabled: !!conversationId }
+  );
+  const rows = (plans.data ?? []) as { id: number; status: string }[];
+  return (
+    rows
+      .filter(p => p.status === "pending")
+      .reduce<
+        number | null
+      >((newest, p) => Math.max(newest ?? 0, p.id), null) ?? null
+  );
+}
+
+/** Gives the Quote form what its time pickers need to ask the server about free time. */
+function QuoteTime({
+  conversationId,
+  children,
+}: {
+  conversationId?: number | null;
+  children: ReactNode;
+}) {
+  const excludePlanId = useReplacedPlan(conversationId);
+  const value = useMemo(() => ({ excludePlanId }), [excludePlanId]);
+  return (
+    <QuoteTimeContext.Provider value={value}>
+      {children}
+    </QuoteTimeContext.Provider>
+  );
+}
 
 /** The calendar's free times open the Quote sheet while any host is mounted. */
 const fromCalendar = (args: {
@@ -97,13 +142,15 @@ export function QuoteSheetHost({
       className="tf-sheet--quote"
     >
       {shown ? (
-        <QuoteForm
-          key={serial}
-          {...shown}
-          mode="sheet"
-          onSent={onSent}
-          onClose={closeQuote}
-        />
+        <QuoteTime conversationId={shown.conversationId}>
+          <QuoteForm
+            key={serial}
+            {...shown}
+            mode="sheet"
+            onSent={onSent}
+            onClose={closeQuote}
+          />
+        </QuoteTime>
       ) : null}
     </FlowSheet>
   );
@@ -134,13 +181,15 @@ const num = (value: string | undefined) => {
 /** The Quote sheet by address, for links: ?sheet=quote&leadId=12, &conversationId=, &day=, &start=. */
 export function QuoteRoutedSheet({ params, close }: RoutedSheetProps) {
   return (
-    <QuoteForm
-      mode="sheet"
-      conversationId={num(params.conversationId)}
-      leadId={num(params.leadId)}
-      day={/^\d{4}-\d{2}-\d{2}$/.test(params.day ?? "") ? params.day : null}
-      start={num(params.start)}
-      onClose={close}
-    />
+    <QuoteTime conversationId={num(params.conversationId)}>
+      <QuoteForm
+        mode="sheet"
+        conversationId={num(params.conversationId)}
+        leadId={num(params.leadId)}
+        day={/^\d{4}-\d{2}-\d{2}$/.test(params.day ?? "") ? params.day : null}
+        start={num(params.start)}
+        onClose={close}
+      />
+    </QuoteTime>
   );
 }

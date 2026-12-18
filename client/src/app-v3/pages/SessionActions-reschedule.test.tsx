@@ -9,6 +9,7 @@ vi.mock("@/lib/trpc", () => ({ trpc: {
 vi.mock("@/components/ui/overlays/sheet-shell", () => ({ SheetShell: ({ isOpen, children }: any) => isOpen ? <div>{children}</div> : null }));
 vi.mock("../components/DetailsSheet", () => ({ DetailsSheet: () => null }));
 import { SessionActions } from "./SessionActions";
+import * as toasts from "../flow/Toast";
 const session = { id: 4, startsAt: "2027-02-02T23:00:00Z", endsAt: "2027-02-03T06:00:00Z", timeZone: "Australia/Brisbane", status: "confirmed", remainingCents: 90000 };
 beforeEach(() => { m.save.mockReset().mockResolvedValue({}); m.settings = undefined; });
 it("submits a native input edit without waiting for change or blur", async () => {
@@ -77,4 +78,25 @@ it("shows the same confirmation when the server refuses a time the sheet thought
   fireEvent.click(screen.getByRole("button", { name: /^Book anyway/ }));
   fireEvent.click(screen.getByRole("button", { name: "Review new time" }));
   await waitFor(() => expect(m.save).toHaveBeenLastCalledWith(expect.objectContaining({ confirmedOutsideHours: [key] })));
+});
+it("says no new link was sent when finishing could not close the lapsed one", async () => {
+  const shown = vi.spyOn(toasts, "toast").mockImplementation(() => {});
+  m.save.mockResolvedValueOnce({ success: true, requestId: null, token: null, paymentUrl: null, linkRefusal: "A card payment on the last link for this sitting is going through." });
+  const onClose = vi.fn();
+  render(<SessionActions session={{ ...session, startsAt: "2020-01-01T00:00:00Z", endsAt: "2020-01-01T03:00:00Z" }} initialMode="finish" onChange={() => {}} onClose={onClose} />);
+  fireEvent.click(screen.getByRole("button", { name: "Finish & request payment" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(m.save).toHaveBeenCalledWith(expect.objectContaining({ appointmentId: 4, completeSession: true }));
+  expect(shown).toHaveBeenCalledWith("Sitting finished. No new link was sent. A card payment on the last link for this sitting is going through.", expect.objectContaining({ tone: "attention" }));
+  shown.mockRestore();
+});
+it("finishes quietly when a new link was sent", async () => {
+  const shown = vi.spyOn(toasts, "toast").mockImplementation(() => {});
+  m.save.mockResolvedValueOnce({ success: true, requestId: 9, token: "t", paymentUrl: "https://x.test/pay/t" });
+  const onClose = vi.fn();
+  render(<SessionActions session={{ ...session, startsAt: "2020-01-01T00:00:00Z", endsAt: "2020-01-01T03:00:00Z" }} initialMode="finish" onChange={() => {}} onClose={onClose} />);
+  fireEvent.click(screen.getByRole("button", { name: "Finish & request payment" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(shown).not.toHaveBeenCalled();
+  shown.mockRestore();
 });

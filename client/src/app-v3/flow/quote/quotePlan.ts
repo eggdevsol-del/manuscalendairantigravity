@@ -562,18 +562,42 @@ export const leadAwaitsQuote = (status: unknown) =>
   status === "new" || status === "contacted" || status === "qualified";
 
 /**
- * Did sessionPlans.create refuse because a sitting is taken? The server counts pending bookings and
- * held reschedules, which the artist's calendar does not show. Its other CONFLICT (an offer that
- * already has a proposal) is not about time.
+ * Did sessionPlans.create refuse because a sitting is taken? The server names what holds the time: a
+ * booking ("This time is already booked."), a held move request, another client's quote or an offer to
+ * the waitlist. Its other CONFLICT (an offer that already has a proposal) is not about time.
  */
 export function refusedAsTaken(error: unknown): boolean {
   const message =
     error && typeof error === "object" && "message" in error
       ? String((error as { message: unknown }).message)
       : "";
-  return /conflicts with an existing booking|reserved reschedule|already booked/i.test(
+  return /conflicts with an existing booking|reserved reschedule|already booked|held for a move request|held for another client|offered to someone on your waitlist/i.test(
     message
   );
+}
+
+/**
+ * The quote's schedule with the server's busy time added (appointments.freeSlots): held move requests,
+ * live offers and the connected calendar join the sittings the calendar shows, so every rule here
+ * judges against what the server will check.
+ */
+export function withServerBusy(
+  ctx: ScheduleContext,
+  busy: readonly BusyRange[]
+): ScheduleContext {
+  return busy.length ? { ...ctx, busy: [...(ctx.busy ?? []), ...busy] } : ctx;
+}
+
+/**
+ * Narrows `accept` to the starts the server returned, once it has answered. Before it answers, or if it
+ * cannot, the rules here stand alone: the server checks the time again when the quote is sent.
+ */
+export function serverAccept(
+  accept: ((start: number) => boolean) | undefined,
+  allowed: ReadonlySet<number> | null
+): ((start: number) => boolean) | undefined {
+  if (!allowed) return accept;
+  return start => allowed.has(start) && (!accept || accept(start));
 }
 
 /** What the artist is told when the server refused the times as taken. */

@@ -393,7 +393,15 @@ export default function Calendar() {
   const loaded = (m: string) =>
     monthInRange(m, keys[0], keys[keys.length - 1]) &&
     days.filter(d => monthOf(d.key) === m).every(d => d.model);
-  const caption = monthCaption(month, shown, zone, todayKey, loaded(month));
+  // quotes waiting for a deposit are the artist's own: counted apart, never as money
+  const caption = monthCaption(
+    month,
+    shown,
+    zone,
+    todayKey,
+    loaded(month),
+    own ? data.busy : []
+  );
   const error = data.error || hours.query.error || (own && waitlist.error);
   const tourDay = days.find(
     d =>
@@ -462,6 +470,16 @@ export default function Calendar() {
                   if (waitlist.error) void waitlist.query.refetch();
                 }}
               >
+                Try again
+              </Button>
+            </div>
+          ) : data.heldError ? (
+            <div className="tf-cal-trouble tf-cal-trouble--quiet" role="status">
+              <p>
+                Quotes and held times did not load, so some times may show as
+                free.
+              </p>
+              <Button small onClick={() => data.refetch()}>
                 Try again
               </Button>
             </div>

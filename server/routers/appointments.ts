@@ -31,6 +31,44 @@ import { eq, sql, and, or, gte, lte, inArray, not } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { canAccessFeature, getFeatureLimit } from "../_core/tierPermissions";
 import { withProjectImages } from "../services/projectImages";
+import {
+  busyRanges,
+  conflictMessage,
+  freeStarts,
+  type BusyRange,
+} from "../services/busyTime";
+
+const DAY_MS = 24 * 3600000;
+/** appointments.freeSlots reads at most 56 calendar days; a daylight-saving change can add an hour. */
+const FREE_SLOTS_MAX_MS = 56 * DAY_MS + 3600000;
+
+/** The calm words for a refused write: what holds the time, until when, on the artist's clock. */
+async function clashMessage(
+  artistId: string,
+  start: Date,
+  end: Date,
+  excludeAppointmentId?: number
+) {
+  const [range, settings] = await Promise.all([
+    db.findAppointmentConflict(artistId, start, end, excludeAppointmentId),
+    db.getArtistSettings(artistId),
+  ]);
+  return conflictMessage(range, settings?.timeZone);
+}
+
+/** A busy range as the artist's own screens receive it. */
+const busyOut = (range: BusyRange) => ({
+  kind: range.kind,
+  start: range.start.toISOString(),
+  end: range.end.toISOString(),
+  appointmentId: range.appointmentId ?? null,
+  planId: range.planId ?? null,
+  entryId: range.entryId ?? null,
+  offerGroupId: range.offerGroupId ?? null,
+  clientId: range.clientId ?? null,
+  clientName: range.clientName ?? null,
+  expiresAt: range.expiresAt ? range.expiresAt.toISOString() : null,
+});
 
 export const appointmentsRouter = router({
   getArtistCalendar: protectedProcedure
@@ -39,9 +77,14 @@ export const appointmentsRouter = router({
         artistId: z.string(),
         startDate: z.date().optional(),
         endDate: z.date().optional(),
+        /** Also return legacy 'pending' appointment rows. Off: every screen sees what it saw before. */
+        includePending: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
+      const hidden = input.includePending
+        ? ["cancelled"]
+        : ["cancelled", "pending"];
       // Validate permission: You must be the artist requesting your own calendar, OR an admin.
       if (ctx.user.id !== input.artistId && ctx.user.role !== "admin") {
         const dbRef = await db.getDb();
@@ -78,7 +121,7 @@ export const appointmentsRouter = router({
           member!.studioId,
           input.startDate,
           input.endDate,
-          ["cancelled", "pending"]
+          hidden
         );
         return scoped.filter(
           appointment => appointment.artistId === input.artistId
@@ -88,7 +131,7 @@ export const appointmentsRouter = router({
         input.artistId,
         input.startDate,
         input.endDate,
-        ["cancelled", "pending"]
+        hidden
       );
       return withProjectImages(results);
     }),
@@ -123,6 +166,8 @@ export const appointmentsRouter = router({
         studioId: z.string(),
         startDate: z.date().optional(),
         endDate: z.date().optional(),
+        /** Also return legacy 'pending' appointment rows. Off: every screen sees what it saw before. */
+        includePending: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -146,8 +191,60 @@ export const appointmentsRouter = router({
         input.studioId,
         input.startDate,
         input.endDate,
-        ["cancelled", "pending"]
+        input.includePending ? ["cancelled"] : ["cancelled", "pending"]
       );
+    }),
+
+  /**
+   * Free starts for a sitting of `minutes` in the signed-in artist's own diary, judged on their saved
+   * hours in their own zone, and the busy time behind them (with client names, for the artist's labels).
+   * Read-only: no locks. Every write checks the same busy time again.
+   */
+  freeSlots: artistProcedure
+    .input(
+      z.object({
+        from: z.date(),
+        to: z.date(),
+        minutes: z.number().int().min(15).max(1440),
+        excludeAppointmentId: z.number().int().positive().optional(),
+        excludePlanId: z.number().int().positive().optional(),
+        step: z.union([z.literal(15), z.literal(30), z.literal(60)]).optional(),
+        /** Read the connected calendar too. Off only for callers that already draw it themselves. */
+        includeExternal: z.boolean().optional(),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      if (!(+input.to > +input.from))
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Choose an end after the start.",
+        });
+      if (+input.to - +input.from > FREE_SLOTS_MAX_MS)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Ask for 56 days or fewer at a time.",
+        });
+      const database = await db.getDb();
+      if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      const result = await freeStarts(database, ctx.user.id, {
+        from: input.from,
+        to: input.to,
+        minutes: input.minutes,
+        step: input.step,
+        includeExternal: input.includeExternal ?? true,
+        exclude: {
+          excludeAppointmentId: input.excludeAppointmentId,
+          excludePlanIds: input.excludePlanId ? [input.excludePlanId] : [],
+        },
+      });
+      return {
+        timeZone: result.timeZone,
+        slots: result.slots.map(slot => ({
+          start: slot.start.toISOString(),
+          end: slot.end.toISOString(),
+        })),
+        busy: result.busy.map(busyOut),
+      };
     }),
   getByConversation: protectedProcedure
     .input(z.number())
@@ -327,7 +424,11 @@ export const appointmentsRouter = router({
       if (isOverlapping) {
         throw new TRPCError({
           code: "CONFLICT",
-          message: "This slot is already booked.",
+          message: await clashMessage(
+            input.artistId,
+            new Date(startTimeUTC),
+            new Date(endTimeUTC)
+          ),
         });
       }
 
@@ -487,7 +588,7 @@ export const appointmentsRouter = router({
         )
           throw new TRPCError({
             code: "CONFLICT",
-            message: "This time is already booked.",
+            message: await clashMessage(appointment.artistId, start, end, id),
           });
       }
       return db.updateAppointment(id, processedUpdates, ctx.user.id);
@@ -540,7 +641,12 @@ export const appointmentsRouter = router({
       )
         throw new TRPCError({
           code: "CONFLICT",
-          message: "This time is already booked.",
+          message: await clashMessage(
+            appointment.artistId,
+            start,
+            end,
+            appointment.id
+          ),
         });
 
       return priceTransaction(async tx => {
@@ -630,7 +736,12 @@ export const appointmentsRouter = router({
         )
           throw new TRPCError({
             code: "CONFLICT",
-            message: "This time is already booked.",
+            message: await clashMessage(
+              current.artistId,
+              start,
+              end,
+              current.id
+            ),
           });
         await db.updateAppointment(
           current.id,
@@ -928,14 +1039,21 @@ export const appointmentsRouter = router({
       let searchStart = new Date();
       searchStart.setHours(0, 0, 0, 0);
 
-      const existingAppointments = await db.getArtistCalendar(
+      // Busy time by overlap from the one source every writer checks, so a sitting already under
+      // way is not missed; held moves, live offers and the connected calendar are busy too.
+      const busyDb = await db.getDb();
+      if (!busyDb) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      const busy = await busyRanges(
+        busyDb,
         conversation.artistId,
-        searchStart
+        new Date(+searchStart - DAY_MS),
+        new Date(+searchStart + 5 * 366 * DAY_MS),
+        { includeExternal: true }
       );
 
-      const busySlots = existingAppointments.map(a => ({
-        startTime: new Date(a.startTime),
-        endTime: new Date(a.endTime),
+      const busySlots = busy.map(range => ({
+        startTime: range.start,
+        endTime: range.end,
       }));
 
       const suggestedDates: Date[] = [];
@@ -1070,7 +1188,11 @@ export const appointmentsRouter = router({
         if (isOverlapping) {
           throw new TRPCError({
             code: "CONFLICT",
-            message: `The slot ${appt.startTime.toLocaleString()} - ${appt.endTime.toLocaleTimeString()} is no longer available.`,
+            message: await clashMessage(
+              conversation.artistId,
+              appt.startTime,
+              appt.endTime
+            ),
           });
         }
 

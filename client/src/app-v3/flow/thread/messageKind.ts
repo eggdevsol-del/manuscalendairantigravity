@@ -13,6 +13,8 @@ export type MessageKind =
   | { kind: "legacy" }
   | { kind: "payreq"; bookingId: number }
   | { kind: "resdeposit" }
+  /** forms.remind's line: the client also gets the way to that sitting's forms. */
+  | { kind: "forms"; appointmentId: number }
   | {
       kind: "grid";
       urls: string[];
@@ -52,6 +54,8 @@ export function kindOf(m: KindInput): MessageKind {
       bookingId: Number(meta.bookingId || meta.appointmentId) || 0,
     };
   if (meta.type === "reschedule_deposit") return { kind: "resdeposit" };
+  if (meta.type === "forms_reminder")
+    return { kind: "forms", appointmentId: Number(meta.appointmentId) || 0 };
   const grid = objectFromJson(m.content);
   const urls = mediaUrls(grid);
   if (urls.length)

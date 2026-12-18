@@ -18,6 +18,32 @@ import { requireConversationAccess, requireArtist } from "../services/access";
 import { hasClientRelationship } from "../services/userService";
 import * as schema from "../../drizzle/schema";
 
+/**
+ * The newest pending payment request of a sitting that is past its 48 hours and not yet closed by
+ * the hourly job: the artist sees "Link lapsed · Send a new one". Its token is left out, so nobody is
+ * sent to a link that can no longer be paid.
+ */
+export function lapsedRequestOf(
+  requests: readonly {
+    id: number;
+    appointmentId: number;
+    amountCents: number;
+    expiresAt: string | null;
+  }[],
+  appointmentId: number,
+  now: Date
+): { id: number; amountCents: number; expiresAt: string } | null {
+  let newest: { id: number; amountCents: number; expiresAt: string } | null =
+    null;
+  for (const r of requests) {
+    if (r.appointmentId !== appointmentId || !r.expiresAt) continue;
+    if (new Date(r.expiresAt.replace(" ", "T") + "Z") > now) continue;
+    if (!newest || r.id > newest.id)
+      newest = { id: r.id, amountCents: r.amountCents, expiresAt: r.expiresAt };
+  }
+  return newest;
+}
+
 export const projectsRouter = router({
   clientWorkspace: protectedProcedure
     .input(z.object({ clientId: z.string().min(1) }))
@@ -370,6 +396,9 @@ export const projectsRouter = router({
                   (!r.expiresAt ||
                     new Date(r.expiresAt.replace(" ", "T") + "Z") > new Date())
               ) || null,
+            // the newest link past its 48 hours and not yet closed: the artist sees "Link lapsed",
+            // nobody is sent to it, and its token never leaves the server
+            lapsedRequest: lapsedRequestOf(requests, s.id, new Date()),
             rescheduled: rescheduled.has(s.id),
             startsAt: s.startsAt.replace(" ", "T") + "Z",
             endsAt: s.endsAt.replace(" ", "T") + "Z",

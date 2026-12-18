@@ -72,14 +72,8 @@ export function useLeaving(open: boolean, onClose: () => void, busy = false) {
   return { shown: open && !leaving, close };
 }
 
-/** The tRPC error code of a failed read, if it has one. */
-export function errorCode(error: unknown): string | undefined {
-  const data =
-    error && typeof error === "object" && "data" in error
-      ? (error as { data?: { code?: unknown } }).data
-      : undefined;
-  return typeof data?.code === "string" ? data.code : undefined;
-}
+/** The tRPC error code of a failed read, if it has one; refusals are worded in payWords. */
+export { errorCode, serverSaid } from "./payWords";
 
 /** How long a sent payment is remembered for: past this the sheet goes back to what the server says. */
 export const MARK_MS = 10 * 60000;

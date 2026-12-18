@@ -49,3 +49,33 @@ export function requireHoursConfirmed(
     cause,
   });
 }
+
+/** The refusal a client sees when the time they asked for is outside the artist's hours. */
+export const OUTSIDE_ARTIST_HOURS = "That time is outside your artist's hours";
+
+/**
+ * Refuses sittings outside the artist's business hours, for writes a client starts (asking to move a
+ * sitting, taking a waitlist opening as a move, public openings and requests). Unlike
+ * requireHoursConfirmed it takes no confirmations and no caller's zone: a client cannot agree to work
+ * outside someone else's hours, and the hours are always read on the artist's saved clock. A schedule
+ * that was never set up, or cannot be read, refuses nothing, as checkBusinessHours decides.
+ */
+export function requireWithinArtistHours(
+  settings:
+    | { workSchedule?: unknown; timeZone?: string | null }
+    | null
+    | undefined,
+  sittings: HoursSitting[]
+) {
+  const issues = unconfirmedOutsideHours(
+    settings?.workSchedule,
+    getBusinessTimezone(settings?.timeZone || undefined),
+    sittings
+  );
+  if (!issues.length) return;
+  // no cause: the per-sitting detail is the confirmation flow's, which a client does not have
+  throw new TRPCError({
+    code: "PRECONDITION_FAILED",
+    message: OUTSIDE_ARTIST_HOURS,
+  });
+}

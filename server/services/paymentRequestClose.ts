@@ -1,12 +1,16 @@
 import { randomUUID } from "crypto";
 import { TRPCError } from "@trpc/server";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, gt, lte } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
 import { stripe } from "./stripe";
-import { withDatabaseTransaction } from "./core";
+import { getDb, withDatabaseTransaction } from "./core";
+import { offersEnabled } from "./offerAvailability";
+import { cancelOfferBalance } from "./offerBalance";
 
 const IN_FLIGHT =
   "A card payment for this sitting is going through. Wait a minute, refresh and check before recording cash.";
+const UNKNOWN_LINK =
+  "A payment link for this sitting needs checking before cash can be recorded.";
 
 /**
  * Closes every way the client could still pay a sitting by card after the artist records the
@@ -32,42 +36,8 @@ export async function closeOpenPaymentLinks(
       )
     )
     .for("update");
-  for (const request of pending) {
-    const id: string | null = request.stripeCheckoutSessionId;
-    if (!id) continue;
-    if (id.startsWith("cs_")) {
-      const session = await stripe.checkout.sessions.retrieve(id);
-      if (session.status === "complete" || session.payment_status === "paid")
-        throw new TRPCError({ code: "CONFLICT", message: IN_FLIGHT });
-      if (session.status === "open") {
-        try {
-          await stripe.checkout.sessions.expire(id);
-        } catch {
-          // Stripe refuses to expire a session that completed a moment ago.
-          throw new TRPCError({ code: "CONFLICT", message: IN_FLIGHT });
-        }
-      }
-    } else if (id.startsWith("pi_")) {
-      const intent = await stripe.paymentIntents.retrieve(id);
-      if (
-        ["processing", "succeeded", "requires_capture"].includes(intent.status)
-      )
-        throw new TRPCError({ code: "CONFLICT", message: IN_FLIGHT });
-      if (intent.status !== "canceled") {
-        try {
-          await stripe.paymentIntents.cancel(id);
-        } catch {
-          throw new TRPCError({ code: "CONFLICT", message: IN_FLIGHT });
-        }
-      }
-    } else {
-      throw new TRPCError({
-        code: "CONFLICT",
-        message:
-          "A payment link for this sitting needs checking before cash can be recorded.",
-      });
-    }
-  }
+  for (const request of pending)
+    await retirePaymentRequestCheckout(db, request);
   // The balance payment this server last offered is stored on the sitting under this same lock,
   // so it is always found. Older ones, offered before the column existed, are found by their
   // metadata as offerBalance's retireLegacyPayments does (Stripe's search can lag a minute).
@@ -102,6 +72,225 @@ export async function closeOpenPaymentLinks(
         )
       );
   return pending.length;
+}
+
+/**
+ * Closes the card checkout behind one payment request (/pay/ link) so it can no longer be paid.
+ * A Checkout Session is expired, a PaymentIntent cancelled. While Stripe has taken the payment, or
+ * is still taking it, this refuses (CONFLICT) so the caller changes nothing and the payment is
+ * recorded by its webhook. A reference this server did not make refuses rather than guess. Call
+ * with the sitting's row locked; it writes nothing itself.
+ */
+export async function retirePaymentRequestCheckout(
+  _db: any,
+  request: { stripeCheckoutSessionId: string | null },
+  words: { busy: string; unknown: string } = {
+    busy: IN_FLIGHT,
+    unknown: UNKNOWN_LINK,
+  }
+): Promise<void> {
+  const id = request.stripeCheckoutSessionId;
+  if (!id) return;
+  if (id.startsWith("cs_")) {
+    const session = await stripe.checkout.sessions.retrieve(id);
+    if (session.status === "complete" || session.payment_status === "paid")
+      throw new TRPCError({ code: "CONFLICT", message: words.busy });
+    if (session.status === "open") {
+      try {
+        await stripe.checkout.sessions.expire(id);
+      } catch {
+        // Stripe refuses to expire a session that completed a moment ago.
+        throw new TRPCError({ code: "CONFLICT", message: words.busy });
+      }
+    }
+  } else if (id.startsWith("pi_")) {
+    const intent = await stripe.paymentIntents.retrieve(id);
+    if (["processing", "succeeded", "requires_capture"].includes(intent.status))
+      throw new TRPCError({ code: "CONFLICT", message: words.busy });
+    if (intent.status !== "canceled") {
+      try {
+        await stripe.paymentIntents.cancel(id);
+      } catch {
+        throw new TRPCError({ code: "CONFLICT", message: words.busy });
+      }
+    }
+  } else {
+    throw new TRPCError({ code: "CONFLICT", message: words.unknown });
+  }
+}
+
+const LAPSED_BUSY =
+  "A card payment on the last link for this sitting is going through. Wait a minute and refresh before sending a new one.";
+const LAPSED_UNKNOWN =
+  "The last payment link for this sitting needs checking before a new one can be sent. Contact support.";
+
+/** True for an error thrown by the Stripe client (its type names a Stripe error class), as
+ *  opposed to a database fault. */
+export function isStripeError(error: unknown): boolean {
+  const type = (error as { type?: unknown } | null)?.type;
+  return typeof type === "string" && type.startsWith("Stripe");
+}
+
+/**
+ * True when closing a lapsed link refused or Stripe failed, so the caller may go on without a new
+ * link: the refusal or Stripe fault left the database as it was. A database fault is false, because
+ * the transaction it happened in can no longer be trusted.
+ */
+export function lapsedCloseRefused(error: unknown): boolean {
+  return error instanceof TRPCError || isStripeError(error);
+}
+
+/** A moment as the database stores payment_requests.expiresAt (UTC, "YYYY-MM-DD HH:MM:SS"). */
+const storedTime = (moment: Date) =>
+  moment.toISOString().slice(0, 19).replace("T", " ");
+
+/** True once a payment request is past its expiry, so it can no longer be paid. */
+export function paymentRequestLapsed(
+  request: { expiresAt?: string | null },
+  now: Date = new Date()
+): boolean {
+  if (!request.expiresAt) return false;
+  const at = new Date(request.expiresAt.replace(" ", "T") + "Z").getTime();
+  return Number.isFinite(at) && at <= now.getTime();
+}
+
+/**
+ * Closes the payment requests of one sitting whose 48 hours have passed, so a lapsed link never
+ * blocks a new one. Call inside a transaction that already holds the appointment row FOR UPDATE:
+ * the lock order is always appointment, then payment_requests, as for creating a checkout.
+ *
+ * Each lapsed row's checkout is closed first (and an offer checkout opened for it), then the row
+ * is marked expired only if it is still pending. A payment going through on the lapsed link
+ * refuses with CONFLICT and leaves the row pending, so its webhook records it and nothing is
+ * taken twice. Running it again changes nothing more. Returns how many rows were marked expired.
+ */
+export async function expireLapsedRequests(
+  db: any,
+  appointmentId: number,
+  now: Date
+): Promise<number> {
+  const lapsed = await db
+    .select()
+    .from(s.paymentRequests)
+    .where(
+      and(
+        eq(s.paymentRequests.appointmentId, appointmentId),
+        eq(s.paymentRequests.status, "pending"),
+        lte(s.paymentRequests.expiresAt, storedTime(now))
+      )
+    )
+    .for("update");
+  let expired = 0;
+  for (const request of lapsed) {
+    await retirePaymentRequestCheckout(db, request, {
+      busy: LAPSED_BUSY,
+      unknown: LAPSED_UNKNOWN,
+    });
+    if (offersEnabled()) {
+      const active = await db.query.offerBalanceCheckouts.findFirst({
+        where: eq(s.offerBalanceCheckouts.activeKey, String(appointmentId)),
+      });
+      if (active && active.requestId === request.id)
+        try {
+          await cancelOfferBalance(db, appointmentId);
+        } catch (error) {
+          // A database fault is not a refusal: it goes through as itself so the whole transaction
+          // rolls back and nobody carries on inside it.
+          if (isStripeError(error))
+            throw new TRPCError({ code: "CONFLICT", message: LAPSED_BUSY });
+          throw error;
+        }
+    }
+    await db
+      .update(s.paymentRequests)
+      .set({ status: "expired" })
+      .where(
+        and(
+          eq(s.paymentRequests.id, request.id),
+          eq(s.paymentRequests.status, "pending")
+        )
+      );
+    expired++;
+  }
+  return expired;
+}
+
+/** How many sittings one page of expireLapsedPaymentRequests reads. */
+export const LAPSED_BATCH = 100;
+/** The most sittings one run tries; the walk carries on from there next run. */
+export const LAPSED_RUN_LIMIT = 1000;
+/** Where the last run stopped when it hit LAPSED_RUN_LIMIT, so the next run carries on from there
+ *  and sittings further along are never starved by ones that keep refusing. */
+let lapsedCursor = 0;
+
+/** Starts the next run from the first sitting again (for tests). */
+export function resetLapsedCursor(): void {
+  lapsedCursor = 0;
+}
+
+/**
+ * Scheduler step: closes lapsed payment requests across all sittings. Each sitting runs in its own
+ * transaction that locks the appointment first, so one sitting's Stripe failure is logged, leaves
+ * its rows pending for the next run, and never holds up the rest.
+ *
+ * Sittings are walked in id order, a page at a time, past any that refuse, so sittings whose links
+ * keep refusing (a payment still being reconciled, a reference this server did not make) can never
+ * fill every page and stop newer lapsed links being closed.
+ */
+export async function expireLapsedPaymentRequests(
+  now: Date = new Date()
+): Promise<{ expired: number; failed: number }> {
+  const database = await getDb();
+  if (!database) return { expired: 0, failed: 0 };
+  let expired = 0;
+  let failed = 0;
+  let tried = 0;
+  let after = lapsedCursor;
+  for (;;) {
+    const rows: { appointmentId: number }[] = await database
+      .selectDistinct({ appointmentId: s.paymentRequests.appointmentId })
+      .from(s.paymentRequests)
+      .where(
+        and(
+          eq(s.paymentRequests.status, "pending"),
+          lte(s.paymentRequests.expiresAt, storedTime(now)),
+          gt(s.paymentRequests.appointmentId, after)
+        )
+      )
+      .orderBy(asc(s.paymentRequests.appointmentId))
+      .limit(LAPSED_BATCH);
+    for (const { appointmentId } of rows) {
+      after = appointmentId;
+      tried++;
+      try {
+        expired += await withDatabaseTransaction(async tx => {
+          const [sitting] = await tx
+            .select({ id: s.appointments.id })
+            .from(s.appointments)
+            .where(eq(s.appointments.id, appointmentId))
+            .for("update");
+          // payment_requests rows cascade with their sitting, so a missing one has nothing left
+          if (!sitting) return 0;
+          return expireLapsedRequests(tx, appointmentId, now);
+        });
+      } catch (error) {
+        failed++;
+        console.error(
+          `[payments] Could not close the lapsed payment link for sitting ${appointmentId}; trying again next run`,
+          error
+        );
+      }
+      if (tried >= LAPSED_RUN_LIMIT) {
+        // Out of time for this run: the next one carries on after this sitting.
+        lapsedCursor = after;
+        return { expired, failed };
+      }
+    }
+    if (rows.length < LAPSED_BATCH) break;
+  }
+  // Walked to the last sitting; the next run starts from the first again.
+  lapsedCursor = 0;
+  return { expired, failed };
 }
 
 /** Cancels a balance payment the client has not paid; refuses while one is being paid. */

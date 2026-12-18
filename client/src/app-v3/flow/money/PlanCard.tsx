@@ -11,6 +11,7 @@ import { SubscriptionCheckoutSheet } from "../../pages/SubscriptionCheckout";
 import { Button, Card, StatusChip, StatusLine } from "../controls";
 import { FillBar, snapToStep } from "../FillBar";
 import { Icon } from "../icons";
+import { toast, undoPill } from "../Toast";
 import { readableError } from "../useConfirmed";
 import { formatAud, formatAudShort } from "../money";
 import { fmtDate } from "../home/homeData";
@@ -55,10 +56,94 @@ interface Status {
 }
 
 /**
+ * Switches the artist's own Pro renewal: to Free at the end of the paid month (with an Undo pill), or back
+ * to Pro. Pro with no live subscription asks for the paid checkout instead. Nothing is charged or refunded
+ * here. Mounted only where a switch is offered, so the card reads the same everywhere else.
+ */
+function PlanSwitch({
+  to,
+  label,
+  busyLabel,
+  kind,
+  big,
+  disabled,
+  onChanged,
+  onCheckout,
+}: {
+  to: "free" | "pro";
+  label: string;
+  busyLabel: string;
+  kind?: "primary" | "white" | "quiet";
+  big?: boolean;
+  disabled?: boolean;
+  /** Read the plan again: the tier itself follows Stripe's confirmation. */
+  onChanged: () => void;
+  /** There is no live subscription: open the paid checkout. */
+  onCheckout?: () => void;
+}) {
+  const practice = usePractice();
+  const change = trpc.billing.changeArtistPlan.useMutation();
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setError(null);
+    if (practice) {
+      await practice.simulate(
+        to === "free" ? "Switch to Free preview" : "Keep Pro preview"
+      );
+      return;
+    }
+    try {
+      const r = await change.mutateAsync({ to });
+      if ("checkout" in r) {
+        onCheckout?.();
+        return;
+      }
+      onChanged();
+      if (to === "pro") {
+        toast("Pro renews as before", { tone: "paid" });
+        return;
+      }
+      const ends = r.endsAt ? fmtDate(new Date(r.endsAt).getTime()) : null;
+      undoPill(
+        ends ? `Pro until ${ends}, then Free` : "Free starts after this month",
+        () => {
+          // a real Undo: the renewal is switched back on at Stripe
+          change
+            .mutateAsync({ to: "pro" })
+            .then(onChanged, e =>
+              toast(readableError(e), { tone: "attention", ms: 5000 })
+            );
+        },
+        { undone: "Keeping Pro" }
+      );
+    } catch (e) {
+      setError(readableError(e));
+    }
+  };
+  return (
+    <>
+      <Button
+        kind={kind}
+        big={big}
+        disabled={disabled || change.isPending}
+        onClick={() => void run()}
+      >
+        {change.isPending ? busyLabel : label}
+      </Button>
+      {error ? (
+        <p className="tf-money-plan-hint" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/**
  * The plan card, for Money, Settings and the plan page. On the web: drag a month of takings (it opens on
  * the last 30 days) and each plan's cost follows, the cheapest is marked and A$4,950, where Pro pays for
  * itself, is ticked on the bar. Choosing Pro opens the paid Stripe checkout; nothing switches until it is
- * paid. In the native app it shows the current plan only: no prices, costs or way to change plan.
+ * paid. Choosing Free on Pro ends the renewal at the end of the paid month, with an Undo. In the native app it shows the current plan only: no prices, costs or way to change plan.
  */
 export function PlanCard({ heading = true }: { heading?: boolean }) {
   return isNativeApp() ? (
@@ -184,6 +269,19 @@ function WebPlanCard({ heading }: { heading: boolean }) {
   const most = Math.max(costs.free, costs.pro, costs.top) || 1;
   const t = formatAudShort(Math.round(shown / 100) * 100);
   const busy = checkout.isPending || portal.isPending;
+  const refresh = () => void status.refetch();
+  // the artist's own Pro, set to end: one tap keeps it
+  const keepPro =
+    current === "pro" && s.stripeSubscriptionId && s.cancelAtPeriodEnd ? (
+      <PlanSwitch
+        to="pro"
+        label="Keep Pro"
+        busyLabel="Keeping Pro"
+        disabled={busy}
+        onChanged={refresh}
+        onCheckout={() => checkout.mutate({})}
+      />
+    ) : null;
   const versus = (other: PaymentTier) => {
     const d = costs[chosen] - costs[other];
     return d === 0
@@ -228,6 +326,7 @@ function WebPlanCard({ heading }: { heading: boolean }) {
             : "."}
         </StatusLine>
         {renewal(s) ? <p className="tf-money-plan-hint">{renewal(s)}</p> : null}
+        {keepPro}
         {s.stripeSubscriptionId ? (
           <Button disabled={busy} onClick={() => portal.mutate()}>
             {portal.isPending ? "Opening billing" : "Manage billing"}
@@ -249,14 +348,28 @@ function WebPlanCard({ heading }: { heading: boolean }) {
         </p>
       ) : (
         <>
-          <Button
-            kind="primary"
-            big
-            disabled={busy || !offer.data}
-            onClick={() => checkout.mutate({})}
-          >
-            {checkout.isPending ? "Opening checkout" : "Choose Pro"}
-          </Button>
+          {s.stripeSubscriptionId ? (
+            // an earlier subscription may still be resumed; with none live the checkout opens
+            <PlanSwitch
+              to="pro"
+              label={checkout.isPending ? "Opening checkout" : "Choose Pro"}
+              busyLabel="Checking your plan"
+              kind="primary"
+              big
+              disabled={busy || !offer.data}
+              onChanged={refresh}
+              onCheckout={() => checkout.mutate({})}
+            />
+          ) : (
+            <Button
+              kind="primary"
+              big
+              disabled={busy || !offer.data}
+              onClick={() => checkout.mutate({})}
+            >
+              {checkout.isPending ? "Opening checkout" : "Choose Pro"}
+            </Button>
+          )}
           <p className="tf-money-plan-hint">
             {offer.isLoading
               ? "Checking Pro’s price with Stripe"
@@ -288,22 +401,36 @@ function WebPlanCard({ heading }: { heading: boolean }) {
           </p>
         </>
       ) : s.cancelAtPeriodEnd ? (
-        <p className="tf-money-plan-hint">
-          Your {planLabel(current)} renewal is cancelled.
-          {s.renewalDate
-            ? ` Free starts ${fmtDate(new Date(s.renewalDate).getTime())}.`
-            : ""}
-        </p>
+        <>
+          <p className="tf-money-plan-hint">
+            Your {planLabel(current)} renewal is cancelled.
+            {s.renewalDate
+              ? ` Free starts ${fmtDate(new Date(s.renewalDate).getTime())}.`
+              : ""}
+          </p>
+          {keepPro}
+        </>
+      ) : s.stripeSubscriptionId && current === "pro" ? (
+        <>
+          <PlanSwitch
+            to="free"
+            label="Switch to Free"
+            busyLabel="Switching to Free"
+            disabled={busy}
+            onChanged={refresh}
+          />
+          <p className="tf-money-plan-hint">
+            {planLabel(current)} stays until the end of the month you paid for,
+            then Free starts: a {PAYMENT_TIERS.free.artistFeeRate * 100}% plan
+            fee and a {PAYMENT_TIERS.free.defaultDepositPercent}% deposit.
+            Nothing is refunded or charged.
+          </p>
+        </>
       ) : s.stripeSubscriptionId ? (
         <>
           <Button disabled={busy} onClick={() => portal.mutate()}>
             {portal.isPending ? "Opening billing" : "Cancel renewal in billing"}
           </Button>
-          <p className="tf-money-plan-hint">
-            {planLabel(current)} stays until the end of the month you paid for,
-            then Free starts: a {PAYMENT_TIERS.free.artistFeeRate * 100}% plan
-            fee and a {PAYMENT_TIERS.free.defaultDepositPercent}% deposit.
-          </p>
         </>
       ) : (
         <p className="tf-money-plan-hint">

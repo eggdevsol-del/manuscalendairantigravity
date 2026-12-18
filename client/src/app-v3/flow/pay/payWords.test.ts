@@ -12,8 +12,11 @@ import {
   planMoney,
   planPaidLines,
   rangeText,
+  SERVER_WORDS,
+  errorCode,
   refusalOf,
   requestCheckoutRefusal,
+  serverSaid,
   whenText,
 } from "./payWords";
 
@@ -317,5 +320,72 @@ describe("the server's refusals", () => {
     expect(requestCheckoutRefusal("whatever").text).toMatch(
       /Nothing was charged/
     );
+  });
+});
+
+describe("refusals by code", () => {
+  const refused = (code: string, message = "") => ({
+    message,
+    data: { code },
+  });
+  it("reads the code of a tRPC error", () => {
+    expect(errorCode(refused("CONFLICT"))).toBe("CONFLICT");
+    expect(errorCode(new Error("plain"))).toBeUndefined();
+    expect(errorCode(null)).toBeUndefined();
+  });
+  it("shows the server's words for CONFLICT, PRECONDITION_FAILED and NOT_FOUND", () => {
+    expect(
+      refusalOf(refused("CONFLICT", "This deposit has already been paid."))
+    ).toEqual({ kind: "gone", text: "This deposit has already been paid." });
+    expect(
+      refusalOf(
+        refused(
+          "PRECONDITION_FAILED",
+          "Your artist needs to finish payment setup."
+        )
+      ).kind
+    ).toBe("setup");
+    expect(
+      refusalOf(refused("NOT_FOUND", "This booking could not be found."))
+    ).toEqual({ kind: "gone", text: "This booking could not be found." });
+  });
+  it("keeps the code's kind when the words do not say", () => {
+    expect(
+      refusalOf(refused("CONFLICT", "Ask your artist before paying.")).kind
+    ).toBe("changed");
+    expect(
+      refusalOf(refused("CONFLICT", "This booking is not awaiting payment."))
+        .kind
+    ).toBe("gone");
+  });
+  it("uses calm words when the server sends none", () => {
+    for (const code of ["CONFLICT", "PRECONDITION_FAILED", "NOT_FOUND"]) {
+      expect(refusalOf(refused(code))).toEqual(SERVER_WORDS[code]);
+      expect(SERVER_WORDS[code].text).toMatch(/Nothing was charged/);
+    }
+  });
+  it("never shows a server fault's general line as a payment refusal", () => {
+    const fault = refused(
+      "INTERNAL_SERVER_ERROR",
+      "Something couldn’t be saved or loaded. Please try again."
+    );
+    expect(refusalOf(fault).text).toBe(
+      "That did not go through. Nothing was charged. Try again in a moment."
+    );
+    expect(serverSaid(fault)).toBeNull();
+  });
+  it("gives a link page the server's words only for refusals it words", () => {
+    expect(
+      serverSaid(refused("NOT_FOUND", "This booking could not be found."))
+    ).toBe("This booking could not be found.");
+    expect(serverSaid(refused("NOT_FOUND"))).toBe(SERVER_WORDS.NOT_FOUND.text);
+    expect(serverSaid(refused("FORBIDDEN", "Not authorized"))).toBeNull();
+    expect(serverSaid(new Error("offline"))).toBeNull();
+  });
+  it("says a lapsed /pay/ link can no longer be paid", () => {
+    expect(requestCheckoutRefusal("expired")).toEqual({
+      kind: "gone",
+      text: "This payment link has lapsed. Nothing was charged. Ask your artist for a new link.",
+    });
   });
 });

@@ -194,17 +194,30 @@ export function ClientCardBody({
   const email = limited ? null : data.client?.email;
   const phone = limited ? null : data.client?.phone;
   const now = Date.now();
-  // the calendar is not read yet, or failed: their own record still has their sittings
-  const ahead = !calendarReady || !summary ? nextOf(data.sessions, now) : null;
+  // the calendar is not read yet, or failed, or does not reach their date: their own record still
+  // has their sittings
+  const ahead =
+    !calendarReady || !summary || summary.bookedBeyond
+      ? nextOf(data.sessions, now)
+      : null;
   const headLine = project
     ? projectText(project)
     : ahead
       ? ahead.projectName || ahead.title || "A sitting is booked"
       : summary?.unconfirmed
         ? "A date is waiting to be confirmed"
-        : (summary ? summary.comingUp : !calendarReady && !!listed?.hasUpcoming)
+        : (
+              summary
+                ? summary.comingUp || summary.bookedBeyond
+                : !calendarReady &&
+                  !!(listed?.hasUpcoming || listed?.hasPendingBooking)
+            )
           ? "Has a sitting coming up"
-          : "Nothing booked yet";
+          : (summary?.quoteSent ?? listed?.quoteSent)
+            ? "Quote sent, not accepted yet"
+            : (summary?.onWaitlist ?? listed?.onWaitlist)
+              ? "On the waitlist"
+              : "Nothing booked yet";
 
   return (
     <div className="tf-ppl-card">
@@ -474,13 +487,22 @@ function NextRow({
   if (summary?.comingUp) {
     title = "Has a sitting coming up";
     sub = "Your calendar did not load, so its date is not shown here.";
+  } else if (summary?.bookedBeyond) {
+    title = "Has a sitting coming up";
+    sub = "It is further out than your calendar shows.";
   } else if (summary?.unconfirmed) {
     title = <StatusLine tone="waiting">Not confirmed yet</StatusLine>;
     sub = "They have a date waiting to be confirmed. It shows here once it is.";
+  } else if (summary?.quoteSent) {
+    title = <StatusLine tone="waiting">Quote sent</StatusLine>;
+    sub = "Waiting for them to accept it. The date is theirs once they do.";
   } else if (summary?.project?.unfinished) {
     const p = summary.project;
     title = <StatusLine tone="attention">Due back</StatusLine>;
     sub = `${p.name} is unfinished, ${p.done} of ${p.total} sittings done and no date set.`;
+  } else if (summary?.onWaitlist) {
+    title = <StatusLine tone="waiting">On the waitlist</StatusLine>;
+    sub = "They are waiting for an earlier time to open up.";
   } else if (summary?.last) {
     sub = `Last sitting ${fmtDay(summary.last.start, now) === "Yesterday" ? "yesterday" : fmtDate(summary.last.start)}, ${summary.last.service}.`;
   } else if (summary?.hasLead) {
@@ -505,6 +527,9 @@ const NextIcon = () => (
 );
 
 /* ---------------------------------------------------------------- notes */
+const isNotFound = (error: unknown) =>
+  (error as { data?: { code?: string } } | null)?.data?.code === "NOT_FOUND";
+
 function Notes({
   clientId,
   limited,
@@ -535,8 +560,17 @@ function Notes({
     },
   });
   const remove = trpc.clientProfile.deleteClientNote.useMutation();
+  // the Undo window is the confirmation: nothing is sent until it ends
   const removing = useConfirmed<{ id: string }>({
-    run: ({ id }) => remove.mutateAsync({ noteId: id }),
+    run: async ({ id }) => {
+      try {
+        return await remove.mutateAsync({ noteId: id });
+      } catch (error) {
+        // already gone (removed on another device): the list catches up without a word
+        if (isNotFound(error)) return { success: true };
+        throw error;
+      }
+    },
     optimistic: ({ id }) => {
       setHidden(prev => new Set(prev).add(id));
       return () =>

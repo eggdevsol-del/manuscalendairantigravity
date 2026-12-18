@@ -31,6 +31,7 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { format, addMinutes } from "date-fns";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { resolveDepositPercentage, resolvePaymentTier } from "@shared/fees";
 
 // ─────────────────────────────────────────────────────────────────────────────
 interface QuickBookingSheetProps {
@@ -87,6 +88,10 @@ export const QuickBookingSheet: React.FC<QuickBookingSheetProps> = ({
       { artistId: user?.id || "" },
       { enabled: !!user?.id }
     );
+  // The tier payments use now (a lapsed Pro is Free): the server refuses any other deposit.
+  const paymentPlan = trpc.billing.subscriptionStatus.useQuery(undefined, {
+    retry: false,
+  });
 
   const services = useMemo(() => {
     if (artistSettings?.services) {
@@ -188,7 +193,8 @@ export const QuickBookingSheet: React.FC<QuickBookingSheetProps> = ({
   // ── submit ────────────────────────────────────────────────────────────
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmit || !user?.id) return;
+    // the tier is still loading: never work out a deposit from a guess
+    if (!canSubmit || !user?.id || paymentPlan.isLoading) return;
     setSubmitting(true);
 
     try {
@@ -246,8 +252,12 @@ export const QuickBookingSheet: React.FC<QuickBookingSheetProps> = ({
       // Deposit % calculation — same logic as BookingWizardContent
       const rawPercent = Number(artistSettings?.depositPercentage ?? 25);
       const dbTier = (artistSettings as any)?.subscriptionTier?.toLowerCase();
-      const isFreeTier = dbTier === "free" || dbTier === "basic" || !dbTier;
-      const depositPercent = isFreeTier ? 25 : rawPercent;
+      const depositPercent = resolveDepositPercentage(
+        resolvePaymentTier(
+          (paymentPlan.data?.tier as string | undefined) ?? dbTier
+        ),
+        rawPercent
+      );
 
       const sessions = datesToUse.map((d, idx) => ({
         sessionIndex: idx + 1,

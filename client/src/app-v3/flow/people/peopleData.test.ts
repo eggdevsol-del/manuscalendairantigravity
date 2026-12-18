@@ -149,7 +149,7 @@ describe("readPeople", () => {
 
   it("does not call a person with an unconfirmed date due back", () => {
     const people = readPeople(
-      [{ id: "c2", name: "Kenji Mori", hasUpcoming: true }],
+      [{ id: "c2", name: "Kenji Mori", hasPendingBooking: true }],
       read([
         sitting({
           id: 2,
@@ -186,6 +186,164 @@ describe("readPeople", () => {
     expect(orbLines(people.groups.other[0], "other", now)).toEqual([
       "Has a sitting coming up",
     ]);
+  });
+
+  it("never reads a confirmed sitting the calendar does not show as unconfirmed", () => {
+    const people = readPeople(
+      [{ id: "c2", name: "Kenji Mori", hasUpcoming: true }],
+      [],
+      now
+    );
+    expect(people.groups.other).toEqual([]);
+    expect(people.groups.later[0]).toMatchObject({
+      unconfirmed: false,
+      comingUp: false,
+      bookedBeyond: true,
+    });
+    // before the calendar is read, a date waiting on its deposit still says one is coming up
+    const waiting = readPeople(
+      [{ id: "c2", name: "Kenji Mori", hasPendingBooking: true }],
+      [],
+      now,
+      null,
+      false
+    );
+    expect(waiting.groups.other[0].comingUp).toBe(true);
+  });
+
+  it("lists people not booked yet newest first", () => {
+    const people = readPeople(
+      [
+        { id: "old", name: "Aaron Ash", addedAt: "2026-01-04T00:00:00.000Z" },
+        { id: "unknown", name: "Bea Bell" },
+        { id: "new", name: "Zoe Zed", addedAt: "2026-12-15T00:00:00.000Z" },
+        { id: "mid", name: "Cal Cole", addedAt: "2026-06-01T00:00:00.000Z" },
+      ],
+      [],
+      now
+    );
+    expect(people.groups.other.map(p => p.id)).toEqual([
+      "new",
+      "mid",
+      "old",
+      "unknown",
+    ]);
+    expect(people.byId.get("new")!.addedAt).toBe(
+      Date.parse("2026-12-15T00:00:00.000Z")
+    );
+  });
+
+  it("rings the project from the client list, which counts sittings the calendar cannot see", () => {
+    const people = readPeople(
+      [
+        {
+          id: "c1",
+          name: "Hana Sato",
+          project: { sessionPlanId: 1, name: "Half sleeve", done: 3, total: 5 },
+        },
+        // no sittings in the calendar's range at all: the list still knows the project
+        {
+          id: "c2",
+          name: "Kenji Mori",
+          project: { sessionPlanId: 7, name: "Koi", done: 1, total: 3 },
+        },
+      ],
+      read([
+        sitting({
+          id: 1,
+          clientId: "c1",
+          status: "confirmed",
+          sessionIndex: 4,
+          sessionTotal: 5,
+          startTime: at(4),
+          endTime: at(4, 14),
+        }),
+      ]),
+      now
+    );
+    expect(people.byId.get("c1")!.project).toEqual({
+      name: "Half sleeve",
+      done: 3,
+      total: 5,
+      progress: 0.6,
+      unfinished: false,
+    });
+    const kenji = people.byId.get("c2")!;
+    expect(kenji.project).toMatchObject({
+      done: 1,
+      total: 3,
+      unfinished: true,
+    });
+    expect(people.groups.dueBack.map(p => p.id)).toEqual(["c2"]);
+    expect(kenji.reason).toBe("Koi unfinished, 1 of 3 done");
+    expect(orbLines(kenji, "dueBack", now)).toEqual(["1 of 3 done"]);
+  });
+
+  it("keeps someone booked past the calendar's range out of Due back", () => {
+    // sitting 2 of 3 is confirmed 14 months out, past the year the calendar reads
+    const people = readPeople(
+      [
+        {
+          id: "c2",
+          name: "Kenji Mori",
+          hasUpcoming: true,
+          project: { sessionPlanId: 7, name: "Koi", done: 1, total: 3 },
+        },
+      ],
+      [],
+      now
+    );
+    const kenji = people.byId.get("c2")!;
+    expect(people.groups.dueBack).toEqual([]);
+    // booked, so never under "Not booked yet": Later, after anyone with a date the calendar shows
+    expect(people.groups.later.map(p => p.id)).toEqual(["c2"]);
+    expect(people.groupOf.get("c2")).toBe("later");
+    expect(kenji).toMatchObject({
+      bookedBeyond: true,
+      unconfirmed: false,
+      comingUp: false,
+      reason: null,
+    });
+    expect(kenji.project).toMatchObject({
+      done: 1,
+      total: 3,
+      unfinished: false,
+    });
+    expect(orbLines(kenji, "later", now)).toEqual(["Has a sitting coming up"]);
+    // a sitting in the calendar is the next one, not one beyond it
+    const shown = readPeople(
+      [{ id: "c1", name: "Hana Sato", hasUpcoming: true }],
+      read([sitting({ id: 1, clientId: "c1" })]),
+      now
+    );
+    expect(shown.byId.get("c1")!.bookedBeyond).toBe(false);
+  });
+
+  it("says a quote is out or they are on the waitlist, and a quote out is not due back", () => {
+    const people = readPeople(
+      [
+        {
+          id: "q",
+          name: "Quinn Quote",
+          quoteSent: true,
+          hasLead: true,
+          project: { sessionPlanId: 2, name: "Rose", done: 1, total: 2 },
+        },
+        { id: "w", name: "Wren Wait", onWaitlist: true, hasLead: true },
+        { id: "l", name: "Lee Lead", hasLead: true },
+      ],
+      [],
+      now
+    );
+    expect(people.groups.dueBack).toEqual([]);
+    const lines = (id: string) =>
+      orbLines(people.byId.get(id)!, people.groupOf.get(id)!, now);
+    expect(lines("q")).toEqual(["Quote sent"]);
+    expect(lines("w")).toEqual(["On the waitlist"]);
+    expect(lines("l")).toEqual(["Sent a request"]);
+    expect(orbLabel(people.byId.get("q")!, "other", now)).toBe(
+      "Quinn Quote, Quote sent"
+    );
   });
 
   it("puts someone just added first in their row", () => {

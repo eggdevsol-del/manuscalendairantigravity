@@ -17,6 +17,8 @@ vi.mock("./userService", () => ({
   getClientRelationships: mocks.relationships,
 }));
 import { clientProfileRouter } from "../routers/clientProfile";
+import * as schema from "../../drizzle/schema";
+import { fakeDatabase, type FakeDatabase } from "./whereTestKit";
 const caller = (role = "artist", id = "artist") =>
   clientProfileRouter.createCaller({
     user: { id, role },
@@ -154,5 +156,92 @@ describe("an artist editing a client's name and phone", () => {
     // No phone sent means the stored number is left alone.
     await caller().updateClientProfile({ clientId: "client", name: "Mia W" });
     expect(set).toHaveBeenLastCalledWith({ name: "Mia W" });
+  });
+});
+
+describe("client notes", () => {
+  const notes = () => [
+    {
+      id: "n1",
+      artistId: "artist",
+      clientId: "client",
+      note: "Prefers mornings",
+    },
+    { id: "n2", artistId: "artist", clientId: "other", note: "Left arm" },
+    {
+      id: "n3",
+      artistId: "another-artist",
+      clientId: "client",
+      note: "Theirs",
+    },
+  ];
+  let fake: FakeDatabase;
+  beforeEach(() => {
+    fake = fakeDatabase({ client_notes: notes() }, schema);
+    mocks.db.mockResolvedValue(fake.db);
+  });
+
+  it("are the artist's own: a client can neither read nor delete them", async () => {
+    await expect(
+      caller("client", "client").getClientNotes({ clientId: "client" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      caller("client", "client").deleteClientNote({ noteId: "n1" })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(fake.tables.client_notes).toHaveLength(3);
+  });
+
+  it("are read only from the asking artist's own notes", async () => {
+    expect(
+      (await caller().getClientNotes({ clientId: "client" })).map(n => n.id)
+    ).toEqual(["n1"]);
+    expect(
+      (
+        await caller("admin", "another-artist").getClientNotes({
+          clientId: "client",
+        })
+      ).map(n => n.id)
+    ).toEqual(["n3"]);
+  });
+
+  it("deletes the artist's own note once, and says so when it is already gone", async () => {
+    expect(await caller().deleteClientNote({ noteId: "n1" })).toEqual({
+      success: true,
+    });
+    expect(fake.tables.client_notes.map(n => n.id)).toEqual(["n2", "n3"]);
+    await expect(
+      caller().deleteClientNote({ noteId: "n1" })
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      message: "That note was already deleted.",
+    });
+  });
+
+  it("never deletes another artist's note, and answers as for an unknown one", async () => {
+    for (const noteId of ["n3", "no-such-note"])
+      await expect(caller().deleteClientNote({ noteId })).rejects.toMatchObject(
+        { code: "NOT_FOUND", message: "That note was already deleted." }
+      );
+    expect(fake.tables.client_notes).toEqual(notes());
+  });
+
+  it("refuses an empty or overlong note and keeps a written one trimmed", async () => {
+    for (const note of ["", "   ", "x".repeat(5001)])
+      await expect(
+        caller().addClientNote({ clientId: "client", note })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(fake.tables.client_notes).toHaveLength(3);
+    const added = await caller().addClientNote({
+      clientId: "client",
+      note: "  Bring the stencil  ",
+    });
+    expect(added.note).toBe("Bring the stencil");
+    expect(fake.tables.client_notes).toHaveLength(4);
+    await expect(
+      caller("client", "client").addClientNote({
+        clientId: "client",
+        note: "Mine",
+      })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });
