@@ -359,8 +359,16 @@ export function PaymentRequestCard({
   const owed = session
     ? session.remainingCents
     : Number(metadata.amountCents) || 0;
+  // An open payment request from the artist (dashboard.requestPayment) may ask for part of the
+  // balance. The client pays exactly that, on its own link, as My booking does.
+  const request = !paid ? session?.pendingRequest || null : null;
   const wantsInfo =
-    side === "client" && current && bookingId > 0 && !!session && !paid;
+    side === "client" &&
+    current &&
+    bookingId > 0 &&
+    !!session &&
+    !paid &&
+    !request;
   const info = trpc.funnel.getBalanceInfo.useQuery(
     { bookingId },
     { enabled: wantsInfo }
@@ -368,7 +376,11 @@ export function PaymentRequestCard({
   const [paying, setPaying] = useState(false);
   const seen = hasReadMessage(readBy, clientId);
   const step = paid ? 3 : seen ? 2 : 1;
-  const amount = paid ? Number(metadata.amountCents) || 0 : owed;
+  const amount = paid
+    ? Number(metadata.amountCents) || 0
+    : request
+      ? request.amountCents
+      : owed;
   const title =
     metadata.sittingTitle ||
     session?.projectName ||
@@ -413,7 +425,28 @@ export function PaymentRequestCard({
       {paid ? (
         <StatusLine tone="paid">Paid in full</StatusLine>
       ) : !session ? null : side === "client" ? (
-        current ? (
+        current && request ? (
+          <>
+            <p className="tf-thr-pays">
+              {firstName(otherName)} asked for{" "}
+              <b className="tf-num">{formatAud(request.amountCents)}</b>
+              <small>
+                {request.amountCents < owed
+                  ? `of the ${formatAud(owed)} balance, plus the booking fee`
+                  : "plus the booking fee"}
+              </small>
+            </p>
+            <Button
+              kind="white"
+              big
+              block
+              icon="wallet"
+              href={`/pay/${request.token}`}
+            >
+              {`Review and pay ${formatAud(request.amountCents)}`}
+            </Button>
+          </>
+        ) : current ? (
           <>
             {info.data ? (
               <p className="tf-thr-pays">
