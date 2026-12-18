@@ -23,6 +23,22 @@ export interface PublicService {
   bookNow?: true;
 }
 
+/**
+ * The stored key of a service's "Clients can book this now" switch, which only that switch writes.
+ * The older `bookNow` key is never read: artists could turn it on while its caption said clients would
+ * still send a request and get a quote, so honouring it would start paid bookings nobody agreed to.
+ */
+export const BOOK_NOW_KEY = "bookNowLive";
+
+/** Whether the artist turned on "Clients can book this now" for a stored service (strictly true). */
+export function serviceBooksNow(row: unknown): boolean {
+  return (
+    !!row &&
+    typeof row === "object" &&
+    (row as Record<string, unknown>)[BOOK_NOW_KEY] === true
+  );
+}
+
 const DURATION_MIN = 15;
 const DURATION_MAX = 1440;
 const SITTINGS_MIN = 1;
@@ -96,7 +112,7 @@ export function publicServices(raw: unknown): PublicService[] {
     if (sittings !== undefined) service.sittings = sittings;
     // booking without a quote needs the whole offer on show: one sitting, its price and its length
     if (
-      row.bookNow === true &&
+      serviceBooksNow(row) &&
       sittings === 1 &&
       priceCents !== undefined &&
       durationMinutes !== undefined
@@ -104,6 +120,49 @@ export function publicServices(raw: unknown): PublicService[] {
       service.bookNow = true;
     return service;
   });
+}
+
+/** A service a signed-in client may book and pay for without a quote, read only from the artist's row. */
+export interface BookableService {
+  name: string;
+  /** The price of its one sitting, in cents. At least A$1, the smallest card deposit base. */
+  priceCents: number;
+  /** The length of its one sitting, in minutes (15 to 1440). */
+  minutes: number;
+}
+
+/** The smallest price a booked-now service may have: A$1. */
+export const BOOKABLE_MIN_PRICE_CENTS = 100;
+
+/**
+ * The service named `name` when a client may book it now, else null. Only the first listed service of
+ * that name is read (as the public openings read it), and only when the artist shows it on their page,
+ * shows its price (strictly true), turned on book now (BOOK_NOW_KEY, strictly true), and it is one
+ * sitting with a price of at least A$1 and a whole length of 15 minutes to a day. Price and length come
+ * from here and nowhere else: a client's own figures are only ever compared with them.
+ */
+export function bookableService(
+  raw: unknown,
+  name: string
+): BookableService | null {
+  const wanted = typeof name === "string" ? name.trim() : "";
+  if (!wanted) return null;
+  const row = visibleRows(raw).find(r => (r.name as string).trim() === wanted);
+  if (!row || row.showPrice !== true || !serviceBooksNow(row)) return null;
+  const sittings =
+    row.sittings == null
+      ? 1
+      : integerIn(row.sittings, SITTINGS_MIN, SITTINGS_MAX);
+  if (sittings !== 1) return null;
+  const priceCents = priceCentsOf(row.price);
+  const minutes = integerIn(row.duration, DURATION_MIN, DURATION_MAX);
+  if (
+    priceCents === undefined ||
+    priceCents < BOOKABLE_MIN_PRICE_CENTS ||
+    minutes === undefined
+  )
+    return null;
+  return { name: wanted, priceCents, minutes };
 }
 
 /**

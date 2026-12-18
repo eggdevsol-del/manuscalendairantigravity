@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { calculateTransactionFees } from "@shared/fees";
 import { quoteOffer } from "@shared/offerRules";
 import {
+  bookNowPlan,
+  bookNowRefusal,
+  heldUntilText,
   FEE_LABEL,
   amountChanged,
   balanceLines,
@@ -23,6 +26,7 @@ import {
   SOMEONE_PAYING_TEXT,
   serverSaid,
   whenText,
+  planTitle,
 } from "./payWords";
 
 const plan = {
@@ -584,5 +588,109 @@ describe("the deposit before a voucher", () => {
       "fee",
       "total",
     ]);
+  });
+});
+
+describe("book now", () => {
+  const pick = {
+    serviceName: "Flash",
+    priceCents: 20000,
+    minutes: 60,
+    startsAt: "2027-03-01T23:00:00.000Z",
+  };
+
+  it("works out the deposit and booking fee by the rules the server charges with", () => {
+    const plan = bookNowPlan(pick, 25);
+    expect(plan.depositTotalCents).toBe(5000);
+    expect(plan.platformFeeCents).toBe(
+      calculateTransactionFees(5000, "free").platformFeeCents
+    );
+    const m = planMoney(plan);
+    expect(m.todayCents).toBe(5500);
+    expect(m.laterCents).toBe(15000);
+    // a Pro artist's own percentage
+    expect(bookNowPlan({ ...pick, priceCents: 33333 }, 40).depositTotalCents).toBe(
+      13333
+    );
+  });
+
+  it("says how long a held time is kept, on the artist's clock, until it ends", () => {
+    const at = Date.parse("2027-03-01T00:00:00Z");
+    expect(
+      heldUntilText("2027-03-01T00:15:00.000Z", at, "Australia/Brisbane")
+    ).toBe("Held for you until 10:15 am. Pay by then to keep this time");
+    expect(heldUntilText("2027-03-01 00:15:00", at + 15 * 60000)).toBeNull();
+    expect(heldUntilText(null, at)).toBeNull();
+  });
+
+  it("words each refusal so the client knows what to do, with nothing charged", () => {
+    const err = (message: string, code = "CONFLICT") => ({
+      message,
+      data: { code },
+    });
+    expect(
+      bookNowRefusal(err("That time has just been taken. Pick another."))
+    ).toEqual({
+      kind: "time",
+      text: "That time has just been taken. Pick another. Nothing was charged.",
+    });
+    expect(
+      bookNowRefusal(err("This time is no longer held. Pick another time.")).kind
+    ).toBe("time");
+    expect(
+      bookNowRefusal(
+        err("That time is outside the artist's hours. Pick another.", "BAD_REQUEST")
+      ).kind
+    ).toBe("time");
+    expect(
+      bookNowRefusal(err("Pick a time at least a day from now.", "BAD_REQUEST"))
+        .kind
+    ).toBe("time");
+    expect(
+      bookNowRefusal(
+        err(
+          "This artist isn't taking online bookings right now. Send a request instead.",
+          "PRECONDITION_FAILED"
+        )
+      ).kind
+    ).toBe("request");
+    expect(
+      bookNowRefusal(
+        err("This service changed. Refresh to see the current price.")
+      )
+    ).toEqual({
+      kind: "changed",
+      text: "This service changed. Refresh to see the current price. Nothing was charged.",
+    });
+    expect(
+      bookNowRefusal(
+        err("Tattoo bookings are for people aged 18 or over.", "BAD_REQUEST")
+      )
+    ).toEqual({
+      kind: "other",
+      text: "Tattoo bookings are for people aged 18 or over.",
+    });
+    // a server fault is never shown in its own words
+    expect(
+      bookNowRefusal(err("boom", "INTERNAL_SERVER_ERROR")).text
+    ).toMatch(/Nothing was charged/);
+  });
+});
+
+describe("planTitle", () => {
+  it("names a quote by its project and a book-now plan by its service", () => {
+    expect(planTitle({ projectName: "Koi sleeve" })).toBe("Koi sleeve");
+    expect(planTitle({ projectName: null })).toBe("Your tattoo");
+    const message = {
+      metadata: JSON.stringify({ type: "session_plan", serviceName: "Fine-line piece" }),
+    };
+    expect(planTitle({ projectName: null, source: "booknow", message })).toBe(
+      "Fine-line piece"
+    );
+    // a quote never takes a name from its message, and an unreadable one says nothing
+    expect(planTitle({ projectName: null, source: "quote", message })).toBe("Your tattoo");
+    expect(
+      planTitle({ projectName: null, source: "booknow", message: { metadata: "{" } })
+    ).toBe("Your tattoo");
   });
 });

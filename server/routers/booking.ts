@@ -21,8 +21,39 @@ import * as BookingService from "../services/booking.service";
 import { checkAndApplyNewClient } from "./promotions";
 import { busyRanges } from "../services/busyTime";
 import { publicOpenings } from "../services/publicOpenings";
-import { OPENING_DAYS } from "../../shared/publicOpenings";
+import {
+  OPENING_DAYS,
+  OPENING_STARTS_PER_DAY,
+} from "../../shared/publicOpenings";
+import { dayKeyOf } from "../../shared/freeTime";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
+
+/** The most starts one publicOpenings answer gives when the caller asks for a limit. */
+export const OPENINGS_MAX_STARTS = 12;
+
+/**
+ * The first starts of `starts` (in time order), at most `perDay` on one day of the artist's clock and
+ * `limit` in all. Only ever drops starts.
+ */
+export function fewerStarts(
+  starts: readonly string[],
+  timeZone: string,
+  shape: { limit?: number; perDay?: number }
+): string[] {
+  const limit = shape.limit ?? Infinity;
+  const perDay = shape.perDay ?? Infinity;
+  const perKey = new Map<string, number>();
+  const out: string[] = [];
+  for (const start of starts) {
+    if (out.length >= limit) break;
+    const key = dayKeyOf(start, timeZone);
+    const taken = perKey.get(key) ?? 0;
+    if (taken >= perDay) continue;
+    perKey.set(key, taken + 1);
+    out.push(start);
+  }
+  return out;
+}
 
 /** How far ahead suggestions look for busy time when no completion date bounds them. */
 const SEARCH_HORIZON_MS = 5 * 366 * 24 * 3600000;
@@ -228,12 +259,25 @@ export const bookingRouter = router({
         slug: z.string().trim().min(1).max(50),
         serviceName: z.string().max(255).optional(),
         days: z.number().int().min(1).max(OPENING_DAYS).optional(),
+        /** With a service: at most this many starts in all (the Pick a time sheet asks for 12). */
+        limit: z.number().int().min(1).max(OPENINGS_MAX_STARTS).optional(),
+        /** With a service: at most this many starts on one day of the artist's clock (1 to 3). */
+        perDay: z.number().int().min(1).max(OPENING_STARTS_PER_DAY).optional(),
       })
     )
     .query(async ({ input }) => {
       const database = await db.getDb();
       if (!database) return null;
-      return publicOpenings(database, input);
+      const { limit, perDay, ...asked } = input;
+      const result = await publicOpenings(database, asked);
+      // fewer starts only, never other ones: the same rule, the same kept read, the length from the
+      // named service
+      if (result?.starts && (limit !== undefined || perDay !== undefined))
+        result.starts = fewerStarts(result.starts, result.timeZone, {
+          limit,
+          perDay,
+        });
+      return result;
     }),
 
   /**

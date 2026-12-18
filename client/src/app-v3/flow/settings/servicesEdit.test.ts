@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { calculateBookingPaymentSplit } from "@shared/fees";
 import {
+  bookNowBlock,
+  bookNowPatch,
+  bookNowWords,
   SITTINGS_MAX,
   lengthMax,
   listProblem,
@@ -82,8 +85,16 @@ describe("servicesEdit", () => {
 describe("servicesEdit: the server's checks", () => {
   it("reads book-now as off unless it was turned on", () => {
     expect(serviceView({ name: "Flash" }).bookNow).toBe(false);
-    expect(serviceView({ name: "Flash", bookNow: true }).bookNow).toBe(true);
-    expect(serviceView({ name: "Flash", bookNow: "true" }).bookNow).toBe(false);
+    expect(serviceView({ name: "Flash", bookNowLive: true }).bookNow).toBe(
+      true
+    );
+    expect(serviceView({ name: "Flash", bookNowLive: "true" }).bookNow).toBe(
+      false
+    );
+    // the older switch, saved while clients still sent a request, is never read as on
+    expect(serviceView({ name: "Flash", bookNow: true }).bookNow).toBe(false);
+    expect(bookNowPatch(true)).toEqual({ bookNowLive: true });
+    expect(bookNowPatch(false)).toEqual({ bookNowLive: false });
   });
 
   it("reads the price as hidden unless it was turned on, as the server does", () => {
@@ -132,12 +143,39 @@ describe("servicesEdit: the server's checks", () => {
     expect(listProblem(stored, patchService(list, 1, { price: 175 }))).toBe(
       null
     );
-    expect(listProblem(stored, patchService(list, 1, { bookNow: true }))).toBe(
+    expect(listProblem(stored, patchService(list, 1, bookNowPatch(true)))).toBe(
       null
     );
     expect(listProblem(stored, patchService(list, 1, { price: -1 }))).toBe(
       "Enter a price of A$0 or more for Flash."
     );
     expect(listProblem(stored, list)).toBe(null);
+  });
+});
+
+describe("booking a service now", () => {
+  it("needs the price shown, one sitting and openings on, in that order", () => {
+    expect(bookNowBlock({}, true)).toBe("price");
+    expect(bookNowBlock({ showPrice: "true" }, true)).toBe("price");
+    expect(bookNowBlock({ showPrice: true, sittings: 2 }, true)).toBe(
+      "sittings"
+    );
+    expect(bookNowBlock({ showPrice: true, sittings: 3 }, false)).toBe(
+      "sittings"
+    );
+    expect(bookNowBlock({ showPrice: true }, false)).toBe("openings");
+    expect(bookNowBlock({ showPrice: true }, true)).toBeNull();
+    expect(bookNowBlock({ showPrice: true, sittings: 1 }, true)).toBeNull();
+  });
+
+  it("says what clients get, or what is missing first", () => {
+    expect(bookNowWords(false, null)).toBe(
+      "Off: clients send a request and you reply with a quote."
+    );
+    expect(bookNowWords(true, null)).toMatch(/held for 15 minutes/);
+    expect(bookNowWords(false, "price")).toBe(
+      "Show the price on your page first."
+    );
+    expect(bookNowWords(true, "openings")).toMatch(/^Off for clients/);
   });
 });

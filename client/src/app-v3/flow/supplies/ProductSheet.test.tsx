@@ -6,27 +6,40 @@ vi.mock("@/features/practice/PracticeContext", () => ({
 }));
 
 import { ProductSheet } from "./ProductSheet";
-import type { StoreProduct } from "../../design/supplyStore";
+import { SHEET_MAX, type SupplyProduct } from "./supplyData";
 
-const film: StoreProduct = {
+const film: SupplyProduct = {
   id: 7,
   title: "Second Skin Film",
   category: "Aftercare",
   imageUrl: null,
   variants: [
-    { id: 71, name: "15 cm × 2 m", priceCents: 3200, stock: 3 },
-    { id: 72, name: "15 cm × 10 m", priceCents: 8900, stock: 0 },
+    { id: 71, name: "15 cm × 2 m", priceCents: 3200, stock: 3, exact: true },
+    { id: 72, name: "15 cm × 10 m", priceCents: 8900, stock: 0, exact: true },
   ],
 };
-const sheet = (inTray: Record<number, number> = {}, counts = true) => {
+/** The same film from a store that shares only whether each option is available. */
+const availableOnly: SupplyProduct = {
+  ...film,
+  variants: film.variants.map(v => ({
+    ...v,
+    stock: v.stock > 0 ? 1 : 0,
+    exact: false,
+  })),
+};
+const sheet = (
+  inTray: Record<number, number> = {},
+  product: SupplyProduct = film,
+  passesOrders?: boolean
+) => {
   const onSet = vi.fn();
   const onClose = vi.fn();
   render(
     <ProductSheet
-      product={film}
+      product={product}
       supplierName="Northside Supply"
+      passesOrders={passesOrders}
       currency="AUD"
-      counts={counts}
       inTray={id => inTray[id] || 0}
       onSet={onSet}
       onClose={onClose}
@@ -36,7 +49,7 @@ const sheet = (inTray: Record<number, number> = {}, counts = true) => {
 };
 
 describe("ProductSheet", () => {
-  it("sets the quantity on a bar held to the supplier's stock, with the total as it moves", () => {
+  it("holds an exact count to the supplier's stock, with the total as it moves", () => {
     const { onSet, onClose } = sheet();
     const bar = screen.getByRole("slider", { name: "Quantity" });
     expect(bar.getAttribute("aria-valuemax")).toBe("3");
@@ -44,7 +57,7 @@ describe("ProductSheet", () => {
     fireEvent.keyDown(bar, { key: "End" });
     // a keyboard change is committed once it pauses, or when focus moves on
     fireEvent.blur(bar);
-    expect(screen.getByText("3 available from Northside Supply.")).toBeTruthy();
+    expect(screen.getByText("3 left at Northside Supply.")).toBeTruthy();
     fireEvent.click(
       screen.getByRole("button", { name: "Add 3 to your tray, A$96.00" })
     );
@@ -68,10 +81,41 @@ describe("ProductSheet", () => {
     expect(onSet).toHaveBeenCalledWith(film.variants[0], 0);
   });
 
-  it("says plainly when a supplier shares only availability, not a count", () => {
-    sheet({}, false);
+  it("lets an option that is only marked available take more than one", () => {
+    const { onSet } = sheet({}, availableOnly);
+    const bar = screen.getByRole("slider", { name: "Quantity" });
+    expect(bar.getAttribute("aria-valuemax")).toBe(String(SHEET_MAX));
+    // Nobody is sent the order for a supplier without its own store, so nothing promises a check.
     expect(
-      screen.getByText(/shows this as available but does not share how many/)
+      screen.getByText(
+        "In stock at Northside Supply. Northside Supply doesn't share how many they hold, so check large quantities with them."
+      )
     ).toBeTruthy();
+    expect(screen.queryByText(/confirms? quantities/)).toBeNull();
+    fireEvent.keyDown(bar, { key: "End" });
+    fireEvent.blur(bar);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: `Add ${SHEET_MAX} to your tray, A$${(32 * SHEET_MAX).toLocaleString("en-AU")}.00`,
+      })
+    );
+    expect(onSet).toHaveBeenCalledWith(availableOnly.variants[0], SHEET_MAX);
+  });
+
+  it("says the supplier confirms quantities only when it runs its own store and is sent the order", () => {
+    sheet({ 71: 4 }, availableOnly, true);
+    expect(
+      screen.getByText(
+        "In stock at Northside Supply. Northside Supply confirms quantities when they receive the order. 4 in your tray now."
+      )
+    ).toBeTruthy();
+  });
+
+  it("keeps an available-only option sold out when the supplier has none", () => {
+    sheet({}, { ...availableOnly, variants: [availableOnly.variants[1]] });
+    expect(screen.getByRole("button", { name: "Sold out" })).toHaveProperty(
+      "disabled",
+      true
+    );
   });
 });

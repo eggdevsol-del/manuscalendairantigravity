@@ -4,20 +4,31 @@ import { FillBar } from "../FillBar";
 import { Money } from "../Figure";
 import { FlowSheet, SheetFoot } from "../Sheet";
 import { ItemArt } from "./parts";
-import { SHEET_MAX, barMax, optionLabel, supplyMoney } from "./supplyData";
-import type { StoreProduct, StoreVariant } from "../../design/supplyStore";
+import {
+  SHEET_MAX,
+  barMax,
+  optionLabel,
+  stockCap,
+  supplyMoney,
+  type SupplyProduct,
+  type SupplyVariant,
+} from "./supplyData";
 
 export interface ProductSheetProps {
-  product: StoreProduct | null;
+  /** Each option's `exact` says whether its stock is a real count or only "available". */
+  product: SupplyProduct | null;
   /** The option to open on, such as the tray line it was opened from. */
   variantId?: number | null;
   supplierName: string;
+  /**
+   * True when the supplier runs its own store here, so each paid order is sent to them and they
+   * confirm quantities. Otherwise nobody confirms an order, so an available-only option says so.
+   */
+  passesOrders?: boolean;
   currency: string;
-  /** False when the supplier shares only whether an option is in stock, not how many. */
-  counts: boolean;
   inTray: (variantId: number) => number;
   /** Set an option's quantity in the tray; 0 takes it out. */
-  onSet: (variant: StoreVariant, quantity: number) => void;
+  onSet: (variant: SupplyVariant, quantity: number) => void;
   onClose: () => void;
 }
 
@@ -45,12 +56,12 @@ function ProductBody({
   product,
   variantId,
   supplierName,
+  passesOrders = false,
   currency,
-  counts,
   inTray,
   onSet,
   onClose,
-}: ProductSheetProps & { product: StoreProduct }) {
+}: ProductSheetProps & { product: SupplyProduct }) {
   const first =
     product.variants.find(v => v.id === variantId) ??
     product.variants.find(v => inTray(v.id) > 0) ??
@@ -60,7 +71,9 @@ function ProductBody({
   const variant = product.variants.find(v => v.id === chosen) ?? first;
   const held = variant ? inTray(variant.id) : 0;
   const stock = variant ? Math.max(0, variant.stock) : 0;
-  const max = barMax(stock, held, SHEET_MAX);
+  const exact = !!variant?.exact;
+  // Only an exact count limits the stepper; an option that is just available runs to the sheet's length.
+  const max = barMax(variant ? stockCap(variant) : 0, held, SHEET_MAX);
   const [picked, setPicked] = useState<Record<number, number>>({});
   const qty = variant
     ? Math.min(Math.max(1, picked[variant.id] ?? (held || 1)), Math.max(1, max))
@@ -132,9 +145,13 @@ function ProductBody({
       <p className="tf-cap">
         {soldOut
           ? `${supplierName} has this option sold out.`
-          : counts
-            ? `${stock} available from ${supplierName}.${held ? ` ${held} in your tray now.` : ""}`
-            : `${supplierName} shows this as available but does not share how many, so an order takes one of each option.${held ? " It is in your tray now." : ""}`}
+          : exact
+            ? `${stock} left at ${supplierName}.${held ? ` ${held} in your tray now.` : ""}`
+            : `In stock at ${supplierName}. ${
+                passesOrders
+                  ? `${supplierName} confirms quantities when they receive the order.`
+                  : `${supplierName} doesn't share how many they hold, so check large quantities with them.`
+              }${held ? ` ${held} in your tray now.` : ""}`}
       </p>
 
       <SheetFoot className="tf-sup-product-foot">

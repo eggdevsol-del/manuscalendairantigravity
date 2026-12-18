@@ -31,11 +31,13 @@ vi.mock("./busyTime", async original => {
 });
 import {
   BOOKED_ELSEWHERE_TEXT,
+  BOOK_NOW_CLOSED_TEXT,
   fulfillSessionPlan,
   PLAN_CLOSED_TEXT,
   SLOT_TAKEN_TEXT,
 } from "./sessionPlanFulfillment";
 import { memoryDb } from "./testing/memoryDb";
+import { BOOK_NOW_REFUNDED_TEXT } from "./bookNowHolds";
 import { TAKEN_TEXT } from "./waitlistOffers";
 import { SLOT_TAKEN_TEXT as SLOT_OFFER_TAKEN_TEXT } from "../domain/waitlist";
 const payment = {
@@ -995,5 +997,161 @@ describe("first deposit wins", () => {
     expect(systemLines(m)).toEqual([]);
     expect(stripeMock.refunds.create).not.toHaveBeenCalled();
     expect(stripeMock.paymentIntents.retrieve).not.toHaveBeenCalled();
+  });
+
+  describe("book now", () => {
+    /** Ben booked Flash without a quote; plan 9 is his book-now plan. */
+    const bookNowWorld = (over: Record<string, any[]> = {}) =>
+      world({
+        sessionPlans: [
+          plan(9, "ben", {
+            source: "booknow",
+            holdUntil: "2099-09-01 00:15:00",
+            totalEstimateCents: 80000,
+          }),
+        ],
+        sessionPlanItems: [item(2, 9)],
+        messages: [
+          {
+            id: 209,
+            conversationId: 109,
+            metadata: JSON.stringify({
+              type: "session_plan",
+              source: "booknow",
+              serviceName: "Flash",
+              scheduling: { timeZone: "Australia/Brisbane" },
+            }),
+          },
+        ],
+        ...over,
+      });
+    const takenBy70 = {
+      appointments: [
+        {
+          id: 70,
+          artistId: "artist",
+          status: "confirmed",
+          startTime: AT,
+          endTime: "2099-10-01 02:30:00",
+        },
+      ],
+    };
+
+    it("refunds in full, once, when its payment lands on a time that was taken, and tells the client so", async () => {
+      const m = bookNowWorld(takenBy70);
+      unrefundedCharge();
+      stripeMock.refunds.create.mockResolvedValue({ id: "re_1" });
+      await expect(fulfillSessionPlan(m.db, 9, pi("pi_9"))).resolves.toEqual({
+        alreadyProcessed: false,
+        refunded: true,
+      });
+      expect(m.tables.sessionPlans[0].status).toBe("refunded");
+      expect(m.tables.appointments).toHaveLength(1);
+      expect(stripeMock.refunds.create).toHaveBeenCalledTimes(1);
+      expect(stripeMock.refunds.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          charge: "ch_pi_9",
+          reverse_transfer: true,
+          refund_application_fee: true,
+        }),
+        { idempotencyKey: "plan-unfulfilled-refund:pi_9" }
+      );
+      expect(systemLines(m).map(x => x.content)).toEqual([
+        BOOK_NOW_REFUNDED_TEXT,
+      ]);
+      const client = pushes(m).find(p => p.targetUserId === "ben");
+      expect(client).toMatchObject({
+        title: "That time was taken",
+        body: "That time was taken. Your deposit has been refunded in full.",
+      });
+      // a retried webhook refunds nothing more
+      await expect(
+        fulfillSessionPlan(m.db, 9, pi("pi_9"))
+      ).resolves.toMatchObject({ alreadyProcessed: true, refunded: true });
+      expect(stripeMock.refunds.create).toHaveBeenCalledTimes(1);
+      expect(m.tables.payment_ledger).toHaveLength(1);
+    });
+
+    it("refunds a retry whose refund went out before its transaction rolled back, never twice", async () => {
+      const m = bookNowWorld(takenBy70);
+      let refunded = 0;
+      stripeMock.charges.retrieve.mockImplementation(async (id: string) => ({
+        id,
+        amount: 20400,
+        amount_refunded: refunded,
+      }));
+      stripeMock.refunds.create.mockImplementation(async () => {
+        refunded = 20400;
+        return { id: "re_1" };
+      });
+      const run = m.db.transaction;
+      m.db.transaction = (work: any) =>
+        run(async (tx: any) => {
+          await work(tx);
+          throw new Error("connection lost at commit");
+        });
+      await expect(fulfillSessionPlan(m.db, 9, pi("pi_9"))).rejects.toThrow(
+        "connection lost"
+      );
+      m.db.transaction = run;
+      await expect(
+        fulfillSessionPlan(m.db, 9, pi("pi_9"))
+      ).resolves.toMatchObject({ refunded: true });
+      expect(stripeMock.refunds.create).toHaveBeenCalledTimes(1);
+      expect(m.tables.sessionPlans[0].status).toBe("refunded");
+    });
+
+    it("refunds a payment that arrived after its hold was released, in its own words", async () => {
+      const m = bookNowWorld({
+        sessionPlans: [
+          plan(9, "ben", {
+            source: "booknow",
+            status: "withdrawn",
+            holdUntil: "2099-09-01 00:15:00",
+          }),
+        ],
+      });
+      unrefundedCharge();
+      await expect(fulfillSessionPlan(m.db, 9, pi("pi_9"))).resolves.toEqual({
+        alreadyProcessed: false,
+        refunded: true,
+      });
+      expect(systemLines(m).map(x => x.content)).toEqual([BOOK_NOW_CLOSED_TEXT]);
+      expect(stripeMock.refunds.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("books a free time and tells the artist on their own clock", async () => {
+      const m = bookNowWorld();
+      await expect(fulfillSessionPlan(m.db, 9, pi("pi_9"))).resolves.toEqual({
+        alreadyProcessed: false,
+      });
+      expect(m.tables.appointments).toHaveLength(1);
+      expect(m.tables.appointments[0]).toMatchObject({
+        clientId: "ben",
+        timeZone: "Australia/Brisbane",
+        status: "confirmed",
+      });
+      expect(forms).toHaveBeenCalledTimes(1);
+      expect(m.tables.sessionPlans[0].status).toBe("accepted");
+      const artist = pushes(m).filter(p => p.targetUserId === "artist");
+      // 2099-10-01 01:00 UTC is 11 am in Brisbane
+      expect(artist).toEqual([
+        expect.objectContaining({
+          title: "New booking",
+          body: "New booking: Flash, Thu 1 Oct, 11:00 am",
+          url: "/chat/109",
+        }),
+      ]);
+      expect(stripeMock.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it("tells the artist nothing new for a quote, as before", async () => {
+      const m = world({
+        sessionPlans: [plan(8, "ana")],
+        sessionPlanItems: [item(1, 8)],
+      });
+      await fulfillSessionPlan(m.db, 8, pi("pi_8"));
+      expect(pushes(m).filter(p => p.title === "New booking")).toEqual([]);
+    });
   });
 });

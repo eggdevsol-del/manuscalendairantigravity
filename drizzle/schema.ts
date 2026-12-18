@@ -2360,6 +2360,10 @@ export const supplierProductVariants = mysqlTable("supplierProductVariants", {
   sku: varchar({ length: 100 }),
   inventoryCount: int().default(0).notNull(),
   shopifyVariantId: varchar({ length: 255 }),
+  // lane b8-supplies-checkout (server/migrations/20261222-supplier-checkout.sql): 1 when the catalogue
+  // import gave an exact inventory_quantity; 0 means inventoryCount is availability only (in stock or not).
+  stockExact: tinyint().notNull().default(0),
+  // end lane b8-supplies-checkout
 });
 
 export const suppliersRelations = relations(suppliers, ({ many }) => ({
@@ -2715,9 +2719,16 @@ export const supplierOrders = mysqlTable("supplierOrders", {
   shippingCents: int().notNull().default(0),
   totalCents: int().notNull(),
   currency: varchar({ length: 3 }).notNull().default("AUD"),
-  status: mysqlEnum(["pending", "paid", "failed", "refunded"]).default(
-    "pending"
-  ),
+  // lane b8-supplies-checkout (server/migrations/20261222-supplier-checkout.sql): 'abandoned' is a
+  // checkout whose Stripe session expired or was replaced unpaid. Nothing was charged.
+  status: mysqlEnum([
+    "pending",
+    "paid",
+    "failed",
+    "refunded",
+    "abandoned",
+  ]).default("pending"),
+  // end lane b8-supplies-checkout
   stripePaymentIntentId: varchar({ length: 255 }),
   stripeCheckoutSessionId: varchar({ length: 255 }),
   shopifyDraftOrderId: varchar({ length: 255 }),
@@ -2885,6 +2896,13 @@ export const sessionPlans = mysqlTable(
     nudgedAt: datetime({ mode: "string" }),
     lapsedAt: datetime({ mode: "string" }),
     // end lane b2-quotes
+    // lane b8-book-now (server/migrations/20261222-book-now.sql): where the plan came from ('quote', the
+    // default, or 'booknow' for a client who picked a time and paid without a quote), and how long a
+    // book-now plan holds its time before its checkout is released. Kept apart from expiresAt, so the
+    // quote lapse job and its reminders never touch a book-now plan.
+    source: varchar({ length: 16 }).notNull().default("quote"),
+    holdUntil: datetime({ mode: "string" }),
+    // end lane b8-book-now
   },
   table => [
     // lane b1-busy-time (server/migrations/20261219-plan-board-index.sql): the calendar's pending board
@@ -2893,6 +2911,14 @@ export const sessionPlans = mysqlTable(
     // lane b2-quotes (server/migrations/20261219-quote-lapse.sql): the lapse step's scan
     index("sp_status_expires").on(table.status, table.expiresAt),
     // end lane b2-quotes
+    // lane b8-book-now (server/migrations/20261222-book-now.sql): held book-now plans, for busy time and
+    // the release sweep
+    index("sessionPlans_artist_status_hold").on(
+      table.artistId,
+      table.status,
+      table.holdUntil
+    ),
+    // end lane b8-book-now
   ]
 );
 

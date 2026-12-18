@@ -10,11 +10,21 @@ const mocks = vi.hoisted(() => ({
 const store = vi.hoisted(() => ({
   fake: null as FakeDatabase | null,
   failOutbox: false,
+  // the nth form update in a transaction finds nothing to change, as if signed meanwhile
+  missUpdate: 0,
 }));
 vi.mock("../services/core", () => ({
   withDatabaseTransaction: (work: (tx: any) => Promise<unknown>) =>
     store.fake!.transaction(tx => {
       const insert = tx.insert;
+      const update = tx.update;
+      let updates = 0;
+      tx.update = (table: unknown) =>
+        table === schema.consentForms && ++updates === store.missUpdate
+          ? {
+              set: () => ({ where: async () => [{ affectedRows: 0 }] }),
+            }
+          : update(table);
       // a failing outbox write, to show the whole reminder rolls back
       tx.insert = (table: unknown) =>
         store.failOutbox && table === schema.notificationOutbox
@@ -343,5 +353,331 @@ describe("Remind them", () => {
     expect(fake.tables.appointments[0].formsRemindedAt).toBeNull();
     expect(fake.tables.messages).toHaveLength(0);
     expect(fake.tables.notification_outbox).toHaveLength(0);
+  });
+});
+
+describe("signing every form of a sitting at once", () => {
+  const CONSENT = "I agree to the procedure.\n\n**Aftercare** is my own.";
+  const MEDICAL = "Answer honestly.\n1. First question\n2. Second question";
+  const FORM_9 = "Form 9: I am over 18 and not affected by alcohol.";
+  const form = (over: Record<string, unknown>) => ({
+    appointmentId: 7,
+    clientId: "client-a",
+    artistId: "artist-a",
+    status: "pending",
+    signature: null,
+    signedAt: null,
+    formData: null,
+    ...over,
+  });
+  const consent = form({
+    id: 11,
+    formType: "procedure_consent",
+    title: "Tattoo Procedure Consent",
+    content: CONSENT,
+  });
+  const medical = form({
+    id: 12,
+    formType: "medical_release",
+    title: "Medical History & Release",
+    content: MEDICAL,
+  });
+  const nine = form({
+    id: 13,
+    formType: "form_9",
+    title: "Form 9",
+    content: FORM_9,
+  });
+  const world = (rows: Record<string, unknown>[] = [consent, medical]) => {
+    store.fake = fakeDatabase(
+      {
+        consent_forms: [
+          ...rows,
+          // another sitting's form, and another client's, are never part of this signing
+          form({
+            id: 21,
+            appointmentId: 8,
+            formType: "procedure_consent",
+            title: "Tattoo Procedure Consent",
+            content: CONSENT,
+          }),
+          form({
+            id: 31,
+            clientId: "client-b",
+            formType: "procedure_consent",
+            title: "Tattoo Procedure Consent",
+            content: CONSENT,
+          }),
+        ],
+      },
+      schema
+    );
+    return store.fake;
+  };
+  const row = (id: number) =>
+    store.fake!.tables.consent_forms.find(r => r.id === id)!;
+  const answers = { "1": "no", "2": "yes" } as const;
+  const both = {
+    formIds: [11, 12],
+    signature,
+    photoPermission: true,
+    answers,
+  };
+  const untouched = (...ids: number[]) =>
+    ids.forEach(id =>
+      expect(row(id)).toMatchObject({
+        status: "pending",
+        signature: null,
+        signedAt: null,
+        formData: null,
+      })
+    );
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 17, 23, 0));
+    store.missUpdate = 0;
+    world();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("signs two forms together under the forms' row lock", async () => {
+    await expect(caller().signForms(both)).resolves.toEqual({ signed: 2 });
+    expect(store.fake!.locks).toEqual([
+      "consent_forms:update",
+      "consent_forms:update",
+    ]);
+    for (const id of [11, 12])
+      expect(row(id)).toMatchObject({
+        status: "signed",
+        signature,
+        signedAt: expect.any(String),
+      });
+    expect(row(11).signedAt).toBe(row(12).signedAt);
+    expect(JSON.parse(row(12).formData)).toEqual({
+      answers: { "1": "no", "2": "yes" },
+      photoPermission: false,
+      content: MEDICAL,
+      title: "Medical History & Release",
+      version: 1,
+      signedBy: "client-a",
+    });
+    expect(JSON.parse(row(11).formData)).toEqual({
+      answers: {},
+      photoPermission: true,
+      content: CONSENT,
+      title: "Tattoo Procedure Consent",
+      version: 1,
+      signedBy: "client-a",
+    });
+    untouched(21, 31);
+  });
+
+  it("stores exactly what signForm stores for each form", async () => {
+    await caller().signForms(both);
+    // signForm, given what the Forms sheet sent each form on its own
+    mocks.find.mockResolvedValueOnce({ ...medical });
+    await caller().signForm({ formId: 12, signature, answers });
+    mocks.find.mockResolvedValueOnce({ ...consent });
+    await caller().signForm({ formId: 11, signature, photoPermission: true });
+    const [medicalSet, consentSet] = mocks.values.mock.calls.map(c => c[0]);
+    for (const [id, set] of [
+      [12, medicalSet],
+      [11, consentSet],
+    ] as const) {
+      expect(row(id).formData).toBe(set.formData);
+      expect(row(id).signature).toBe(set.signature);
+      expect(row(id).signedAt).toBe(set.signedAt);
+      expect(row(id).status).toBe(set.status);
+    }
+  });
+
+  it("keeps only the medical form's own answers", async () => {
+    await caller().signForms({
+      ...both,
+      answers: { "1": "no", "2": "no", "9": "yes" },
+    });
+    expect(JSON.parse(row(12).formData).answers).toEqual({
+      "1": "no",
+      "2": "no",
+    });
+    expect(JSON.parse(row(11).formData).answers).toEqual({});
+  });
+
+  it("changes nothing when one of them is already signed", async () => {
+    world([{ ...consent, status: "signed", signature }, medical]);
+    await expect(caller().signForms(both)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message:
+        "These forms are already signed. Contact your artist to record an amendment.",
+    });
+    untouched(12);
+    expect(row(11).formData).toBeNull();
+  });
+
+  it("does not find another client's form, or one that is gone", async () => {
+    await expect(
+      caller().signForms({ ...both, formIds: [11, 31] })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller().signForms({ ...both, formIds: [11, 12, 99] })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(caller("client-b").signForms(both)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(caller(null).signForms(both)).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    untouched(11, 12, 31);
+  });
+
+  it("refuses to leave a pending Form 9 unsigned", async () => {
+    world([consent, medical, nine]);
+    await expect(caller().signForms(both)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Your forms changed. Refresh and sign again.",
+    });
+    untouched(11, 12, 13);
+    await expect(
+      caller().signForms({ ...both, formIds: [13, 11, 12] })
+    ).resolves.toEqual({ signed: 3 });
+    expect(JSON.parse(row(13).formData)).toEqual({
+      answers: {},
+      photoPermission: false,
+      content: FORM_9,
+      title: "Form 9",
+      version: 1,
+      signedBy: "client-a",
+    });
+  });
+
+  it("refuses forms from two sittings in one signing", async () => {
+    await expect(
+      caller().signForms({ ...both, formIds: [11, 12, 21] })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Your forms changed. Refresh and sign again.",
+    });
+    untouched(11, 12, 21);
+  });
+
+  it("refuses a missing medical answer and signs neither form", async () => {
+    await expect(
+      caller().signForms({ ...both, answers: { "1": "no" } })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Please answer every medical question.",
+    });
+    untouched(11, 12);
+  });
+
+  it("rolls the first form back when the second cannot be written", async () => {
+    store.missUpdate = 2;
+    await expect(caller().signForms(both)).rejects.toMatchObject({
+      code: "CONFLICT",
+      message:
+        "These forms are already signed. Contact your artist to record an amendment.",
+    });
+    untouched(11, 12);
+  });
+
+  it("signs once when the same forms are sent twice at the same moment, and a retry is refused", async () => {
+    const results = await Promise.allSettled([
+      caller().signForms(both),
+      caller().signForms({ ...both, photoPermission: false }),
+    ]);
+    expect(results.map(r => r.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    expect(
+      (results.find(r => r.status === "rejected") as PromiseRejectedResult)
+        .reason
+    ).toMatchObject({ code: "CONFLICT" });
+    // the first one's record stands
+    expect(JSON.parse(row(11).formData).photoPermission).toBe(true);
+    await expect(caller().signForms(both)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(JSON.parse(row(11).formData).photoPermission).toBe(true);
+  });
+
+  it("takes one to five different forms and a real signature", async () => {
+    for (const input of [
+      { ...both, formIds: [] },
+      { ...both, formIds: [11, 11] },
+      { ...both, formIds: [1, 2, 3, 4, 5, 6] },
+      { ...both, formIds: [11.5] },
+      { ...both, signature: "data:image/jpeg;base64,aGVsbG8=" },
+      { ...both, signature: `data:image/png;base64,${"a".repeat(500000)}` },
+    ])
+      await expect(caller().signForms(input)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    untouched(11, 12);
+  });
+
+  it("signs a lone form that has lost its sitting", async () => {
+    world([{ ...consent, appointmentId: null }]);
+    await expect(
+      caller().signForms({ formIds: [11], signature })
+    ).resolves.toEqual({ signed: 1 });
+    expect(row(11).status).toBe("signed");
+  });
+
+  it("signs one set of forms whose sittings were deleted and leaves the other set waiting", async () => {
+    // two sittings, with artist A and then artist B, were deleted before the forms were signed
+    const orphan = (id: number, over: Record<string, unknown>) =>
+      over.formType === "medical_release"
+        ? { ...medical, id, appointmentId: null, ...over }
+        : { ...consent, id, appointmentId: null, ...over };
+    world([
+      orphan(41, { formType: "medical_release", artistId: "artist-a" }),
+      orphan(42, { formType: "procedure_consent", artistId: "artist-a" }),
+      orphan(43, { formType: "medical_release", artistId: "artist-b" }),
+      orphan(44, { formType: "procedure_consent", artistId: "artist-b" }),
+    ]);
+    // one artist's forms are never signed together with another's
+    await expect(
+      caller().signForms({ ...both, formIds: [41, 44] })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Your forms changed. Refresh and sign again.",
+    });
+    untouched(41, 42, 43, 44);
+    await expect(
+      caller().signForms({ ...both, formIds: [41, 42] })
+    ).resolves.toEqual({ signed: 2 });
+    expect([row(41).status, row(42).status]).toEqual(["signed", "signed"]);
+    untouched(43, 44);
+    // and the second set signs on its own turn
+    await expect(
+      caller().signForms({ ...both, formIds: [43, 44] })
+    ).resolves.toEqual({ signed: 2 });
+    untouched(21, 31);
+  });
+
+  it("signs a sitting while forms that lost their sitting still wait", async () => {
+    world([
+      consent,
+      medical,
+      { ...nine, id: 51, appointmentId: null },
+      { ...medical, id: 52, appointmentId: null, artistId: "artist-b" },
+    ]);
+    await expect(caller().signForms(both)).resolves.toEqual({ signed: 2 });
+    untouched(51, 52);
+  });
+
+  it("signs one of each kind when a sitting has a second copy of a form, and the copy after", async () => {
+    world([consent, medical, { ...medical, id: 14 }]);
+    await expect(caller().signForms(both)).resolves.toEqual({ signed: 2 });
+    untouched(14);
+    // the copy is the sitting's only form left, so it signs on its own
+    await expect(
+      caller().signForms({ ...both, formIds: [14] })
+    ).resolves.toEqual({ signed: 1 });
+    expect(JSON.parse(row(14).formData).answers).toEqual(answers);
   });
 });

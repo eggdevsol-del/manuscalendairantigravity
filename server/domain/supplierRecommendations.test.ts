@@ -56,6 +56,18 @@ describe("supplier reorder cadence", () => {
   it("does not suppress reminders forever after an abandoned checkout", () => {
     expect(supplierRecommendations([order(1,"2026-01-01"),order(2,"2026-01-15"),order(3,"2026-01-30","pending")],new Date("2026-03-01"))[0].due).toBe(true);
   });
+  it("ignores abandoned checkouts: they neither teach the cadence nor suppress the reminder", () => {
+    const [r] = supplierRecommendations(
+      [
+        order(1, "2026-01-01"),
+        order(2, "2026-01-15"),
+        order(3, "2026-01-20", "abandoned"),
+        order(4, "2026-02-28", "abandoned"),
+      ],
+      new Date("2026-03-01")
+    );
+    expect(r).toMatchObject({ intervalDays: 14, orderId: 2, due: true });
+  });
   it("ignores same-day repeat checkouts and keeps suppliers separate", () => {
     const result = supplierRecommendations(
       [

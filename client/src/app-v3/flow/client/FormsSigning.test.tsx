@@ -16,12 +16,20 @@ const m = vi.hoisted(() => ({
   history: [] as unknown[],
   sign: vi.fn(),
   save: vi.fn(),
+  invalidate: vi.fn(),
+  // each list the sheet refreshes, so a test can say which were read again
+  refetched: [] as string[],
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "me", name: "Sam Carter" } }),
 }));
 vi.mock("@/lib/trpc", () => {
-  const inv = { invalidate: vi.fn() };
+  const inv = (name: string) => ({
+    invalidate: () => {
+      m.refetched.push(name);
+      return m.invalidate();
+    },
+  });
   return {
     trpc: {
       auth: {
@@ -37,14 +45,14 @@ vi.mock("@/lib/trpc", () => {
           useQuery: () => ({ data: m.history, isLoading: false }),
         },
       },
-      forms: { signForm: { useMutation: () => ({ mutateAsync: m.sign }) } },
+      forms: { signForms: { useMutation: () => ({ mutateAsync: m.sign }) } },
       useUtils: () => ({
-        appointments: inv,
-        forms: inv,
-        clientProfile: inv,
-        projects: inv,
-        dashboard: inv,
-        auth: { me: inv },
+        appointments: inv("appointments"),
+        forms: inv("forms"),
+        clientProfile: inv("clientProfile"),
+        projects: inv("projects"),
+        dashboard: inv("dashboard"),
+        auth: { me: inv("auth.me") },
       }),
     },
   };
@@ -76,6 +84,8 @@ beforeEach(() => {
   m.history = [];
   m.sign.mockReset();
   m.save.mockReset();
+  m.invalidate.mockReset();
+  m.refetched = [];
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(cleanup);
@@ -129,8 +139,8 @@ describe("the Forms sheet", () => {
     ).toBeTruthy();
   });
 
-  it("signs the medical form with its answers and the consent with the photo choice", async () => {
-    m.sign.mockResolvedValue({ success: true });
+  it("signs both forms in one call, with the medical answers and the photo choice", async () => {
+    m.sign.mockResolvedValue({ signed: 2 });
     render(
       <FormsSigning
         pendingForms={forms}
@@ -147,25 +157,30 @@ describe("the Forms sheet", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Sign both forms" }));
     });
-    expect(m.sign).toHaveBeenCalledTimes(2);
+    expect(m.sign).toHaveBeenCalledTimes(1);
     expect(m.sign.mock.calls[0][0]).toEqual({
-      formId: 62,
+      formIds: [62, 61],
       signature: SIG,
       answers: { "1": "no", "2": "no", "3": "no", "4": "no", "5": "no" },
-    });
-    expect(m.sign.mock.calls[1][0]).toEqual({
-      formId: 61,
-      signature: SIG,
       photoPermission: true,
     });
     expect(screen.getByText("Signed just now")).toBeTruthy();
   });
 
-  it("says exactly which form was signed when the other is refused, and retries only what is left", async () => {
-    m.sign
-      .mockResolvedValueOnce({ success: true })
-      .mockRejectedValueOnce(new Error("This form has already been signed."));
-    render(<FormsSigning pendingForms={forms} artistName="Kai Nakamura" />);
+  it("says nothing was signed when the forms are refused, and tries again with all of them", async () => {
+    m.sign.mockRejectedValueOnce(
+      new Error(
+        "These forms are already signed. Contact your artist to record an amendment."
+      )
+    );
+    const onSuccess = vi.fn();
+    render(
+      <FormsSigning
+        pendingForms={forms}
+        artistName="Kai Nakamura"
+        onSuccess={onSuccess}
+      />
+    );
     answerAllNo();
     tickRead();
     useSaved();
@@ -173,14 +188,80 @@ describe("the Forms sheet", () => {
       fireEvent.click(screen.getByRole("button", { name: "Sign both forms" }));
     });
     expect(screen.getByRole("alert").textContent).toMatch(
-      /Medical History & Release is signed\. Tattoo Procedure Consent was not signed: This form has already been signed\./
+      /^Nothing was signed: These forms are already signed\. Contact your artist to record an amendment\.Your forms are signed together, so none is signed until all of them are\.$/
     );
-    m.sign.mockResolvedValue({ success: true });
+    // what is pending is read again everywhere it shows, the page's own list (clientProfile) included,
+    // without the success callback that closes some panels; the answers stay as given
+    expect(m.refetched).toEqual(
+      expect.arrayContaining([
+        "appointments",
+        "forms",
+        "clientProfile",
+        "projects",
+      ])
+    );
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(screen.queryByText("Signed just now")).toBeNull();
+    m.sign.mockResolvedValue({ signed: 2 });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Sign this form" }));
+      fireEvent.click(screen.getByRole("button", { name: "Sign both forms" }));
     });
-    expect(m.sign).toHaveBeenCalledTimes(3);
-    expect(m.sign.mock.calls[2][0].formId).toBe(61);
+    expect(m.sign).toHaveBeenCalledTimes(2);
+    expect(m.sign.mock.calls[1][0].formIds).toEqual([62, 61]);
+    expect(screen.getByText("Signed just now")).toBeTruthy();
+  });
+
+  it("shows a form added since the sheet opened, and asks for the tick again", async () => {
+    m.sign.mockRejectedValueOnce(
+      new Error("Your forms changed. Refresh and sign again.")
+    );
+    const nine = {
+      id: 63,
+      formType: "form_9",
+      title: "",
+      content: "I am over 18 and not affected by alcohol or drugs.",
+      status: "pending",
+      appointmentId: 501,
+      artistId: "kai",
+    };
+    const { rerender } = render(
+      <FormsSigning pendingForms={forms} artistName="Kai Nakamura" />
+    );
+    answerAllNo();
+    tickRead();
+    useSaved();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign both forms" }));
+    });
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /Your forms changed\. Refresh and sign again\./
+    );
+    // the refetch brings the artist's Form 9
+    rerender(
+      <FormsSigning pendingForms={[...forms, nine]} artistName="Kai Nakamura" />
+    );
+    expect(screen.getByRole("heading", { name: "Form 9" })).toBeTruthy();
+    // the refusal has done its work: it no longer asks for a refresh that has happened
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Read this form" }));
+    expect(
+      screen.getByText("I am over 18 and not affected by alcohol or drugs.")
+    ).toBeTruthy();
+    const read = screen.getByRole("checkbox", {
+      name: /I have read all 3 forms/,
+    });
+    expect(read.getAttribute("aria-checked")).toBe("false");
+    m.sign.mockResolvedValue({ signed: 3 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign all 3 forms" }));
+    });
+    expect(m.sign).toHaveBeenCalledTimes(1);
+    fireEvent.click(read);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign all 3 forms" }));
+    });
+    expect(m.sign).toHaveBeenCalledTimes(2);
+    expect(m.sign.mock.calls[1][0].formIds).toEqual([62, 61, 63]);
   });
 
   it("offers Nothing changed when the same artist's forms were signed before", async () => {
@@ -210,7 +291,7 @@ describe("the Forms sheet", () => {
         }),
       },
     ];
-    m.sign.mockResolvedValue({ success: true });
+    m.sign.mockResolvedValue({ signed: 2 });
     render(<FormsSigning pendingForms={forms} artistName="Kai Nakamura" />);
     expect(screen.getByText(/Anything changed since/)).toBeTruthy();
     // the consent being signed again can be read right there
@@ -230,12 +311,17 @@ describe("the Forms sheet", () => {
         screen.getByRole("button", { name: "Nothing changed, sign" })
       );
     });
+    expect(m.sign).toHaveBeenCalledTimes(1);
+    expect(m.sign.mock.calls[0][0]).toMatchObject({
+      formIds: [62, 61],
+      signature: SIG,
+      photoPermission: false,
+    });
     expect(m.sign.mock.calls[0][0].answers["5"]).toBe("yes");
-    expect(m.sign).toHaveBeenCalledTimes(2);
   });
 
   it("signs only one sitting's forms, one of each kind, and shows every form it signs", async () => {
-    m.sign.mockResolvedValue({ success: true });
+    m.sign.mockResolvedValue({ signed: 3 });
     const other = { ...forms[1], id: 72, appointmentId: 502 };
     const nine = {
       id: 63,
@@ -264,7 +350,8 @@ describe("the Forms sheet", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Sign all 3 forms" }));
     });
-    expect(m.sign.mock.calls.map(c => c[0].formId)).toEqual([62, 61, 63]);
+    expect(m.sign).toHaveBeenCalledTimes(1);
+    expect(m.sign.mock.calls[0][0].formIds).toEqual([62, 61, 63]);
   });
 
   it('never cuts a missing artist name to "Your"', () => {

@@ -84,6 +84,7 @@ export const CONTROL_QUERIES = [
   "conversations.getClients",
   "conversations.getById",
   "conversations.list",
+  "conversations.search",
   "messages.list",
   "quickActions.list",
   "consultations.list",
@@ -337,6 +338,65 @@ const messages = (s: PracticeState) =>
     readBy: JSON.stringify([PRACTICE_CLIENT, PRACTICE_ARTIST]),
     sender: m.from === "Artist" ? artist : PRACTICE_CLIENTS[0],
   }));
+/**
+ * conversations.search on the practice thread: written text only, newest first, matched as MySQL's
+ * default collation does (ignoring case), with the server's snippet (server/routers/conversations.ts).
+ */
+const SNIPPET_MAX = 140;
+function practiceSnippet(content: string, q: string) {
+  const chars = Array.from(content.replace(/\s+/g, " ").trim());
+  if (chars.length <= SNIPPET_MAX) return chars.join("");
+  const lower = chars.map(c => c.toLowerCase());
+  const needle = Array.from(q.trim().replace(/\s+/g, " ")).map(c =>
+    c.toLowerCase()
+  );
+  const found = lower.findIndex((_, i) =>
+    needle.every((c, j) => lower[i + j] === c)
+  );
+  const at = Math.max(0, found);
+  let start = Math.max(
+    0,
+    Math.min(
+      at - Math.floor((SNIPPET_MAX - needle.length) / 2),
+      chars.length - SNIPPET_MAX
+    )
+  );
+  let end = start + SNIPPET_MAX;
+  const lead = start > 0;
+  const tail = end < chars.length;
+  if (lead) start += 1;
+  if (tail) end -= 1;
+  return `${lead ? "…" : ""}${chars.slice(start, end).join("").trim()}${tail ? "…" : ""}`;
+}
+function searchMessages(s: PracticeState, input: any) {
+  const q = typeof input?.q === "string" ? input.q.trim() : "";
+  const limit = input?.limit ?? 20;
+  if (
+    q.length < 2 ||
+    q.length > 100 ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50
+  )
+    throw new PracticeRefusal(
+      "BAD_REQUEST",
+      "Search for 2 to 100 characters, up to 50 results."
+    );
+  const needle = q.toLowerCase();
+  return messages(s)
+    .filter(
+      m => m.messageType === "text" && m.content.toLowerCase().includes(needle)
+    )
+    .reverse()
+    .slice(0, limit)
+    .map(m => ({
+      messageId: m.id,
+      conversationId: m.conversationId,
+      createdAt: m.createdAt,
+      fromMe: m.senderId === PRACTICE_ARTIST,
+      snippet: practiceSnippet(m.content, q),
+    }));
+}
 const people = (s: PracticeState) =>
   (s.sandbox?.clients ?? PRACTICE_CLIENTS).map((p: any) =>
     p.id === PRACTICE_CLIENT
@@ -513,6 +573,8 @@ export function queryPracticeControl(
       return conversation(s);
     case "conversations.list":
       return [conversation(s)];
+    case "conversations.search":
+      return searchMessages(s, input);
     case "messages.list":
       return messages(s);
     case "quickActions.list":

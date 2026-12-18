@@ -11,7 +11,7 @@ import {
   artistSettings,
   procedureLogs,
 } from "../../drizzle/schema";
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { format } from "date-fns";
 import { withDatabaseTransaction } from "../services/core";
@@ -27,6 +27,67 @@ export const FORMS_REMIND_GAP_MS = 20 * 3600000;
 
 const mysqlNow = (at: Date) => at.toISOString().slice(0, 19).replace("T", " ");
 const forms = (n: number) => (n === 1 ? "1 form" : `${n} forms`);
+
+/** The signature a form takes: a PNG data URL under 500,000 characters. */
+const signatureInput = z
+  .string()
+  .max(500000)
+  .regex(
+    /^data:image\/png;base64,[A-Za-z0-9+/=]+$/,
+    "Draw or select a valid signature."
+  );
+const answersInput = z.record(z.string(), z.enum(["yes", "no"]));
+type Answers = z.infer<typeof answersInput>;
+type SignableForm = Pick<
+  typeof consentForms.$inferSelect,
+  "formType" | "content" | "title"
+>;
+
+/** A medical form's questions are its "N. " lines; every other form has none. */
+export function formQuestions(
+  form: Pick<SignableForm, "formType" | "content">
+) {
+  return form.formType === "medical_release"
+    ? [...(form.content || "").matchAll(/^(\d+)\.\s/gm)].map(match => match[1])
+    : [];
+}
+
+const MEDICAL_UNANSWERED = "Please answer every medical question.";
+
+/**
+ * What a signed form stores: the legal record of what was read and agreed. Both signForm and signForms
+ * write exactly this, so a form signed on its own and one signed with the rest are recorded the same.
+ */
+export function signedFormRecord(
+  form: SignableForm,
+  input: {
+    signature: string;
+    answers: Answers;
+    photoPermission: boolean;
+    signedBy: string;
+    at: Date;
+  }
+) {
+  const at = format(input.at, "yyyy-MM-dd HH:mm:ss");
+  return {
+    signature: input.signature,
+    formData: JSON.stringify({
+      answers: input.answers,
+      photoPermission: input.photoPermission,
+      content: form.content,
+      title: form.title,
+      version: 1,
+      signedBy: input.signedBy,
+    }),
+    signedAt: at,
+    status: "signed" as const,
+    updatedAt: at,
+  };
+}
+
+const ALREADY_SIGNED =
+  "These forms are already signed. Contact your artist to record an amendment.";
+const FORMS_CHANGED = "Your forms changed. Refresh and sign again.";
 
 export const formsRouter = router({
   getTemplates: artistProcedure.query(async ({ ctx }) => {
@@ -97,15 +158,9 @@ export const formsRouter = router({
     .input(
       z.object({
         formId: z.number(),
-        signature: z
-          .string()
-          .max(500000)
-          .regex(
-            /^data:image\/png;base64,[A-Za-z0-9+/=]+$/,
-            "Draw or select a valid signature."
-          ),
+        signature: signatureInput,
         photoPermission: z.boolean().optional(),
-        answers: z.record(z.string(), z.enum(["yes", "no"])).optional(),
+        answers: answersInput.optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -127,33 +182,22 @@ export const formsRouter = router({
           message:
             "This form is already signed. Contact your artist to record an amendment.",
         });
-      const questions =
-        form.formType === "medical_release"
-          ? [...(form.content || "").matchAll(/^(\d+)\.\s/gm)].map(
-              match => match[1]
-            )
-          : [];
-      if (questions.some(id => !input.answers?.[id]))
+      if (formQuestions(form).some(id => !input.answers?.[id]))
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: "Please answer every medical question.",
+          message: MEDICAL_UNANSWERED,
         });
       const [result] = await database
         .update(consentForms)
-        .set({
-          signature: input.signature,
-          formData: JSON.stringify({
+        .set(
+          signedFormRecord(form, {
+            signature: input.signature,
             answers: input.answers || {},
             photoPermission: input.photoPermission === true,
-            content: form.content,
-            title: form.title,
-            version: 1,
             signedBy: ctx.user.id,
-          }),
-          signedAt: format(new Date(), "yyyy-MM-dd HH:mm:ss"),
-          status: "signed",
-          updatedAt: format(new Date(), "yyyy-MM-dd HH:mm:ss"),
-        })
+            at: new Date(),
+          })
+        )
         .where(
           and(
             eq(consentForms.id, input.formId),
@@ -167,6 +211,133 @@ export const formsRouter = router({
         });
 
       return { success: true };
+    }),
+
+  /**
+   * Signs every pending form of one sitting with one signature, all or nothing. The forms are locked
+   * while they are checked and written, and the ids sent must cover every kind of form the sitting
+   * still needs, so no form (a Queensland Form 9 included) is ever left unsigned or signed without
+   * being shown. Forms whose sitting was deleted are signed exactly as sent, one artist at a time.
+   * Each medical form keeps its own questions' answers and the consent keeps the photo choice, the
+   * record the Forms sheet wrote when it signed them one at a time.
+   */
+  signForms: protectedProcedure
+    .input(
+      z.object({
+        formIds: z
+          .array(z.number().int().positive())
+          .min(1)
+          .max(5)
+          .refine(ids => new Set(ids).size === ids.length, {
+            message: "Each form can be signed once.",
+          }),
+        signature: signatureInput,
+        photoPermission: z.boolean().optional(),
+        answers: answersInput.optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const at = new Date();
+      return withDatabaseTransaction(async tx => {
+        const rows = await tx
+          .select({
+            id: consentForms.id,
+            appointmentId: consentForms.appointmentId,
+            artistId: consentForms.artistId,
+            formType: consentForms.formType,
+            title: consentForms.title,
+            content: consentForms.content,
+            status: consentForms.status,
+          })
+          .from(consentForms)
+          .where(
+            and(
+              inArray(consentForms.id, input.formIds),
+              eq(consentForms.clientId, ctx.user.id)
+            )
+          )
+          .for("update");
+        if (rows.length !== input.formIds.length)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "These forms are no longer here.",
+          });
+        if (rows.some(row => row.status !== "pending"))
+          throw new TRPCError({ code: "CONFLICT", message: ALREADY_SIGNED });
+        const sitting = rows[0].appointmentId ?? null;
+        if (
+          rows.some(
+            row =>
+              (row.appointmentId ?? null) !== sitting ||
+              row.artistId !== rows[0].artistId
+          )
+        )
+          throw new TRPCError({ code: "CONFLICT", message: FORMS_CHANGED });
+        // A form whose sitting was deleted keeps no sitting, so there is no set to complete: exactly
+        // the forms sent (already locked and pending) are signed, and the rest wait for their own turn.
+        if (sitting !== null) {
+          // every form still to sign for this sitting, locked too, so none is added or signed meanwhile
+          const pending = await tx
+            .select({ id: consentForms.id, formType: consentForms.formType })
+            .from(consentForms)
+            .where(
+              and(
+                eq(consentForms.appointmentId, sitting),
+                eq(consentForms.clientId, ctx.user.id),
+                eq(consentForms.status, "pending")
+              )
+            )
+            .for("update");
+          // Every kind of form the sitting still needs (a Form 9 included) must be in this signing.
+          // A second pending copy of a kind is left for its own sheet, as one set of answers keyed by
+          // question number can only ever be shown against one medical form.
+          const kinds = new Set(rows.map(row => row.formType));
+          if (
+            rows.some(row => !pending.some(p => p.id === row.id)) ||
+            pending.some(p => !kinds.has(p.formType))
+          )
+            throw new TRPCError({ code: "CONFLICT", message: FORMS_CHANGED });
+        }
+
+        const answers = input.answers ?? {};
+        const records = rows.map(row => {
+          const questions = formQuestions(row);
+          if (questions.some(id => !answers[id]))
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: MEDICAL_UNANSWERED,
+            });
+          return {
+            id: row.id,
+            values: signedFormRecord(row, {
+              signature: input.signature,
+              answers: Object.fromEntries(
+                questions.map(id => [id, answers[id]])
+              ),
+              photoPermission:
+                row.formType === "procedure_consent" &&
+                input.photoPermission === true,
+              signedBy: ctx.user.id,
+              at,
+            }),
+          };
+        });
+        for (const record of records) {
+          const [result] = await tx
+            .update(consentForms)
+            .set(record.values)
+            .where(
+              and(
+                eq(consentForms.id, record.id),
+                eq(consentForms.clientId, ctx.user.id),
+                eq(consentForms.status, "pending")
+              )
+            );
+          if (result.affectedRows !== 1)
+            throw new TRPCError({ code: "CONFLICT", message: ALREADY_SIGNED });
+        }
+        return { signed: records.length };
+      });
     }),
 
   /**

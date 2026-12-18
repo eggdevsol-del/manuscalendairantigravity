@@ -368,30 +368,110 @@ describe("ServicesCard: showing the price on the page", () => {
 });
 
 describe("ServicesCard: booking without a quote", () => {
-  it("is off for every saved service, and saves only the switch when turned on", async () => {
+  /** The stored list with the first service's price shown, and openings on or off. */
+  const ready = (openings: boolean, first: Record<string, unknown> = {}) => {
+    const list = JSON.parse(stored());
+    list[0] = { ...list[0], showPrice: true, ...first };
+    mocks.queries["artistSettings.get"] = {
+      data: {
+        subscriptionTier: "pro",
+        depositPercentage: 30,
+        publicOpenings: openings ? 1 : 0,
+        services: JSON.stringify(list),
+      },
+    };
+    return list;
+  };
+  const toggle = () =>
+    screen.getByRole("switch", { name: "Clients can book this now" });
+
+  it("is off for every saved service, and cannot be turned on until the price is shown", () => {
     mount();
-    const toggle = screen.getByRole("switch", {
-      name: "Clients can book this without a quote",
-    });
-    expect(toggle).not.toBeChecked();
+    expect(toggle()).not.toBeChecked();
+    expect(toggle()).toBeDisabled();
+    expect(
+      screen.getByText("Show the price on your page first.")
+    ).toBeVisible();
+  });
+
+  it("asks for openings to be on, then saves only the switch when turned on", async () => {
+    ready(false);
+    const { unmount } = mount();
+    expect(toggle()).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Turn on Show my next openings, under Booking page, first."
+      )
+    ).toBeVisible();
+    unmount();
+    const list = ready(true);
+    mount();
+    expect(toggle()).toBeEnabled();
     expect(
       screen.getByText(
         "Off: clients send a request and you reply with a quote."
       )
     ).toBeVisible();
     await act(async () => {
-      fireEvent.click(toggle);
+      fireEvent.click(toggle());
     });
     await act(async () => {
       vi.advanceTimersByTime(10);
     });
     expect(sent()).toHaveLength(1);
-    expect(sent()[0][0]).toEqual({ ...JSON.parse(stored())[0], bookNow: true });
-    expect(sent()[0][1]).toEqual(JSON.parse(stored())[1]);
-    // the words never promise what clients cannot do yet
+    expect(sent()[0][0]).toEqual({ ...list[0], bookNowLive: true });
+    expect(sent()[0][1]).toEqual(list[1]);
     expect(
-      screen.getByText(/Booking without a quote is not open to clients yet/)
+      screen.getByText(
+        /signed-in clients pick one of your openings and pay the deposit/
+      )
     ).toBeVisible();
+  });
+
+  it("shows the older switch, saved while clients still got a quote, as off and leaves it as it came", async () => {
+    const list = ready(true, { bookNow: true });
+    mount();
+    expect(toggle()).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "Off: clients send a request and you reply with a quote."
+      )
+    ).toBeVisible();
+    await act(async () => {
+      fireEvent.click(toggle());
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+    });
+    expect(sent()[0][0]).toEqual({ ...list[0], bookNowLive: true });
+  });
+
+  it("is only for a single sitting", () => {
+    ready(true, { sittings: 2 });
+    mount();
+    expect(toggle()).toBeDisabled();
+    expect(
+      screen.getByText("Only a single sitting can be booked without a quote.")
+    ).toBeVisible();
+  });
+
+  it("can always be turned off, and says when it is on but not working for clients", async () => {
+    ready(false, { bookNowLive: true });
+    mount();
+    expect(toggle()).toBeChecked();
+    expect(toggle()).toBeEnabled();
+    expect(
+      screen.getByText(
+        "Off for clients until Show my next openings is on, under Booking page."
+      )
+    ).toBeVisible();
+    await act(async () => {
+      fireEvent.click(toggle());
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+    });
+    expect(sent()[0][0].bookNowLive).toBe(false);
   });
 
   it("refuses an edit the server would refuse, and sends nothing", async () => {

@@ -154,3 +154,32 @@ export const payMarkKey = {
   link: (kind: "deposit" | "balance", ref: string | number) =>
     `tf-pay-${kind}-link-${ref}`,
 };
+
+/**
+ * A fresh request id for one book-now pick (sessionPlans.createFromService requestId). Sliding again on
+ * the same pick sends the same id, and the server answers it with the same plan and checkout. Only an
+ * id, never a secret: Math.random stands in only where crypto.randomUUID is missing.
+ */
+export function newRequestId(): string {
+  try {
+    if (
+      typeof crypto !== "undefined" &&
+      typeof crypto.randomUUID === "function"
+    )
+      return crypto.randomUUID();
+  } catch {
+    // an insecure context without randomUUID: the form below is still a version 4 id
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+    const r = Math.floor(Math.random() * 16);
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+/** The request id of one pick: the same while the service and time stay, a new one for a new pick. */
+export function usePickRequestId(key: string): string {
+  const ref = useRef<{ key: string; id: string } | null>(null);
+  if (!ref.current || ref.current.key !== key)
+    ref.current = { key, id: newRequestId() };
+  return ref.current.id;
+}

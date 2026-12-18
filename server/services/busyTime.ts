@@ -17,6 +17,10 @@
    - quote     a pending quote holds its proposed sittings exactly while its expiresAt is set and in
                the future. expiresAt is only set when the artist holds quoted dates (artistSettings
                quoteHoldHours), so with the setting off an unpaid quote blocks nothing, as before.
+               A pending book-now plan (source 'booknow') holds its sitting while its holdUntil is in
+               the future, and for as long after that as its checkout is open (stripeSessionId set):
+               the release sweep (bookNowHolds.ts) cancels that checkout before it lets the time go,
+               so nobody books over a client who is paying. Such a range says bookNow: true.
    - external  the artist's connected calendar, read with a 3 second limit. Readers only.
 
    Writers use WRITER_KINDS: sittings, holds, quotes that hold time, and live waitlist offers (the
@@ -68,6 +72,8 @@ export interface BusyRange {
   expiresAt?: Date | null;
   /** An offer sent to several people at once: how many. */
   groupSize?: number;
+  /** A quote range held by a client booking it now (sessionPlans.source 'booknow'). */
+  bookNow?: boolean;
 }
 
 export interface BusyOptions {
@@ -339,7 +345,9 @@ async function quotes(
   // One table, no join: the holding plans are named by a subquery on the plan's own columns, and the
   // plan's expiry and client are read beside each sitting.
   const group = groupKey(opts.excludeOfferGroupId);
-  const holding = sql`${item.sessionPlanId} IN (SELECT \`id\` FROM \`sessionPlans\` WHERE \`artistId\` = ${artistId} AND \`status\` = 'pending' AND \`expiresAt\` IS NOT NULL AND \`expiresAt\` > ${stamp(now)}${
+  // A quote holds while its expiresAt is ahead; a book-now plan while its holdUntil is ahead or its
+  // checkout is open. Every plan made before book now is a quote (source defaults to 'quote').
+  const holding = sql`${item.sessionPlanId} IN (SELECT \`id\` FROM \`sessionPlans\` WHERE \`artistId\` = ${artistId} AND \`status\` = 'pending' AND ((\`expiresAt\` IS NOT NULL AND \`expiresAt\` > ${stamp(now)}) OR (\`source\` = 'booknow' AND (\`holdUntil\` > ${stamp(now)} OR \`stripeSessionId\` IS NOT NULL)))${
     exclude.length
       ? sql` AND \`id\` NOT IN (${sql.join(
           exclude.map(id => sql`${id}`),
@@ -367,6 +375,8 @@ async function quotes(
     durationMinutes: item.durationMinutes,
     expiresAt: sql<string | null>`${plan("expiresAt")}`,
     clientId: sql<string | null>`${plan("clientId")}`,
+    source: sql<string | null>`${plan("source")}`,
+    holdUntil: sql<string | null>`${plan("holdUntil")}`,
   };
   const rows: any[] = w.names
     ? await db
@@ -387,6 +397,7 @@ async function quotes(
     const start = read(row.startsAt);
     const minutes = Number(row.durationMinutes);
     if (!start || !(minutes > 0)) return [];
+    const bookNow = row.source === "booknow";
     return [
       {
         kind: "quote" as const,
@@ -394,7 +405,9 @@ async function quotes(
         end: new Date(+start + minutes * MIN),
         planId: row.planId,
         clientId: row.clientId ?? undefined,
-        expiresAt: read(row.expiresAt),
+        // a book-now plan lets its time go at holdUntil, unless its checkout is still open then
+        expiresAt: bookNow ? read(row.holdUntil) : read(row.expiresAt),
+        ...(bookNow ? { bookNow: true } : {}),
         ...(w.names ? { clientName: row.clientName ?? null } : {}),
       },
     ];
@@ -608,9 +621,12 @@ function untilWords(
 
 /** The calm words a refused write gives for what holds the time, on the artist's clock. */
 export function conflictMessage(
-  range: Pick<BusyRange, "kind" | "expiresAt"> | null | undefined,
+  range: Pick<BusyRange, "kind" | "expiresAt" | "bookNow"> | null | undefined,
   timeZone?: string | null
 ): string {
+  // a client booking this time right now: they may be paying, so no end time is promised
+  if (range?.kind === "quote" && range.bookNow)
+    return "A client is booking this time right now.";
   switch (range?.kind) {
     case "hold":
       return `This time is held for a move request${untilWords(range.expiresAt, timeZone)}.`;

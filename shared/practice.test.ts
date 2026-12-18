@@ -259,6 +259,8 @@ const NOT_ARTIST_SCREENS = new Set([
   "offers.balanceQuote",
   "offers.cancelBalanceCheckout",
   "sessionPlans.accept",
+  // Book now: a client's Pick a time sheet; the artist's own page never offers it to them
+  "sessionPlans.createFromService",
   "sessionPlans.getByClient",
 ]);
 

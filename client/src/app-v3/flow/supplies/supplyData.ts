@@ -12,6 +12,7 @@ import {
   freeDelivery,
   matchOrderItem,
   type StoreProduct,
+  type StoreVariant,
 } from "../../design/supplyStore";
 
 const DAY = 86400000;
@@ -28,6 +29,28 @@ export function supplyMoney(cents: number, currency = "AUD") {
     ? formatAud(cents)
     : `${money(cents, currency.toUpperCase())} ${currency.toUpperCase()}`;
 }
+
+/* ---------------------------------------------------------------- stock */
+/**
+ * An option as the supplies screens use it. `exact` is the server's stockExact: the catalogue import gave
+ * a real count. Without it the stored count says only whether the option is available (1) or not (0), so
+ * it never limits how many can be ordered.
+ */
+export type SupplyVariant = StoreVariant & { exact?: boolean };
+export type SupplyProduct = Omit<StoreProduct, "variants"> & {
+  variants: SupplyVariant[];
+};
+
+/** The most one order line may ask for: the same cap checkout applies (server/domain/supplierCheckout.ts). */
+export const LINE_CAP = 10000;
+
+/** How many of an option one order can take: its count when exact, the line cap when only available. */
+export const stockCap = (v: { stock: number; exact?: boolean }) =>
+  v.stock <= 0 ? 0 : v.exact ? v.stock : LINE_CAP;
+
+/** "In stock", "3 left" or "Sold out", in the supplier's own terms. */
+export const stockText = (v: { stock: number; exact?: boolean }) =>
+  v.stock <= 0 ? "Sold out" : v.exact ? `${v.stock} left` : "In stock";
 
 /**
  * The most a tray line's bar runs to: the supplier's stock, kept to a length a finger can set one at a
@@ -46,7 +69,12 @@ export type TrayLine = {
   title: string;
   option: string;
   priceCents: number;
+  /** The most this order can take (stockCap): the count when exact, else the line cap. */
   stock: number;
+  /** True when the supplier gave an exact count; false when only whether it is available. */
+  exact: boolean;
+  /** "In stock" or "N left". */
+  stockText: string;
   /** 0 is a line taken out of this order: it stays in view until the page is left. */
   quantity: number;
   imageUrl: string | null;
@@ -54,7 +82,7 @@ export type TrayLine = {
 
 /** The tray in catalogue order. Only ids and quantities are kept; prices and stock are today's. */
 export function trayLines(
-  products: StoreProduct[],
+  products: SupplyProduct[],
   quantities: Record<number, number>
 ): TrayLine[] {
   return products.flatMap(p =>
@@ -67,10 +95,12 @@ export function trayLines(
               title: p.title,
               option: optionLabel(v.name),
               priceCents: v.priceCents,
-              stock: Math.max(0, v.stock),
+              stock: stockCap(v),
+              exact: !!v.exact,
+              stockText: stockText(v),
               quantity: Math.max(
                 0,
-                Math.min(quantities[v.id] || 0, Math.max(0, v.stock))
+                Math.min(quantities[v.id] || 0, stockCap(v))
               ),
               imageUrl: p.imageUrl,
             },
@@ -82,14 +112,14 @@ export function trayLines(
 
 /**
  * A saved tray checked against today's catalogue: options no longer sold or out of stock leave it, and a
- * quantity above the stock comes down to it. `changed` says whether anything moved.
+ * quantity above an exact count comes down to it. `changed` says whether anything moved.
  */
 export function fitToStock(
-  products: StoreProduct[],
+  products: SupplyProduct[],
   quantities: Record<number, number>
 ) {
   const stock = new Map(
-    products.flatMap(p => p.variants.map(v => [v.id, v.stock] as const))
+    products.flatMap(p => p.variants.map(v => [v.id, stockCap(v)] as const))
   );
   const next: Record<number, number> = {};
   let changed = false;
@@ -153,6 +183,8 @@ export function feeLabel(currency = "AUD") {
 
 export type SupplyCosts = {
   subtotalCents: number;
+  /** The supplier has delivery zones but none reaches the artist's country: checkout would refuse. */
+  notShipping: boolean;
   /** The rate checkout starts on: the one picked, else the cheapest this order qualifies for. */
   rate: Rate | null;
   /** Null when no rate applies here and checkout works shipping out. */
@@ -180,27 +212,47 @@ export function supplyCosts(input: {
   chosen?: string | null;
   supplierCurrency: string;
   artistCurrency?: string | null;
+  /** From getShippingRates: false when the supplier set up no delivery zones, so delivery is free. */
+  hasZones?: boolean | null;
+  /** From getShippingRates: false when zones exist and none reaches the artist's country. */
+  shipsToCountry?: boolean | null;
 }): SupplyCosts {
   const { subtotalCents } = input;
+  const noZones = input.hasZones === false;
+  const notShipping = !noZones && input.shipsToCountry === false;
   const converted =
     !!input.artistCurrency &&
     input.artistCurrency.toUpperCase() !== input.supplierCurrency.toUpperCase();
-  const eligible = input.rates ? eligibleRates(input.rates, subtotalCents) : [];
+  const eligible =
+    input.rates && !noZones ? eligibleRates(input.rates, subtotalCents) : [];
   const rate =
     eligible.find(r => r.name === input.chosen) ??
     [...eligible].sort((a, b) => a.priceCents - b.priceCents)[0] ??
     null;
-  const shippingCents = subtotalCents ? (rate ? rate.priceCents : null) : 0;
+  // No zones: checkout charges nothing for delivery, whatever rate is named.
+  const shippingCents = !subtotalCents
+    ? 0
+    : noZones
+      ? 0
+      : notShipping
+        ? null
+        : rate
+          ? rate.priceCents
+          : null;
   const feeCents = !subtotalCents
     ? 0
     : converted
       ? null
       : calculateTransactionFees(subtotalCents, "free").platformFeeCents;
   // progress only where free delivery has a threshold; free without one is just the Shipping line
-  const reach = input.rates ? freeDelivery(input.rates, subtotalCents) : null;
+  const reach =
+    input.rates && !noZones && !notShipping
+      ? freeDelivery(input.rates, subtotalCents)
+      : null;
   const free = reach && reach.min > 0 ? reach : null;
   return {
     subtotalCents,
+    notShipping,
     rate,
     shippingCents,
     feeCents,
@@ -283,9 +335,9 @@ export type SupplyOrder = {
 export const ORDER_STEPS = ["Ordered", "Paid", "Sent to supplier"] as const;
 
 /**
- * How long an unfinished checkout is treated as possibly paid, waiting on Stripe's confirmation. The
- * server never marks an abandoned checkout as failed (it stays pending), so an older pending order is
- * one that was not paid for.
+ * How long a pending checkout is treated as possibly paid, waiting on Stripe's confirmation. Applies only
+ * to 'pending': the server closes an unpaid checkout after an hour and marks it 'abandoned', so an older
+ * pending order is one whose close has not been heard yet, not one being paid.
  */
 export const CHECKOUT_WAIT_MS = 60 * 60 * 1000;
 
@@ -299,9 +351,9 @@ export type OrderState = {
 };
 
 /**
- * Where an order is, from what the server records: pending, paid, failed or refunded, and, for a
- * supplier that runs its own store, whether its draft order was created. Every checkout starts as a
- * pending order and nothing marks a closed one as failed, so pending only says checkout was started.
+ * Where an order is, from what the server records: pending, paid, abandoned, failed or refunded, and,
+ * for a supplier that runs its own store, whether its draft order was created. Every checkout starts as
+ * a pending order; one left unpaid closes as abandoned, so pending only says checkout was started.
  * Only suppliers that run their own store are passed the order by Tattoi; for the rest the payment is
  * the last thing recorded. Tattoi is not told when an order ships or arrives, so nothing says it has.
  */
@@ -341,6 +393,15 @@ export function orderState(order: SupplyOrder): OrderState {
             steps: ORDER_STEPS,
             detail: `Payment is recorded and the order is being sent to ${supplier}’s store.`,
           };
+    case "abandoned":
+      return {
+        label: "Checkout closed · Nothing was charged",
+        tone: undefined,
+        step: null,
+        steps: null,
+        detail:
+          "Checkout closed before payment, so this order was not placed and nothing was charged.",
+      };
     case "failed":
       return {
         label: "Payment failed",
@@ -374,23 +435,28 @@ export function orderState(order: SupplyOrder): OrderState {
 export const awaitingPayment = (order: SupplyOrder, now = Date.now()) =>
   order.status === "pending" && now - ms(order.createdAt) < CHECKOUT_WAIT_MS;
 
-/** An order's items matched to today's catalogue, at the quantity ordered and never more than the stock. */
-export function orderAgainLines(order: SupplyOrder, products: StoreProduct[]) {
+/**
+ * An order's items matched to today's catalogue, at the quantity ordered. Only an exact count limits it;
+ * an option that is just available takes the whole quantity again.
+ */
+export function orderAgainLines(order: SupplyOrder, products: SupplyProduct[]) {
   return order.items.flatMap(item => {
-    const variant = matchOrderItem(products, item)?.variant;
-    return variant && variant.stock > 0
+    const variant = matchOrderItem(products as StoreProduct[], item)
+      ?.variant as SupplyVariant | undefined;
+    const cap = variant ? stockCap(variant) : 0;
+    return variant && cap > 0
       ? [
           {
             variantId: variant.id,
-            quantity: Math.min(item.quantity, variant.stock),
-            stock: variant.stock,
+            quantity: Math.min(item.quantity, cap),
+            stock: cap,
           },
         ]
       : [];
   });
 }
 
-/** Raise each option to at least the order's quantity, never past its stock. */
+/** Raise each option to at least the order's quantity, never past what it can take (`stock`, from stockCap). */
 export function addAtLeast(
   quantities: Record<number, number>,
   lines: { variantId: number; quantity: number; stock: number }[]
@@ -419,7 +485,8 @@ export function orderInFlight(
     .filter(
       o =>
         (supplierId === null || o.supplierId === supplierId) &&
-        // an older pending order is a checkout that was left, not one in flight
+        // a closed checkout, or an older pending one, was left, not in flight
+        o.status !== "abandoned" &&
         (o.status !== "pending" ||
           (awaitingPayment(o, now) && !skip.includes(o.id)))
     )

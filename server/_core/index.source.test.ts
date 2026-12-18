@@ -96,18 +96,10 @@ describe("app router", () => {
       "./rateLimiters"
     );
     const procedures = Object.keys(appRouter._def.procedures);
-    // Named ahead of the batch that adds it. Once that procedure lands this
-    // test fails until the entry is removed here, so the strict check below
-    // covers it and a renamed procedure can never slip past the limiter.
-    const pending = ["sessionPlans.createFromService"];
-    for (const name of pending) {
-      expect(SUBMIT_LIMITED_PROCEDURES).toContain(name);
-      expect(procedures).not.toContain(name);
-    }
-    for (const name of SUBMIT_LIMITED_PROCEDURES) {
-      if (pending.includes(name)) continue;
+    // Book now (batch 8) is a paying public submit, so it must stay limited.
+    expect(SUBMIT_LIMITED_PROCEDURES).toContain("sessionPlans.createFromService");
+    for (const name of SUBMIT_LIMITED_PROCEDURES)
       expect(procedures).toContain(name);
-    }
     expect(procedures).toContain(PUBLIC_UPLOAD_PROCEDURE);
   });
 });

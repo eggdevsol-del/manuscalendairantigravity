@@ -648,6 +648,10 @@ export type RefusalKind =
   | "taken"
   /** The artist cannot take card payments yet. */
   | "setup"
+  /** Book now: that time can no longer be booked; pick another. */
+  | "time"
+  /** Book now: this service is not open to book without a quote; send a request instead. */
+  | "request"
   /** Anything else, in the server's own words. */
   | "other";
 
@@ -856,4 +860,114 @@ export function amountChanged(cents: number): Refusal {
     kind: "changed",
     text: `The amount changed to ${formatAud(cents)}. Check it and slide again. Nothing was charged.`,
   };
+}
+
+/* ---------------------------------------------------------------- book now */
+/**
+ * What the pay sheet calls a plan: its project name, else for a book-now plan the service named in
+ * its proposal message (the server leaves a book-now plan's projectName empty), else "Your tattoo".
+ */
+export function planTitle(plan: {
+  projectName?: string | null;
+  source?: string | null;
+  message?: { metadata?: string | null } | null;
+}): string {
+  if (plan.projectName) return plan.projectName;
+  if (plan.source === "booknow") {
+    try {
+      const meta = JSON.parse(plan.message?.metadata || "{}");
+      const name =
+        typeof meta?.serviceName === "string" ? meta.serviceName.trim() : "";
+      if (name) return name;
+    } catch {
+      /* an unreadable proposal names nothing */
+    }
+  }
+  return "Your tattoo";
+}
+
+/** A service a client books without a quote, as the public page shows it. */
+export interface BookNowPick {
+  serviceName: string;
+  priceCents: number;
+  minutes: number;
+  /** ISO instant of the opening picked. */
+  startsAt: string;
+}
+
+/**
+ * What booking `pick` now should come to, by the shared rules the server charges with: the deposit is
+ * the page's percentage of the price (the one checkout charges on the artist's plan), and the booking
+ * fee is on that deposit. Only ever a guard: the server prices it from the artist's own rows, and the
+ * card form opens for the server's figure alone.
+ */
+export function bookNowPlan(
+  pick: BookNowPick,
+  depositPercent: number
+): PlanInput {
+  const depositCents = Math.round((pick.priceCents * depositPercent) / 100);
+  return {
+    items: [
+      {
+        id: 0,
+        sessionIndex: 1,
+        startsAt: pick.startsAt,
+        durationMinutes: pick.minutes,
+        estimateCents: pick.priceCents,
+        depositCents,
+      },
+    ],
+    totalEstimateCents: pick.priceCents,
+    depositTotalCents: depositCents,
+    platformFeeCents: bookingFee(depositCents),
+  };
+}
+
+/** "Held for you until 3:15 pm. Pay by then to keep this time." while a book-now hold lasts; else null. */
+export function heldUntilText(
+  holdUntil: string | Date | null | undefined,
+  now: number = Date.now(),
+  timeZone?: string
+): string | null {
+  if (!holdUntil || quoteRanOut(holdUntil, now)) return null;
+  const p = parts(instant(holdUntil), timeZone);
+  return `Held for you until ${clock(p)}. Pay by then to keep this time`;
+}
+
+/** The server's book-now refusals that ask for another time: taken, no longer held, or not allowed. */
+const PICK_AGAIN =
+  /just been taken|no longer held|pick another\b|pick a time|outside the artist's hours/i;
+/** The refusals that mean booking without a quote is not open for this service: send a request. */
+const SEND_REQUEST = /send a request instead/i;
+/** The service's price or length changed since the page was read. */
+const SERVICE_CHANGED = /service changed/i;
+
+/**
+ * A refusal of sessionPlans.createFromService (or of paying a held book-now time) in calm words:
+ * "time" asks for another time, "request" points to a request instead, "changed" asks to look again;
+ * anything else is read as any payment refusal is (refusalOf). Nothing was charged in any of them.
+ */
+export function bookNowRefusal(
+  error: unknown,
+  artist?: string | null
+): Refusal {
+  const code = errorCode(error);
+  const said = serverSaid(error);
+  if (said && PICK_AGAIN.test(said))
+    return { kind: "time", text: `${said} Nothing was charged.` };
+  if (said && SEND_REQUEST.test(said))
+    return { kind: "request", text: `${said} Nothing was charged.` };
+  if (said && SERVICE_CHANGED.test(said))
+    return { kind: "changed", text: `${said} Nothing was charged.` };
+  if (code === "BAD_REQUEST") {
+    const message =
+      error && typeof error === "object" && "message" in error
+        ? String((error as { message: unknown }).message || "").trim()
+        : "";
+    if (message && PICK_AGAIN.test(message))
+      return { kind: "time", text: `${message} Nothing was charged.` };
+    // the 18+ rule and the date of birth: the server's own words, which say what to do
+    if (message) return { kind: "other", text: message };
+  }
+  return refusalOf(error, artist);
 }

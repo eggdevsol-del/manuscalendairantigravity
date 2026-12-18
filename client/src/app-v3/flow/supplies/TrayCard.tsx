@@ -26,9 +26,13 @@ export interface TrayCardProps {
   /** Where the tray came from, said only when it is true. */
   caption: string;
   lines: TrayLine[];
-  /** False when the supplier shares only whether an option is in stock, not how many. */
-  counts: boolean;
   rates: Rate[] | null;
+  /** False when the supplier set up no delivery zones: delivery is free. Null while unknown. */
+  hasZones?: boolean | null;
+  /** False when the supplier's zones don't reach the artist's country. Null while unknown. */
+  shipsToCountry?: boolean | null;
+  /** The artist's business country, as checkout reads it: "AU". */
+  artistCountry?: string | null;
   ratesLoading: boolean;
   ratesError: boolean;
   onRetryRates: () => void;
@@ -56,8 +60,10 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
       currency,
       caption,
       lines,
-      counts,
       rates,
+      hasZones,
+      shipsToCountry,
+      artistCountry,
       ratesLoading,
       ratesError,
       onRetryRates,
@@ -83,13 +89,24 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
       chosen: shipping,
       supplierCurrency: currency,
       artistCurrency,
+      hasZones,
+      shipsToCountry,
     });
-    const eligible = rates ? eligibleRates(rates, subtotal) : [];
+    const noZones = hasZones === false;
+    const notShipping = costs.notShipping;
+    const eligible =
+      rates && !noZones && !notShipping ? eligibleRates(rates, subtotal) : [];
     const m = (cents: number) => supplyMoney(cents, currency);
     const empty = !subtotal;
     // The supplier ships here, but none of their rates takes an order of this size: checkout would refuse it.
-    const noRate = !empty && !!rates?.length && !eligible.length;
-    const ready = !empty && !ratesLoading && !ratesError && !noRate;
+    const noRate =
+      !empty && !noZones && !notShipping && !!rates?.length && !eligible.length;
+    const ready =
+      !empty && !ratesLoading && !ratesError && !noRate && !notShipping;
+    const country = artistCountry || "your country";
+    // "Free delivery" only when checkout will charge nothing: no zones, or the rate it starts on is free.
+    const freeDeliveryNow =
+      !empty && (noZones || (!!costs.rate && costs.rate.priceCents === 0));
     const total = costs.totalCents;
 
     return (
@@ -157,13 +174,11 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
                       onQuantity(l.variantId, v);
                     }}
                   />
-                  {l.quantity > 0 && l.quantity >= l.stock ? (
-                    <p className="tf-cap">
-                      {counts
-                        ? `All ${l.stock} ${supplierName} has are in your tray.`
-                        : "One of each option per order: this supplier shares whether it is in stock, not how many."}
-                    </p>
-                  ) : null}
+                  <p className="tf-cap tf-sup-line-stock">
+                    {l.exact && l.quantity > 0 && l.quantity >= l.stock
+                      ? `All ${l.stock} ${supplierName} has are in your tray.`
+                      : l.stockText}
+                  </p>
                 </div>
               </li>
             );
@@ -209,6 +224,13 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
           </div>
         ) : null}
 
+        {notShipping && !empty ? (
+          <p className="tf-sup-note tf-sub" role="status">
+            {supplierName} doesn’t ship to {country}. Their delivery zones don’t
+            reach your business address.
+          </p>
+        ) : null}
+
         {noRate ? (
           <p className="tf-sup-note tf-sub" role="status">
             None of {supplierName}’s shipping rates covers an order of this
@@ -230,16 +252,18 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
             value={
               empty ? (
                 <Dash />
+              ) : notShipping ? (
+                `Doesn’t ship to ${artistCountry || "you"}`
               ) : noRate ? (
                 "No rate for this order"
+              ) : freeDeliveryNow ? (
+                <span className="tf-sup-free">Free delivery</span>
               ) : costs.shippingCents === null ? (
                 ratesLoading ? (
                   "Loading"
                 ) : (
                   "At checkout"
                 )
-              ) : costs.shippingCents === 0 ? (
-                <span className="tf-sup-free">Free</span>
               ) : (
                 <Money cents={costs.shippingCents} format={m} />
               )
@@ -261,7 +285,7 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
             total
             label={
               total === null && !empty
-                ? noRate
+                ? noRate || notShipping
                   ? "Products and fee"
                   : "Total so far"
                 : "Total"
@@ -288,7 +312,11 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
               converts them to {artistCurrency?.toUpperCase()} at that day’s
               rate and works the fee out on the converted amount.
             </p>
-          ) : total === null && !empty && !ratesLoading && !noRate ? (
+          ) : total === null &&
+            !empty &&
+            !ratesLoading &&
+            !noRate &&
+            !notShipping ? (
             <p className="tf-cap">
               Shipping is worked out at checkout, before you pay.
             </p>
@@ -312,9 +340,11 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
           hint={
             empty
               ? "Drag a quantity up first."
-              : noRate
-                ? "Checkout opens once a shipping rate covers this order."
-                : `${plural(count, "item")} from ${supplierName}. Opens secure checkout with the final total: nothing is paid until you confirm there.`
+              : notShipping
+                ? `${supplierName} doesn’t ship to ${country}, so checkout can’t open.`
+                : noRate
+                  ? "Checkout opens once a shipping rate covers this order."
+                  : `${plural(count, "item")} from ${supplierName}. Opens secure checkout with the final total: nothing is paid until you confirm there.`
           }
         />
       </Card>

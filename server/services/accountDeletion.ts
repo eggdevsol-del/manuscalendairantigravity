@@ -244,6 +244,8 @@ export function deletionBlockedMessage(blockers: DeletionBlocker[]) {
   ].join("\n");
 }
 
+/** Stripe's longest Checkout Session life; supplier sessions themselves close after an hour. */
+const SUPPLIER_CHECKOUT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const mysqlNow = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 
 async function count(db: Database, table: MySqlTable, where: SQL | undefined) {
@@ -398,12 +400,18 @@ async function summarise(
         ])
       )
     ),
+    // A supplier checkout can be paid for at most 24 hours (Stripe's longest session), so an
+    // older pending order is a dead checkout, not one still being paid for.
     count(
       db,
       s.supplierOrders,
       and(
         eq(s.supplierOrders.artistId, user.id),
-        eq(s.supplierOrders.status, "pending")
+        eq(s.supplierOrders.status, "pending"),
+        gt(
+          s.supplierOrders.createdAt,
+          new Date(Date.now() - SUPPLIER_CHECKOUT_LIFETIME_MS)
+        )
       )
     ),
     count(

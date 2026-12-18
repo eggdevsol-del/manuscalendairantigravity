@@ -2,10 +2,18 @@
  * A quote's deposit: the whole Pay drawing for sessionPlans.getById. The client only ever sends the
  * plan's id (sessionPlans.accept); every amount is the server's. Paid is only what the server
  * records after Stripe's webhook: until then the sheet says Confirming and keeps asking.
+ *
+ * BookNowPay is the same drawing for a service booked without a quote: the client sends the service,
+ * the opening they picked and the figures they were shown (sessionPlans.createFromService), the server
+ * prices it from the artist's own rows and holds the time, and the card form opens for the server's
+ * figure only. From there it is this plan's Pay sheet, from the card step.
  */
-import { useRef, useState, type MutableRefObject } from "react";
+import { useId, useRef, useState, type MutableRefObject } from "react";
+import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
-import { Button, Card } from "../controls";
+import { parseDateOfBirth } from "@shared/age";
+import { LegalConsent } from "../../pages/Legal";
+import { Button, Card, Check, TextField } from "../controls";
 import { formatAud } from "../money";
 import { SheetFoot } from "../Sheet";
 import type { SheetCloseReason } from "../sheetStack";
@@ -48,7 +56,21 @@ import {
   type ItemCredit,
   type Refusal,
 } from "./payWords";
-import { POLL_MS, errorCode, usePayRefresh, useSlow } from "./usePay";
+import {
+  POLL_MS,
+  errorCode,
+  usePayRefresh,
+  usePickRequestId,
+  useSlow,
+} from "./usePay";
+import {
+  bookNowPlan,
+  bookNowRefusal,
+  heldUntilText,
+  planTitle,
+  type BookNowPick,
+} from "./payWords";
+import { accountNeedsDob } from "../public/request";
 
 type Step = "review" | "card" | "confirming";
 
@@ -66,6 +88,11 @@ export interface PlanPayProps {
   closeGuard?: MutableRefObject<
     ((reason?: SheetCloseReason) => boolean) | null
   >;
+  /**
+   * A checkout the server has just started for this plan (book now): the sheet opens on Stripe's form
+   * for exactly this amount, which the client already slid to agree to.
+   */
+  startCheckout?: { secret: string; total: number } | null;
 }
 
 export function PlanPay({
@@ -74,12 +101,13 @@ export function PlanPay({
   onClose,
   onBusy,
   closeGuard,
+  startCheckout,
 }: PlanPayProps) {
-  const [step, setStep] = useState<Step>("review");
+  const [step, setStep] = useState<Step>(startCheckout ? "card" : "review");
   const [checkout, setCheckout] = useState<{
     secret: string;
     total: number;
-  } | null>(null);
+  } | null>(startCheckout ?? null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [declining, setDeclining] = useState(false);
   const [paidHere, setPaidHere] = useState(false);
@@ -106,6 +134,9 @@ export function PlanPay({
   const decline = trpc.sessionPlans.decline.useMutation();
 
   const plan = query.data;
+  // a service booked without a quote: its time is held by holdUntil, not a quote's expiry
+  const bookNow = plan?.source === "booknow";
+  const holdUntil = bookNow ? (plan?.holdUntil ?? null) : null;
   const paid = !!plan && (plan.depositRecorded || plan.status === "accepted");
   const waiting =
     !!plan &&
@@ -118,9 +149,12 @@ export function PlanPay({
   // A held quote that runs out while this is open closes here at once, the card form included: it is
   // asked about again first, so a payment that went through just before is shown as confirming.
   const [, setDeadlineSeen] = useState(0);
-  useQuoteDeadline(plan?.status === "pending" ? plan.expiresAt : null, () => {
-    void query.refetch().finally(() => setDeadlineSeen(n => n + 1));
-  });
+  useQuoteDeadline(
+    plan?.status === "pending" ? (bookNow ? holdUntil : plan.expiresAt) : null,
+    () => {
+      void query.refetch().finally(() => setDeadlineSeen(n => n + 1));
+    }
+  );
 
   if (closeGuard)
     closeGuard.current = reason => {
@@ -189,7 +223,7 @@ export function PlanPay({
     plan.offerSummary ?? null
   );
   const many = m.items.length > 1;
-  const sub = `${plan.projectName || "Your tattoo"}, ${
+  const sub = `${planTitle(plan)}, ${
     many
       ? `${m.items.length} sittings`
       : m.items[0]
@@ -279,7 +313,7 @@ export function PlanPay({
       <PayColumn state="gone">
         {head}
         <PayGone
-          title="You declined this quote"
+          title={bookNow ? "You let this time go" : "You declined this quote"}
           text={`Nothing was charged. Message ${first} if you change your mind.`}
         >
           {message}
@@ -312,6 +346,27 @@ export function PlanPay({
               ? "This time was taken just before your payment"
               : "This quote was closed just before your payment"
           }, so nothing was booked. Everything you paid, booking fee included, is being refunded to the card you used. Refunds usually show within 5 to 10 business days. Message ${first} about another time.`}
+        >
+          {message}
+          {close}
+        </PayGone>
+      </PayColumn>
+    );
+  // a held book-now time that was not paid for in time, or let go for another pick
+  if (
+    bookNow &&
+    (plan.status === "withdrawn" ||
+      (plan.status === "pending" &&
+        !waiting &&
+        (quoteRanOut(holdUntil) ||
+          /no longer held/i.test(refusal?.text ?? ""))))
+  )
+    return (
+      <PayColumn state="gone">
+        {head}
+        <PayGone
+          title="This time is no longer held"
+          text={`It was not paid for while it was held, so it is free again. Nothing was charged. Pick another time on ${first}’s page.`}
         >
           {message}
           {close}
@@ -417,7 +472,7 @@ export function PlanPay({
     );
 
   const lines = planDueLines(m);
-  const payBy = payByText(plan.expiresAt);
+  const payBy = bookNow ? heldUntilText(holdUntil) : payByText(plan.expiresAt);
   const card = m.todayCents > 0;
   const voucher = m.creditCents > 0;
   const caption = many
@@ -458,9 +513,11 @@ export function PlanPay({
         <Card
           className="tf-pay-decline"
           role="group"
-          aria-label="Decline this quote?"
+          aria-label={bookNow ? "Let this time go?" : "Decline this quote?"}
         >
-          <h2 className="tf-pay-decline-title">Decline this quote?</h2>
+          <h2 className="tf-pay-decline-title">
+            {bookNow ? "Let this time go?" : "Decline this quote?"}
+          </h2>
           <p className="tf-pay-decline-text">
             {first} will see that you declined. Nothing is charged.
           </p>
@@ -475,10 +532,18 @@ export function PlanPay({
           </Button>
           <SlideBar
             danger
-            label="Slide to decline the quote"
-            busyLabel="Declining"
-            doneLabel="Declined"
-            toast={`Quote declined. ${first} has been told`}
+            label={
+              bookNow
+                ? "Slide to let the time go"
+                : "Slide to decline the quote"
+            }
+            busyLabel={bookNow ? "Letting it go" : "Declining"}
+            doneLabel={bookNow ? "Let go" : "Declined"}
+            toast={
+              bookNow
+                ? `Time let go. ${first} has been told`
+                : `Quote declined. ${first} has been told`
+            }
             onConfirm={async () => {
               try {
                 await decline.mutateAsync({ sessionPlanId });
@@ -499,7 +564,7 @@ export function PlanPay({
       ) : (
         <div className="tf-pay-quiet">
           <Button kind="quiet" onClick={() => setDeclining(true)}>
-            Decline quote
+            {bookNow ? "Let this time go" : "Decline quote"}
           </Button>
         </div>
       )}
@@ -565,6 +630,200 @@ export function PlanPay({
           />
         </SheetFoot>
       )}
+    </PayColumn>
+  );
+}
+
+export interface BookNowPayProps {
+  /** The artist's link name, as their page has it. */
+  artistSlug: string;
+  artistName: string;
+  artistAvatar?: string | null;
+  pick: BookNowPick;
+  /** The deposit percentage the page shows: the one checkout charges on the artist's plan. */
+  depositPercent: number;
+  /** The artist's zone: the picked time is said on their clock. */
+  timeZone: string;
+  onClose: () => void;
+  onBusy?: (busy: boolean) => void;
+  /** Back to the times, to pick another. */
+  onPickAgain: () => void;
+  /** To the request form, when this service cannot be booked without a quote now. */
+  onRequest?: () => void;
+}
+
+/**
+ * Book now: what the picked time comes to, the 18+ check and the terms, then one slide that asks the
+ * server to hold the time and start the deposit checkout (sessionPlans.createFromService). The card
+ * form opens only for the server's own figure, and only when it is the one the client slid to agree
+ * to; then it is the plan's Pay sheet, from the card step.
+ */
+export function BookNowPay({
+  artistSlug,
+  artistName,
+  artistAvatar,
+  pick,
+  depositPercent,
+  timeZone,
+  onClose,
+  onBusy,
+  onPickAgain,
+  onRequest,
+}: BookNowPayProps) {
+  const { user } = useAuth();
+  const create = trpc.sessionPlans.createFromService.useMutation();
+  const requestId = usePickRequestId(`${pick.serviceName}|${pick.startsAt}`);
+  const termsId = useId();
+  const [terms, setTerms] = useState(false);
+  const [dob, setDob] = useState("");
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  // the server's figure, once it has said a different one: the next slide agrees to it
+  const [serverTotal, setServerTotal] = useState<number | null>(null);
+  const [booked, setBooked] = useState<{
+    planId: number;
+    conversationId: number;
+    secret: string;
+    total: number;
+  } | null>(null);
+  const prepared = useRef<typeof booked>(null);
+
+  if (booked)
+    return (
+      <PlanPay
+        sessionPlanId={booked.planId}
+        conversationId={booked.conversationId}
+        startCheckout={{ secret: booked.secret, total: booked.total }}
+        onClose={onClose}
+        onBusy={onBusy}
+      />
+    );
+
+  const first = artistName.split(" ")[0] || artistName;
+  const m = planMoney(bookNowPlan(pick, depositPercent));
+  const today = serverTotal ?? m.todayCents;
+  const needsDob = accountNeedsDob(user);
+  const dobOk = !needsDob || !!parseDateOfBirth(dob);
+  const ready = terms && dobOk;
+  const when = rangeText(pick.startsAt, pick.minutes, timeZone);
+
+  return (
+    <PayColumn state="due" busy={create.isPending}>
+      <PayHead
+        name={artistName}
+        avatar={artistAvatar}
+        sub={`${pick.serviceName}, ${durationText(pick.minutes)}`}
+      />
+      <PayFigure
+        cents={today}
+        caption={`today, to book ${whenText(pick.startsAt, timeZone)}`}
+      />
+      {refusal ? (
+        <PayRefusal
+          refusal={{ ...refusal, text: refusalWords(refusal) }}
+          onRefresh={() => {
+            setRefusal(null);
+            if (refusal.kind === "time") onPickAgain();
+          }}
+          other={
+            refusal.kind === "time" ? (
+              <Button small icon="calendar" onClick={onPickAgain}>
+                Pick another time
+              </Button>
+            ) : refusal.kind === "request" && onRequest ? (
+              <Button small icon="send" onClick={onRequest}>
+                Send a request
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+      <PayLines model={planDueLines(m)} label="The price" />
+      <Card className="tf-pay-lines" aria-label="Your sitting">
+        <p className="tf-sub">{when}</p>
+      </Card>
+      <PayTerms>
+        Sliding holds this time for you for 15 minutes while you pay. The
+        deposit comes off your price. Deposits are non-refundable under the
+        booking terms. The rest is paid on the day, with its own booking fee.
+      </PayTerms>
+      {needsDob ? (
+        <TextField
+          label="Date of birth"
+          type="date"
+          value={dob}
+          onChange={setDob}
+          hint="Tattoo bookings are for people aged 18 or over. Tattoi keeps it on your account."
+        />
+      ) : null}
+      <div className="pa-terms">
+        <Check
+          checked={terms}
+          labelledBy={termsId}
+          onChange={setTerms}
+          className="pa-terms-check"
+        />
+        <p
+          id={termsId}
+          onClick={e => {
+            if ((e.target as Element).closest("a")) return;
+            setTerms(t => !t);
+          }}
+        >
+          <LegalConsent />
+        </p>
+      </div>
+      <SheetFoot>
+        <SlideBar
+          label={`Slide to pay ${formatAud(today)}`}
+          busyLabel="Holding your time"
+          doneLabel="Card details next"
+          disabled={!ready}
+          hint={
+            ready
+              ? "Your card details come next, on Stripe’s secure form."
+              : !terms
+                ? "Agree to the terms to book."
+                : "Add your date of birth to book."
+          }
+          onConfirm={async () => {
+            setRefusal(null);
+            onBusy?.(true);
+            try {
+              const result = await create.mutateAsync({
+                artistSlug,
+                serviceName: pick.serviceName,
+                startsAt: pick.startsAt,
+                expectedPriceCents: pick.priceCents,
+                expectedMinutes: pick.minutes,
+                requestId,
+                ...(needsDob ? { birthdate: dob } : {}),
+                acceptedTerms: true,
+              });
+              // Stripe's form only ever opens for the amount the client slid to agree to
+              if (result.totalCents !== today) {
+                setServerTotal(result.totalCents);
+                setRefusal(amountChanged(result.totalCents));
+                return { ok: false, quiet: true };
+              }
+              prepared.current = {
+                planId: result.sessionPlanId,
+                conversationId: result.conversationId,
+                secret: result.clientSecret,
+                total: result.totalCents,
+              };
+              return { ok: true };
+            } catch (e) {
+              setRefusal(bookNowRefusal(e, first));
+              return { ok: false, quiet: true };
+            } finally {
+              onBusy?.(false);
+            }
+          }}
+          after={() => {
+            if (prepared.current) setBooked(prepared.current);
+          }}
+        />
+      </SheetFoot>
     </PayColumn>
   );
 }

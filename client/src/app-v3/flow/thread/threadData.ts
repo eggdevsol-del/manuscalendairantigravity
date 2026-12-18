@@ -153,6 +153,125 @@ export function rowPreview(
   return preview;
 }
 
+/* ---------------------------------------------------------------- message search */
+
+/** The fewest characters the list searches message words for; fewer only filters names. */
+export const SEARCH_MIN_CHARS = 2;
+/** The most characters the server takes in a search, counted as zod does (UTF-16 units). */
+export const SEARCH_MAX_CHARS = 100;
+/** How long the list waits after the last key before asking the server. */
+export const SEARCH_DEBOUNCE_MS = 250;
+
+/** The words to search messages for, or null while there are too few to ask the server. */
+export function messageSearchTerm(text: string): string | null {
+  // the server's max(100) counts UTF-16 units, so an emoji counts as 2; cut between characters only
+  let cut = "";
+  for (const ch of Array.from(text.trim())) {
+    if (cut.length + ch.length > SEARCH_MAX_CHARS) break;
+    cut += ch;
+  }
+  const term = cut.trim();
+  return term.length >= SEARCH_MIN_CHARS ? term : null;
+}
+
+/** One match as the server sends it (conversations.search): no names, the list adds them. */
+export interface MessageSearchHit {
+  messageId: number;
+  conversationId: number;
+  createdAt: string | null;
+  fromMe: boolean;
+  snippet: string;
+}
+
+/** A match ready for the list: who it is with, when, and the words with the match marked. */
+export interface MessageSearchRow {
+  key: string;
+  messageId: number;
+  conversationId: number;
+  name: string;
+  avatar: string | null;
+  time: string;
+  /** "You: " for the reader's own words. */
+  prefix: string;
+  parts: { text: string; match: boolean }[];
+  label: string;
+  href: string;
+}
+
+/** The snippet cut into plain and matching pieces, matching as the server does (ignoring case). */
+export function markMatches(
+  snippet: string,
+  term: string
+): { text: string; match: boolean }[] {
+  // the snippet's whitespace is folded to single spaces, so the words are folded the same way
+  const needle = term.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!needle) return snippet ? [{ text: snippet, match: false }] : [];
+  const lower = snippet.toLowerCase();
+  // lower-casing can change a few characters' length; then the snippet is shown unmarked
+  if (lower.length !== snippet.length) return [{ text: snippet, match: false }];
+  const parts: { text: string; match: boolean }[] = [];
+  let from = 0;
+  for (
+    let at = lower.indexOf(needle);
+    at >= 0;
+    at = lower.indexOf(needle, from)
+  ) {
+    if (at > from) parts.push({ text: snippet.slice(from, at), match: false });
+    parts.push({ text: snippet.slice(at, at + needle.length), match: true });
+    from = at + needle.length;
+  }
+  if (from < snippet.length)
+    parts.push({ text: snippet.slice(from), match: false });
+  return parts;
+}
+
+/** Where a match opens: its conversation, scrolled to the message. */
+export function messageHref(conversationId: number, messageId: number): string {
+  return `/chat/${conversationId}?message=${messageId}`;
+}
+
+/** The message a thread address asks to be shown ("?message=123"), or null. */
+export function messageFromSearch(search: string): number | null {
+  const raw = new URLSearchParams(search).get("message");
+  if (!raw || !/^\d{1,12}$/.test(raw)) return null;
+  const id = Number(raw);
+  return id > 0 ? id : null;
+}
+
+/**
+ * The server's matches joined with the reader's own conversation list for names and photos (the list
+ * already keeps the contact-privacy rules), newest first as the server sent them.
+ */
+export function messageSearchRows(
+  hits: readonly MessageSearchHit[],
+  conversations: ReadonlyArray<{
+    id: number;
+    otherUser?: { name?: string | null; avatar?: string | null } | null;
+  }>,
+  term: string,
+  now: Date
+): MessageSearchRow[] {
+  const byId = new Map(conversations.map(c => [c.id, c]));
+  return hits.map(hit => {
+    const other = byId.get(hit.conversationId)?.otherUser;
+    const name = other?.name || "Conversation";
+    const time = listTime(hit.createdAt, now);
+    const prefix = hit.fromMe ? "You: " : "";
+    return {
+      key: `${hit.conversationId}-${hit.messageId}`,
+      messageId: hit.messageId,
+      conversationId: hit.conversationId,
+      name,
+      avatar: other?.avatar || null,
+      time,
+      prefix,
+      parts: markMatches(hit.snippet, term),
+      label: `${name}${time ? `, ${time}` : ""}: ${prefix}${hit.snippet}`,
+      href: messageHref(hit.conversationId, hit.messageId),
+    };
+  });
+}
+
 /* ---------------------------------------------------------------- the stream */
 
 export interface StreamMessage {

@@ -12,7 +12,10 @@
      half-way through the hold, claimed with a conditional UPDATE so it is sent once.
    - remindQuote (sessionPlans.remind): the artist's own "Remind now", at most once in 12 hours.
 
-   Lock order everywhere: plan row, then the artist's users row (as accept and fulfilment take them). */
+   Lock order everywhere: plan row, then the artist's users row (as accept and fulfilment take them).
+
+   A book-now plan (sessionPlans.source 'booknow') is never a quote here: it holds its time by its own
+   holdUntil and is released by bookNowHolds.ts, so none of these steps lapse, nudge or remind it. */
 import { TRPCError } from "@trpc/server";
 import {
   and,
@@ -114,6 +117,12 @@ export const CARD_CHECK_GRACE_MS = 30 * 60 * 1000;
 type Tx = Parameters<Parameters<typeof withDatabaseTransaction>[0]>[0];
 type Plan = typeof s.sessionPlans.$inferSelect;
 
+/** Leaves book-now plans out of a scan, with no bound value (every plan before book now is a quote). */
+const quotesOnly = () => sql`${s.sessionPlans.source} <> 'booknow'`;
+/** True for a book-now plan, which these steps never touch. */
+const isBookNow = (plan: { source?: string | null }) =>
+  plan.source === "booknow";
+
 /** The plan row, locked. Waits for another holder unless `skipLocked`, when a taken row is null. */
 async function lockPlan(
   tx: Tx,
@@ -191,7 +200,11 @@ export async function lapseQuote(
 ): Promise<LapseOutcome> {
   const plan = await lockPlan(tx, planId, true);
   if (!plan) return "skipped";
-  if (plan.status !== "pending" || !quoteExpired(plan.expiresAt, now))
+  if (
+    plan.status !== "pending" ||
+    isBookNow(plan) ||
+    !quoteExpired(plan.expiresAt, now)
+  )
     return "skipped";
   await lockArtist(tx, plan.artistId);
 
@@ -320,6 +333,7 @@ export async function lapseQuotes(now: Date = new Date()) {
         eq(s.sessionPlans.status, "pending"),
         isNotNull(s.sessionPlans.expiresAt),
         lte(s.sessionPlans.expiresAt, stamp(now)),
+        quotesOnly(),
         passOver.length ? notInArray(s.sessionPlans.id, passOver) : undefined
       )
     )
@@ -397,7 +411,11 @@ export async function remindQuote(
   if (!plan)
     throw new TRPCError({ code: "NOT_FOUND", message: "Quote not found" });
   if (plan.artistId !== artistId) throw new TRPCError({ code: "FORBIDDEN" });
-  if (plan.status !== "pending" || quoteExpired(plan.expiresAt, now))
+  if (
+    plan.status !== "pending" ||
+    isBookNow(plan) ||
+    quoteExpired(plan.expiresAt, now)
+  )
     throw new TRPCError({
       code: "CONFLICT",
       message: "This quote is no longer waiting for a deposit.",
@@ -449,6 +467,7 @@ export async function nudgeQuotes(now: Date = new Date()) {
       and(
         eq(s.artistSettings.remindQuote, 1),
         eq(s.sessionPlans.status, "pending"),
+        quotesOnly(),
         isNull(s.sessionPlans.nudgedAt),
         gt(s.sessionPlans.expiresAt, stamp(now)),
         sql`UNIX_TIMESTAMP(${s.sessionPlans.createdAt}) + TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', ${s.sessionPlans.expiresAt}) <= ${2 * nowSeconds}`
@@ -470,6 +489,7 @@ export async function nudgeQuotes(now: Date = new Date()) {
             and(
               eq(s.sessionPlans.id, row.id),
               eq(s.sessionPlans.status, "pending"),
+              quotesOnly(),
               isNull(s.sessionPlans.nudgedAt),
               gt(s.sessionPlans.expiresAt, stamp(now))
             )

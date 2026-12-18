@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  BOOK_NOW_KEY,
+  bookableService,
   depositIsFixed,
   publicDepositPercent,
   publicServices,
   publicServicesJson,
+  serviceBooksNow,
   showsAnyPrice,
 } from "./publicServices";
 
@@ -116,7 +119,9 @@ describe("publicServices", () => {
     ]);
     expect(publicServices([{ ...old, sittings: null }])[0].sittings).toBe(1);
     // the book-now switch the card shows on for it is honoured
-    expect(publicServices([{ ...old, bookNow: true }])[0].bookNow).toBe(true);
+    expect(publicServices([{ ...old, bookNowLive: true }])[0].bookNow).toBe(
+      true
+    );
     // still private until the price is shown
     expect(publicServices([{ ...old, showPrice: undefined }])[0]).toEqual({
       name: "Flash",
@@ -126,7 +131,7 @@ describe("publicServices", () => {
 
   it("offers book-now only for a shown, priced, timed single sitting", () => {
     const bookNow = (patch: Record<string, unknown>) =>
-      publicServices([shown({ bookNow: true, ...patch })])[0].bookNow;
+      publicServices([shown({ bookNowLive: true, ...patch })])[0].bookNow;
     expect(bookNow({})).toBe(true);
     expect(bookNow({ showPrice: undefined })).toBeUndefined();
     expect(bookNow({ showPrice: "true" })).toBeUndefined();
@@ -135,9 +140,18 @@ describe("publicServices", () => {
     expect(bookNow({ sittings: "two" })).toBeUndefined();
     expect(bookNow({ price: 0 })).toBeUndefined();
     expect(bookNow({ duration: undefined })).toBeUndefined();
-    expect(bookNow({ bookNow: "true" })).toBeUndefined();
-    expect(bookNow({ bookNow: 1 })).toBeUndefined();
+    expect(bookNow({ bookNowLive: "true" })).toBeUndefined();
+    expect(bookNow({ bookNowLive: 1 })).toBeUndefined();
     expect(publicServices([shown()])[0]).not.toHaveProperty("bookNow");
+  });
+
+  it("never honours the older bookNow key, saved while its caption said clients still get a quote", () => {
+    const old = shown({ bookNow: true });
+    expect(publicServices([old])[0]).not.toHaveProperty("bookNow");
+    expect(bookableService([old], "Flash")).toBeNull();
+    expect(serviceBooksNow(old)).toBe(false);
+    expect(serviceBooksNow({ [BOOK_NOW_KEY]: true })).toBe(true);
+    expect(BOOK_NOW_KEY).toBe("bookNowLive");
   });
 
   it("never sends fields the artist keeps to themselves", () => {
@@ -225,5 +239,73 @@ describe("depositIsFixed", () => {
     expect(depositIsFixed("free")).toBe(true);
     expect(depositIsFixed("pro")).toBe(false);
     expect(depositIsFixed("top")).toBe(false);
+  });
+});
+
+describe("bookableService", () => {
+  const now = (patch: Record<string, unknown> = {}) =>
+    shown({ bookNowLive: true, ...patch });
+  const raw = (...rows: unknown[]) => JSON.stringify(rows);
+
+  it("reads price and length from the artist's row for a one-sitting service on show", () => {
+    expect(bookableService(raw(now()), " Flash ")).toEqual({
+      name: "Flash",
+      priceCents: 25000,
+      minutes: 120,
+    });
+    // parsed rows and a service saved before sittings existed read the same
+    expect(bookableService([now({ sittings: undefined })], "Flash")).toEqual({
+      name: "Flash",
+      priceCents: 25000,
+      minutes: 120,
+    });
+  });
+
+  it("is off unless book now and showPrice are both strictly true", () => {
+    expect(bookableService(raw(shown()), "Flash")).toBeNull();
+    expect(
+      bookableService(raw(now({ bookNowLive: "true" })), "Flash")
+    ).toBeNull();
+    expect(bookableService(raw(now({ showPrice: false })), "Flash")).toBeNull();
+    expect(bookableService(raw(now({ showPrice: 1 })), "Flash")).toBeNull();
+  });
+
+  it("refuses a hidden service, more than one sitting, and an unknown name", () => {
+    expect(
+      bookableService(raw(now({ showInFunnel: false })), "Flash")
+    ).toBeNull();
+    expect(bookableService(raw(now({ sittings: 2 })), "Flash")).toBeNull();
+    expect(bookableService(raw(now({ sittings: 0 })), "Flash")).toBeNull();
+    expect(bookableService(raw(now()), "Other")).toBeNull();
+    expect(bookableService(raw(now()), "  ")).toBeNull();
+    expect(bookableService("not json", "Flash")).toBeNull();
+  });
+
+  it("needs a price of at least A$1 and a whole length of 15 minutes to a day", () => {
+    expect(bookableService(raw(now({ price: 0.99 })), "Flash")).toBeNull();
+    expect(bookableService(raw(now({ price: 1 })), "Flash")?.priceCents).toBe(
+      100
+    );
+    expect(bookableService(raw(now({ duration: 14 })), "Flash")).toBeNull();
+    expect(bookableService(raw(now({ duration: 1441 })), "Flash")).toBeNull();
+    expect(bookableService(raw(now({ duration: 90.5 })), "Flash")).toBeNull();
+    expect(
+      bookableService(raw(now({ duration: 1440 })), "Flash")?.minutes
+    ).toBe(1440);
+  });
+
+  it("reads only the first listed service of a name, as the openings do", () => {
+    expect(
+      bookableService(
+        raw(now({ bookNowLive: false }), now({ price: 10 })),
+        "Flash"
+      )
+    ).toBeNull();
+    expect(
+      bookableService(
+        raw(now({ showInFunnel: false, price: 10 }), now()),
+        "Flash"
+      )?.priceCents
+    ).toBe(25000);
   });
 });

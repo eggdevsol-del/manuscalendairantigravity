@@ -734,3 +734,61 @@ describe("remindQuote (Remind now)", () => {
     expect(m.message).not.toHaveBeenCalled();
   });
 });
+
+describe("book-now plans", () => {
+  /** A book-now plan holds by holdUntil, never expiresAt; one that somehow had both is still skipped. */
+  const bookNow = (id: number, over: Plan = {}) =>
+    plan(id, {
+      source: "booknow",
+      holdUntil: hoursFromNow(-1),
+      expiresAt: hoursFromNow(-1),
+      ...over,
+    });
+
+  it("are left out of the lapse scan and never lapsed, even if one is read", async () => {
+    const w = world([bookNow(1), plan(2)]);
+    expect(await lapseQuotes(NOW)).toEqual({
+      lapsed: 1,
+      paying: 0,
+      skipped: 1,
+      failed: 0,
+    });
+    const scan = w.queries.find(
+      (q: any) => q.table === s.sessionPlans && !q.sql.includes("`id` = ?")
+    );
+    expect(scan.sql).toContain("`sessionPlans`.`source` <> 'booknow'");
+    // nothing new is bound: the scan's values are as before
+    expect(scan.params).toEqual(["pending", stamp(NOW)]);
+    expect(w.rows.plans.map((p: Plan) => p.status)).toEqual([
+      "pending",
+      "lapsed",
+    ]);
+    expect(m.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(m.push).toHaveBeenCalledTimes(1);
+  });
+
+  it("are left out of the nudge scan and its claim", async () => {
+    const w = world([bookNow(1, { expiresAt: hoursFromNow(10) })], {
+      remind: true,
+    });
+    await nudgeQuotes(NOW);
+    const scan = w.queries.find(
+      (q: any) => q.table === s.sessionPlans && q.sql.includes("remindQuote")
+    );
+    expect(scan.sql).toContain("`sessionPlans`.`source` <> 'booknow'");
+    for (const update of w.updates.filter(
+      (u: any) => u.table === s.sessionPlans
+    ))
+      expect(update.where).toContain("`sessionPlans`.`source` <> 'booknow'");
+  });
+
+  it("cannot be reminded by the artist", async () => {
+    const w = world([
+      bookNow(1, { expiresAt: null, holdUntil: hoursFromNow(1) }),
+    ]);
+    await expect(remindQuote(w.db, 1, "artist", NOW)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(m.push).not.toHaveBeenCalled();
+  });
+});

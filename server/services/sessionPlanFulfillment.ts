@@ -10,7 +10,8 @@ import { eq, and, asc, inArray } from "drizzle-orm";
 import type Stripe from "stripe";
 import * as schema from "../../drizzle/schema";
 import { generateRequiredForms } from "./appointmentService";
-import { postSystemMessage, queuePush } from "./notify";
+import { formatWhen, postSystemMessage, queuePush } from "./notify";
+import { BOOK_NOW_REFUNDED_TEXT } from "./bookNowHolds";
 import { stripe } from "./stripe";
 import {
   readStamp,
@@ -40,6 +41,16 @@ export const SLOT_TAKEN_TEXT =
 export const PLAN_CLOSED_TEXT =
   "This quote was closed just before your payment. Your deposit is being refunded in full.";
 export const BOOKED_ELSEWHERE_TEXT = "This time has been booked by someone else";
+/** A book-now payment that arrived after its hold was released (bookNowHolds.ts). */
+export const BOOK_NOW_CLOSED_TEXT =
+  "The held time ended just before your payment. Your deposit is being refunded in full.";
+
+/** The client's words for a refund of an unbookable payment, by where the plan came from. */
+function refundText(plan: { source?: string | null }, reason: UnfulfilledReason) {
+  if (plan.source === "booknow")
+    return reason === "slot_taken" ? BOOK_NOW_REFUNDED_TEXT : BOOK_NOW_CLOSED_TEXT;
+  return reason === "slot_taken" ? SLOT_TAKEN_TEXT : PLAN_CLOSED_TEXT;
+}
 
 /** Stripe states in which a checkout can still be paid, and so can be cancelled. */
 const LIVE_INTENT = [
@@ -165,7 +176,9 @@ export async function refundUnfulfillablePlan(
   // putting it back to waiting
   await returnPlanEntry(tx, plan.artistId, plan.id);
 
-  const text = reason === "slot_taken" ? SLOT_TAKEN_TEXT : PLAN_CLOSED_TEXT;
+  // a book-now plan is told in its own words: there was no quote, only a time the client picked
+  const text = refundText(plan, reason);
+  const bookNow = plan.source === "booknow";
   if (plan.conversationId)
     await postSystemMessage(tx, {
       conversationId: plan.conversationId,
@@ -181,7 +194,10 @@ export async function refundUnfulfillablePlan(
   await queuePush(tx, {
     toUserId: plan.clientId,
     fromUserId: plan.artistId,
-    title: "Your deposit is being refunded",
+    title:
+      bookNow && reason === "slot_taken"
+        ? "That time was taken"
+        : "Your deposit is being refunded",
     body: text,
     url,
     data: { type: "session_plan_refunded", sessionPlanId: plan.id },
@@ -365,6 +381,43 @@ export async function releaseTakenTime(
   await closeTakenSlotOffers(tx, winner.artistId, ranges, offerGroupId);
   await releaseTakenOffers(tx, winner.artistId, ranges, offerGroupId);
   return cancels;
+}
+
+/**
+ * The artist's push for a book-now plan that was just confirmed: "New booking: Flash, Thu 4 Mar,
+ * 10:00 am", on the artist's own clock. The service is read from the plan's message.
+ */
+async function tellArtistBooked(
+  tx: any,
+  plan: any,
+  items: { startsAt: string }[],
+  timeZone: string | null
+) {
+  let service = "";
+  if (plan.messageId) {
+    const message = await tx.query.messages.findFirst({
+      where: eq(schema.messages.id, plan.messageId),
+    });
+    try {
+      const meta = JSON.parse(message?.metadata || "{}");
+      if (typeof meta?.serviceName === "string") service = meta.serviceName.trim();
+    } catch {
+      /* an unreadable message still tells the artist of the booking */
+    }
+  }
+  const first = [...items].sort(
+    (a, b) => +utcDate(a.startsAt) - +utcDate(b.startsAt)
+  )[0];
+  const when = first ? formatWhen(utcDate(first.startsAt), timeZone) : "";
+  const body = `New booking: ${[service || "a sitting", when].filter(Boolean).join(", ")}`;
+  await queuePush(tx, {
+    toUserId: plan.artistId,
+    fromUserId: plan.clientId,
+    title: "New booking",
+    body,
+    url: plan.conversationId ? `/chat/${plan.conversationId}` : "/calendar",
+    data: { type: "booknow_confirmed", sessionPlanId: plan.id },
+  });
 }
 
 /* ---------------------------------------------------------------- last-minute slot offers */
@@ -694,6 +747,9 @@ export async function fulfillSessionPlan(
       .update(schema.sessionPlans)
       .set({ status: "accepted", acceptedAt: now })
       .where(eq(schema.sessionPlans.id, plan.id));
+    // a client booked one of the artist's services without a quote: the artist hears of it at once
+    if (plan.source === "booknow")
+      await tellArtistBooked(tx, plan, items, settings?.timeZone ?? null);
     cancels = await closeLosers(tx, plan, ranges, offerGroupId);
     return { alreadyProcessed: false };
   });

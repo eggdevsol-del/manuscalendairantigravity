@@ -11,26 +11,29 @@ import {
   orderAgainLines,
   orderInFlight,
   orderState,
+  LINE_CAP,
   plural,
+  stockCap,
+  stockText,
   suppliesFigure,
   supplyCosts,
   trayLines,
   type Rate,
   type SupplyOrder,
+  type SupplyProduct,
 } from "./supplyData";
-import type { StoreProduct } from "../../design/supplyStore";
 
 const DAY = 86400000;
 const now = Date.UTC(2027, 1, 10, 0);
-const products: StoreProduct[] = [
+const products: SupplyProduct[] = [
   {
     id: 1,
     title: "Dynamic Black",
     category: "Ink",
     imageUrl: null,
     variants: [
-      { id: 11, name: "240 ml", priceCents: 3800, stock: 4 },
-      { id: 12, name: "30 ml", priceCents: 1200, stock: 0 },
+      { id: 11, name: "240 ml", priceCents: 3800, stock: 4, exact: true },
+      { id: 12, name: "30 ml", priceCents: 1200, stock: 0, exact: true },
     ],
   },
   {
@@ -38,9 +41,26 @@ const products: StoreProduct[] = [
     title: "Round Liner 3RL",
     category: "Needles",
     imageUrl: null,
-    variants: [{ id: 21, name: "Default Title", priceCents: 4200, stock: 30 }],
+    variants: [
+      {
+        id: 21,
+        name: "Default Title",
+        priceCents: 4200,
+        stock: 30,
+        exact: true,
+      },
+    ],
   },
 ];
+/** The same shelves from a store that shares only whether each option is available. */
+const availableOnly: SupplyProduct[] = products.map(p => ({
+  ...p,
+  variants: p.variants.map(v => ({
+    ...v,
+    stock: v.stock > 0 ? 1 : 0,
+    exact: false,
+  })),
+}));
 const rates: Rate[] = [
   {
     name: "Standard",
@@ -107,6 +127,28 @@ describe("the tray", () => {
       changed: true,
     });
     expect(fitToStock(products, { 21: 3 }).changed).toBe(false);
+  });
+  it("never limits an option that is only marked available, but drops a sold-out one", () => {
+    const lines = trayLines(availableOnly, { 11: 9, 21: 40 });
+    expect(lines.map(l => [l.variantId, l.quantity, l.stockText])).toEqual([
+      [11, 9, "In stock"],
+      [21, 40, "In stock"],
+    ]);
+    expect(lines.every(l => !l.exact && l.stock === LINE_CAP)).toBe(true);
+    expect(fitToStock(availableOnly, { 11: 9, 12: 1, 21: 40 })).toEqual({
+      next: { 11: 9, 21: 40 },
+      changed: true,
+    });
+    expect(fitToStock(availableOnly, { 11: 9 }).changed).toBe(false);
+  });
+  it("says how many are left only where the count is exact", () => {
+    expect(stockText({ stock: 4, exact: true })).toBe("4 left");
+    expect(stockText({ stock: 1, exact: false })).toBe("In stock");
+    expect(stockText({ stock: 0, exact: false })).toBe("Sold out");
+    expect(stockCap({ stock: 4, exact: true })).toBe(4);
+    expect(stockCap({ stock: 1 })).toBe(LINE_CAP);
+    expect(stockCap({ stock: 0 })).toBe(0);
+    expect(trayLines(products, { 11: 2 })[0].stockText).toBe("4 left");
   });
   it("keeps only real lines with something in them", () => {
     expect(keptQuantities({ 11: 2, 21: 0, 0: 3, 5: 1.5 } as any)).toEqual({
@@ -198,6 +240,46 @@ describe("costs", () => {
       "Free delivery on this order"
     );
   });
+  it("charges no delivery when the supplier set up no zones", () => {
+    const costs = supplyCosts({
+      subtotalCents: 3800,
+      rates: [],
+      supplierCurrency: "AUD",
+      artistCurrency: "AUD",
+      hasZones: false,
+      shipsToCountry: false,
+    });
+    expect(costs).toMatchObject({
+      shippingCents: 0,
+      rate: null,
+      notShipping: false,
+      free: null,
+    });
+    expect(costs.totalCents).toBe(3800 + (costs.feeCents ?? 0));
+  });
+  it("leaves shipping unknown, and says so, when the supplier doesn't ship here", () => {
+    const costs = supplyCosts({
+      subtotalCents: 3800,
+      rates: [],
+      supplierCurrency: "AUD",
+      hasZones: true,
+      shipsToCountry: false,
+    });
+    expect(costs).toMatchObject({
+      notShipping: true,
+      shippingCents: null,
+      totalCents: null,
+    });
+  });
+  it("keeps today's reading while the zone flags are unknown", () => {
+    const costs = supplyCosts({
+      subtotalCents: 3800,
+      rates,
+      supplierCurrency: "AUD",
+    });
+    expect(costs).toMatchObject({ notShipping: false, shippingCents: 1500 });
+    expect(costs.rate?.name).toBe("Standard");
+  });
   it("names the fee rate and minimum from shared/fees", () => {
     expect(feeLabel()).toBe("Platform fee, 3.4% (min A$5)");
   });
@@ -236,7 +318,16 @@ describe("orders", () => {
     expect(orderState(order({ status: "failed" })).detail).toBe(
       "Nothing was charged for this order."
     );
-    for (const s of ["pending", "paid", "failed", "refunded"])
+    // a checkout left unpaid closes on the server
+    const closed = orderState(order({ status: "abandoned" }));
+    expect(closed).toMatchObject({
+      label: "Checkout closed · Nothing was charged",
+      tone: undefined,
+      step: null,
+      steps: null,
+    });
+    expect(closed.detail).toMatch(/nothing was charged/);
+    for (const s of ["pending", "paid", "failed", "refunded", "abandoned"])
       expect(orderState(order({ status: s })).label).not.toMatch(
         /deliver|arriv|ship/i
       );
@@ -260,6 +351,16 @@ describe("orders", () => {
     expect(lines).toEqual([{ variantId: 11, quantity: 4, stock: 4 }]);
     expect(addAtLeast({ 11: 1, 21: 2 }, lines)).toEqual({ 11: 4, 21: 2 });
     expect(addAtLeast({ 11: 4 }, lines)).toEqual({ 11: 4 });
+  });
+  it("orders again at the full quantity where the supplier shares only availability", () => {
+    const lines = orderAgainLines(order(), availableOnly);
+    expect(lines).toEqual([{ variantId: 11, quantity: 6, stock: LINE_CAP }]);
+    expect(addAtLeast({ 11: 1 }, lines)).toEqual({ 11: 6 });
+    const soldOut = availableOnly.map(p => ({
+      ...p,
+      variants: p.variants.map(v => ({ ...v, stock: 0 })),
+    }));
+    expect(orderAgainLines(order(), soldOut)).toEqual([]);
   });
   it("finds the newest order still being paid for or passed on", () => {
     const old = order({ id: 1, createdAt: new Date(now - 20 * DAY) });
@@ -291,6 +392,16 @@ describe("orders", () => {
     expect(awaitingPayment(left, now - 1.5 * 3600000)).toBe(true);
     expect(orderInFlight([left], 1, now)).toBeNull();
     expect(orderInFlight([order({ id: 2 }), left], null, now)?.id).toBe(2);
+  });
+  it("never shows a closed checkout as in flight, and looks past it to a recent payment", () => {
+    const closed = order({
+      id: 5,
+      status: "abandoned",
+      createdAt: new Date(now - 10 * 60000),
+    });
+    expect(awaitingPayment(closed, now)).toBe(false);
+    expect(orderInFlight([closed], 1, now)).toBeNull();
+    expect(orderInFlight([order({ id: 2 }), closed], 1, now)?.id).toBe(2);
   });
 });
 

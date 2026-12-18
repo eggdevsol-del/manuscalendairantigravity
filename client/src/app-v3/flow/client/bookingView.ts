@@ -68,6 +68,10 @@ export interface ClientPlan {
   lapsed?: boolean;
   /** When it lapsed; null while it has not. */
   lapsedAt?: string | null;
+  /** 'booknow' for a service the client booked without a quote; 'quote' (or absent) otherwise. */
+  source?: string | null;
+  /** A book-now plan holds its time until then while the client pays; null on a quote. */
+  holdUntil?: string | null;
   items: {
     id: number;
     sessionIndex: number;
@@ -296,13 +300,28 @@ export function lapsedSince(
   return Number.isFinite(t) ? t : null;
 }
 
-/** A held quote's hold has run out: it can no longer be paid, even before the server closes it. */
+/** True for a service the client booked without a quote (sessionPlans.source 'booknow'). */
+export const isBookNow = (plan: Pick<ClientPlan, "source">) =>
+  plan.source === "booknow";
+
+/** When a plan stops holding its time: a book-now plan's holdUntil, a quote's expiresAt. */
+export function planDeadline(
+  plan: Pick<ClientPlan, "expiresAt" | "source" | "holdUntil">
+): string | null {
+  return (isBookNow(plan) ? plan.holdUntil : plan.expiresAt) ?? null;
+}
+
+/**
+ * A held quote's hold, or a book-now plan's held time, has run out: it can no longer be paid, even
+ * before the server closes it. A payment already on its way is never run out.
+ */
 export function planRanOut(
-  plan: Pick<ClientPlan, "expiresAt" | "paymentState">,
+  plan: Pick<ClientPlan, "expiresAt" | "paymentState" | "source" | "holdUntil">,
   now: number
 ): boolean {
-  if (plan.paymentState || !plan.expiresAt) return false;
-  const at = ms(plan.expiresAt);
+  const deadline = planDeadline(plan);
+  if (plan.paymentState || !deadline) return false;
+  const at = ms(deadline);
   return Number.isFinite(at) && at <= now;
 }
 
@@ -313,24 +332,35 @@ export function planRanOut(
 export function planLapsed(
   plan: Pick<
     ClientPlan,
-    "status" | "lapsed" | "expiresAt" | "paymentState" | "depositRecorded"
+    | "status"
+    | "lapsed"
+    | "expiresAt"
+    | "paymentState"
+    | "depositRecorded"
+    | "source"
+    | "holdUntil"
   >,
   now: number
 ): boolean {
   if (plan.paymentState || plan.depositRecorded) return false;
+  // a book-now time that was not paid for is let go, never a lapsed quote to ask again about
+  if (isBookNow(plan)) return false;
   if (plan.lapsed || plan.status === "lapsed") return true;
   return plan.status === "pending" && planRanOut(plan, now);
 }
 
-/** "Pay by Sat 26 Dec, 10:00 am", while a held quote is still open; null otherwise. */
+/**
+ * "Pay by Sat 26 Dec, 10:00 am", while a held quote (or a book-now plan's held time) is still open;
+ * null otherwise.
+ */
 export function planPayBy(
-  plan: Pick<ClientPlan, "expiresAt" | "paymentState">,
+  plan: Pick<ClientPlan, "expiresAt" | "paymentState" | "source" | "holdUntil">,
   now: number,
   timeZone?: string | null
 ): string | null {
-  if (!plan.expiresAt || plan.paymentState || planRanOut(plan, now))
-    return null;
-  return `Pay by ${fmtWhen(plan.expiresAt, timeZone ?? undefined)}`;
+  const deadline = planDeadline(plan);
+  if (!deadline || plan.paymentState || planRanOut(plan, now)) return null;
+  return `Pay by ${fmtWhen(deadline, timeZone ?? undefined)}`;
 }
 
 /** Gathers the server's rows into bookings: one per plan (or lone sitting), request and consultation. */
@@ -400,7 +430,9 @@ export function gatherBookings(
       artistId: plan.artist.id,
       conversationId: plan.conversationId,
       timeZone: zoneOf(plan.artist.id),
-      title: projectTitle(plan.projectName) ?? "Your quote",
+      title:
+        projectTitle(plan.projectName) ??
+        (isBookNow(plan) ? "Your booking" : "Your quote"),
       sittings: [],
       plan,
       request: null,

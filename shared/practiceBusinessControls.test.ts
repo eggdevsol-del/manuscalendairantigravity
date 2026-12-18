@@ -422,6 +422,46 @@ describe("practice answers for the free-times, forms and People additions", () =
       "That sitting has already started."
     );
   });
+  it("signs the practice sitting's forms together, as forms.signForms does", () => {
+    let state = seedPractice();
+    expect(
+      codeOf(() => mutate(state, "forms.signForms", { formIds: [1], signature: "x" }))
+    ).toBe("NOT_FOUND");
+    state.booking.forms = "issued";
+    expect(
+      codeOf(() => mutate(state, "forms.signForms", { formIds: [2], signature: "x" }))
+    ).toBe("NOT_FOUND");
+    const signed = mutate(state, "forms.signForms", {
+      formIds: [1],
+      signature: "x",
+    });
+    expect(signed.data).toEqual({ signed: 1 });
+    state = signed.state;
+    expect(state.booking.forms).toBe("signed");
+    expect(
+      codeOf(() => mutate(state, "forms.signForms", { formIds: [1], signature: "x" }))
+    ).toBe("CONFLICT");
+  });
+  it("gives the tray the server's shipping flags and refuses a delivery option that no longer fits", () => {
+    const state = seedPractice();
+    const rates = query(state, "supplierOrders.getShippingRates", {
+      supplierId: 1,
+      subtotalCents: 4000,
+    });
+    expect(rates).toMatchObject({ hasZones: true, shipsToCountry: true });
+    expect(rates.eligible.map((r: any) => r.name)).toEqual(["Standard delivery"]);
+    const items = { items: [{ variantId: 1, quantity: 1 }] };
+    expect(
+      codeOf(() =>
+        mutate(state, "supplierOrders.createSupplierCheckout", {
+          ...items,
+          shippingRateName: "Free delivery",
+        })
+      )
+    ).toBe("CONFLICT");
+    const order = mutate(state, "supplierOrders.createSupplierCheckout", items);
+    expect(order.data.shippingRateName).toBe("Standard delivery");
+  });
   it("gives People the getClients fields", () => {
     const [person] = query(seedPractice(), "conversations.getClients", {});
     expect(person).toMatchObject({

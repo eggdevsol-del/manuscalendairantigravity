@@ -3,6 +3,7 @@ import { useLocation } from "wouter";
 import { MIN_PLATFORM_FEE_CENTS, PAYMENT_TIERS } from "@shared/fees";
 import type { PublicService } from "@shared/publicServices";
 import { trpc } from "@/lib/trpc";
+import { isNativeApp } from "@/lib/platform";
 import { ReportDialog } from "../../components/ReportDialog";
 import { landingFor } from "../../design/primitives";
 import { Button, Card, Row, StatusLine, Steps } from "../controls";
@@ -21,6 +22,12 @@ import {
   type RequestPrefill,
 } from "./RequestSheet";
 import { WorkViewer, isVideo, workAlt, type WorkItem } from "./WorkViewer";
+import {
+  PickTime,
+  RETURN_KEY,
+  returnPath,
+  type BookNowService,
+} from "./PickTime";
 import "./public.css";
 
 /**
@@ -241,6 +248,12 @@ export function ArtistPage({
   });
   const [viewing, setViewing] = useState<number | null>(null);
   const [reporting, setReporting] = useState(false);
+  // Book now: the service whose times are open in the Pick a time sheet, and a time picked before
+  // signing in (?book=<service>&at=<time>, kept as the sign-in page's way back)
+  const [booking, setBooking] = useState<{
+    service: BookNowService;
+    start: string | null;
+  } | null>(null);
   const message = trpc.conversations.getOrCreate.useMutation();
   const openings = trpc.booking.publicOpenings.useQuery(
     { slug: handle },
@@ -261,6 +274,53 @@ export function ArtistPage({
     }
   })();
   const anyOpening = artist.services.some(s => nextOpening(s.name));
+  // Book now shows only when the artist turned on all three (bookNow, the price, openings), for a
+  // client or a visitor who will sign in as one, and never in the native app (no purchase path there)
+  const depositPct =
+    typeof artist.depositPercent === "number" && artist.depositPercent > 0
+      ? artist.depositPercent
+      : null;
+  const bookable = (service: PublicService): BookNowService | null =>
+    service.bookNow &&
+    service.priceCents &&
+    service.durationMinutes &&
+    (service.sittings ?? 1) === 1 &&
+    depositPct &&
+    open &&
+    !!openings.data &&
+    viewer?.id !== artist.id &&
+    (!viewer || viewer.role === "client") &&
+    !isNativeApp()
+      ? {
+          name: service.name,
+          priceCents: service.priceCents,
+          minutes: service.durationMinutes,
+        }
+      : null;
+  const bookNowList = artist.services
+    .map(bookable)
+    .filter((x): x is BookNowService => !!x);
+  const bookNowKey = bookNowList.map(b => b.name).join("|");
+  // back from signing in: open the sheet again on the service and time picked before
+  useEffect(() => {
+    if (!bookNowKey || typeof window === "undefined") return;
+    const query = new URLSearchParams(window.location.search);
+    const name = query.get("book");
+    if (!name) return;
+    const service = bookNowList.find(b => b.name === name);
+    query.delete("book");
+    const at = query.get("at");
+    query.delete("at");
+    const rest = query.toString();
+    navigate(
+      `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`,
+      {
+        replace: true,
+      }
+    );
+    if (service) setBooking({ service, start: at });
+    // read once the bookable services are known (bookNowKey names them), not on every render
+  }, [bookNowKey]);
   // each shows only when the server sent it: the artist turned it on
   const anyPrice = artist.services.some(s => !!s.priceCents);
   const hint = sizeHint(artist.services);
@@ -508,6 +568,26 @@ export function ArtistPage({
               );
             })}
           </Card>
+          {bookNowList.length ? (
+            <div
+              className="tf-stack tf-stack--tight pa-booknow"
+              role="group"
+              aria-label="Book now"
+            >
+              {bookNowList.map(service => (
+                <Button
+                  key={service.name}
+                  kind="primary"
+                  icon="calendar"
+                  onClick={() => setBooking({ service, start: null })}
+                >
+                  {bookNowList.length > 1
+                    ? `Book ${service.name} now`
+                    : "Book now"}
+                </Button>
+              ))}
+            </div>
+          ) : null}
           <p className="pa-note">
             {anyPrice
               ? `${first} prices each tattoo to the idea. A price shown is where it starts, and your quote has yours.`
@@ -560,6 +640,39 @@ export function ArtistPage({
         </div>
       )}
 
+      {booking && depositPct ? (
+        <PickTime
+          open={!!booking}
+          onClose={() => setBooking(null)}
+          slug={handle}
+          artistName={artist.displayName}
+          artistAvatar={artist.avatar}
+          service={booking.service}
+          depositPercent={depositPct}
+          viewer={viewer}
+          initialStart={booking.start}
+          onRequest={() => {
+            const name = booking.service.name;
+            setBooking(null);
+            ask({ service: name });
+          }}
+          onSignIn={start => {
+            try {
+              window.sessionStorage.setItem(
+                RETURN_KEY,
+                returnPath(
+                  window.location.pathname,
+                  booking.service.name,
+                  start || null
+                )
+              );
+            } catch {
+              // no storage: they come back to the page and pick again
+            }
+            navigate("/login");
+          }}
+        />
+      ) : null}
       <RequestSheet
         open={request.open && !own}
         onClose={() => setRequest(r => ({ ...r, open: false }))}

@@ -1,5 +1,13 @@
 import { createElement } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { Router } from "wouter";
+import { memoryLocation } from "wouter/memory-location";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // the thread's cards and composer, as the client sees them
@@ -9,6 +17,12 @@ const ui = vi.hoisted(() => ({
   accepted: [] as unknown[],
   moved: [] as unknown[],
   bookingsAsked: 0,
+  // the Messages list's search (conversations.search)
+  searchAsked: [] as { q: string; limit: number }[],
+  searchHits: [] as unknown[],
+  searchFails: false,
+  user: { id: "artist", role: "artist" },
+  conversations: [] as unknown[],
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
@@ -36,6 +50,27 @@ vi.mock("@/lib/trpc", () => ({
         }),
       },
     },
+    conversations: {
+      search: {
+        useQuery: (
+          input: { q: string; limit: number },
+          opts?: { enabled?: boolean }
+        ) => {
+          if (opts?.enabled === false) return { data: undefined };
+          ui.searchAsked.push(input);
+          return ui.searchFails
+            ? { data: undefined, error: new Error("down"), refetch: () => {} }
+            : { data: ui.searchHits, error: null, refetch: () => {} };
+        },
+      },
+      getOrCreate: {
+        useMutation: () => ({ mutate: () => {}, error: null }),
+      },
+    },
+    dashboard: {
+      getArtistOverview: { useQuery: () => ({ data: undefined }) },
+    },
+    funnel: { getLeads: { useQuery: () => ({ data: undefined }) } },
     appointments: {
       getClientBookings: {
         useQuery: () => {
@@ -47,7 +82,60 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 vi.mock("../../pages/Checkout", () => ({ BalanceCheckoutSheet: () => null }));
+// the Messages list (pages/Inbox.tsx) around its search; the thread itself is drawn plainly
+vi.mock("@/_core/hooks/useAuth", () => ({
+  useAuth: () => ({ user: ui.user }),
+}));
+vi.mock("@/hooks/useConversations", () => ({
+  useConversations: () => ({
+    data: ui.conversations,
+    isLoading: false,
+    error: null,
+    refetch: async () => {},
+  }),
+}));
+vi.mock("@/features/chat/hooks/useInboxRequests", () => ({
+  useInboxRequests: () => ({
+    requestItems: [],
+    isLoading: false,
+    error: null,
+    refetch: async () => {},
+  }),
+}));
+vi.mock("@/features/chat/useArtistReferral", () => ({
+  useArtistReferral: () => {},
+}));
+vi.mock("../../design/LockParts", () => ({ RequestPostcards: () => null }));
+vi.mock("../sitting", () => ({ openSitting: () => {} }));
+vi.mock("../../pages/Thread", async () => {
+  const { createElement: h, useState } = await import("react");
+  return {
+    // the thread's last 100 messages hold 50 and 51; "Load older messages" adds 9
+    Thread: ({ id }: { id: number }) => {
+      const [older, setOlder] = useState(false);
+      return h(
+        "div",
+        { "data-thread": id },
+        older
+          ? null
+          : h(
+              "button",
+              {
+                type: "button",
+                className: "tf-thr-older",
+                onClick: () => setOlder(true),
+              },
+              "Load older messages"
+            ),
+        older ? h("div", { "data-message-id": 9 }, "Old words") : null,
+        h("div", { "data-message-id": 50 }, "Friday works"),
+        h("div", { "data-message-id": 51 }, "See you then")
+      );
+    },
+  };
+});
 
+import Inbox from "../../pages/Inbox";
 import { PhotoMessage, WaitlistOfferCard } from "./Cards";
 import { Composer } from "./Composer";
 import { isOwnMessage, isWritten, kindOf } from "./messageKind";
@@ -58,6 +146,11 @@ import {
   layoutStream,
   listFigure,
   listTime,
+  markMatches,
+  messageFromSearch,
+  messageHref,
+  messageSearchRows,
+  messageSearchTerm,
   moveRequestView,
   pillTone,
   pinnedLine,
@@ -915,5 +1008,240 @@ describe("taking an earlier time as a move", () => {
     expect(
       screen.queryByRole("button", { name: "Take it, move my sitting" })
     ).toBeNull();
+  });
+});
+
+describe("searching message words", () => {
+  it("asks the server only from 2 characters, trimmed, up to 100", () => {
+    expect(messageSearchTerm("")).toBeNull();
+    expect(messageSearchTerm(" a ")).toBeNull();
+    expect(messageSearchTerm("  fr ")).toBe("fr");
+    expect(messageSearchTerm("x".repeat(150))).toBe("x".repeat(100));
+  });
+
+  it("measures the 100 limit as the server does, never splitting an emoji", () => {
+    const emoji = "\u{1F600}".repeat(60);
+    const term = messageSearchTerm(emoji)!;
+    // 50 emoji are 100 UTF-16 units: the server's max(100) takes them
+    expect(term).toBe("\u{1F600}".repeat(50));
+    expect(term.length).toBe(100);
+    const mixed = messageSearchTerm(`${"x".repeat(99)}\u{1F600}yz`)!;
+    expect(mixed).toBe("x".repeat(99));
+    expect(mixed).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  it("marks every match, ignoring case, and leaves odd text unmarked", () => {
+    expect(markMatches("Friday or friday?", "FRIDAY")).toEqual([
+      { text: "Friday", match: true },
+      { text: " or ", match: false },
+      { text: "friday", match: true },
+      { text: "?", match: false },
+    ]);
+    expect(markMatches("50% off", "%")).toEqual([
+      { text: "50", match: false },
+      { text: "%", match: true },
+      { text: " off", match: false },
+    ]);
+    expect(markMatches("İstanbul trip", "trip")).toEqual([
+      { text: "İstanbul trip", match: false },
+    ]);
+  });
+
+  it("marks words typed with extra spaces in the folded snippet", () => {
+    expect(markMatches("…see you Friday", " see  \tyou ")).toEqual([
+      { text: "…", match: false },
+      { text: "see you", match: true },
+      { text: " Friday", match: false },
+    ]);
+  });
+
+  it("opens a match at its message, and reads only a whole number back", () => {
+    expect(messageHref(2, 50)).toBe("/chat/2?message=50");
+    expect(messageFromSearch("?message=50")).toBe(50);
+    expect(messageFromSearch("message=50&x=1")).toBe(50);
+    for (const bad of [
+      "",
+      "?message=",
+      "?message=0",
+      "?message=5x",
+      "?message=-1",
+    ])
+      expect(messageFromSearch(bad)).toBeNull();
+  });
+
+  it("names each match from the reader's own list, never from the server", () => {
+    const rows = messageSearchRows(
+      [
+        {
+          messageId: 50,
+          conversationId: 2,
+          createdAt: local(0, 10, 40),
+          fromMe: true,
+          snippet: "Friday works",
+        },
+        {
+          messageId: 7,
+          conversationId: 99,
+          createdAt: null,
+          fromMe: false,
+          snippet: "friday?",
+        },
+      ],
+      [{ id: 2, otherUser: { name: "Mia Wong", avatar: "m.png" } }],
+      "friday",
+      now
+    );
+    expect(rows[0]).toMatchObject({
+      key: "2-50",
+      name: "Mia Wong",
+      avatar: "m.png",
+      time: "10:40 am",
+      prefix: "You: ",
+      label: "Mia Wong, 10:40 am: You: Friday works",
+      href: "/chat/2?message=50",
+    });
+    expect(rows[1]).toMatchObject({
+      name: "Conversation",
+      avatar: null,
+      time: "",
+      prefix: "",
+      label: "Conversation: friday?",
+    });
+  });
+});
+
+describe("the Messages list's search", () => {
+  const mia = {
+    id: 2,
+    artistId: "artist",
+    clientId: "mia",
+    otherUser: { name: "Mia Wong", role: "client" },
+    unreadCount: 0,
+    lastMessage: {
+      content: "See you then",
+      messageType: "text",
+      senderId: "mia",
+      createdAt: local(0, 9),
+    },
+  };
+  const hit = {
+    messageId: 9,
+    conversationId: 2,
+    createdAt: local(-3, 9),
+    fromMe: false,
+    snippet: "Could we do a Friday instead?",
+  };
+  const show = (path = "/conversations") => {
+    const location = memoryLocation({ path, record: true });
+    render(
+      createElement(
+        Router,
+        { hook: location.hook, searchHook: location.searchHook },
+        createElement(Inbox)
+      )
+    );
+    return location;
+  };
+  const type = (words: string) =>
+    fireEvent.change(screen.getByLabelText("Search names and messages"), {
+      target: { value: words },
+    });
+
+  beforeEach(() => {
+    ui.searchAsked = [];
+    ui.searchHits = [hit];
+    ui.searchFails = false;
+    ui.conversations = [mia];
+  });
+
+  it("filters names at once and asks for message words after a pause, from 2 characters", async () => {
+    show();
+    type("f");
+    expect(screen.queryByRole("heading", { name: "Messages" })).toBeNull();
+    type("fr");
+    // still typing: nothing asked yet
+    expect(ui.searchAsked).toEqual([]);
+    expect(screen.getByText("Searching your messages…")).toBeTruthy();
+    const row = await screen.findByRole(
+      "link",
+      { name: /^Mia Wong, .*: Could we do a Friday instead\?$/ },
+      { timeout: 2000 }
+    );
+    expect(ui.searchAsked.at(-1)).toEqual({ q: "fr", limit: 20 });
+    expect(row.getAttribute("href")).toBe("/chat/2?message=9");
+    expect(row.querySelector("mark")?.textContent).toBe("Fr");
+    expect(screen.getByRole("heading", { name: "Messages" })).toBeTruthy();
+  });
+
+  it("says calmly when no message matches, and when the search fails", async () => {
+    ui.searchHits = [];
+    show();
+    type("zebra");
+    expect(
+      await screen.findByText(
+        "No names or messages match “zebra”.",
+        undefined,
+        { timeout: 2000 }
+      )
+    ).toBeTruthy();
+    ui.searchFails = true;
+    type("zebras");
+    expect(
+      await screen.findByText("Message search couldn’t load.", undefined, {
+        timeout: 2000,
+      })
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("opens the thread at the message, loading older messages to reach it", async () => {
+    const location = show();
+    type("friday");
+    const row = await screen.findByRole(
+      "link",
+      { name: /Could we do a Friday instead/ },
+      { timeout: 2000 }
+    );
+    fireEvent.click(row);
+    expect(location.history?.at(-1)).toBe("/chat/2?message=9");
+    const found = await screen.findByText("Old words", undefined, {
+      timeout: 3000,
+    });
+    await screen.findByText(
+      "Showing the message you searched for.",
+      undefined,
+      { timeout: 3000 }
+    );
+    expect(document.activeElement).toBe(found);
+    expect(found.style.outline).toContain("var(--tf-accent)");
+    // coming back to the list keeps the words, until the box is cleared
+    cleanup();
+    show();
+    const box = screen.getByLabelText(
+      "Search names and messages"
+    ) as HTMLInputElement;
+    expect(box.value).toBe("friday");
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    cleanup();
+    show();
+    expect(
+      (screen.getByLabelText("Search names and messages") as HTMLInputElement)
+        .value
+    ).toBe("");
+  });
+
+  it("says so when the message is not in the conversation", async () => {
+    vi.useFakeTimers();
+    try {
+      show("/chat/2?message=77");
+      await act(async () => {
+        vi.advanceTimersByTime(20000);
+      });
+      expect(
+        screen.getByText("That message couldn’t be found in this conversation.")
+      ).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -10,7 +10,9 @@ const m = vi.hoisted(() => ({
   moves: vi.fn(),
   forms: vi.fn(),
   aftercare: vi.fn(),
+  bookNow: vi.fn(),
 }));
+vi.mock("./bookNowHolds", () => ({ releaseBookNowHolds: m.bookNow }));
 vi.mock("./balanceReminder", () => ({
   sendMorningBalanceReminders: m.balance,
 }));
@@ -69,6 +71,7 @@ beforeEach(() => {
   m.moves.mockResolvedValue({});
   m.forms.mockResolvedValue({});
   m.aftercare.mockResolvedValue({});
+  m.bookNow.mockResolvedValue({});
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -81,6 +84,7 @@ describe("the tick", () => {
       ["balance reminders", 5],
       ["lapse quotes", 5],
       ["nudge quotes", 5],
+      ["release book-now holds", 5],
       ["close lapsed payment links", 60],
       ["close lapsed waitlist offers", 5],
       ["expire move requests", 5],
@@ -141,6 +145,7 @@ describe("the tick", () => {
     await runTick(now);
     expect(m.lapse).toHaveBeenCalledWith(now);
     expect(m.nudge).toHaveBeenCalledWith(now);
+    expect(m.bookNow).toHaveBeenCalledWith(now);
     expect(m.links).toHaveBeenCalledWith(now);
     expect(m.moves).toHaveBeenCalledWith(now);
     expect(m.forms).toHaveBeenCalledWith(now);
@@ -166,6 +171,7 @@ describe("the balance reminder step", () => {
       "balance reminders": "failed",
       "lapse quotes": "ran",
       "nudge quotes": "ran",
+      "release book-now holds": "ran",
       "close lapsed payment links": "ran",
       "close lapsed waitlist offers": "ran",
       "expire move requests": "ran",
@@ -187,5 +193,24 @@ describe("the balance reminder step", () => {
       "aftercare check-ins": "ran",
     });
     expect(m.aftercare).toHaveBeenCalled();
+  });
+});
+
+describe("the book-now hold step", () => {
+  it("runs every tick, and a failing sweep does not stop the steps after it", async () => {
+    m.bookNow.mockRejectedValueOnce(new Error("stripe down"));
+    const report = await runTick(at("2027-01-01T21:00:00Z"));
+    expect(report).toMatchObject({
+      "release book-now holds": "failed",
+      "close lapsed payment links": "ran",
+      "aftercare check-ins": "ran",
+    });
+    expect(
+      (await runTick(at("2027-01-01T21:05:00Z")))?.["release book-now holds"]
+    ).toBe("ran");
+    expect(m.bookNow.mock.calls.map(c => c[0])).toEqual([
+      at("2027-01-01T21:00:00Z"),
+      at("2027-01-01T21:05:00Z"),
+    ]);
   });
 });

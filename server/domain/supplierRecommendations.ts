@@ -17,6 +17,7 @@ const DAY = 86400000;
 export function supplierRecommendations(orders: Order[], now = new Date()) {
   const groups = new Map<number, Order[]>();
   for (const order of orders) {
+    // Only paid orders teach the cadence; 'abandoned' checkouts charged nothing.
     if (
       order.status !== "paid" ||
       !order.items.length ||

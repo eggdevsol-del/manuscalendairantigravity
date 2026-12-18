@@ -448,6 +448,72 @@ try {
     );
   if (!(await columnExists("artistSettings", "showStudioAddress")))
     throw new Error("artistSettings.showStudioAddress is missing after the batch 7 migration.");
+  // Server batch 8, in deploy order: server/migrations/20261222-book-now.sql (where a plan came from,
+  // and how long a book-now plan holds its time; every existing plan stays a quote) and
+  // 20261222-supplier-checkout.sql (an 'abandoned' supplier order status and whether a variant's stock
+  // count is exact). Additive: defaulted or nullable columns, one index and one enum value, each added
+  // only when missing. No records are changed. After deploy, close old unpaid supplier checkouts with
+  // server/scripts/close-abandoned-supplier-checkouts.ts, which checks each one with Stripe.
+  const batchEightColumns = [
+    ["sessionPlans", "source", "VARCHAR(16) NOT NULL DEFAULT 'quote'"],
+    ["sessionPlans", "holdUntil", "DATETIME NULL"],
+    ["supplierProductVariants", "stockExact", "TINYINT NOT NULL DEFAULT 0"],
+  ];
+  for (const [table, column, definition] of batchEightColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  const batchEightIndexes = [
+    ["sessionPlans", "sessionPlans_artist_status_hold", "INDEX", "(artistId, status, holdUntil)"],
+  ];
+  for (const [table, index, kind, columns] of batchEightIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD ${kind} \`${index}\` ${columns}`);
+  }
+  // supplierOrders.status must offer 'abandoned'. Appended after the values already there only when
+  // it is missing, keeping the column's nullability and its 'pending' default, so MySQL changes only
+  // the column's definition and every stored status stays as it is.
+  const supplierStatus = async () => {
+    const [rows] = await db.query(
+      "SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='supplierOrders' AND COLUMN_NAME='status'"
+    );
+    const match = /^enum\((.*)\)$/i.exec(rows[0]?.COLUMN_TYPE ?? "");
+    if (!match)
+      throw new Error(
+        "Unexpected supplierOrders.status definition. Review the migration before deployment."
+      );
+    return {
+      values: [...match[1].matchAll(/'((?:[^']|'')*)'/g)].map(m => m[1].replace(/''/g, "'")),
+      nullable: rows[0].IS_NULLABLE === "YES",
+    };
+  };
+  const currentSupplierStatus = await supplierStatus();
+  if (!currentSupplierStatus.values.includes("abandoned")) {
+    if (
+      !["pending", "paid", "failed", "refunded"].every(value =>
+        currentSupplierStatus.values.includes(value)
+      )
+    )
+      throw new Error(
+        "supplierOrders.status lacks an expected value. Review the migration before deployment."
+      );
+    const values = [...currentSupplierStatus.values, "abandoned"]
+      .map(value => `'${value.replace(/'/g, "''")}'`)
+      .join(",");
+    await db.query(
+      `ALTER TABLE supplierOrders MODIFY COLUMN status ENUM(${values})${currentSupplierStatus.nullable ? "" : " NOT NULL"} DEFAULT 'pending'`
+    );
+  }
+  for (const [table, column] of batchEightColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 8 migration.`);
+  for (const [table, index] of batchEightIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 8 migration.`);
+  if (!(await supplierStatus()).values.includes("abandoned"))
+    throw new Error("supplierOrders.status has no 'abandoned' value after the batch 8 migration.");
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

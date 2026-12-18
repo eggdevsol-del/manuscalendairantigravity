@@ -569,3 +569,53 @@ describe("the public openings limiter", () => {
     expect(mount).toBeLessThan(index.indexOf("createExpressMiddleware({"));
   });
 });
+
+describe("booking.publicOpenings for the Pick a time sheet", () => {
+  it("gives fewer starts when asked: at most perDay a day on the artist's clock and limit in all", async () => {
+    const all = await anyone.publicOpenings({
+      slug: "mia-rossi",
+      serviceName: "Small tattoo",
+    });
+    const one = await anyone.publicOpenings({
+      slug: "mia-rossi",
+      serviceName: "Small tattoo",
+      perDay: 1,
+    });
+    expect(one!.starts!.map(local)).toEqual(["Tue 2, 09:00", "Tue 9, 09:00"]);
+    const four = await anyone.publicOpenings({
+      slug: "mia-rossi",
+      serviceName: "Small tattoo",
+      limit: 4,
+      perDay: 3,
+    });
+    expect(four!.starts).toEqual(all!.starts!.slice(0, 4));
+    // never other starts, and the services and their next openings are as before
+    expect(four!.services).toEqual(all!.services);
+  });
+
+  it("keeps the limits small and the length the named service's own", async () => {
+    for (const over of [
+      { limit: 13 },
+      { limit: 0 },
+      { perDay: 4 },
+      { perDay: 0 },
+    ])
+      await expect(
+        anyone.publicOpenings({
+          slug: "mia-rossi",
+          serviceName: "Small tattoo",
+          ...over,
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // still off unless the artist shows openings
+    world(row({ publicOpenings: 0 }));
+    expect(
+      await anyone.publicOpenings({
+        slug: "mia-rossi",
+        serviceName: "Small tattoo",
+        limit: 12,
+        perDay: 3,
+      })
+    ).toBeNull();
+  });
+});

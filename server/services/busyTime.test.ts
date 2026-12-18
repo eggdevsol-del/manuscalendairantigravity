@@ -50,6 +50,10 @@ function fakeDb(rows: Map<unknown, any[]>) {
             q.joined = true;
             return api;
           },
+          innerJoin: () => {
+            q.joined = true;
+            return api;
+          },
           where: (condition: any) => {
             const { sql, params } = dialect.sqlToQuery(condition);
             q.where = { sql, params };
@@ -570,6 +574,20 @@ describe("firstBusyConflict", () => {
     const free = fakeDb(new Map());
     expect(await hasRescheduleHold(free.db, "artist", FROM, TO)).toBe(false);
   });
+
+  it("hasRescheduleHold reads held move requests only: a checkout someone has only opened is not a hold", async () => {
+    // first deposit wins: an open checkout over the time never holds it up for an artist move
+    const opened = fakeDb(
+      new Map([
+        [
+          s.sessionPlanItems,
+          [{ id: 12, clientId: "ben", conversationId: 4, stripeSessionId: "pi_12" }],
+        ],
+      ])
+    );
+    expect(await hasRescheduleHold(opened.db, "artist", FROM, TO)).toBe(false);
+    expect(opened.queries.map(q => q.table)).toEqual([s.rescheduleRequests]);
+  });
 });
 
 describe("reading the newest rows", () => {
@@ -805,9 +823,10 @@ describe("held quotes", () => {
       },
     ]);
     const [q] = f.of(s.sessionPlanItems);
-    // a plan without expiresAt holds nothing: today's behaviour while quoteHoldHours is off
+    // a quote without expiresAt holds nothing: today's behaviour while quoteHoldHours is off; a book-now
+    // plan holds while its holdUntil is ahead or its checkout is open
     expect(q.where.sql).toContain(
-      "`sessionPlanItems`.`sessionPlanId` IN (SELECT `id` FROM `sessionPlans` WHERE `artistId` = ? AND `status` = 'pending' AND `expiresAt` IS NOT NULL AND `expiresAt` > ?)"
+      "`sessionPlanItems`.`sessionPlanId` IN (SELECT `id` FROM `sessionPlans` WHERE `artistId` = ? AND `status` = 'pending' AND ((`expiresAt` IS NOT NULL AND `expiresAt` > ?) OR (`source` = 'booknow' AND (`holdUntil` > ? OR `stripeSessionId` IS NOT NULL))))"
     );
     expect(q.where.sql).toContain("`sessionPlanItems`.`startsAt` < ?");
     expect(q.where.sql).toContain(
@@ -816,9 +835,61 @@ describe("held quotes", () => {
     expect(q.where.params).toEqual([
       "artist",
       "2027-03-01 00:00:00",
+      "2027-03-01 00:00:00",
       "2027-03-03 00:00:00",
       "2027-03-02 00:00:00",
     ]);
+  });
+
+  it("reads a held book-now plan as a quote that holds its time until holdUntil", async () => {
+    const f = fakeDb(
+      new Map([
+        [
+          s.sessionPlanItems,
+          [
+            {
+              ...quoteRow,
+              planId: 44,
+              expiresAt: null,
+              source: "booknow",
+              holdUntil: "2027-03-01 00:15:00",
+            },
+          ],
+        ],
+      ])
+    );
+    const hit = await firstBusyConflict(f.db, "artist", FROM, TO, {
+      now: NOW,
+    });
+    expect(hit).toMatchObject({
+      kind: "quote",
+      planId: 44,
+      bookNow: true,
+      expiresAt: new Date("2027-03-01T00:15:00Z"),
+    });
+    // no end time is promised to the artist: the client may be paying
+    expect(conflictMessage(hit, "Australia/Brisbane")).toBe(
+      "A client is booking this time right now."
+    );
+    // a quote range never says bookNow
+    const quote = fakeDb(new Map([[s.sessionPlanItems, [quoteRow]]]));
+    expect(
+      await firstBusyConflict(quote.db, "artist", FROM, TO, { now: NOW })
+    ).not.toHaveProperty("bookNow");
+  });
+
+  it("lets a book-now plan's own time through when it is excluded (accept and fulfil pass their own)", async () => {
+    const f = fakeDb(new Map());
+    await firstBusyConflict(f.db, "artist", FROM, TO, {
+      now: NOW,
+      kinds: ["quote"],
+      excludePlanIds: [44],
+    });
+    const [q] = f.of(s.sessionPlanItems);
+    expect(q.where.sql).toContain(
+      "OR `stripeSessionId` IS NOT NULL))) AND `id` NOT IN (?))"
+    );
+    expect(q.where.params).toContain(44);
   });
 
   it("leaves out the quotes asked to be excluded", async () => {
@@ -830,7 +901,7 @@ describe("held quotes", () => {
     });
     const [q] = f.of(s.sessionPlanItems);
     expect(q.where.sql).toContain(
-      "AND `expiresAt` > ? AND `id` NOT IN (?, ?))"
+      "OR `stripeSessionId` IS NOT NULL))) AND `id` NOT IN (?, ?))"
     );
     expect(q.where.params).toEqual(expect.arrayContaining([5, 6]));
   });

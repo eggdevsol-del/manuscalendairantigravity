@@ -6,7 +6,7 @@ import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { getDb, withDatabaseTransaction } from "../services/core";
 import * as schema from "../../drizzle/schema";
-import { eq, and, or, inArray, desc, ne } from "drizzle-orm";
+import { eq, and, or, inArray, desc, ne, sql } from "drizzle-orm";
 import * as pushService from "../services/pushService";
 import { getClientRelationships, shareStudio } from "../services/userService";
 import { toCounterpartIdentity } from "../services/identityService";
@@ -213,6 +213,75 @@ async function findDuplicate(
     : null;
 }
 
+/* ------------------------------------------------------------ message search */
+
+/** The longest snippet a search result carries. */
+export const SEARCH_SNIPPET_MAX = 140;
+
+/**
+ * A LIKE pattern that finds `q` anywhere, with LIKE's own characters taken literally: backslash
+ * first (it is the escape character), then % and _. Without this, "%" would match every message.
+ */
+export function containsPattern(q: string): string {
+  return `%${q.replace(/[\\%_]/g, ch => `\\${ch}`)}%`;
+}
+
+/**
+ * At most `max` characters of the message around the first match of `q`, whitespace folded to single
+ * spaces, with an ellipsis where text was cut. Counted in characters, so an emoji is never split. When
+ * the database matched in a way plain lower-casing cannot see (accents), the start is shown.
+ */
+export function searchSnippet(
+  content: string,
+  q: string,
+  max = SEARCH_SNIPPET_MAX
+): string {
+  const chars = Array.from(content.replace(/\s+/g, " ").trim());
+  if (chars.length <= max) return chars.join("");
+  const lower = chars.map(c => c.toLowerCase());
+  // folded like the content, so "see  you" still finds "see you" in the folded text
+  const needle = Array.from(q.trim().replace(/\s+/g, " ")).map(c =>
+    c.toLowerCase()
+  );
+  let at = 0;
+  find: for (let i = 0; i + needle.length <= lower.length; i++) {
+    for (let j = 0; j < needle.length; j++)
+      if (lower[i + j] !== needle[j]) continue find;
+    at = i;
+    break;
+  }
+  let start = Math.max(
+    0,
+    Math.min(at - Math.floor((max - needle.length) / 2), chars.length - max)
+  );
+  let end = start + max;
+  const lead = start > 0;
+  const tail = end < chars.length;
+  if (lead) start += 1;
+  if (tail) end -= 1;
+  return `${lead ? "…" : ""}${chars.slice(start, end).join("").trim()}${tail ? "…" : ""}`;
+}
+
+/** A database time ("YYYY-MM-DD HH:MM:SS", UTC) or a Date, as ISO; null when unreadable. */
+const isoTime = (value: string | Date | null | undefined) => {
+  const ms = utcMs(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+};
+
+export const searchInput = z.object({
+  q: z.string().trim().min(2).max(100),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+
+/** One message that matched: where it is and a short piece of it. No names, emails or phones. */
+export interface MessageSearchHit {
+  messageId: number;
+  conversationId: number;
+  createdAt: string | null;
+  fromMe: boolean;
+  snippet: string;
+}
+
 export const conversationsRouter = router({
   list: protectedProcedure.query(async ({ ctx }) => {
     const convos = await db.getConversationsForUser(ctx.user.id, ctx.user.role);
@@ -269,6 +338,53 @@ export const conversationsRouter = router({
 
     return enriched;
   }),
+  /**
+   * Words inside the caller's own conversations, newest first. Visibility is that of messages.list:
+   * a participant (artist or client) reads their whole thread. Only written text is searched, so
+   * system lines, payments and quotes never match. Names come from conversations.list, which keeps
+   * the contact-privacy rules, so a hit carries none.
+   */
+  search: protectedProcedure
+    .input(searchInput)
+    .query(async ({ input, ctx }): Promise<MessageSearchHit[]> => {
+      const database = await getDb();
+      if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      const me = ctx.user.id;
+      const m = schema.messages;
+      const c = schema.conversations;
+      const rows: {
+        id: number;
+        conversationId: number;
+        senderId: string;
+        content: string;
+        createdAt: string | null;
+      }[] = await database
+        .select({
+          id: m.id,
+          conversationId: m.conversationId,
+          senderId: m.senderId,
+          content: m.content,
+          createdAt: m.createdAt,
+        })
+        .from(m)
+        .innerJoin(c, eq(c.id, m.conversationId))
+        .where(
+          and(
+            or(eq(c.artistId, me), eq(c.clientId, me)),
+            eq(m.messageType, "text"),
+            sql`${m.content} LIKE ${containsPattern(input.q)} ESCAPE '\\\\'`
+          )
+        )
+        .orderBy(desc(m.createdAt), desc(m.id))
+        .limit(input.limit);
+      return rows.map(row => ({
+        messageId: row.id,
+        conversationId: row.conversationId,
+        createdAt: isoTime(row.createdAt),
+        fromMe: row.senderId === me,
+        snippet: searchSnippet(row.content, input.q),
+      }));
+    }),
   getOrCreate: protectedProcedure
     .input(
       z.object({

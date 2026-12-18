@@ -1115,6 +1115,8 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               const { supplierOrders, suppliers, merchants } =
                 await import("../../drizzle/schema");
 
+              // A late payment still wins over 'abandoned'; the lock serialises it with expiry.
+              await lockSupplierOrder(db, orderId);
               const order = await db.query.supplierOrders.findFirst({
                 where: eq(supplierOrders.id, orderId),
                 with: { items: true, supplier: true },
@@ -1659,6 +1661,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
 
             if (orderId) {
               const { supplierOrders } = await import("../../drizzle/schema");
+              await lockSupplierOrder(db, orderId);
               const order = await db.query.supplierOrders.findFirst({
                 where: eq(supplierOrders.id, orderId),
                 with: { items: true, supplier: true },
@@ -1958,6 +1961,12 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               Number(expired.metadata.orderId),
               expired.id
             );
+          if (expired.metadata?.type === "supplier_order")
+            await abandonExpiredSupplierOrder(
+              db,
+              Number(expired.metadata.orderId),
+              expired.id
+            );
           break;
         }
 
@@ -2150,6 +2159,66 @@ export async function handleStripeWebhook(req: Request, res: Response) {
 
 // ── Supplier Order Checkout ──────────────────────────────────
 
+/** How long an unpaid supplier checkout stays payable. */
+export const SUPPLIER_CHECKOUT_TTL_SECONDS = 60 * 60;
+
+/** The longest shipping rate display name Stripe accepts. */
+const SHIPPING_RATE_NAME_MAX = 100;
+
+/**
+ * Locks one supplier order for a webhook write and returns its status and session id. Payment
+ * and expiry events for the same order are serialised, so a late payment and an expiry never
+ * both act on a stale read.
+ */
+async function lockSupplierOrder(db: any, orderId: number) {
+  const { supplierOrders } = await import("../../drizzle/schema");
+  const [row] = await db
+    .select({
+      id: supplierOrders.id,
+      status: supplierOrders.status,
+      stripeCheckoutSessionId: supplierOrders.stripeCheckoutSessionId,
+    })
+    .from(supplierOrders)
+    .where(eq(supplierOrders.id, orderId))
+    .for("update");
+  return row as
+    | { id: number; status: string | null; stripeCheckoutSessionId: string | null }
+    | undefined;
+}
+
+/**
+ * checkout.session.expired for a supplier order: the order closes as 'abandoned', only while it
+ * is still pending on this same session. An older session that expires after the artist started
+ * a newer checkout never closes the newer order, and a payment recorded first is never undone.
+ */
+export async function abandonExpiredSupplierOrder(
+  db: any,
+  orderId: number,
+  sessionId: string
+): Promise<boolean> {
+  if (!Number.isSafeInteger(orderId) || orderId <= 0) return false;
+  const { supplierOrders } = await import("../../drizzle/schema");
+  const order = await lockSupplierOrder(db, orderId);
+  if (
+    !order ||
+    order.status !== "pending" ||
+    order.stripeCheckoutSessionId !== sessionId
+  )
+    return false;
+  await db
+    .update(supplierOrders)
+    .set({ status: "abandoned", updatedAt: new Date() })
+    .where(
+      and(
+        eq(supplierOrders.id, orderId),
+        eq(supplierOrders.status, "pending"),
+        eq(supplierOrders.stripeCheckoutSessionId, sessionId)
+      )
+    );
+  console.log(`[Stripe] Supplier Order ${orderId} checkout closed unpaid`);
+  return true;
+}
+
 /**
  * Creates a Stripe Checkout Session for an artist purchasing from a supplier.
  * Payment goes directly to DOTS platform (no Connect split).
@@ -2167,6 +2236,8 @@ export async function createSupplierCheckoutSession(opts: {
   subtotalCents: number;
   platformFeeCents: number;
   shippingCents: number;
+  /** The supplier's rate the shipping was worked out from; null when the supplier charges none. */
+  shippingRateName?: string | null;
   totalCents: number;
   currency: string;
   stripeCustomerId?: string;
@@ -2219,6 +2290,9 @@ export async function createSupplierCheckoutSession(opts: {
       supplierName: opts.supplierName,
     },
     ui_mode: "custom",
+    // An unpaid checkout closes after an hour (Stripe's default is 24 h); its expired
+    // webhook marks the order 'abandoned'.
+    expires_at: Math.floor(Date.now() / 1000) + SUPPLIER_CHECKOUT_TTL_SECONDS,
     return_url: `${baseUrl}/dashboard?supplier_order=success&order_id=${opts.orderId}&session_id={CHECKOUT_SESSION_ID}`,
     // Collect shipping address
     shipping_address_collection: {
@@ -2236,8 +2310,10 @@ export async function createSupplierCheckoutSession(opts: {
             amount: opts.shippingCents,
             currency: currencyLower,
           },
+          // Stripe takes at most 100 characters here; a supplier's rate name can be longer.
           display_name:
-            opts.shippingCents === 0 ? "Free Shipping" : "Standard Shipping",
+            opts.shippingRateName?.trim().slice(0, SHIPPING_RATE_NAME_MAX) ||
+            (opts.shippingCents === 0 ? "Free Shipping" : "Standard Shipping"),
         },
       },
     ];

@@ -14,7 +14,10 @@ import {
 } from "../services/busyTime";
 import { returnPlanEntry } from "../services/waitlistOffers";
 import { offersEnabled } from "../services/offerAvailability";
-import { fulfillSessionPlan } from "../services/sessionPlanFulfillment";
+import {
+  cancelCheckouts,
+  fulfillSessionPlan,
+} from "../services/sessionPlanFulfillment";
 import {
   cancelPlanOfferCheckout,
   planOfferOptions,
@@ -31,7 +34,8 @@ import { effectivePaymentTier } from "../services/paymentEntitlements";
 import {
   calculateTransactionFees,
   requireTierDeposit,
-  resolvePaymentTier,
+  resolveDepositPercentage,
+  roundCents,
 } from "../domain/fees";
 import { withDatabaseTransaction } from "../services/core";
 import { stripe } from "../services/stripe";
@@ -44,9 +48,28 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { eq, and, desc, gt, gte, inArray } from "drizzle-orm";
+import { eq, and, desc, gt, gte, inArray, isNull } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
-import { createDepositPaymentIntent } from "../services/paymentIntents";
+import { startPlanDeposit } from "../services/planDeposit";
+import {
+  bookNowStartProblem,
+  holdEnded,
+  holdUntilFrom,
+  HOLD_ENDED_MESSAGE,
+  markBookNowMessage,
+  SERVICE_CHANGED_MESSAGE,
+  stamp as holdStamp,
+  startProblemMessage,
+  TIME_TAKEN_MESSAGE,
+} from "../services/bookNowHolds";
+import { bookableService } from "../../shared/publicServices";
+import { requireAdult } from "../services/clientAge";
+import { messagingBlocked } from "../services/safety";
+import { MESSAGING_BLOCKED } from "../../shared/safety";
+import { assertTakingRequests } from "../services/bookingRequestsOpen";
+import { openingsOn } from "../services/publicOpenings";
+import { formatWhen } from "../services/notify";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { postSystemMessage } from "../services/notify";
 import {
   quoteExpired,
@@ -157,6 +180,7 @@ export function withDeadline<
   T extends {
     status: string;
     expiresAt?: string | null;
+    holdUntil?: string | null;
     paymentState?: string | null;
     depositRecorded?: boolean;
   },
@@ -164,6 +188,8 @@ export function withDeadline<
   const paying = !!plan.paymentState || !!plan.depositRecorded;
   return {
     ...plan,
+    // a book-now plan's hold, as ISO, when the row carries one
+    ...("holdUntil" in plan ? { holdUntil: isoOrNull(plan.holdUntil) } : {}),
     expiresAt: isoOrNull(plan.expiresAt),
     lapsed:
       plan.status === "lapsed" ||
@@ -239,6 +265,463 @@ async function requireStudioManagerOf(
       code: "FORBIDDEN",
       message: "Not authorized to view this calendar",
     });
+}
+
+/* ---------------------------------------------------------------- book now */
+
+/** The words for a service the client may no longer book without a quote. */
+export const NOT_BOOKABLE_MESSAGE =
+  "This service can't be booked online right now. Send a request instead.";
+/** The words while the artist's page shows no openings to book. */
+export const NO_ONLINE_BOOKING_MESSAGE =
+  "This artist isn't taking online bookings right now. Send a request instead.";
+/** The words while the artist cannot take card payments. */
+export const NO_CARD_PAYMENTS_MESSAGE =
+  "This artist can't take card payments yet. Send a request instead.";
+/** The words while one of the client's own earlier book-now plans is being changed elsewhere. */
+export const EARLIER_BOOKING_BUSY_MESSAGE =
+  "Your earlier booking with this artist is being updated. Try again in a moment.";
+/** The words while the client's payment for another held time is going through. */
+export const EARLIER_PAYMENT_GOING_MESSAGE =
+  "Your payment for another time with this artist is still going through. Check Bookings before booking again.";
+
+export const bookNowInput = z.object({
+  artistSlug: z.string().trim().min(1).max(50),
+  serviceName: z.string().trim().min(1).max(255),
+  startsAt: z.string().datetime(),
+  /** What the client was shown: only ever compared with the artist's own row. */
+  expectedPriceCents: z.number().int().nonnegative(),
+  expectedMinutes: z.number().int().positive().max(1440),
+  requestId: z.string().uuid(),
+  birthdate: z.string().trim().max(20).optional(),
+  acceptedTerms: z.literal(true),
+});
+export type BookNowInput = z.infer<typeof bookNowInput>;
+
+export interface BookNowResult {
+  sessionPlanId: number;
+  conversationId: number;
+  clientSecret: string;
+  depositTotalCents: number;
+  platformFeeCents: number;
+  totalCents: number;
+  /** When the time stops being held, as ISO. */
+  holdUntil: string;
+}
+
+/** The service a plan's proposal message names, or "" when it names none. */
+async function proposalService(tx: any, messageId: number | null | undefined) {
+  if (!messageId) return "";
+  const [message] = await tx
+    .select({ metadata: schema.messages.metadata })
+    .from(schema.messages)
+    .where(eq(schema.messages.id, messageId))
+    .limit(1);
+  const name = readJson(message?.metadata ?? null).serviceName;
+  return typeof name === "string" ? name : "";
+}
+
+/** The words when Stripe cannot say whether the artist takes card payments. */
+export const PAYMENTS_CHECK_MESSAGE =
+  "We could not check this artist's card payments just now. Try again in a minute.";
+/** The words when Stripe cannot say whether another client is paying for the time. */
+export const TIME_CHECK_MESSAGE =
+  "We could not check this time just now. Try again in a minute.";
+
+/** What createFromService learns before its transaction, and what the transaction hands back. */
+export interface BookNowWork {
+  /** The checkout this call created, so the caller cancels it if the transaction does not commit. */
+  intent: string | null;
+  /** Checkouts of the client's own earlier holds, released by this call: cancelled after commit. */
+  release: string[];
+}
+
+/**
+ * The part of book now made before its transaction, with no lock held and nothing written: the artist
+ * by slug (a plain read: the mapping needs no lock), whether they take card payments (read once here,
+ * so the reads inside the transaction come from the readiness cache and never refresh the artist's
+ * settings row under the artist lock), and the artist's connected calendar for the picked time (a
+ * network read, as funnel.submitPublicBooking and client move requests make before any lock: a time
+ * the openings would not offer is not one a client may book). The calendar is read only when every
+ * other check that needs no lock passes; the transaction makes them all again, under the lock.
+ */
+export async function lookUpBookNow(
+  database: any,
+  clientId: string,
+  input: BookNowInput,
+  now: Date = new Date()
+): Promise<{ artistId: string }> {
+  const settings = await database.query.artistSettings.findFirst({
+    where: eq(
+      schema.artistSettings.publicSlug,
+      input.artistSlug.trim().toLowerCase()
+    ),
+  });
+  if (!settings?.userId)
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "We could not find that artist.",
+    });
+  const artistId: string = settings.userId;
+  if (artistId === clientId)
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Use a client account to book.",
+    });
+  if (!openingsOn(settings)) return { artistId };
+  if (settings.stripeConnectAccountId) {
+    try {
+      await artistCanAcceptPayments(settings);
+    } catch {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: PAYMENTS_CHECK_MESSAGE,
+      });
+    }
+  }
+  const service = bookableService(settings.services, input.serviceName);
+  const start = new Date(input.startsAt);
+  if (
+    !service ||
+    service.priceCents !== input.expectedPriceCents ||
+    service.minutes !== input.expectedMinutes ||
+    bookNowStartProblem(settings, start, service.minutes, now)
+  )
+    return { artistId };
+  const end = new Date(+start + service.minutes * 60000);
+  if (
+    await firstBusyConflict(database, artistId, start, end, {
+      kinds: ["external"],
+      includeExternal: true,
+      now,
+    })
+  )
+    throw new TRPCError({ code: "CONFLICT", message: TIME_TAKEN_MESSAGE });
+  return { artistId };
+}
+
+/**
+ * sessionPlans.createFromService inside its transaction, for the artist lookUpBookNow found. Every
+ * check comes before any write, and the Stripe call that cannot be undone comes last: the new checkout
+ * is created once the plan is stored, and `work.intent` names it as soon as Stripe made it, so the
+ * caller cancels it if the transaction does not commit. Checkouts of the client's own earlier holds
+ * are only listed in `work.release`: the caller cancels them once this commits, so a rollback never
+ * leaves an earlier hold pending with its checkout cancelled.
+ *
+ * Locks: the artist's users row FOR UPDATE is the first statement, so under REPEATABLE READ every
+ * later read sees what other writers committed while this one waited (the same artist lock
+ * sessionPlans.create and fulfilment take). No lock is taken on the artist's settings row. The
+ * client's own earlier book-now plans are then taken with SKIP LOCKED, never waited for, since the
+ * sweep and accept take a plan before the artist.
+ */
+export async function createBookNowPlan(
+  tx: any,
+  clientId: string,
+  input: BookNowInput,
+  work: BookNowWork,
+  artistId: string,
+  now: Date = new Date()
+): Promise<BookNowResult> {
+  const start = new Date(input.startsAt);
+  await tx
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .where(eq(schema.users.id, artistId))
+    .for("update");
+
+  const settings = await tx.query.artistSettings.findFirst({
+    where: eq(schema.artistSettings.userId, artistId),
+  });
+  // the page address still names this artist: it was read before the lock
+  if (
+    !settings ||
+    String(settings.publicSlug ?? "").toLowerCase() !==
+      input.artistSlug.trim().toLowerCase()
+  )
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "We could not find that artist.",
+    });
+  assertTakingRequests(settings);
+  if (!openingsOn(settings))
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: NO_ONLINE_BOOKING_MESSAGE,
+    });
+  if (
+    !settings.stripeConnectAccountId ||
+    !(await artistCanAcceptPayments(settings))
+  )
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: NO_CARD_PAYMENTS_MESSAGE,
+    });
+  if (await messagingBlocked(tx, clientId, artistId))
+    throw new TRPCError({ code: "FORBIDDEN", message: MESSAGING_BLOCKED });
+
+  // 18 or over on the artist's own date; a typed date is kept only on an account that had none
+  const [client] = await tx
+    .select({ birthday: schema.users.birthday })
+    .from(schema.users)
+    .where(eq(schema.users.id, clientId))
+    .limit(1);
+  const dob = requireAdult({
+    storedBirthday: client?.birthday,
+    typed: input.birthdate,
+    timeZone: settings.timeZone,
+    now,
+  });
+
+  // price, length and deposit come only from the artist's own rows; the client's figures are a guard
+  const service = bookableService(settings.services, input.serviceName);
+  if (!service)
+    throw new TRPCError({ code: "CONFLICT", message: NOT_BOOKABLE_MESSAGE });
+  if (
+    service.priceCents !== input.expectedPriceCents ||
+    service.minutes !== input.expectedMinutes
+  )
+    throw new TRPCError({ code: "CONFLICT", message: SERVICE_CHANGED_MESSAGE });
+  const tier = await effectivePaymentTier(settings);
+  const pct = resolveDepositPercentage(tier, settings.depositPercentage ?? null);
+  const depositCents = roundCents((service.priceCents * pct) / 100);
+  if (depositCents < 100)
+    throw new TRPCError({ code: "CONFLICT", message: NOT_BOOKABLE_MESSAGE });
+  const platformFeeCents = calculateTransactionFees(
+    depositCents,
+    tier
+  ).platformFeeCents;
+
+  // the artist's hours alone: notice, horizon, the grid, breaks and business hours
+  const problem = bookNowStartProblem(settings, start, service.minutes, now);
+  if (problem)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: startProblemMessage(problem),
+    });
+  const end = new Date(+start + service.minutes * 60000);
+  const timeZone = getBusinessTimezone(settings.timeZone || undefined);
+
+  // The client's own pending book-now plans with this artist: the same pick again is answered with
+  // the same plan and checkout; any other is released below, so one client holds one time at once.
+  const earlier = await tx.query.sessionPlans.findMany({
+    where: and(
+      eq(schema.sessionPlans.artistId, artistId),
+      eq(schema.sessionPlans.clientId, clientId),
+      eq(schema.sessionPlans.status, "pending"),
+      eq(schema.sessionPlans.source, "booknow")
+    ),
+    with: { items: true },
+  });
+  const mine: any[] = [];
+  for (const plan of [...earlier].sort((a: any, b: any) => a.id - b.id)) {
+    const [locked] = await tx
+      .select()
+      .from(schema.sessionPlans)
+      .where(eq(schema.sessionPlans.id, plan.id))
+      .for("update", { skipLocked: true });
+    if (!locked)
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: EARLIER_BOOKING_BUSY_MESSAGE,
+      });
+    if (locked.status !== "pending") continue;
+    mine.push({ ...plan, ...locked });
+  }
+  let same: any = null;
+  for (const plan of mine)
+    if (
+      !same &&
+      !holdEnded(plan.holdUntil, now) &&
+      plan.items.length === 1 &&
+      +itemRange(plan.items[0]).start === +start &&
+      plan.items[0].durationMinutes === service.minutes &&
+      plan.totalEstimateCents === service.priceCents &&
+      plan.depositTotalCents === depositCents &&
+      (await proposalService(tx, plan.messageId)) === service.name
+    )
+      same = plan;
+  if (same) {
+    const deposit = await startPlanDeposit(tx, same, clientId);
+    return {
+      sessionPlanId: same.id,
+      conversationId: same.conversationId,
+      clientSecret: deposit.clientSecret,
+      depositTotalCents: deposit.depositTotalCents,
+      platformFeeCents: deposit.platformFeeCents,
+      totalCents: deposit.totalCents,
+      holdUntil: isoOrNull(same.holdUntil) ?? holdUntilFrom(now).toISOString(),
+    };
+  }
+
+  // what is booked, read under the artist's lock: sittings and held moves with FOR SHARE, held quotes
+  // and other clients' held book-now times, live waitlist offers, and any client paying for it now
+  const exclude = mine.map(plan => plan.id);
+  const clash = await firstBusyConflict(tx, artistId, start, end, {
+    kinds: WRITER_KINDS,
+    excludePlanIds: exclude,
+    now,
+    lock: true,
+  });
+  if (clash)
+    throw new TRPCError({ code: "CONFLICT", message: TIME_TAKEN_MESSAGE });
+  // First deposit wins, as at accept: refused while another client's payment for an overlapping quote
+  // is going through. A checkout someone only opened and left does not block (the openings offer the
+  // time too); whoever pays first books it, and fulfilment refunds the other.
+  for (const other of await overlappingCheckouts(
+    tx,
+    artistId,
+    [{ start, end }],
+    exclude
+  )) {
+    let status: string;
+    try {
+      status = (await stripe.paymentIntents.retrieve(other.stripeSessionId!))
+        .status;
+    } catch (error: any) {
+      if (error?.code === "resource_missing") continue;
+      throw new TRPCError({ code: "CONFLICT", message: TIME_CHECK_MESSAGE });
+    }
+    if (PAYING_STATES.has(status) || status === "requires_action")
+      throw new TRPCError({ code: "CONFLICT", message: TIME_TAKEN_MESSAGE });
+  }
+
+  // the client's earlier holds: refused while one of their payments is going through
+  const toCancel: string[] = [];
+  for (const old of mine) {
+    if (!old.stripeSessionId) continue;
+    let intent: { id: string; status: string } | null;
+    try {
+      intent = await stripe.paymentIntents.retrieve(old.stripeSessionId);
+    } catch (error: any) {
+      if (error?.code !== "resource_missing")
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "We could not check your earlier booking just now. Try again in a minute.",
+        });
+      intent = null;
+    }
+    if (
+      intent &&
+      (PAYING_STATES.has(intent.status) || intent.status === "requires_action")
+    )
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: EARLIER_PAYMENT_GOING_MESSAGE,
+      });
+    if (intent && intent.status !== "canceled") toCancel.push(intent.id);
+  }
+
+  // every check is done: the writes
+  if (client && !client.birthday)
+    await tx
+      .update(schema.users)
+      .set({ birthday: `${dob} 00:00:00` })
+      .where(and(eq(schema.users.id, clientId), isNull(schema.users.birthday)));
+  for (const old of mine) {
+    await tx
+      .update(schema.sessionPlans)
+      .set({ status: "withdrawn" })
+      .where(
+        and(
+          eq(schema.sessionPlans.id, old.id),
+          eq(schema.sessionPlans.status, "pending")
+        )
+      );
+    await markBookNowMessage(tx, old.messageId, "released");
+  }
+
+  const conversation = await tx.query.conversations.findFirst({
+    where: and(
+      eq(schema.conversations.artistId, artistId),
+      eq(schema.conversations.clientId, clientId)
+    ),
+  });
+  let conversationId: number | null = conversation?.id ?? null;
+  if (!conversationId) {
+    const [made] = await tx
+      .insert(schema.conversations)
+      .values({ artistId, clientId });
+    conversationId = Number(made.insertId) || null;
+  }
+  if (!conversationId) throw new Error("Could not save the booking conversation.");
+
+  const holdUntil = holdUntilFrom(now);
+  const [planResult] = await tx.insert(schema.sessionPlans).values({
+    artistId,
+    clientId,
+    conversationId,
+    totalEstimateCents: service.priceCents,
+    depositTotalCents: depositCents,
+    platformFeeCents,
+    source: "booknow",
+    holdUntil: holdStamp(holdUntil),
+  });
+  const planId = Number(planResult.insertId);
+  if (!planId) throw new Error("Could not save the booking.");
+  const item = {
+    sessionIndex: 1,
+    startsAt: holdStamp(start),
+    durationMinutes: service.minutes,
+    estimateCents: service.priceCents,
+    depositCents,
+  };
+  await tx
+    .insert(schema.sessionPlanItems)
+    .values({ sessionPlanId: planId, ...item });
+  const [msgResult] = await tx.insert(schema.messages).values({
+    conversationId,
+    senderId: clientId,
+    content: `${service.name} · ${formatWhen(start, timeZone)}`,
+    messageType: "session_plan",
+    metadata: JSON.stringify({
+      type: "session_plan",
+      source: "booknow",
+      sessionPlanId: planId,
+      sessionCount: 1,
+      serviceName: service.name,
+      totalEstimateCents: service.priceCents,
+      depositTotalCents: depositCents,
+      sessions: [{ ...item, startsAt: start.toISOString() }],
+      scheduling: { timeZone },
+      holdUntil: holdUntil.toISOString(),
+      bookingRequestId: input.requestId,
+    }),
+  });
+  await tx
+    .update(schema.sessionPlans)
+    .set({ messageId: msgResult.insertId })
+    .where(eq(schema.sessionPlans.id, planId));
+  await tx
+    .update(schema.conversations)
+    .set({ lastMessageAt: holdStamp(now) })
+    .where(eq(schema.conversations.id, conversationId));
+
+  // Stripe, last: the checkout for the stored plan, named for the caller the moment it exists; the
+  // client's earlier checkouts are closed by the caller once this commits
+  const deposit = await startPlanDeposit(
+    tx,
+    {
+      id: planId,
+      artistId,
+      depositTotalCents: depositCents,
+      platformFeeCents,
+      stripeSessionId: null,
+    },
+    clientId,
+    { onCreated: id => (work.intent = id) }
+  );
+  work.intent = deposit.paymentIntentId;
+  work.release.push(...toCancel);
+  return {
+    sessionPlanId: planId,
+    conversationId,
+    clientSecret: deposit.clientSecret,
+    depositTotalCents: deposit.depositTotalCents,
+    platformFeeCents: deposit.platformFeeCents,
+    totalCents: deposit.totalCents,
+    holdUntil: holdUntil.toISOString(),
+  };
 }
 
 export const sessionPlansRouter = router({
@@ -734,8 +1217,15 @@ export const sessionPlansRouter = router({
         // succeeded is still honoured by fulfilment, which never checks expiry. If the client's own
         // checkout is already going through (they paid just before the deadline), that is what they
         // are told: never to pay again, and never that the quote lapsed.
+        // A book-now plan holds its time by holdUntil instead (never expiresAt): past it, the time is
+        // no longer held and nothing new is charged, with the same care for a payment going through.
+        const bookNowEnded =
+          plan.status === "pending" &&
+          plan.source === "booknow" &&
+          holdEnded(plan.holdUntil, new Date());
         if (
           plan.status === "lapsed" ||
+          bookNowEnded ||
           (plan.status === "pending" && quoteExpired(plan.expiresAt, new Date()))
         ) {
           if (plan.status === "pending" && plan.stripeSessionId) {
@@ -764,7 +1254,10 @@ export const sessionPlansRouter = router({
                 message: CARD_CHECK_MESSAGE,
               });
           }
-          throw new TRPCError({ code: "CONFLICT", message: LAPSED_MESSAGE });
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: bookNowEnded ? HOLD_ENDED_MESSAGE : LAPSED_MESSAGE,
+          });
         }
         if (plan.status !== "pending")
           throw new TRPCError({
@@ -854,120 +1347,13 @@ export const sessionPlansRouter = router({
           };
         }
 
-        const artistSettings = await dbRef.query.artistSettings.findFirst({
-          where: eq(schema.artistSettings.userId, plan.artistId),
-        });
-
-        // Get artist user for name
-        const artist = await dbRef.query.users.findFirst({
-          where: eq(schema.users.id, plan.artistId),
-        });
-
-        // Get client email
-        const client = await dbRef.query.users.findFirst({
-          where: eq(schema.users.id, ctx.user.id),
-        });
-
-        const artistName =
-          artistSettings?.displayName || artist?.name || "Artist";
-        const clientEmail = client?.email || "";
-        const tier = await effectivePaymentTier(artistSettings);
-
-        // Platform fee (already calculated at plan creation)
-        const platformFeeCents = plan.platformFeeCents ?? 0;
-        const artistFeeCents = calculateTransactionFees(
-          plan.depositTotalCents,
-          resolvePaymentTier(tier)
-        ).artistFeeCents;
-        const clientTotalCents = plan.depositTotalCents + platformFeeCents;
-
-        if (
-          !artistSettings?.stripeConnectAccountId ||
-          !(await artistCanAcceptPayments(artistSettings))
-        )
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message:
-              "Your artist needs to finish payment setup before you can pay.",
-          });
-
-        // Generate a unique deposit token
-        const depositToken = `sp_${plan.id}`;
-
-        // Create Stripe PaymentIntent (custom checkout)
-        if (plan.depositTotalCents < 100)
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message:
-              "A card deposit must be at least AUD $1. Ask your artist to revise the plan.",
-          });
-        const existingPayment = plan.stripeSessionId
-          ? await stripe.paymentIntents.retrieve(plan.stripeSessionId)
-          : null;
-        if (
-          existingPayment?.status === "succeeded" ||
-          existingPayment?.status === "processing"
-        )
-          throw new TRPCError({
-            code: "CONFLICT",
-            message:
-              "This payment is already processing. Check Bookings for confirmation; do not pay again.",
-          });
-        if (existingPayment?.status === "canceled")
-          throw new TRPCError({
-            code: "CONFLICT",
-            message:
-              "This checkout was cancelled. Ask your artist for a new plan.",
-          });
-        const checkoutVersion = offersEnabled()
-          ? await dbRef.query.offerPlanCheckoutVersions.findFirst({
-              where: eq(schema.offerPlanCheckoutVersions.planId, plan.id),
-            })
-          : null;
-        const paymentResult = existingPayment?.client_secret
-          ? {
-              clientSecret: existingPayment.client_secret,
-              paymentIntentId: existingPayment.id,
-            }
-          : await createDepositPaymentIntent({
-              leadId: plan.id,
-              sessionPlanId: plan.id,
-              idempotencyKey: `session-plan-${plan.id}-deposit${checkoutVersion?.version ? "-v" + checkoutVersion.version : ""}`,
-              depositAmountCents: plan.depositTotalCents,
-              platformFeeCents,
-              artistFeeCents,
-              clientTotalCents,
-              clientEmail,
-              artistName,
-              depositToken,
-              stripeConnectAccountId: artistSettings?.stripeConnectAccountId,
-              tier,
-            });
-
-        if (offersEnabled()) {
-          const application = await dbRef.query.offerApplications.findFirst({
-            where: and(
-              eq(schema.offerApplications.planId, plan.id),
-              eq(schema.offerApplications.status, "reserved")
-            ),
-          });
-          if (application)
-            await stripe.paymentIntents.update(paymentResult.paymentIntentId, {
-              metadata: { ivoryOffers: "1" },
-            });
-        }
-
-        // Store the Stripe PaymentIntent ID on the plan
-        await dbRef
-          .update(schema.sessionPlans)
-          .set({ stripeSessionId: paymentResult.paymentIntentId })
-          .where(eq(schema.sessionPlans.id, plan.id));
+        const deposit = await startPlanDeposit(dbRef, plan, ctx.user.id);
 
         return {
-          clientSecret: paymentResult.clientSecret,
-          depositTotalCents: plan.depositTotalCents,
-          platformFeeCents,
-          totalCents: clientTotalCents,
+          clientSecret: deposit.clientSecret,
+          depositTotalCents: deposit.depositTotalCents,
+          platformFeeCents: deposit.platformFeeCents,
+          totalCents: deposit.totalCents,
           items: plan.items.map(item => ({
             sessionIndex: item.sessionIndex,
             durationMinutes: item.durationMinutes,
@@ -978,6 +1364,50 @@ export const sessionPlansRouter = router({
         };
       })
     ),
+
+  /**
+   * Book now: a signed-in client books one of the artist's services without a quote, at one of their
+   * openings, and gets the deposit checkout at once. Off unless the artist shows openings, shows the
+   * service's price and turned on bookNow for it (a single sitting). Price, length, deposit and fee
+   * come only from the artist's rows; the client's expected figures only guard against a change. The
+   * time is held for 15 minutes while they pay (bookNowHolds.ts). A retry of the same pick returns the
+   * same plan and checkout.
+   */
+  createFromService: protectedProcedure
+    .input(bookNowInput)
+    .mutation(async ({ ctx, input }): Promise<BookNowResult> => {
+      if (ctx.user.role !== "client")
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Use a client account to book.",
+        });
+      const database = await db.getDb();
+      if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      const { artistId } = await lookUpBookNow(database, ctx.user.id, input);
+      const work: BookNowWork = { intent: null, release: [] };
+      let result: BookNowResult;
+      try {
+        result = await withDatabaseTransaction(tx =>
+          createBookNowPlan(tx, ctx.user.id, input, work, artistId)
+        );
+      } catch (error) {
+        // a checkout made for a plan that was then not stored can never be paid: it is cancelled
+        if (work.intent)
+          await stripe.paymentIntents
+            .cancel(work.intent)
+            .catch(cancelError =>
+              console.error(
+                `[sessionPlans] Could not cancel the unstored checkout ${work.intent}`,
+                cancelError
+              )
+            );
+        throw error;
+      }
+      // the client's earlier holds are withdrawn now: their checkouts close (a payment that still
+      // lands on one is refunded by its own webhook, plan_closed)
+      await cancelCheckouts(work.release);
+      return result;
+    }),
 
   /**
    * Client declines a session plan.

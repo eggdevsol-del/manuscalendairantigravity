@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, useLocation, useRoute } from "wouter";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Link, useLocation, useRoute, useSearch } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useConversations } from "@/hooks/useConversations";
 import { useInboxRequests } from "@/features/chat/hooks/useInboxRequests";
@@ -21,15 +21,145 @@ import {
 } from "../flow";
 import { openSitting } from "../flow/sitting";
 import {
+  SEARCH_DEBOUNCE_MS,
   dayTime,
   listFigure,
   listTime,
+  messageFromSearch,
+  messageSearchRows,
+  messageSearchTerm,
   rowPreview,
   when,
 } from "../flow/thread";
 import { Thread } from "./Thread";
 
 type View = "All" | "Unread" | "Enquiries" | "Contacts";
+
+/** The words typed, once the person has stopped typing for a moment. */
+function useSettled(value: string, ms: number) {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    if (value === settled) return;
+    // clearing the box answers at once; typing waits for a pause
+    const timer = setTimeout(() => setSettled(value), value ? ms : 0);
+    return () => clearTimeout(timer);
+  }, [value, settled, ms]);
+  return settled;
+}
+
+/**
+ * The words in the search box when a message match was opened, and whose they were. The list and the
+ * thread are separate routes, so opening a match (and coming back) draws a new list: it starts with
+ * these words, until the person types something else. Signing out does not reload the page, so the
+ * words are only given back to the same account: the next person on a shared device starts empty.
+ */
+let keptSearch: { userId: string; text: string } | null = null;
+
+type JumpState = "finding" | "found" | "missing" | null;
+
+/** How often the jump looks at the thread. */
+const JUMP_TICK_MS = 200;
+/** About 5 seconds with nothing loading and nothing new drawn: the message is not there. */
+const JUMP_IDLE_TICKS = 25;
+/** The most times the jump presses "Load older messages" (100 messages a page). */
+const JUMP_MAX_LOADS = 20;
+
+/**
+ * Opens the thread at a message a search found: waits for the thread to draw it, asks for older
+ * messages (the thread's own "Load older messages") until it appears, then scrolls it to the middle,
+ * marks it for a moment and moves focus to it. A message from someone the reader blocked is folded
+ * behind "Show messages"; the reader chose to open it, so the fold is opened once. It gives up calmly
+ * only after a few seconds in which nothing loaded and nothing new was drawn, so a slow connection or
+ * a long history is waited for. `again` runs the jump again for the same message.
+ */
+function useJumpToMessage(
+  root: React.RefObject<HTMLElement | null>,
+  conversationId: number | null,
+  messageId: number | null,
+  again: number
+): JumpState {
+  const [state, setState] = useState<JumpState>(null);
+  useEffect(() => {
+    if (!conversationId || !messageId) {
+      setState(null);
+      return;
+    }
+    setState("finding");
+    let ticks = 0;
+    let idle = 0;
+    let loads = 0;
+    let settles = 0;
+    let drawn = 0;
+    let unfolded = false;
+    let lastLoadAt = -1;
+    let unmark: ReturnType<typeof setTimeout> | undefined;
+    const timer = setInterval(() => {
+      ticks++;
+      const box = root.current;
+      const row = box?.querySelector<HTMLElement>(
+        `[data-message-id="${messageId}"]`
+      );
+      if (row) {
+        row.scrollIntoView?.({ block: "center" });
+        // the thread keeps following new messages until it sees the scroll; check it stayed put
+        if (++settles < 3) return;
+        clearInterval(timer);
+        row.setAttribute("tabindex", "-1");
+        row.style.outline = "2px solid var(--tf-accent)";
+        row.style.outlineOffset = "4px";
+        row.style.borderRadius = "16px";
+        row.focus({ preventScroll: true });
+        unmark = setTimeout(() => {
+          row.style.outline = "";
+          row.style.outlineOffset = "";
+          row.style.borderRadius = "";
+        }, 2400);
+        setState("found");
+        return;
+      }
+      // the thread is still loading, or drew more messages: that is progress, not waiting in vain
+      const older = box?.querySelector<HTMLButtonElement>(".tf-thr-older");
+      const loading =
+        !!older?.disabled ||
+        !!box?.querySelector('.tf-thr-start[role="status"]');
+      const rows = box?.querySelectorAll("[data-message-id]").length ?? 0;
+      if (loading || rows > drawn) idle = 0;
+      else idle++;
+      drawn = Math.max(drawn, rows);
+      const fold = box?.querySelector<HTMLButtonElement>(
+        ".tf-thr-bubble--hidden .tf-thr-link"
+      );
+      if (fold && !unfolded) {
+        unfolded = true;
+        idle = 0;
+        fold.click();
+        return;
+      }
+      if (
+        older &&
+        !older.disabled &&
+        loads < JUMP_MAX_LOADS &&
+        ticks - lastLoadAt > 2
+      ) {
+        loads++;
+        lastLoadAt = ticks;
+        idle = 0;
+        older.click();
+        return;
+      }
+      const canLoadMore = !!older && !older.disabled && loads < JUMP_MAX_LOADS;
+      if (idle > JUMP_IDLE_TICKS && !canLoadMore) {
+        clearInterval(timer);
+        setState("missing");
+      }
+    }, JUMP_TICK_MS);
+    return () => {
+      clearInterval(timer);
+      if (unmark) clearTimeout(unmark);
+    };
+  }, [root, conversationId, messageId, again]);
+  return state;
+}
 
 /**
  * Messages, for the artist and the client: a big figure (what is unread, and from whom), a name
@@ -57,8 +187,36 @@ export default function Inbox() {
     { enabled: isArtist }
   );
   useArtistReferral();
-  const [search, setSearch] = useState("");
+  const [search, setSearchText] = useState(() =>
+    keptSearch && user?.id && keptSearch.userId === user.id
+      ? keptSearch.text
+      : ""
+  );
+  const setSearch = (text: string) => {
+    keptSearch = null;
+    setSearchText(text);
+  };
   const [tab, setTab] = useState<View>("All");
+  const typedTerm = messageSearchTerm(search);
+  const term = messageSearchTerm(useSettled(search, SEARCH_DEBOUNCE_MS));
+  const found = trpc.conversations.search.useQuery(
+    { q: term || "", limit: 20 },
+    {
+      enabled: !!term,
+      staleTime: 15000,
+      retry: 1,
+      placeholderData: prev => prev,
+    }
+  );
+  // the words the results on screen were found for, while newer ones load
+  const foundFor = useRef<string | null>(null);
+  if (term && found.data && !found.isPlaceholderData) foundFor.current = term;
+  const searching = !!typedTerm;
+  const threadBox = useRef<HTMLElement>(null);
+  const target = messageFromSearch(useSearch());
+  // tapping the match already open scrolls back to it (the address does not change)
+  const [jumpAgain, setJumpAgain] = useState(0);
+  const jump = useJumpToMessage(threadBox, selected, target, jumpAgain);
   const create = trpc.conversations.getOrCreate.useMutation({
     onSuccess: c => {
       if (c) go(`/chat/${c.id}`);
@@ -81,6 +239,13 @@ export default function Inbox() {
       `${r.name} ${r.subject}`.toLowerCase().includes(q)
   );
   const now = new Date();
+  const hits =
+    searching && found.data && foundFor.current
+      ? messageSearchRows(found.data, all, foundFor.current, now)
+      : [];
+  const hitsPending =
+    searching &&
+    (typedTerm !== term || found.isFetching || found.isPlaceholderData);
   const figure = listFigure(
     all.map(c => ({
       unreadCount: c.unreadCount,
@@ -124,7 +289,7 @@ export default function Inbox() {
           <Icon name="search" size={18} />
         </span>
         <label className="tf-sr" htmlFor="msgs-search">
-          Search conversations
+          Search names and messages
         </label>
         <input
           id="msgs-search"
@@ -132,7 +297,7 @@ export default function Inbox() {
           type="search"
           autoComplete="off"
           enterKeyHint="search"
-          placeholder="Search names"
+          placeholder="Search names and messages"
           value={search}
           onChange={e => setSearch(e.target.value)}
           onKeyDown={e => {
@@ -314,7 +479,89 @@ export default function Inbox() {
           })}
         </Card>
       ) : null}
-      {!loading && !failed && !leads.length && !conversations.length ? (
+      {searching ? (
+        <div className="tf-msgs-group" aria-busy={hitsPending}>
+          <h2 className="tf-msgs-label">Messages</h2>
+          {hits.length ? (
+            <Card flush className="tf-msgs-rows">
+              {hits.map(h => (
+                <Link
+                  key={h.key}
+                  href={h.href}
+                  className={
+                    selected === h.conversationId && target === h.messageId
+                      ? "tf-msgs-row is-open"
+                      : "tf-msgs-row"
+                  }
+                  aria-current={
+                    selected === h.conversationId && target === h.messageId
+                      ? "page"
+                      : undefined
+                  }
+                  aria-label={h.label}
+                  onClick={() => {
+                    keptSearch = user?.id
+                      ? { userId: user.id, text: search }
+                      : null;
+                    if (selected === h.conversationId && target === h.messageId)
+                      setJumpAgain(n => n + 1);
+                  }}
+                >
+                  <AvatarOrb name={h.name} src={h.avatar} size={48} />
+                  <span className="tf-msgs-main">
+                    <span className="tf-msgs-top">
+                      <span className="tf-msgs-name tf-clip">{h.name}</span>
+                      <time className="tf-msgs-time">{h.time}</time>
+                    </span>
+                    <span className="tf-msgs-last">
+                      {h.prefix}
+                      {h.parts.map((part, i) =>
+                        part.match ? (
+                          <mark
+                            key={i}
+                            style={{
+                              background: "transparent",
+                              color: "var(--ink)",
+                              fontWeight: 650,
+                            }}
+                          >
+                            {part.text}
+                          </mark>
+                        ) : (
+                          <Fragment key={i}>{part.text}</Fragment>
+                        )
+                      )}
+                    </span>
+                  </span>
+                </Link>
+              ))}
+            </Card>
+          ) : null}
+          {found.error && !hitsPending ? (
+            <Card className="tf-msgs-notice" role="alert">
+              <p className="tf-sub">Message search couldn’t load.</p>
+              <Button small onClick={() => void found.refetch()}>
+                Try again
+              </Button>
+            </Card>
+          ) : hitsPending && !hits.length ? (
+            <p className="tf-msgs-note" role="status">
+              Searching your messages…
+            </p>
+          ) : !hits.length ? (
+            <p className="tf-msgs-note" role="status">
+              {conversations.length || leads.length
+                ? `No messages mention “${typedTerm}”.`
+                : `No names or messages match “${typedTerm}”.`}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {!loading &&
+      !failed &&
+      !leads.length &&
+      !conversations.length &&
+      !searching ? (
         <Card className="tf-msgs-empty">
           <p className="tf-sub">
             {q
@@ -351,7 +598,25 @@ export default function Inbox() {
     >
       <div className={selected ? "tf-msgs has-selection" : "tf-msgs"}>
         {list}
-        <section className="tf-msgs-thread" aria-label="Conversation">
+        <section
+          ref={threadBox}
+          className="tf-msgs-thread"
+          aria-label="Conversation"
+        >
+          {selected && target ? (
+            <p
+              className={jump === "missing" ? "tf-msgs-note" : "tf-sr"}
+              role="status"
+            >
+              {jump === "finding"
+                ? "Finding that message…"
+                : jump === "found"
+                  ? "Showing the message you searched for."
+                  : jump === "missing"
+                    ? "That message couldn’t be found in this conversation."
+                    : ""}
+            </p>
+          ) : null}
           {selected ? (
             <Thread key={selected} id={selected} />
           ) : (

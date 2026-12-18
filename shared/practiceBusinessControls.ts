@@ -94,6 +94,7 @@ export const BUSINESS_MUTATIONS = [
   "practice.clientOutcome",
   "practice.guideProgress",
   "forms.signForm",
+  "forms.signForms",
   "projects.setProjectName",
   "offers.retryDelivery",
   "appointments.batchUpdateClientPrices",
@@ -321,20 +322,25 @@ const supplyRates = [
     maxOrderSubtotalCents: null,
   },
 ];
+/** The rates that fit a subtotal, cheapest first, as getShippingRates' `eligible`. */
+const supplyRatesFitting = (subtotal: number) =>
+  supplyRates
+    .filter(
+      r =>
+        (r.minOrderSubtotalCents === null ||
+          subtotal >= r.minOrderSubtotalCents) &&
+        (r.maxOrderSubtotalCents === null ||
+          subtotal <= r.maxOrderSubtotalCents)
+    )
+    .sort((a, b) => a.priceCents - b.priceCents);
 const supplyRateFor = (subtotal: number, name?: string) => {
-  const fits = supplyRates.filter(
-    r =>
-      (r.minOrderSubtotalCents === null ||
-        subtotal >= r.minOrderSubtotalCents) &&
-      (r.maxOrderSubtotalCents === null || subtotal <= r.maxOrderSubtotalCents)
-  );
-  // The server refuses a missing or unknown rate; practice tours send none, so they get the cheapest.
-  const rate = name
-    ? fits.find(r => r.name === name)
-    : [...fits].sort((a, b) => a.priceCents - b.priceCents)[0];
+  const fits = supplyRatesFitting(subtotal);
+  // As the server: no name takes the cheapest rate that fits; a name that no longer fits is refused.
+  const rate = name ? fits.find(r => r.name === name) : fits[0];
   if (!rate)
-    throw new Error(
-      "Choose an available shipping rate for this order and destination."
+    throw new PracticeRefusal(
+      "CONFLICT",
+      "That delivery option no longer applies. Choose another."
     );
   return rate;
 };
@@ -892,6 +898,12 @@ export function queryBusinessControl(
     case "supplierOrders.getShippingRates":
       return {
         rates: supplyRates,
+        hasZones: true,
+        shipsToCountry: true,
+        eligible:
+          typeof input?.subtotalCents === "number"
+            ? supplyRatesFitting(input.subtotalCents)
+            : [...supplyRates].sort((a, b) => a.priceCents - b.priceCents),
         artistCountry: "AU",
         artistCurrency: "AUD",
       };
@@ -1192,6 +1204,22 @@ export function mutateBusinessControl(
     case "forms.signForm":
       s.booking.forms = "signed";
       return { success: true };
+    case "forms.signForms": {
+      // as the server's forms.signForms: the practice sitting has one form (id 1), signed with
+      // everything else pending or not at all
+      const { formIds } = z
+        .object({ formIds: z.array(z.number().int()).min(1).max(5) })
+        .parse(raw);
+      if (s.booking.forms === "not issued" || formIds.some(id => id !== 1))
+        throw new PracticeRefusal("NOT_FOUND", "Form not found");
+      if (s.booking.forms === "signed")
+        throw new PracticeRefusal(
+          "CONFLICT",
+          "These forms are already signed. Contact your artist to record an amendment."
+        );
+      s.booking.forms = "signed";
+      return { signed: new Set(formIds).size };
+    }
     case "practice.guideProgress": {
       const value = z
         .object({
@@ -1721,12 +1749,13 @@ export function mutateBusinessControl(
           exchangeRate: 1,
         };
       const subtotal = rows.reduce((n, i) => n + i.priceCents * i.quantity, 0),
-        shipping = supplyRateFor(
+        shippingRate = supplyRateFor(
           subtotal,
           typeof raw.shippingRateName === "string"
             ? raw.shippingRateName
             : undefined
-        ).priceCents,
+        ),
+        shipping = shippingRate.priceCents,
         fees = calculateTransactionFees(
           subtotal,
           resolvePaymentTier(c.settings.subscriptionTier)
@@ -1755,6 +1784,7 @@ export function mutateBusinessControl(
         shippingCents: shipping,
         totalCents: subtotal + shipping + fees.platformFeeCents,
         platformFeeCents: fees.platformFeeCents,
+        shippingRateName: shippingRate.name,
         supplierCurrency: "AUD",
         exchangeRate: 1,
         currency: "AUD",

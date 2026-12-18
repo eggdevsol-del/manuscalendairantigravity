@@ -261,6 +261,10 @@
   color: var(--ink-2);
   padding: 8px 2px 0;
 }
+/* Book now: apart from the services card it books from */
+.tf-root .pa-booknow {
+  margin-top: 12px;
+}
 
 .tf-root .pa-links {
   display: flex;

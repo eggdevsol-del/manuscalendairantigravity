@@ -36,6 +36,7 @@ import {
   bookingFee,
   bookingSteps,
   depositDue,
+  isBookNow,
   planPayBy,
   artistWord,
   capital,
@@ -558,7 +559,10 @@ export function MyBooking() {
       const whole = d.depositCents >= b.plan.totalEstimateCents;
       // a quote that holds its dates says until when; past it the dates are let go
       const payBy = planPayBy(b.plan, now, b.next?.timeZone ?? b.timeZone);
-      const by = payBy ? ` ${payBy} to keep these dates.` : "";
+      // a time booked without a quote is held for a few minutes while it is paid for
+      const by = payBy
+        ? ` ${payBy} to keep ${isBookNow(b.plan) ? "this time" : "these dates"}.`
+        : "";
       return {
         title: whole ? "Pay for your booking" : "Pay the deposit",
         text: whole

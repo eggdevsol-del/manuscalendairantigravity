@@ -15,6 +15,7 @@
 import { sendMorningBalanceReminders } from "./balanceReminder";
 import { expireLapsedPaymentRequests } from "./paymentRequestClose";
 import { lapseQuotes, nudgeQuotes } from "./quoteLapse";
+import { releaseBookNowHolds } from "./bookNowHolds";
 import { expireOffersStep } from "./offerExpiry";
 import { expireMoveRequestsStep } from "./moveRequestExpiry";
 import { aftercareCheckInsStep, formsDayBeforeStep } from "./reminderJobs";
@@ -52,6 +53,13 @@ export const nudgeQuotesStep: SchedulerStep = {
   run: now => nudgeQuotes(now),
 };
 
+/** Book-now holds that ended without a payment: checkout cancelled, then the time let go. */
+export const bookNowHoldsStep: SchedulerStep = {
+  name: "release book-now holds",
+  everyMinutes: 5,
+  run: now => releaseBookNowHolds(now),
+};
+
 export const paymentLinksStep: SchedulerStep = {
   name: "close lapsed payment links",
   everyMinutes: 60,
@@ -63,6 +71,7 @@ export const STEPS: SchedulerStep[] = [
   balanceReminderStep,
   lapseQuotesStep,
   nudgeQuotesStep,
+  bookNowHoldsStep,
   paymentLinksStep,
   expireOffersStep,
   expireMoveRequestsStep,

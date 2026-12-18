@@ -59,7 +59,11 @@ export function boldRuns(line: string): { text: string; bold: boolean }[] {
 /** A form's title without the template's bold marks. */
 export const formTitle = (f: Pick<FormRow, "title" | "formType">) =>
   (f.title || "").replace(/\*\*/g, "").trim() ||
-  (f.formType === "medical_release" ? "Medical history" : "Tattoo consent");
+  (f.formType === "medical_release"
+    ? "Medical history"
+    : f.formType === "form_9"
+      ? "Form 9"
+      : "Tattoo consent");
 
 /** What was stored when a form was signed (server/routers/forms.ts writes it). */
 export interface SignedData {
@@ -84,7 +88,7 @@ export function signedData(form: Pick<FormRow, "formData">): SignedData | null {
   }
 }
 
-/** Forms are signed one call at a time; medical first, so its answers are on record before the consent. */
+/** The order the sheet shows and sends forms in: medical first, then the rest by id. */
 export function signingOrder<T extends Pick<FormRow, "formType" | "id">>(
   forms: T[]
 ): T[] {
@@ -93,18 +97,27 @@ export function signingOrder<T extends Pick<FormRow, "formType" | "id">>(
 }
 
 /**
- * The forms one signing covers: those of one sitting (the first form's), at most one of each kind,
- * in signing order. Answers are keyed by question number, so forms from two sittings, or two medical
- * forms, are never signed together from one set of answers; the rest wait for their own sheet.
+ * The forms one signing covers: those of one sitting and one artist (the first form's), at most one
+ * of each kind, in signing order. Answers are keyed by question number, so forms from two sittings,
+ * or two medical forms, are never signed together from one set of answers; the rest wait for their
+ * own sheet. Forms whose sitting was deleted share no sitting, so the artist keeps two artists' forms
+ * apart, as forms.signForms requires.
  */
 export function oneSigning<
-  T extends Pick<FormRow, "formType" | "id" | "appointmentId">,
+  T extends Pick<FormRow, "formType" | "id" | "appointmentId"> & {
+    artistId?: string | null;
+  },
 >(forms: T[]): T[] {
   const ordered = signingOrder(forms);
   const sitting = ordered[0]?.appointmentId ?? null;
+  const artist = ordered[0]?.artistId ?? null;
   const kinds = new Set<string>();
   return ordered.filter(f => {
-    if ((f.appointmentId ?? null) !== sitting || kinds.has(f.formType))
+    if (
+      (f.appointmentId ?? null) !== sitting ||
+      (f.artistId ?? null) !== artist ||
+      kinds.has(f.formType)
+    )
       return false;
     kinds.add(f.formType);
     return true;
@@ -171,7 +184,40 @@ export function previousSigning(
   return candidates[0] ?? null;
 }
 
-/** The signature the server takes: a PNG data URL under 500,000 characters (forms.signForm). */
+/**
+ * What one signature sends to forms.signForms: every form of the signing, signed together or not at
+ * all. Only the medical forms' own questions are answered, and the photo choice is sent only when a
+ * consent form is there to keep it, the record the server stores for each form.
+ */
+export function signFormsInput(
+  forms: Pick<FormRow, "id" | "formType" | "content">[],
+  input: {
+    answers: Record<string, Answer>;
+    photo: boolean;
+    signature: string;
+  }
+): {
+  formIds: number[];
+  signature: string;
+  answers?: Record<string, Answer>;
+  photoPermission?: boolean;
+} {
+  const ordered = signingOrder(forms);
+  const ids = ordered.flatMap(f => questionsOf(f).map(q => q.id));
+  const answers = Object.fromEntries(
+    ids.filter(id => input.answers[id]).map(id => [id, input.answers[id]])
+  );
+  return {
+    formIds: ordered.map(f => f.id),
+    signature: input.signature,
+    ...(ids.length ? { answers } : {}),
+    ...(ordered.some(f => f.formType === "procedure_consent")
+      ? { photoPermission: input.photo }
+      : {}),
+  };
+}
+
+/** The signature the server takes: a PNG data URL under 500,000 characters (forms.signForms). */
 export const SIGNATURE_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 export const SIGNATURE_MAX = 500000;
 /** auth.updateProfile keeps a saved signature only under 50,000 characters. */

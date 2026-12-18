@@ -132,6 +132,8 @@ export const suppliersRouter = router({
                         : v.available
                           ? 1
                           : 0,
+                    // A public products.json gives only `available`: availability, not a count.
+                    stockExact: v.inventory_quantity !== undefined ? 1 : 0,
                   })
                   .where(
                     eq(schema.supplierProductVariants.id, existingVariant.id)
@@ -152,6 +154,8 @@ export const suppliersRouter = router({
                         : v.available
                           ? 1
                           : 0,
+                    // A public products.json gives only `available`: availability, not a count.
+                    stockExact: v.inventory_quantity !== undefined ? 1 : 0,
                     shopifyVariantId,
                   });
                 seenVariantIds.add(result.insertId);

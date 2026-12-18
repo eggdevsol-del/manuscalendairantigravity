@@ -12,11 +12,14 @@ export interface FormsSheetProps {
   appointmentId: number | null;
   artistName?: string | null;
   sittingLine?: string | null;
-  /** Called after a form is recorded, to refresh what shows the count. */
+  /** Called after the forms are recorded, to refresh what shows the count. */
   onSigned?: () => void;
 }
 
-/** The Forms sheet: the sitting's pending forms, read, answered and signed in one go. */
+/**
+ * The Forms sheet: every pending form of the sitting (consent, medical and any other the artist uses,
+ * such as Queensland's Form 9), each shown word for word, answered and signed together in one go.
+ */
 export function FormsSheet({
   open,
   onClose,

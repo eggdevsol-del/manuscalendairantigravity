@@ -20,6 +20,9 @@ import { flushHeld, readableError, useConfirmed } from "../useConfirmed";
 import { hoursWords } from "./scheduleEdit";
 import {
   SITTINGS_MAX,
+  bookNowBlock,
+  bookNowPatch,
+  bookNowWords,
   lengthMax,
   listProblem,
   patchService,
@@ -69,8 +72,11 @@ export function ServicesCard({
         services?: string | null;
         depositPercentage?: number | null;
         subscriptionTier?: string | null;
+        publicOpenings?: number | boolean | null;
       }
     | undefined;
+  // "Show my next openings" (Booking page card): booking a service now picks one of them
+  const openingsOn = !!Number(row?.publicOpenings ?? 0);
   const storedRaw = row?.services ?? null;
   const [list, setList] = useState<StoredService[] | null>(null);
   const listRef = useRef(list);
@@ -247,6 +253,7 @@ export function ServicesCard({
   const index = Math.min(sel, list.length - 1);
   const stored = list[index];
   const view = serviceView(stored);
+  const nowBlock = bookNowBlock(stored, openingsOn);
   const minutes = live.minutes ?? view.minutes;
   const priceCents = live.priceCents ?? view.priceCents;
   const quote = serviceQuote({
@@ -515,18 +522,18 @@ export function ServicesCard({
       <div className="tf-line tf-line--between tf-set-ctl">
         <span className="tf-grow">
           <span className="tf-set-lab" id={`${titleId}-now`}>
-            Clients can book this without a quote
+            Clients can book this now
           </span>
-          <span className="tf-cap tf-set-block">
-            {view.bookNow
-              ? "On. Booking without a quote is not open to clients yet, so for now they still send a request and you reply with a quote."
-              : "Off: clients send a request and you reply with a quote."}
+          <span className="tf-cap tf-set-block" id={`${titleId}-now-why`}>
+            {bookNowWords(view.bookNow, nowBlock)}
           </span>
         </span>
         <Toggle
           checked={view.bookNow}
           labelledBy={`${titleId}-now`}
-          onChange={on => patch({ bookNow: on })}
+          // turning it on needs the price shown, one sitting and openings on; it can always be turned off
+          disabled={!view.bookNow && !!nowBlock}
+          onChange={on => patch(bookNowPatch(on))}
         />
       </div>
       <div className="tf-set-svc-foot">

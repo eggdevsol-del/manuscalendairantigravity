@@ -12,6 +12,11 @@ const m = vi.hoisted(() => ({
   orders: [] as any[],
   rhythm: [] as any[],
   rates: [] as any[],
+  /** getShippingRates' zone flags; undefined fields are left out, as older answers did. */
+  zones: {} as { hasZones?: boolean; shipsToCountry?: boolean },
+  rateInputs: [] as any[],
+  ratesRefetch: vi.fn(),
+  productsRefetch: vi.fn(),
 }));
 const query = vi.hoisted(() => (data: () => unknown) => ({
   useQuery: () => ({
@@ -66,7 +71,15 @@ vi.mock("@/lib/trpc", () => ({
           refetch: vi.fn(),
         }),
       },
-      getSupplierProducts: query(() => m.products),
+      getSupplierProducts: {
+        useQuery: () => ({
+          data: m.products,
+          isLoading: false,
+          isSuccess: true,
+          error: null,
+          refetch: m.productsRefetch,
+        }),
+      },
       scrapeShopifyStore: {
         useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
       },
@@ -74,11 +87,22 @@ vi.mock("@/lib/trpc", () => ({
     supplierOrders: {
       getSupplierOrders: query(() => m.orders),
       getReorderRecommendations: query(() => m.rhythm),
-      getShippingRates: query(() => ({
-        rates: m.rates,
-        artistCountry: "AU",
-        artistCurrency: "AUD",
-      })),
+      getShippingRates: {
+        useQuery: (input: any) => {
+          m.rateInputs.push(input);
+          return {
+            data: {
+              rates: m.rates,
+              ...m.zones,
+              artistCountry: "AU",
+              artistCurrency: "AUD",
+            },
+            isLoading: false,
+            error: null,
+            refetch: m.ratesRefetch,
+          };
+        },
+      },
       getSupplierOrderStatus: query(() => ({
         success: false,
         status: "pending",
@@ -224,6 +248,10 @@ beforeEach(() => {
     },
   ];
   m.checkout = async () => created;
+  m.zones = {};
+  m.rateInputs = [];
+  m.ratesRefetch.mockReset();
+  m.productsRefetch.mockReset();
   sessionStorage.clear();
 });
 afterEach(() => {
@@ -422,6 +450,210 @@ describe("a supplier's catalogue", () => {
   it("sends a supplier that runs its own store to that store", () => {
     show("/supplies?supplier=3");
     expect(screen.getByText("Store supplier-7")).toBeTruthy();
+  });
+});
+
+describe("supplier checkout truth", () => {
+  const trayOf = () =>
+    screen
+      .getByRole("heading", { name: "Your tray" })
+      .closest("[class*=tf-sup-tray]") as HTMLElement;
+  const disabled = () =>
+    thumb().getAttribute("aria-disabled") === "true" ||
+    (thumb() as HTMLButtonElement).disabled;
+
+  it("asks for rates with the tray's subtotal", () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2 })
+    );
+    show("/supplies?supplier=1");
+    expect(m.rateInputs.at(-1)).toEqual({ supplierId: 1, subtotalCents: 7600 });
+  });
+
+  it("asks for rates again once the tray holds still, not on every change", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 41: 1 })
+    );
+    vi.useFakeTimers();
+    show("/supplies?supplier=1");
+    expect(m.rateInputs.at(-1)).toEqual({ supplierId: 1, subtotalCents: 4200 });
+    const bar = within(trayOf()).getByRole("slider", {
+      name: /Round Liner 3RL.*quantity/,
+    });
+    for (let step = 0; step < 3; step++)
+      await act(async () => {
+        fireEvent.keyDown(bar, { key: "ArrowRight" });
+        fireEvent.blur(bar);
+        vi.advanceTimersByTime(100);
+      });
+    // The tray already shows the new quantity; the server has not been asked yet.
+    expect(m.rateInputs.at(-1)).toEqual({ supplierId: 1, subtotalCents: 4200 });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(m.rateInputs.at(-1)).toEqual({
+      supplierId: 1,
+      subtotalCents: 16800,
+    });
+    const asked = new Set(m.rateInputs.map(input => input.subtotalCents));
+    expect([...asked].filter(cents => cents > 0)).toEqual([4200, 16800]);
+  });
+
+  it("says Free delivery when the supplier set up no delivery zones", () => {
+    m.rates = [];
+    m.zones = { hasZones: false, shipsToCountry: true };
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2 })
+    );
+    show("/supplies?supplier=1");
+    const tray = trayOf();
+    expect(within(tray).getByText("Free delivery")).toBeTruthy();
+    // A$76 + nothing for delivery + A$5 minimum fee
+    expect(
+      within(tray).getByRole("button", {
+        name: /Slide to check out, A\$81\.00/,
+      })
+    ).toBeTruthy();
+    expect(disabled()).toBe(false);
+  });
+
+  it("never says Free delivery while a rate costs something", () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2 })
+    );
+    m.zones = { hasZones: true, shipsToCountry: true };
+    show("/supplies?supplier=1");
+    expect(within(trayOf()).queryByText("Free delivery")).toBeNull();
+  });
+
+  it("says the supplier doesn't ship to AU and keeps checkout closed", () => {
+    m.rates = [];
+    m.zones = { hasZones: true, shipsToCountry: false };
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2 })
+    );
+    show("/supplies?supplier=1");
+    const tray = trayOf();
+    expect(within(tray).getByText("Doesn’t ship to AU")).toBeTruthy();
+    expect(
+      within(tray).getByText(/Northside Supply doesn’t ship to AU\./)
+    ).toBeTruthy();
+    expect(within(tray).queryByText("Free delivery")).toBeNull();
+    expect(disabled()).toBe(true);
+  });
+
+  it("shows 'In stock' for availability and 'N left' for an exact count", () => {
+    m.products = [
+      {
+        ...products[0],
+        variants: [{ ...products[0].variants[0], stockExact: 1 }],
+      },
+      {
+        ...products[1],
+        variants: [
+          { ...products[1].variants[0], inventoryCount: 1, stockExact: 0 },
+        ],
+      },
+    ];
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 1, 41: 12 })
+    );
+    show("/supplies?supplier=1");
+    const tray = trayOf();
+    expect(within(tray).getByText("3 left")).toBeTruthy();
+    expect(within(tray).getByText("In stock")).toBeTruthy();
+    // the available-only line keeps all 12: it is not cut to the stored 1
+    expect(
+      JSON.parse(sessionStorage.getItem("tattoi-supply-basket:mara:1")!)
+    ).toEqual({ 11: 1, 41: 12 });
+  });
+
+  it("orders again at the full quantity where the supplier shares only availability", () => {
+    m.products = products.map(p => ({
+      ...p,
+      variants: p.variants.map(v => ({
+        ...v,
+        inventoryCount: 1,
+        stockExact: 0,
+      })),
+    }));
+    m.orders = [order(12, 20)];
+    show("/supplies?supplier=1");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add 7 to your tray, A$274.00" })
+    );
+    expect(
+      JSON.parse(sessionStorage.getItem("tattoi-supply-basket:mara:1")!)
+    ).toEqual({ 11: 5, 41: 2 });
+  });
+
+  it("refreshes delivery and stock when checkout says something changed", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2 })
+    );
+    m.checkout = async () => {
+      throw Object.assign(
+        new Error("That delivery option no longer applies. Choose another."),
+        { data: { code: "CONFLICT" } }
+      );
+    };
+    show("/supplies?supplier=1");
+    await act(async () => {
+      fireEvent.keyDown(thumb(), { key: "Enter" });
+    });
+    expect(
+      (
+        await screen.findAllByText(
+          "That delivery option no longer applies. Choose another."
+        )
+      ).length
+    ).toBeGreaterThan(0);
+    expect(m.ratesRefetch).toHaveBeenCalled();
+    expect(m.productsRefetch).toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("names the delivery rate checkout charged at the review", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2 })
+    );
+    m.checkout = async () => ({ ...created, shippingRateName: "Standard" });
+    show("/supplies?supplier=1");
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.keyDown(thumb(), { key: "Enter" });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    const sheet = screen.getByRole("dialog", {
+      name: "Order from Northside Supply",
+    });
+    expect(within(sheet).getByText("Shipping, Standard")).toBeTruthy();
+  });
+
+  it("lists a closed checkout as closed, with nothing charged, and never in flight", () => {
+    m.orders = [
+      order(20, 0.01, { status: "abandoned", shopifyDraftOrderId: null }),
+      order(12, 3),
+    ];
+    show("/supplies");
+    expect(
+      screen.getByText("Checkout closed · Nothing was charged")
+    ).toBeTruthy();
+    // the status card looks past it to the recent payment
+    expect(
+      (document.querySelector(".tf-sup-flight") as HTMLElement | null)
+        ?.textContent
+    ).not.toMatch(/Checkout/);
   });
 });
 

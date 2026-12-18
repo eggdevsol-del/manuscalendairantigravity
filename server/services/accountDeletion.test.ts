@@ -619,6 +619,28 @@ describe("deleteAccount", () => {
     });
   });
 
+  it("counts only supplier checkouts that can still be paid, so dead ones never block", async () => {
+    const before = Date.now();
+    await deleteAccount("u1");
+    const supplier = fixture.counted.filter(
+      c => c.table === schema.supplierOrders
+    );
+    expect(supplier).toHaveLength(1);
+    const { sql: where, params } = supplier[0].where;
+    expect(where).toContain(`${columnSql(schema.supplierOrders.status)} = ?`);
+    expect(where).toContain(
+      `${columnSql(schema.supplierOrders.createdAt)} > ?`
+    );
+    expect(params).toContain("pending");
+    expect(params).not.toContain("abandoned");
+    // drizzle sends a timestamp as "YYYY-MM-DD HH:MM:SS.mmm" in UTC.
+    const since = params
+      .filter(p => typeof p === "string" && /^\d{4}-\d\d-\d\d /.test(p))
+      .map(p => Date.parse(String(p).replace(" ", "T") + "Z"))[0];
+    expect(before - since).toBeGreaterThanOrEqual(24 * 3600_000 - 5);
+    expect(before - since).toBeLessThan(24 * 3600_000 + 60_000);
+  });
+
   it("will not run twice on the same account", async () => {
     await deleteAccount("u1");
     await expect(deleteAccount("u1")).rejects.toMatchObject({

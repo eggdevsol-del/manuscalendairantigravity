@@ -7,9 +7,11 @@ import { careArcs, careOf, steps } from "./aftercare";
 import {
   boldRuns,
   formLines,
+  formTitle,
   oneSigning,
   previousSigning,
   questionsOf,
+  signFormsInput,
   signingOrder,
   validSignature,
   type FormRow,
@@ -198,6 +200,85 @@ describe("one signing", () => {
         f(6, "procedure_consent", 502),
       ]).map(x => x.id)
     ).toEqual([3, 4]);
+  });
+  it("keeps two artists' forms apart when their sittings were deleted", () => {
+    const f = (id: number, formType: string, artistId: string) => ({
+      id,
+      formType,
+      appointmentId: null,
+      artistId,
+    });
+    const orphans = [
+      f(11, "medical_release", "kai"),
+      f(12, "procedure_consent", "mia"),
+      f(13, "medical_release", "mia"),
+      f(14, "procedure_consent", "kai"),
+    ];
+    expect(oneSigning(orphans).map(x => x.id)).toEqual([11, 14]);
+    // once Kai's are signed, Mia's are the next signing
+    expect(
+      oneSigning(orphans.filter(o => o.artistId === "mia")).map(x => x.id)
+    ).toEqual([13, 12]);
+  });
+});
+
+describe("signing together", () => {
+  const nine = (p: Partial<FormRow> = {}): FormRow => ({
+    id: 3,
+    formType: "form_9",
+    title: "",
+    content: "I am over 18.",
+    status: "pending",
+    appointmentId: 502,
+    artistId: "kai",
+    ...p,
+  });
+  const all = {
+    answers: {
+      "1": "no",
+      "2": "yes",
+      "3": "no",
+      "4": "no",
+      "5": "no",
+      "9": "yes",
+    } as const,
+    photo: true,
+    signature: "data:image/png;base64,aGVsbG8=",
+  };
+
+  it("sends every form's id in one call, medical first, with only the medical questions' answers", () => {
+    expect(signFormsInput([nine(), con(), med()], all)).toEqual({
+      formIds: [2, 1, 3],
+      signature: "data:image/png;base64,aGVsbG8=",
+      answers: { "1": "no", "2": "yes", "3": "no", "4": "no", "5": "no" },
+      photoPermission: true,
+    });
+  });
+
+  it("sends the photo choice only with a consent form, and answers only with a medical form", () => {
+    expect(signFormsInput([med()], { ...all, photo: false })).toEqual({
+      formIds: [2],
+      signature: all.signature,
+      answers: { "1": "no", "2": "yes", "3": "no", "4": "no", "5": "no" },
+    });
+    expect(signFormsInput([con(), nine()], { ...all, photo: false })).toEqual({
+      formIds: [1, 3],
+      signature: all.signature,
+      photoPermission: false,
+    });
+  });
+
+  it("leaves an unanswered question out, for the server to refuse", () => {
+    expect(
+      signFormsInput([med()], { ...all, answers: { "1": "no" } }).answers
+    ).toEqual({ "1": "no" });
+  });
+
+  it("names a Form 9 that has no title of its own", () => {
+    expect(formTitle(nine())).toBe("Form 9");
+    expect(formTitle(nine({ title: "**Form 9** (Queensland)" }))).toBe(
+      "Form 9 (Queensland)"
+    );
   });
 });
 

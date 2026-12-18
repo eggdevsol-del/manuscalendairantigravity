@@ -1,4 +1,5 @@
 import { usePractice } from "@/features/practice/PracticeContext";
+import { keepPreviousData } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Redirect, useSearch } from "wouter";
 import { trpc } from "@/lib/trpc";
@@ -7,12 +8,7 @@ import { getAssetUrl } from "@/lib/assets";
 import { DotsCheckout } from "@/components/ui/ssot/DotsCheckout";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { Action, Panel, Status } from "../design/primitives";
-import {
-  countsStock,
-  fromLastOrder,
-  type StoreProduct,
-  type StoreVariant,
-} from "../design/supplyStore";
+import { fromLastOrder } from "../design/supplyStore";
 import { useChairDays } from "../components/SupplyStore";
 import {
   Button,
@@ -47,12 +43,15 @@ import {
   orderAgainLines,
   orderInFlight,
   plural,
+  stockCap,
   subtotalOf,
   suppliesFigure,
   supplyMoney,
   trayLines,
   type SupplyFigure,
   type SupplyOrder,
+  type SupplyProduct,
+  type SupplyVariant,
 } from "../flow/supplies";
 import "../flow/supplies/supplies.css";
 
@@ -80,6 +79,31 @@ function SuppliesHead({ figure }: { figure: SupplyFigure }) {
 function useChairHours() {
   const days = useChairDays();
   return days ? days.slice(0, 14).reduce((n, d) => n + d.hours, 0) : null;
+}
+
+/** How long the tray's subtotal holds still before delivery rates are asked for again. */
+const RATES_SETTLE_MS = 600;
+
+/**
+ * The tray's subtotal for the delivery rates query: taken at once when a tray is first restored
+ * (or the supplier changes), then only after it has held still for RATES_SETTLE_MS, so a run of
+ * quantity changes asks the server once.
+ */
+function useSettledSubtotal(cents: number, key: string, ready: boolean) {
+  const [settled, setSettled] = useState<{ key: string; cents: number } | null>(
+    null
+  );
+  const held = settled && settled.key === key ? settled.cents : null;
+  useEffect(() => {
+    if (!ready || held === cents) return;
+    if (held === null) {
+      setSettled({ key, cents });
+      return;
+    }
+    const timer = setTimeout(() => setSettled({ key, cents }), RATES_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [cents, key, ready, held]);
+  return held ?? cents;
 }
 
 const newest = (orders: SupplyOrder[]) =>
@@ -303,8 +327,8 @@ function Directory() {
           >
             <h2 className="tf-h">Import a supplier catalogue</h2>
             <p className="tf-sub">
-              Imported stock shows only whether each option is available from
-              the supplier, not how many they hold.
+              Imported stock limits orders only where the store shares exact
+              counts. Otherwise it shows only whether each option is available.
             </p>
             <TextField
               label="Store URL"
@@ -359,10 +383,15 @@ type ApiProduct = {
     title: string;
     priceCents: number;
     inventoryCount: number;
+    /** 1 when the import gave an exact count; 0 when the count only says available or not. */
+    stockExact?: number | null;
   }[];
 };
-/** The catalogue as the store shows it: every option with its current price and stock. */
-const toStoreProduct = (p: ApiProduct): StoreProduct => ({
+/**
+ * The catalogue as the store shows it: every option with its current price and stock. The server always
+ * sends stockExact; sample data without it is read as exact, so its counts still hold.
+ */
+const toStoreProduct = (p: ApiProduct): SupplyProduct => ({
   id: p.id,
   title: p.title.trim(),
   category: p.category,
@@ -372,6 +401,7 @@ const toStoreProduct = (p: ApiProduct): StoreProduct => ({
     name: v.title,
     priceCents: v.priceCents,
     stock: v.inventoryCount,
+    exact: v.stockExact == null ? true : v.stockExact === 1,
   })),
 });
 
@@ -387,7 +417,7 @@ function Catalogue({ id }: { id: number }) {
   const [restoredKey, setRestoredKey] = useState("");
   const [stockAdjusted, setStockAdjusted] = useState(false);
   const [selected, setSelected] = useState<{
-    product: StoreProduct;
+    product: SupplyProduct;
     variantId: number | null;
   } | null>(null);
   const [shipping, setShipping] = useState<string | null>(null);
@@ -432,8 +462,7 @@ function Catalogue({ id }: { id: number }) {
     }
   }, [basketKey, restoredKey, quantities]);
 
-  const products: StoreProduct[] = (query.data || []).map(toStoreProduct);
-  const counts = countsStock(products);
+  const products: SupplyProduct[] = (query.data || []).map(toStoreProduct);
   // A saved tray is checked against today's catalogue once both are in.
   useEffect(() => {
     if (!query.data || restoredKey !== basketKey) return;
@@ -454,9 +483,22 @@ function Catalogue({ id }: { id: number }) {
         : false,
   });
   const rhythm = trpc.supplierOrders.getReorderRecommendations.useQuery();
-  const rates = trpc.supplierOrders.getShippingRates.useQuery({
-    supplierId: id,
-  });
+  const traySubtotal =
+    restoredKey === basketKey
+      ? subtotalOf(trayLines(products, quantities).filter(l => l.quantity > 0))
+      : 0;
+  // The subtotal picks the rates checkout will accept. The tray filters the rates itself as
+  // quantities move, so the server is asked again only once the tray settles, not on every change;
+  // the last answer stays up while a new one loads, and checkout re-checks the rate it is sent.
+  const ratesSubtotal = useSettledSubtotal(
+    traySubtotal,
+    basketKey,
+    restoredKey === basketKey
+  );
+  const rates = trpc.supplierOrders.getShippingRates.useQuery(
+    { supplierId: id, subtotalCents: ratesSubtotal },
+    { placeholderData: keepPreviousData }
+  );
   const chairHours = useChairHours();
   const create = trpc.supplierOrders.createSupplierCheckout.useMutation();
   const [created, setCreated] = useState<Created | null>(null);
@@ -465,8 +507,16 @@ function Catalogue({ id }: { id: number }) {
   const mine = newest(
     ((orders.data || []) as SupplyOrder[]).filter(o => o.supplierId === id)
   );
+  // Order again is limited only by exact counts: an option that is just available takes the whole quantity.
   const last = orders.data
-    ? fromLastOrder(orders.data as SupplyOrder[], id, products)
+    ? fromLastOrder(
+        orders.data as SupplyOrder[],
+        id,
+        products.map(p => ({
+          ...p,
+          variants: p.variants.map(v => ({ ...v, stock: stockCap(v) })),
+        }))
+      )
     : null;
   const usual = rhythm.data?.find(r => r.supplierId === id) ?? null;
   const flight = orderInFlight(mine, id, now, closed);
@@ -572,7 +622,7 @@ function Catalogue({ id }: { id: number }) {
     last &&
     flight?.id !== last.order.id &&
     !last.lines.every(l => (quantities[l.variant.id] || 0) >= l.quantity);
-  const inTrayOf = (p: StoreProduct) =>
+  const inTrayOf = (p: SupplyProduct) =>
     p.variants.reduce((n, v) => n + (quantities[v.id] || 0), 0);
   const photo = (item: SupplyOrder["items"][number]) =>
     (
@@ -627,8 +677,10 @@ function Catalogue({ id }: { id: number }) {
             currency={currency}
             caption={traySource ?? `At today’s prices from ${name}`}
             lines={lines}
-            counts={counts}
             rates={rates.data?.rates ?? null}
+            hasZones={rates.data?.hasZones ?? null}
+            shipsToCountry={rates.data?.shipsToCountry ?? null}
+            artistCountry={rates.data?.artistCountry ?? null}
             ratesLoading={rates.isLoading}
             ratesError={!!rates.error}
             onRetryRates={() => void rates.refetch()}
@@ -643,17 +695,35 @@ function Catalogue({ id }: { id: number }) {
               if (product) setSelected({ product, variantId });
             }}
             onCheckout={async shippingRateName => {
-              const data = await create.mutateAsync({
-                supplierId: id,
-                items: inOrder.map(({ productId, variantId, quantity }) => ({
-                  productId,
-                  variantId,
-                  quantity,
-                })),
-                shippingRateName,
-              });
-              setCreated(data);
-              return { ok: true };
+              try {
+                const data = await create.mutateAsync({
+                  supplierId: id,
+                  items: inOrder.map(({ productId, variantId, quantity }) => ({
+                    productId,
+                    variantId,
+                    quantity,
+                  })),
+                  shippingRateName,
+                });
+                setCreated(data);
+                return { ok: true };
+              } catch (error) {
+                // Stock or delivery moved since the tray loaded: show today's, and say what changed.
+                const code = (error as { data?: { code?: string } } | null)
+                  ?.data?.code;
+                if (code === "CONFLICT") {
+                  setShipping(null);
+                  void rates.refetch();
+                  void query.refetch();
+                }
+                return {
+                  ok: false,
+                  error:
+                    error instanceof Error && error.message
+                      ? error.message
+                      : "Checkout couldn’t open. Try again.",
+                };
+              }
             }}
             afterCheckout={() => setCheckout(true)}
           />
@@ -700,10 +770,10 @@ function Catalogue({ id }: { id: number }) {
         product={selected?.product ?? null}
         variantId={selected?.variantId}
         supplierName={name}
+        passesOrders={!!supplier.data?.merchantId}
         currency={currency}
-        counts={counts}
         inTray={variantId => quantities[variantId] || 0}
-        onSet={(variant: StoreVariant, quantity: number) => {
+        onSet={(variant: SupplyVariant, quantity: number) => {
           const title = selected?.product.title ?? "Item";
           const had = quantities[variant.id] || 0;
           change(
@@ -756,6 +826,8 @@ type Created = {
   subtotalCents: number;
   platformFeeCents: number;
   shippingCents: number;
+  /** The supplier's rate checkout charged, or null when they charge nothing for delivery. */
+  shippingRateName?: string | null;
   totalCents: number;
   currency: string;
   exchangeRate: number;
@@ -874,8 +946,16 @@ function SupplyCheckout({
                   <dd>{supplyMoney(data.subtotalCents, data.currency)}</dd>
                 </div>
                 <div>
-                  <dt>Shipping</dt>
-                  <dd>{supplyMoney(data.shippingCents, data.currency)}</dd>
+                  <dt>
+                    {data.shippingRateName
+                      ? `Shipping, ${data.shippingRateName}`
+                      : "Shipping"}
+                  </dt>
+                  <dd>
+                    {data.shippingCents
+                      ? supplyMoney(data.shippingCents, data.currency)
+                      : "Free delivery"}
+                  </dd>
                 </div>
                 <div>
                   <dt>{feeLabel(data.currency)}</dt>

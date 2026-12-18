@@ -1,4 +1,11 @@
-import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Button, Check, StatusLine, Toggle } from "../controls";
@@ -17,6 +24,7 @@ import {
   questionsOf,
   SAVED_SIGNATURE_MAX,
   signedData,
+  signFormsInput,
   signingOrder,
   validSignature,
   type Answer,
@@ -207,8 +215,8 @@ type Mode = "same" | "full" | "changed";
 /**
  * The Forms sheet's content: the artist's forms word for word, the medical questions answered with
  * Yes or No, one tick for having read them, an optional photo-sharing switch and one signature for
- * both. The server signs forms one at a time (forms.signForm), so if one is refused the other may
- * already be signed: the sheet says exactly which, and trying again signs only what is left.
+ * every form. One call signs every pending form of the sitting together (forms.signForms), so either
+ * all of them are signed or none is: a refusal leaves nothing half signed, and the sheet says so.
  */
 export function FormsSigning({
   pendingForms,
@@ -223,15 +231,12 @@ export function FormsSigning({
   const reduced = useReducedMotion();
   const me = trpc.auth.me.useQuery();
   const history = trpc.clientProfile.getConsentForms.useQuery();
-  const sign = trpc.forms.signForm.useMutation();
+  const sign = trpc.forms.signForms.useMutation();
   const saveSignature = trpc.auth.updateProfile.useMutation();
   const utils = trpc.useUtils();
 
   const [signedNow, setSignedNow] = useState<number[]>([]);
-  const titles = useRef<Record<number, string>>({});
-  const [failed, setFailed] = useState<{ id: number; message: string } | null>(
-    null
-  );
+  const [failed, setFailed] = useState<{ message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
   const [read, setRead] = useState(false);
@@ -270,6 +275,13 @@ export function FormsSigning({
       ),
     [pendingForms, signedNow]
   );
+  // a form added since the tick was given has not been read: tick again for the forms shown now. The
+  // refusal that brought it in has done its work, so it no longer asks the client to refresh.
+  const pendingKey = pending.map(f => f.id).join(",");
+  useEffect(() => {
+    setRead(false);
+    setFailed(null);
+  }, [pendingKey]);
   const medical = pending.find(f => f.formType === "medical_release");
   const consent = pending.find(f => f.formType === "procedure_consent");
   // any other form the artist attached is shown word for word too: nothing is signed unseen
@@ -325,31 +337,17 @@ export function FormsSigning({
     const order = signingOrder(pending);
     const content =
       order.find(f => f.formType === "medical_release")?.content ?? null;
-    for (const form of order) {
-      try {
-        await sign.mutateAsync({
-          formId: form.id,
-          signature: input.signature,
-          ...(form.formType === "medical_release"
-            ? {
-                answers: Object.fromEntries(
-                  questionsOf(form).map(q => [q.id, input.answers[q.id]])
-                ),
-              }
-            : {}),
-          ...(form.formType === "procedure_consent"
-            ? { photoPermission: input.photo }
-            : {}),
-        });
-        titles.current[form.id] = formTitle(form);
-        setSignedNow(ids => [...ids, form.id]);
-      } catch (e) {
-        setFailed({ id: form.id, message: readableError(e) });
-        setBusy(false);
-        refresh();
-        return;
-      }
+    try {
+      await sign.mutateAsync(signFormsInput(order, input));
+    } catch (e) {
+      setFailed({ message: readableError(e) });
+      setBusy(false);
+      // the forms may have changed or been signed elsewhere: every list that shows them refetches,
+      // so the sheet and the page under it show what is pending now
+      invalidateAll();
+      return;
     }
+    setSignedNow(ids => [...ids, ...order.map(f => f.id)]);
     if (keep && !useSaved && input.signature.length <= SAVED_SIGNATURE_MAX)
       saveSignature.mutate(
         { savedSignature: input.signature },
@@ -359,16 +357,15 @@ export function FormsSigning({
     setBusy(false);
     refresh();
   }
+  function invalidateAll() {
+    void utils.appointments.invalidate();
+    void utils.forms.invalidate();
+    void utils.clientProfile.invalidate();
+    void utils.projects.invalidate();
+    void utils.dashboard.invalidate();
+  }
   function refresh() {
-    [0, 600, 1500].forEach(delay =>
-      setTimeout(() => {
-        void utils.appointments.invalidate();
-        void utils.forms.invalidate();
-        void utils.clientProfile.invalidate();
-        void utils.projects.invalidate();
-        void utils.dashboard.invalidate();
-      }, delay)
-    );
+    [0, 600, 1500].forEach(delay => setTimeout(invalidateAll, delay));
     onSuccess?.();
   }
 
@@ -464,32 +461,27 @@ export function FormsSigning({
     );
   }
 
-  const partial = failed
-    ? (() => {
-        const ok = signedNow.map(id => titles.current[id]).filter(Boolean);
-        const bad =
-          pendingForms.find(f => f.id === failed.id) ??
-          pending.find(f => f.id === failed.id);
-        return (
-          <div className="tf-mb-why tf-mb-why--bad" role="alert">
-            <span className="tf-mb-ico" aria-hidden="true">
-              <Icon name="alert" size={20} />
-            </span>
-            <div className="tf-grow">
-              <p>
-                {ok.length ? `${ok.join(" and ")} is signed. ` : ""}
-                {bad ? formTitle(bad) : "A form"} was not signed:{" "}
-                {failed.message}
-              </p>
-              <p className="tf-cap">
-                Each form is signed on its own, so trying again signs only what
-                is left.
-              </p>
-            </div>
-          </div>
-        );
-      })()
-    : null;
+  const partial = failed ? (
+    <div className="tf-mb-why tf-mb-why--bad" role="alert">
+      <span className="tf-mb-ico" aria-hidden="true">
+        <Icon name="alert" size={20} />
+      </span>
+      <div className="tf-grow">
+        <p>
+          {pending.length > 1
+            ? "Nothing was signed"
+            : "The form was not signed"}
+          : {failed.message}
+        </p>
+        {pending.length > 1 ? (
+          <p className="tf-cap">
+            Your forms are signed together, so none is signed until all of them
+            are.
+          </p>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
 
   /* ----------------------------------------------------------- later sittings: nothing changed */
   if (shown === "same" && previous) {
@@ -824,7 +816,6 @@ export function FormsSigning({
               const png = signature ?? signaturePng(ink, name);
               if (!validSignature(png)) {
                 setFailed({
-                  id: pending[0].id,
                   message:
                     "The signature could not be read. Clear it and sign again.",
                 });

@@ -9,15 +9,15 @@ import {
   SERVICE_DURATION_MAX,
   SERVICE_SITTINGS_MAX,
   newSettingsIssues,
-  serviceBookNow,
   servicesIssues,
 } from "@shared/settingsSchemas";
+import { BOOK_NOW_KEY, serviceBooksNow } from "@shared/publicServices";
 import { formatAudShort } from "../money";
 
 /**
  * The Services card's edits on the stored list (artistSettings.services, JSON text). Each service is
  * { name, duration (minutes), price (dollars, as the public page and the Quote sheet read it),
- * description, sittings, showInFunnel, showPrice, bookNow, ...anything else }. The list is saved whole, so an edit
+ * description, sittings, showInFunnel, showPrice, bookNowLive, ...anything else }. The list is saved whole, so an edit
  * changes only the fields touched and every other field of every service goes back as it came.
  */
 export type StoredService = {
@@ -29,8 +29,10 @@ export type StoredService = {
   showInFunnel?: unknown;
   /** The public page shows its price, length and sittings. Only true counts; absent means hidden. */
   showPrice?: unknown;
-  /** Clients may book it without a quote. Absent means off; stored only until booking without a
-   *  quote opens to clients. */
+  /** "Clients can book this now" (BOOK_NOW_KEY). Absent means off. Honoured only with the price shown,
+   *  one sitting, and the artist's openings on (shared/publicServices bookableService). */
+  bookNowLive?: unknown;
+  /** An older switch saved while clients still sent a request: kept as it came, never honoured. */
   bookNow?: unknown;
   [key: string]: unknown;
 };
@@ -69,7 +71,7 @@ export function serviceView(s: StoredService) {
     shown: s.showInFunnel !== false,
     /** Read as the server reads it (shared/publicServices): only true shows the price. */
     priceShown: s.showPrice === true,
-    bookNow: serviceBookNow(s),
+    bookNow: serviceBooksNow(s),
   };
 }
 
@@ -192,4 +194,46 @@ export function lengthMax(minutes: number): number {
   if (minutes < 480) return 480;
   if (minutes <= 720) return 720;
   return Math.min(DURATION_MAX, Math.ceil(minutes / 60) * 60);
+}
+
+/** The patch that turns "Clients can book this now" on or off: only its own key is written. */
+export function bookNowPatch(on: boolean): Partial<StoredService> {
+  return { [BOOK_NOW_KEY]: on };
+}
+
+/** What keeps "Clients can book this now" from working, in the order the artist would fix it. */
+export type BookNowBlock = "price" | "sittings" | "openings" | null;
+
+/**
+ * Why clients cannot book this service now, or null when they can: booking without a quote needs the
+ * price shown (strictly true), a single sitting, and "Show my next openings" on, as the server reads
+ * them (bookableService, publicOpenings). The length and price limits are the server's too.
+ */
+export function bookNowBlock(
+  service: Pick<StoredService, "showPrice" | "sittings">,
+  openingsOn: boolean
+): BookNowBlock {
+  if (service.showPrice !== true) return "price";
+  if ((service.sittings ?? 1) !== 1) return "sittings";
+  if (!openingsOn) return "openings";
+  return null;
+}
+
+/** The toggle's caption: what clients get, or what is missing first. */
+export function bookNowWords(on: boolean, block: BookNowBlock): string {
+  if (block === "price")
+    return on
+      ? "Off for clients until the price is shown on your page."
+      : "Show the price on your page first.";
+  if (block === "sittings")
+    return on
+      ? "Off for clients: only a single sitting can be booked without a quote."
+      : "Only a single sitting can be booked without a quote.";
+  if (block === "openings")
+    return on
+      ? "Off for clients until Show my next openings is on, under Booking page."
+      : "Turn on Show my next openings, under Booking page, first.";
+  return on
+    ? "On: signed-in clients pick one of your openings and pay the deposit. The time is held for 15 minutes while they pay."
+    : "Off: clients send a request and you reply with a quote.";
 }
