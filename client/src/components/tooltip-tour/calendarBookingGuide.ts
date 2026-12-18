@@ -11,7 +11,7 @@ export const CALENDAR_BOOKING_GUIDE: TourDefinition = {
     {
       targetId: 'css:#bottom-nav a[href="/conversations"]',
       title: "Open Messages, then choose your client",
-      body: "Open the client’s conversation, tap the three-dot Conversation tools button, then select Book in. If they want to use a promotion, choose Book with this offer so its rules carry into the booking.",
+      body: "Open the client’s conversation, tap Conversation tools (the info button at the top right), then select Book in. If they want to use a promotion, choose Book with and the offer’s name so its rules carry into the booking.",
     },
     {
       targetId: 'css:#bottom-nav a[href="/conversations"]',

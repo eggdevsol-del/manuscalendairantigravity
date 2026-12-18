@@ -1,0 +1,1306 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation, useSearch } from "wouter";
+import { trpc } from "@/lib/trpc";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { messagePreview } from "../../data/messagePresentation";
+import {
+  SessionPlanCheckoutSheet,
+  BalanceCheckoutSheet,
+} from "../../pages/Checkout";
+import {
+  Button,
+  Card,
+  IconButton,
+  StatusLine,
+  Steps,
+  TextField,
+  Toggle,
+} from "../controls";
+import { cx } from "../cx";
+import { Figure, Money } from "../Figure";
+import { FlowScreen } from "../FlowScreen";
+import { Icon, type IconName } from "../icons";
+import { formatAud } from "../money";
+import { Photo } from "../Photo";
+import { AvatarOrb, Ring } from "../Ring";
+import { SplitBar } from "../SplitBar";
+import { toast } from "../Toast";
+import { readableError } from "../useConfirmed";
+import { AftercareSheet } from "./AftercareSheet";
+import { careOf } from "./aftercare";
+import { FormsSheet } from "./FormsSheet";
+import {
+  amount,
+  balanceDue,
+  bookingFee,
+  bookingSteps,
+  depositDue,
+  artistWord,
+  capital,
+  firstName,
+  isUnconfirmed,
+  fmtDay,
+  fmtWhen,
+  gatherBookings,
+  headline,
+  paidOf,
+  pickFocus,
+  sittingOf,
+  sittingSteps,
+  statusWords,
+  waitFor,
+  type Booking,
+  type ClientPlan,
+  type ClientSitting,
+  type WaitEntry,
+} from "./bookingView";
+import { PAYING_EVENT, isBalancePaying, markBalancePaying } from "./payingMark";
+import "./client.css";
+
+type Sheet =
+  | { kind: "forms"; sitting: ClientSitting }
+  | { kind: "care"; sitting: ClientSitting }
+  | { kind: "deposit"; planId: number; conversationId: number }
+  | { kind: "balance"; sitting: ClientSitting }
+  | null;
+
+const GONE = ["cancelled", "no-show"];
+const useNow = () => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+};
+
+/* ---------------------------------------------------------------- pieces */
+function RingTile({
+  title,
+  sub,
+  said,
+  value,
+  label,
+  glyph,
+  onClick,
+}: {
+  title: string;
+  sub: ReactNode;
+  said?: string;
+  value: number;
+  label?: string;
+  glyph?: IconName;
+  onClick?: () => void;
+}) {
+  const inner = (
+    <>
+      <Ring
+        value={value}
+        size={68}
+        tone="paid"
+        label={glyph ? undefined : label}
+        title={title}
+      >
+        {glyph ? (
+          <span className="tf-mb-ring-glyph" aria-hidden="true">
+            <Icon name={glyph} size={22} />
+          </span>
+        ) : undefined}
+      </Ring>
+      <span className="tf-mb-ring-title">{title}</span>
+      <span className="tf-mb-ring-sub">{sub}</span>
+    </>
+  );
+  return onClick ? (
+    <Card
+      tight
+      className="tf-mb-ring"
+      onClick={onClick}
+      aria-label={`${title}, ${said ?? sub}`}
+    >
+      {inner}
+    </Card>
+  ) : (
+    <Card tight className="tf-mb-ring is-idle">
+      {inner}
+    </Card>
+  );
+}
+
+function Group({
+  id,
+  icon,
+  title,
+  sub,
+  dot,
+  open,
+  onToggle,
+  children,
+}: {
+  id: string;
+  icon: IconName;
+  title: string;
+  sub: ReactNode;
+  dot?: "paid" | "waiting" | "attention" | null;
+  open: string | null;
+  onToggle: (id: string) => void;
+  children: ReactNode;
+}) {
+  const isOpen = open === id;
+  const body = `tf-mb-group-${id}`;
+  return (
+    <section
+      className={cx(
+        "tf-card tf-card--flush tf-mb-group",
+        isOpen && "is-open",
+        open && !isOpen && "is-dim"
+      )}
+      data-group={id}
+    >
+      <button
+        type="button"
+        className="tf-mb-group-head"
+        aria-expanded={isOpen}
+        aria-controls={body}
+        onClick={() => onToggle(id)}
+      >
+        <span className="tf-mb-ico" aria-hidden="true">
+          <Icon name={icon} size={20} />
+        </span>
+        <span className="tf-mb-group-main">
+          <span className="tf-mb-group-title">
+            {title}
+            {dot ? (
+              <i className={`tf-dot tf-dot--${dot}`} aria-hidden="true" />
+            ) : null}
+          </span>
+          <span className={cx("tf-mb-group-sub", !isOpen && "tf-clip")}>
+            {sub}
+          </span>
+        </span>
+        <span className="tf-mb-chev" aria-hidden="true">
+          <Icon name="down" size={18} />
+        </span>
+      </button>
+      {isOpen ? (
+        <div className="tf-mb-group-body" id={body}>
+          {children}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function sittingMoneyText(s: ClientSitting, pendingPlan: boolean): string {
+  if (s.status === "cancelled") return "Cancelled";
+  if (s.status === "no-show") return "Missed";
+  if (pendingPlan) return `${amount(s.estimateCents)}, deposit to hold it`;
+  if (isUnconfirmed(s)) return `${amount(s.estimateCents)}, not confirmed yet`;
+  if (s.balanceDueCents === 0) return `${amount(s.estimateCents)} paid`;
+  if (s.status === "completed") return `${amount(s.balanceDueCents)} to pay`;
+  return `${amount(s.amountPaidCents)} paid, ${amount(s.balanceDueCents)} on the day`;
+}
+
+/* ---------------------------------------------------------------- the screen */
+/**
+ * My booking: the client's home. One booking is in focus, chosen from all their bookings with every
+ * artist (what owes money first, then a quote, the next sitting, healing, a request); the others sit in
+ * a quiet list below, with the way to all bookings, vouchers, purchases, earlier-time offers and Discover.
+ * The figure, the steps and the three rings say where it is up to; the one Next card says what to do.
+ */
+export function MyBooking() {
+  const { user } = useAuth();
+  const now = useNow();
+  const search = useSearch();
+  const [, go] = useLocation();
+  const qs = new URLSearchParams(search);
+  const wanted = qs.get("booking");
+  // a balance paid by card on this device, waiting for the server (see payingMark.ts)
+  const [payingTick, setPayingTick] = useState(0);
+  const [payingNow, setPayingNow] = useState(false);
+  useEffect(() => {
+    const on = () => setPayingTick(n => n + 1);
+    window.addEventListener(PAYING_EVENT, on);
+    return () => window.removeEventListener(PAYING_EVENT, on);
+  }, []);
+
+  const upcoming = trpc.appointments.getClientBookings.useQuery(
+    { tab: "upcoming" },
+    { refetchInterval: payingNow ? 4000 : false }
+  );
+  const past = trpc.appointments.getClientBookings.useQuery({ tab: "past" });
+  const plans = trpc.sessionPlans.getByClient.useQuery();
+  const conversations = trpc.conversations.list.useQuery(undefined, {
+    refetchInterval: 30000,
+  });
+  const waitlist = trpc.waitlist.list.useQuery();
+  const history = trpc.clientProfile.getConsentForms.useQuery();
+
+  const bookings = useMemo(
+    () =>
+      gatherBookings(
+        {
+          sittings: [
+            ...((upcoming.data?.appointments ?? []) as ClientSitting[]),
+            ...((past.data?.appointments ?? []) as ClientSitting[]),
+          ],
+          plans: (plans.data ?? []) as unknown as ClientPlan[],
+          requests: upcoming.data?.pendingRequests ?? [],
+          consults: upcoming.data?.pendingConsults ?? [],
+        },
+        now
+      ),
+    [upcoming.data, past.data, plans.data, now]
+  );
+  const { focus: b, others } = pickFocus(bookings, now, wanted);
+  const paying =
+    b?.stage === "owing" && !!b.sitting && isBalancePaying(b.sitting, now);
+  useEffect(() => setPayingNow(paying), [paying, payingTick]);
+
+  const careSitting = b?.lastDone ?? null;
+  const care = trpc.aftercare.getForBooking.useQuery(
+    { appointmentId: careSitting?.id ?? 0 },
+    { enabled: !!careSitting }
+  );
+  const careData = care.data
+    ? careOf({
+        phases: care.data.template?.phases,
+        totalDays: care.data.totalDays,
+        daysSince: care.data.daysSince,
+        isHealed: care.data.isHealed,
+      })
+    : null;
+  const artistId = b?.artistId ?? b?.plan?.artist.id ?? null;
+  const settings = trpc.artistSettings.getPublicByArtistId.useQuery(
+    { artistId: artistId ?? "" },
+    { enabled: !!artistId }
+  );
+
+  const [open, setOpen] = useState<string | null>(null);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const toggle = (id: string) => setOpen(o => (o === id ? null : id));
+  useEffect(() => setOpen(null), [b?.key]);
+
+  const refresh = () => {
+    void upcoming.refetch();
+    void past.refetch();
+    void plans.refetch();
+    void waitlist.refetch();
+    void history.refetch();
+  };
+
+  const conv = (conversations.data ?? []).find(c => c.id === b?.conversationId);
+  const unread = (conversations.data ?? []).reduce(
+    (n, c) => n + (c.unreadCount || 0),
+    0
+  );
+  const slug =
+    (conv?.otherUser as { publicSlug?: string | null } | undefined)
+      ?.publicSlug ?? null;
+  const chat = b?.conversationId
+    ? `/chat/${b.conversationId}`
+    : "/conversations";
+  const artistHref = slug ? `/${slug}` : chat;
+
+  // the forms the screen is about: the next sitting's, else an owing one still to come
+  const formsSitting =
+    b?.next ??
+    (b?.sitting &&
+    b.sitting.status !== "completed" &&
+    !GONE.includes(b.sitting.status)
+      ? b.sitting
+      : null);
+  const signedHere = (history.data ?? []).filter(
+    f => f.appointmentId === formsSitting?.id && f.status === "signed"
+  ).length;
+  const formsDue = formsSitting?.pendingFormCount ?? 0;
+
+  // ?action=forms opens the forms for the sitting in focus, once
+  const acted = useRef("");
+  useEffect(() => {
+    if (qs.get("action") !== "forms" || !formsSitting) return;
+    const k = `${b?.key}:${formsSitting.id}`;
+    if (acted.current === k) return;
+    acted.current = k;
+    setSheet({ kind: "forms", sitting: formsSitting });
+  }, [search, formsSitting?.id, b?.key]);
+
+  const loading = upcoming.isLoading || plans.isLoading;
+  const failed = upcoming.error || plans.error;
+
+  const header = (
+    <header className="tf-mb-top">
+      {b && !loading && !failed ? (
+        <Link
+          href={artistHref}
+          className="tf-mb-orb"
+          aria-label={`${b.artistName}${slug ? ", open their page" : ", open messages"}`}
+        >
+          <AvatarOrb
+            name={b.artistName}
+            src={conv?.otherUser?.avatar}
+            size={44}
+          />
+          <span className="tf-mb-orb-text">
+            <span className="tf-mb-orb-name">{firstName(b.artistName)}</span>
+            <span className="tf-mb-orb-sub">
+              {b.sitting?.studioName ||
+                settings.data?.businessName ||
+                b.artistName}
+            </span>
+          </span>
+        </Link>
+      ) : (
+        <span className="tf-mb-orb-name tf-mb-hello">Tattoi</span>
+      )}
+      <span className="tf-mb-top-side">
+        <IconButton
+          icon="message"
+          label="Messages"
+          glass
+          badge={unread || undefined}
+          href="/conversations"
+        />
+        <Link
+          href="/settings"
+          className="tf-mb-me"
+          aria-label="Your profile and settings"
+        >
+          <AvatarOrb name={user?.name} src={user?.avatar} size={40} />
+        </Link>
+      </span>
+    </header>
+  );
+
+  const more = (
+    <nav className="tf-mb-more" aria-label="More">
+      {[
+        {
+          href: "/bookings",
+          icon: "calendar" as IconName,
+          label: "All bookings",
+        },
+        {
+          href: "/bookings#vouchers",
+          icon: "tag" as IconName,
+          label: "Vouchers and offers",
+        },
+        { href: "/purchases", icon: "box" as IconName, label: "Purchases" },
+        {
+          href: "/waitlist",
+          icon: "hourglass" as IconName,
+          label: "Earlier-time offers",
+        },
+        {
+          href: "/discover",
+          icon: "search" as IconName,
+          label: "Discover artists",
+        },
+      ].map(l => (
+        <Link key={l.href} href={l.href} className="tf-mb-more-link">
+          <Icon name={l.icon} size={18} />
+          <span>{l.label}</span>
+          <Icon name="forward" size={16} className="tf-mb-more-chev" />
+        </Link>
+      ))}
+    </nav>
+  );
+
+  if (loading || failed || !b) {
+    return (
+      <FlowScreen name="my-booking" tourTitle="My booking">
+        {header}
+        {loading ? (
+          <p className="tf-sub" role="status">
+            Loading your bookings…
+          </p>
+        ) : failed ? (
+          <Card className="tf-stack" role="alert">
+            <p>
+              Your bookings could not be loaded. Check your connection and try
+              again.
+            </p>
+            <Button onClick={refresh}>Try again</Button>
+          </Card>
+        ) : (
+          <>
+            <Figure caption="Find an artist and send them your idea. This page follows it from quote to healed.">
+              Hello
+            </Figure>
+            <Button kind="primary" big block href="/discover">
+              Discover artists
+            </Button>
+          </>
+        )}
+        {more}
+      </FlowScreen>
+    );
+  }
+
+  const told = headline(
+    b,
+    now,
+    careData
+      ? {
+          day: careData.day,
+          totalDays: careData.totalDays,
+          isHealed: careData.healed,
+        }
+      : null
+  );
+  const head = paying
+    ? {
+        figure: "Confirming",
+        caption: `your payment for ${sittingOf(b.sitting) || "your sitting"}`,
+        sentence:
+          "Your payment is being confirmed. Please do not pay again; this page updates by itself.",
+      }
+    : told;
+  const perSitting = sittingSteps(b, now);
+  const steps = bookingSteps(b);
+  const paid = paidOf(b);
+  const phase = careData ? careData.phases[careData.index] : null;
+  const artist = artistWord(b.artistName);
+  const Artist = capital(artist);
+  const notice = settings.data?.rescheduleNoticePeriodHours ?? null;
+  const entries = (waitlist.data ?? []) as WaitEntry[];
+  const wait = waitFor(entries, b.conversationId);
+  const pendingPlan = !!(b.plan?.requiresDeposit || b.plan?.paymentState);
+  const acceptedOffer = entries.find(
+    e =>
+      e.conversationId === b.conversationId &&
+      e.status === "accepted" &&
+      e.planStatus === "pending" &&
+      e.sessionPlanId
+  );
+
+  /* ----------------------------------------------------------- the one Next card */
+  const next = ((): {
+    title: string;
+    text: ReactNode;
+    label: string;
+    go?: () => void;
+    href?: string;
+    quiet?: boolean;
+  } => {
+    if (paying)
+      return {
+        title: "Checking your payment",
+        text: "Your card payment went through on this device. It shows here as paid once it is confirmed; you do not need to pay again.",
+        label: "Check payment status",
+        go: refresh,
+        quiet: true,
+      };
+    if (b.stage === "owing" && b.sitting) {
+      const d = balanceDue(b.sitting);
+      const s = b.sitting;
+      return {
+        title: "Pay the balance",
+        text: `${formatAud(d.dueCents)} balance plus ${formatAud(d.feeCents)} booking fee, for ${sittingOf(s) || "your sitting"} on ${fmtDay(s.startsAt, s.timeZone)}.`,
+        label: `Pay ${formatAud(d.totalCents)}`,
+        ...(s.paymentRequest
+          ? { href: `/pay/${s.paymentRequest.token}` }
+          : { go: () => setSheet({ kind: "balance", sitting: s }) }),
+      };
+    }
+    if (b.stage === "confirming" && b.plan)
+      return {
+        title: "Checking your payment",
+        text:
+          b.plan.paymentState === "unverified"
+            ? "We could not check this payment just now. If you have paid, please do not pay again; this page checks again by itself."
+            : "Your bank has the payment. The date is held as soon as it is confirmed; you do not need to pay again.",
+        label: "Check payment status",
+        go: () =>
+          setSheet({
+            kind: "deposit",
+            planId: b.plan!.id,
+            conversationId: b.conversationId ?? 0,
+          }),
+        quiet: true,
+      };
+    if (b.stage === "quote" && b.plan) {
+      const d = depositDue(b.plan);
+      const whole = d.depositCents >= b.plan.totalEstimateCents;
+      return {
+        title: whole ? "Pay for your booking" : "Pay the deposit",
+        text: whole
+          ? `${formatAud(d.depositCents)} plus ${formatAud(d.feeCents)} booking fee. This pays for the whole booking.`
+          : `${formatAud(d.depositCents)} deposit plus ${formatAud(d.feeCents)} booking fee. The rest is paid on each sitting day, with its own booking fee.`,
+        label: `${whole ? "Pay" : "Pay deposit"} ${formatAud(d.totalCents)}`,
+        go: () =>
+          setSheet({
+            kind: "deposit",
+            planId: b.plan!.id,
+            conversationId: b.conversationId ?? 0,
+          }),
+      };
+    }
+    if (formsSitting && formsDue > 0)
+      return {
+        title: "Sign your forms",
+        text: `${Artist}'s ${formsDue === 1 ? "form" : `${formsDue} forms`} for ${sittingOf(formsSitting) || "your sitting"} on ${fmtDay(formsSitting.startsAt, formsSitting.timeZone)}. Read, answer and sign once.`,
+        label: "Sign forms",
+        go: () => setSheet({ kind: "forms", sitting: formsSitting }),
+      };
+    if (b.stage === "today" && b.sitting && b.sitting.balanceDueCents > 0) {
+      const d = balanceDue(b.sitting);
+      return {
+        title: "Pay the balance",
+        text: `${formatAud(d.dueCents)} balance plus ${formatAud(d.feeCents)} booking fee. Pay now or after your sitting.`,
+        label: `Pay balance ${formatAud(d.totalCents)}`,
+        go: () => setSheet({ kind: "balance", sitting: b.sitting! }),
+      };
+    }
+    if (
+      b.stage === "healing" &&
+      careSitting &&
+      care.data?.template &&
+      !care.data.isHealed
+    )
+      return {
+        title: phase
+          ? `Day ${careData!.day}, ${phase.label.toLowerCase()}`
+          : `Day ${careData!.day} of healing`,
+        text: phase?.instruction || `Follow ${artist}'s aftercare plan.`,
+        label: "Today's aftercare",
+        go: () => setSheet({ kind: "care", sitting: careSitting }),
+      };
+    if (b.stage === "unconfirmed" && b.sitting)
+      return {
+        title: `Waiting for ${artist}`,
+        text: `${Artist} has not confirmed ${fmtWhen(b.sitting.startsAt, b.sitting.timeZone)} yet. If they have asked for a deposit, it is in your messages.`,
+        label: `Message ${artist}`,
+        href: chat,
+        quiet: true,
+      };
+    if (b.stage === "request" || b.stage === "consult")
+      return {
+        title: "Nothing to do yet",
+        text: `Add anything you forgot in a message to ${artist}.`,
+        label: `Message ${artist}`,
+        href: chat,
+        quiet: true,
+      };
+    if ((b.stage === "booked" || b.stage === "today") && b.sitting)
+      return {
+        title: "You are all set",
+        text: `See you ${fmtWhen(b.sitting.startsAt, b.sitting.timeZone)}${b.sitting.studioName ? ` at ${b.sitting.studioName}` : ""}.${b.sitting.balanceDueCents ? " The balance is paid on the day." : ""}`,
+        label: `Message ${artist}`,
+        href: chat,
+        quiet: true,
+      };
+    return {
+      title: "Thinking about the next one",
+      text: `Your details are saved, so a new idea for ${artist} takes a moment.`,
+      label: slug ? `Open ${artist}'s page` : "Discover artists",
+      href: slug ? `/${slug}` : "/discover",
+      quiet: true,
+    };
+  })();
+
+  /* ----------------------------------------------------------- groups */
+  const live = b.sittings.filter(s => !GONE.includes(s.status));
+  const stillCents = Math.max(0, paid.totalCents - paid.paidCents);
+  const feesLeft = pendingPlan
+    ? (b.plan?.items ?? []).reduce(
+        (n, it) => n + bookingFee(it.estimateCents - it.depositCents),
+        0
+      )
+    : live.reduce((n, s) => n + bookingFee(s.balanceDueCents), 0);
+  const dep = b.plan && pendingPlan ? depositDue(b.plan) : null;
+  const address = settings.data?.businessAddress || null;
+
+  const tattoo = (
+    <>
+      {b.imageUrl ? (
+        <Photo src={b.imageUrl} alt={b.title} ratio="16 / 9" radius={16} />
+      ) : null}
+      {b.request ? (
+        <>
+          <p className="tf-mb-idea">
+            {b.request.description || "Your tattoo idea"}
+          </p>
+          <p className="tf-cap">
+            {Artist} will reply with a price and a date in your messages.
+          </p>
+        </>
+      ) : b.consult ? (
+        <p className="tf-mb-idea">
+          {b.consult.subject || "Your consultation request"}
+        </p>
+      ) : (
+        <>
+          <div className="tf-line tf-line--between tf-line--top">
+            <div className="tf-grow">
+              <div className="tf-mb-strong">{b.title}</div>
+              <div className="tf-sub">
+                {(pendingPlan ? b.plan!.items.length : live.length) === 1
+                  ? "1 sitting"
+                  : `${pendingPlan ? b.plan!.items.length : live.length} sittings`}
+              </div>
+            </div>
+            <div className="tf-mb-total">
+              <div className="tf-mb-strong tf-num">
+                {amount(paid.totalCents)}
+              </div>
+              <div className="tf-sub">in total</div>
+            </div>
+          </div>
+          <SplitBar
+            height={10}
+            label="Your money"
+            parts={
+              dep && dep.depositCents >= paid.totalCents
+                ? [
+                    {
+                      value: dep.depositCents,
+                      tone: "accent",
+                      label: "All now",
+                      amount: `${amount(dep.depositCents)} + ${formatAud(dep.feeCents)} fee`,
+                      always: true,
+                    },
+                  ]
+                : dep
+                  ? [
+                      {
+                        value: dep.depositCents,
+                        tone: "accent",
+                        label: "Deposit now",
+                        amount: `${amount(dep.depositCents)} + ${formatAud(dep.feeCents)} fee`,
+                      },
+                      {
+                        value: Math.max(0, paid.totalCents - dep.depositCents),
+                        tone: "hatch",
+                        label: "On the days",
+                        amount: `${amount(Math.max(0, paid.totalCents - dep.depositCents))} + ${formatAud(feesLeft)} fees`,
+                      },
+                    ]
+                  : [
+                      {
+                        value: paid.paidCents,
+                        tone: "paid",
+                        label: "Paid",
+                        amount: amount(paid.paidCents),
+                        always: true,
+                      },
+                      {
+                        value: stillCents,
+                        tone: "hatch",
+                        label: "Still to pay",
+                        amount: stillCents
+                          ? `${amount(stillCents)} + ${formatAud(feesLeft)} fees`
+                          : amount(0),
+                        always: true,
+                      },
+                    ]
+            }
+          />
+          <p className="tf-cap">
+            The booking fee is 3.4% of each payment, at least A$5, and is paid
+            by you.
+          </p>
+          <ol className="tf-mb-sits" aria-label="Sittings">
+            {(pendingPlan && !b.sittings.length
+              ? b.plan!.items.map(it => ({
+                  key: it.id,
+                  when: fmtWhen(it.startsAt),
+                  sub: `${amount(it.estimateCents)}, deposit to hold it`,
+                  cls: "",
+                  tag: "Not held yet",
+                }))
+              : b.sittings.map(s => {
+                  const gone = GONE.includes(s.status);
+                  const isNext = s.id === b.sitting?.id;
+                  return {
+                    key: s.id,
+                    when: fmtWhen(s.startsAt, s.timeZone),
+                    sub: `${sittingOf(s, true) ? `${sittingOf(s, true)}. ` : ""}${sittingMoneyText(s, pendingPlan)}`,
+                    cls: gone
+                      ? "is-gone"
+                      : s.status === "completed" && !s.balanceDueCents
+                        ? "is-done"
+                        : isNext
+                          ? "is-next"
+                          : "",
+                    tag: gone
+                      ? null
+                      : isNext
+                        ? s.status === "completed"
+                          ? "Done"
+                          : b.stage === "today"
+                            ? "Today"
+                            : pendingPlan
+                              ? "Not held yet"
+                              : isUnconfirmed(s)
+                                ? "Not confirmed"
+                                : "Next"
+                        : null,
+                  };
+                })
+            ).map(r => (
+              <li key={r.key} className={cx("tf-mb-sit", r.cls)}>
+                <i className="tf-mb-sit-dot" aria-hidden="true" />
+                <div className="tf-mb-sit-main">
+                  <div className="tf-mb-sit-when">{r.when}</div>
+                  <div className="tf-sub">{r.sub}</div>
+                </div>
+                {r.tag ? <span className="tf-mb-sit-tag">{r.tag}</span> : null}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {b.sitting?.studioName || address ? (
+        <div className="tf-mb-place">
+          <span className="tf-mb-ico" aria-hidden="true">
+            <Icon name="pin" size={20} />
+          </span>
+          <div className="tf-grow">
+            <div className="tf-mb-strong">
+              {b.sitting?.studioName ||
+                settings.data?.businessName ||
+                b.artistName}
+            </div>
+            {address ? <div className="tf-sub">{address}</div> : null}
+          </div>
+        </div>
+      ) : null}
+      {b.conversationId && !b.request && !b.consult ? (
+        <Button
+          block
+          href={`/projects/${b.conversationId}?project=${encodeURIComponent(b.key)}${b.sitting ? `&session=${b.sitting.id}` : ""}`}
+        >
+          Payments, files and details
+        </Button>
+      ) : null}
+    </>
+  );
+
+  const last = conv?.lastMessage as
+    | {
+        content?: string | null;
+        messageType?: string | null;
+        senderId?: string | null;
+      }
+    | undefined;
+  const lastText = last
+    ? `${last.senderId === user?.id ? "You: " : ""}${messagePreview(last.content, last.messageType)}`
+    : `Ask ${artist} anything`;
+
+  return (
+    <FlowScreen name="my-booking" tourTitle="My booking">
+      {header}
+
+      <div className="tf-mb-figure">
+        <Figure
+          caption={head.caption}
+          small={typeof head.figure === "string" && head.figure.length > 10}
+        >
+          {typeof head.figure === "string" ? (
+            head.figure
+          ) : (
+            <Money cents={head.figure.cents} format={formatAud} />
+          )}
+        </Figure>
+      </div>
+
+      <div className="tf-mb-timeline">
+        {perSitting ? (
+          <Steps
+            labels={perSitting.labels}
+            subs={perSitting.subs}
+            current={perSitting.current}
+            label="Your sittings"
+          />
+        ) : (
+          <Steps
+            labels={steps.labels}
+            current={steps.current}
+            label="Where your booking is up to"
+          />
+        )}
+        <p className="tf-mb-sentence">{head.sentence}</p>
+      </div>
+
+      {!b.request && !b.consult ? (
+        <div className="tf-mb-rings">
+          <RingTile
+            title="Paid"
+            value={paid.totalCents ? paid.paidCents / paid.totalCents : 0}
+            label={`${paid.totalCents ? Math.round((paid.paidCents / paid.totalCents) * 100) : 0}%`}
+            sub={
+              <>
+                <span>{amount(paid.paidCents)}</span>{" "}
+                <span>of {amount(paid.totalCents)}</span>
+              </>
+            }
+            said={`${amount(paid.paidCents)} of ${amount(paid.totalCents)}`}
+            onClick={() => setOpen("tattoo")}
+          />
+          <RingTile
+            title="Forms"
+            value={formsSitting && !formsDue && signedHere ? 1 : 0}
+            glyph={formsSitting && !formsDue && signedHere ? "check" : "edit"}
+            sub={
+              !formsSitting
+                ? pendingPlan
+                  ? "After the deposit"
+                  : "None to sign"
+                : formsDue
+                  ? `${formsDue} to sign`
+                  : signedHere
+                    ? "Signed"
+                    : "None yet"
+            }
+            onClick={
+              formsSitting
+                ? () => setSheet({ kind: "forms", sitting: formsSitting })
+                : undefined
+            }
+          />
+          <RingTile
+            title="Healing"
+            value={
+              careData
+                ? careData.healed
+                  ? 1
+                  : careData.day / careData.totalDays
+                : 0
+            }
+            label={
+              careData
+                ? careData.healed
+                  ? "Done"
+                  : `Day ${careData.day}`
+                : undefined
+            }
+            glyph={careData ? undefined : "leaf"}
+            sub={
+              careData
+                ? careData.healed
+                  ? `All ${careData.totalDays} days`
+                  : (phase?.label ?? "Healing")
+                : "After your sitting"
+            }
+            onClick={
+              careSitting && care.data?.template
+                ? () => setSheet({ kind: "care", sitting: careSitting })
+                : undefined
+            }
+          />
+        </div>
+      ) : null}
+
+      <section
+        className="tf-card tf-card--strong tf-mb-next"
+        aria-labelledby="tf-mb-next"
+      >
+        <h2 className="tf-over" id="tf-mb-next">
+          Next
+        </h2>
+        <h3 className="tf-mb-next-title">{next.title}</h3>
+        <p className="tf-mb-next-text">{next.text}</p>
+        <Button
+          kind={next.quiet ? undefined : "primary"}
+          big
+          block
+          href={next.href}
+          onClick={next.go}
+        >
+          {next.label}
+        </Button>
+      </section>
+
+      <OfferCard
+        booking={b}
+        entry={wait}
+        accepted={acceptedOffer ?? null}
+        onReview={(planId, conversationId) =>
+          setSheet({ kind: "deposit", planId, conversationId })
+        }
+        onChanged={() => void waitlist.refetch()}
+      />
+
+      <div className={cx("tf-mb-groups", open && "has-open")}>
+        <Group
+          id="tattoo"
+          icon="image"
+          title={b.request || b.consult ? "My idea" : "My tattoo"}
+          sub={
+            b.request
+              ? b.request.description || "Your tattoo idea"
+              : `${b.title}${b.sitting ? `, ${sittingOf(b.sitting) ? `${sittingOf(b.sitting)}, ` : ""}${fmtDay(b.sitting.startsAt, b.sitting.timeZone)}` : ""}`
+          }
+          open={open}
+          onToggle={toggle}
+        >
+          {tattoo}
+        </Group>
+        {b.conversationId ? (
+          <Group
+            id="messages"
+            icon="message"
+            title="Messages"
+            dot={conv?.unreadCount ? "attention" : null}
+            sub={
+              conv?.unreadCount
+                ? `${conv.unreadCount} new. ${lastText}`
+                : lastText
+            }
+            open={open}
+            onToggle={toggle}
+          >
+            <p className="tf-sub">
+              {last
+                ? lastText
+                : `No messages yet. Ask ${artist} anything about your tattoo.`}
+            </p>
+            <Button block icon="message" href={chat}>
+              Open conversation
+            </Button>
+          </Group>
+        ) : null}
+        {b.next && b.conversationId ? (
+          <Group
+            id="move"
+            icon="calendar"
+            title="Need to move?"
+            sub={`${Artist} moves sittings for you`}
+            open={open}
+            onToggle={toggle}
+          >
+            <p className="tf-sub">
+              Now:{" "}
+              <span className="tf-mb-strong">
+                {fmtWhen(b.next.startsAt, b.next.timeZone)}
+              </span>
+            </p>
+            <p className="tf-sub">
+              Ask {artist} in a message and they will send you a new time to
+              accept.
+              {notice
+                ? ` ${Artist} asks for ${notice} hours of notice to move a sitting.`
+                : ""}
+            </p>
+            <Button block icon="message" href={chat}>
+              Message {artist}
+            </Button>
+          </Group>
+        ) : null}
+        {b.conversationId &&
+        [
+          "quote",
+          "confirming",
+          "unconfirmed",
+          "booked",
+          "today",
+          "owing",
+        ].includes(b.stage) &&
+        (b.next || pendingPlan) ? (
+          <WaitGroup
+            booking={b}
+            entry={wait}
+            open={open}
+            onToggle={toggle}
+            onChanged={() => void waitlist.refetch()}
+          />
+        ) : null}
+      </div>
+
+      {others.length ? (
+        <section className="tf-mb-others" aria-labelledby="tf-mb-others">
+          <h2 className="tf-over" id="tf-mb-others">
+            Your other bookings
+          </h2>
+          {others.map(o => (
+            <Card
+              key={o.key}
+              tight
+              className="tf-mb-other"
+              onClick={() => go(`/home?booking=${encodeURIComponent(o.key)}`)}
+              aria-label={`${o.title} with ${o.artistName}, ${statusWords(o)}. Show this booking`}
+            >
+              <AvatarOrb name={o.artistName} size={40} />
+              <span className="tf-grow tf-mb-other-text">
+                <span className="tf-mb-strong">{o.title}</span>
+                <span className="tf-sub">
+                  {o.artistName} · {statusWords(o)}
+                </span>
+              </span>
+              {o.stage === "owing" || o.stage === "quote" ? (
+                <i
+                  className={`tf-dot tf-dot--${o.stage === "owing" ? "attention" : "waiting"}`}
+                  aria-hidden="true"
+                />
+              ) : null}
+              <Icon name="forward" size={16} />
+            </Card>
+          ))}
+        </section>
+      ) : null}
+
+      {more}
+
+      <FormsSheet
+        open={sheet?.kind === "forms"}
+        onClose={() => setSheet(null)}
+        appointmentId={
+          sheet?.kind === "forms"
+            ? sheet.sitting.id
+            : (formsSitting?.id ?? null)
+        }
+        artistName={b.artistName}
+        sittingLine={
+          sheet?.kind === "forms"
+            ? `${sittingOf(sheet.sitting, true) ? `${sittingOf(sheet.sitting, true)}, ` : ""}${fmtWhen(sheet.sitting.startsAt, sheet.sitting.timeZone)}`
+            : null
+        }
+        onSigned={refresh}
+      />
+      <AftercareSheet
+        open={sheet?.kind === "care"}
+        onClose={() => setSheet(null)}
+        appointmentId={
+          sheet?.kind === "care" ? sheet.sitting.id : (careSitting?.id ?? null)
+        }
+        conversationId={b.conversationId}
+        artistName={b.artistName}
+        caption={
+          careSitting
+            ? `${b.title}${sittingOf(careSitting) ? `, ${sittingOf(careSitting)}` : ""}, ${fmtDay(careSitting.completedAt || careSitting.endsAt, careSitting.timeZone)}`
+            : null
+        }
+        onMessage={() => go(chat)}
+      />
+      {sheet?.kind === "deposit" ? (
+        <SessionPlanCheckoutSheet
+          sessionPlanId={sheet.planId}
+          conversationId={sheet.conversationId}
+          onClose={() => {
+            setSheet(null);
+            refresh();
+          }}
+        />
+      ) : null}
+      {sheet?.kind === "balance" ? (
+        <BalanceCheckoutSheet
+          open
+          onClose={() => {
+            setSheet(null);
+            refresh();
+          }}
+          appointmentId={sheet.sitting.id}
+          balanceDueCents={sheet.sitting.balanceDueCents}
+          artistName={b.artistName}
+          projectName={b.title}
+          onSent={() =>
+            markBalancePaying({
+              appointmentId: sheet.sitting.id,
+              balanceDueCents: sheet.sitting.balanceDueCents,
+              requestId: sheet.sitting.paymentRequest?.id ?? null,
+            })
+          }
+        />
+      ) : null}
+    </FlowScreen>
+  );
+}
+
+/* ---------------------------------------------------------------- earlier time */
+function WaitGroup({
+  booking: b,
+  entry,
+  open,
+  onToggle,
+  onChanged,
+}: {
+  booking: Booking;
+  entry: WaitEntry | null;
+  open: string | null;
+  onToggle: (id: string) => void;
+  onChanged: () => void;
+}) {
+  const artist = artistWord(b.artistName);
+  const [note, setNote] = useState("");
+  const join = trpc.waitlist.join.useMutation({ onSuccess: onChanged });
+  const leave = trpc.waitlist.leave.useMutation({
+    onSuccess: () => {
+      toast("Taken off the earlier-time list");
+      onChanged();
+    },
+  });
+  const on = !!entry;
+  const busy = join.isPending || leave.isPending;
+  const held = !!b.next && !(b.plan?.requiresDeposit || b.plan?.paymentState);
+  const error = join.error || leave.error;
+  return (
+    <Group
+      id="wait"
+      icon="hourglass"
+      title="Earlier time"
+      dot={on ? "paid" : null}
+      sub={
+        on ? "On. You hear if one opens" : "Tell me if an earlier time opens"
+      }
+      open={open}
+      onToggle={onToggle}
+    >
+      <div className="tf-mb-share">
+        <div className="tf-grow">
+          <div className="tf-mb-strong" id="tf-mb-wait">
+            Tell me if an earlier time opens
+          </div>
+          <div className="tf-sub">
+            {held
+              ? "Your booking stays as it is unless you take one."
+              : "Your quote stays exactly as it is."}
+          </div>
+        </div>
+        <Toggle
+          checked={on}
+          labelledBy="tf-mb-wait"
+          disabled={busy || !b.conversationId}
+          onChange={next => {
+            if (busy || !b.conversationId) return;
+            if (next)
+              join.mutate({
+                conversationId: b.conversationId,
+                note: note.trim(),
+              });
+            else if (entry) leave.mutate({ id: entry.id });
+          }}
+        />
+      </div>
+      {!on ? (
+        <TextField
+          label={`A note for ${artist} (optional)`}
+          value={note}
+          onChange={setNote}
+          maxLength={500}
+          placeholder="Mornings suit me best"
+          hint="Sent with your request to join. To change it later, message them."
+        />
+      ) : (
+        <>
+          <StatusLine tone="paid">
+            {entry!.status === "offered"
+              ? "A time has opened for you"
+              : "On the list"}
+          </StatusLine>
+          {entry!.note ? (
+            <p className="tf-sub">Your note: {entry!.note}</p>
+          ) : null}
+          <p className="tf-cap">
+            If a time opens, {artist} offers it to the people waiting. The first
+            to take it and pay the deposit gets it.
+          </p>
+        </>
+      )}
+      {error ? (
+        <p className="tf-hint tf-hint--bad" role="alert">
+          {readableError(error)}
+        </p>
+      ) : null}
+    </Group>
+  );
+}
+
+function OfferCard({
+  booking: b,
+  entry,
+  accepted,
+  onReview,
+  onChanged,
+}: {
+  booking: Booking;
+  entry: WaitEntry | null;
+  accepted: WaitEntry | null;
+  onReview: (planId: number, conversationId: number) => void;
+  onChanged: () => void;
+}) {
+  const accept = trpc.waitlist.accept.useMutation();
+  const artist = artistWord(b.artistName);
+  if (accepted?.sessionPlanId)
+    return (
+      <section
+        className="tf-card tf-card--strong tf-mb-offer"
+        aria-label="Earlier time you took"
+      >
+        <StatusLine tone="waiting">
+          Earlier time waiting for its deposit
+        </StatusLine>
+        {accepted.startsAt ? (
+          <div className="tf-mb-offer-when">{fmtWhen(accepted.startsAt)}</div>
+        ) : null}
+        <Button
+          kind="primary"
+          big
+          block
+          onClick={() =>
+            onReview(accepted.sessionPlanId!, accepted.conversationId)
+          }
+        >
+          Review the deposit
+        </Button>
+      </section>
+    );
+  if (!entry || entry.status !== "offered" || entry.expired || !entry.startsAt)
+    return null;
+  const deposit = entry.depositCents ?? 0;
+  const fee = bookingFee(deposit);
+  const until = entry.expiresAt ? fmtWhen(entry.expiresAt) : null;
+  const held = !!b.next && !(b.plan?.requiresDeposit || b.plan?.paymentState);
+  return (
+    <section
+      className="tf-card tf-card--strong tf-mb-offer"
+      aria-label="An earlier time has opened"
+    >
+      <div className="tf-line tf-line--between">
+        <StatusLine tone="waiting">An earlier time opened</StatusLine>
+        {until ? <span className="tf-cap">Open until {until}</span> : null}
+      </div>
+      <div className="tf-mb-offer-when">{fmtWhen(entry.startsAt)}</div>
+      <p className="tf-sub">
+        {entry.durationMinutes
+          ? `${Math.round((entry.durationMinutes / 60) * 10) / 10} h, `
+          : ""}
+        {entry.estimateCents ? `${amount(entry.estimateCents)}. ` : ""}
+        {deposit
+          ? `Deposit ${formatAud(deposit)} plus ${formatAud(fee)} booking fee.`
+          : ""}
+      </p>
+      <Button
+        kind="primary"
+        big
+        block
+        disabled={accept.isPending}
+        onClick={() => {
+          if (accept.isPending) return;
+          accept.mutate(
+            { id: entry.id },
+            {
+              onSuccess: d => {
+                onChanged();
+                onReview(d.sessionPlanId, entry.conversationId);
+              },
+              onError: e => {
+                toast(readableError(e), { tone: "attention" });
+                onChanged();
+              },
+            }
+          );
+        }}
+      >
+        {accept.isPending
+          ? "Checking the time…"
+          : "Take it, review the deposit"}
+      </Button>
+      <p className="tf-cap tf-mb-centre">
+        {held
+          ? `This is a separate booking. Your ${fmtDay(b.next!.startsAt, b.next!.timeZone)} sitting stays as it is unless you change it with ${artist}.`
+          : "Nothing is held until the deposit is paid."}
+      </p>
+    </section>
+  );
+}

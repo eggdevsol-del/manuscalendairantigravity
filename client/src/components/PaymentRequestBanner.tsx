@@ -4,6 +4,8 @@ import { CreditCard } from "lucide-react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { formatAud } from "@/app-v3/flow/money";
+import { payMarkKey, readPayMark } from "@/app-v3/flow/pay/usePay";
 
 const PAID_KEY = "tattoi_paid_requests";
 
@@ -71,21 +73,28 @@ export function PaymentRequestBanner() {
       window.removeEventListener("payment-request-paid" as any, handler);
   }, []);
 
-  // Hide on /pay/ routes — the checkout page handles its own UI
-  const isOnPayRoute = location.startsWith("/pay/");
+  // Hide on the payment pages (each one is the payment, with its own figures) and in a thread,
+  // where the request is a card with its own Review and pay and the composer holds the foot
+  const isOnPayRoute =
+    location.startsWith("/pay/") ||
+    location.startsWith("/deposit/") ||
+    location.startsWith("/balance/") ||
+    location.startsWith("/chat/");
 
-  // Find the first non-dismissed pending request
-  const pending = (requests || []).find(r => !dismissed.has(r.id));
+  // The first non-dismissed request that was not just paid from this tab (it is confirming: the
+  // request stays pending until the payment webhook reaches the server)
+  const pending = (requests || []).find(
+    r =>
+      !dismissed.has(r.id) &&
+      !readPayMark(payMarkKey.request(r.token)) &&
+      !readPayMark(payMarkKey.balance(r.appointmentId))
+  );
 
   if (!isClient || !pending || isOnPayRoute) return null;
 
-  const amountDisplay = `$${(pending.amountCents / 100).toLocaleString(
-    "en-AU",
-    {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }
-  )}`;
+  // The request is the balance; the booking fee is added on the payment page, so the banner names
+  // the balance as what it is instead of offering to "pay" a figure that is not the total.
+  const amountDisplay = formatAud(pending.amountCents);
 
   return (
     <AnimatePresence>
@@ -107,10 +116,10 @@ export function PaymentRequestBanner() {
 
           <div className="flex-1 min-w-0">
             <p className="m-0 text-[14px] font-semibold text-foreground leading-[1.3]">
-              Payment Requested
+              Payment requested
             </p>
             <p className="m-0 text-[12px] text-muted-foreground leading-[1.3]">
-              {pending.artistName} · {amountDisplay} due
+              {pending.artistName} · {amountDisplay} balance
             </p>
           </div>
 
@@ -119,7 +128,7 @@ export function PaymentRequestBanner() {
               setDismissed(prev => new Set(prev).add(pending.id));
             }}
             className="bg-transparent border-none text-muted-foreground text-[13px] cursor-pointer p-[4px_6px] shrink-0 hover:text-foreground transition-colors"
-            aria-label="Dismiss"
+            aria-label="Later: hide this payment request for now"
           >
             Later
           </button>
@@ -132,7 +141,7 @@ export function PaymentRequestBanner() {
               color: "#1a1a00",
             }}
           >
-            Pay {amountDisplay}
+            Review
           </button>
         </div>
       </motion.div>

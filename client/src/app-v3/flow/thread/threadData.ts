@@ -1,0 +1,435 @@
+/**
+ * What the Messages list and the Thread show, worked out from the server's own rows. Pure: no React,
+ * no queries. Times are shown on the reader's own clock, as the rest of the app shows messages.
+ */
+import { instant } from "@/features/workspace/bookingPresentation";
+import { formatAud } from "../money";
+import type { Tone } from "../controls";
+
+export type Side = "artist" | "client";
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_MS = 86400000;
+
+/** A server time ("2026-12-18 09:30:00" in UTC, or ISO) as a Date. Null for a missing or broken value. */
+export function when(value: string | Date | null | undefined): Date | null {
+  if (!value) return null;
+  const date = instant(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+/** "Yyyy-mm-dd" on the reader's clock. */
+export function dayKey(date: Date): string {
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${m}-${d}`;
+}
+
+/** Whole days from `now` to `date` on the reader's clock: 0 today, -1 yesterday, 1 tomorrow. */
+export function dayDiff(date: Date, now: Date): number {
+  const a = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((a.getTime() - b.getTime()) / DAY_MS);
+}
+
+/** "10:40 am". */
+export function clockTime(date: Date): string {
+  const h = date.getHours();
+  const m = String(date.getMinutes()).padStart(2, "0");
+  return `${h % 12 || 12}:${m} ${h < 12 ? "am" : "pm"}`;
+}
+
+/** "Tue 15 Dec", with the year when it is not this year: "Tue 15 Dec 2025". */
+export function shortDate(date: Date, now: Date): string {
+  const year =
+    date.getFullYear() !== now.getFullYear() ? ` ${date.getFullYear()}` : "";
+  return `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]}${year}`;
+}
+
+/** The day above a run of messages: "Today", "Yesterday", "Tomorrow" or "Tue 15 Dec". */
+export function dayLabel(date: Date, now: Date): string {
+  const diff = dayDiff(date, now);
+  if (diff === 0) return "Today";
+  if (diff === -1) return "Yesterday";
+  if (diff === 1) return "Tomorrow";
+  return shortDate(date, now);
+}
+
+/** The time on a list row: "10:40 am" today, "Yesterday", else the date. */
+export function listTime(
+  value: string | Date | null | undefined,
+  now: Date
+): string {
+  const date = when(value);
+  if (!date) return "";
+  const diff = dayDiff(date, now);
+  if (diff === 0) return clockTime(date);
+  if (diff === -1) return "Yesterday";
+  return shortDate(date, now);
+}
+
+/** "Today 10:00 am" or "Sat 19 Dec, 10:00 am": the comma only follows a written date. */
+export function dayTime(date: Date, now: Date): string {
+  const day = dayLabel(date, now);
+  const relative = /^(Today|Tomorrow|Yesterday)$/.test(day);
+  return `${day}${relative ? " " : ", "}${clockTime(date)}`;
+}
+
+/** The first word of a name, for "Waiting for Mia". */
+export function firstName(name: string | null | undefined): string {
+  const first = String(name || "")
+    .trim()
+    .split(/\s+/)[0];
+  return first || "them";
+}
+
+export function plural(n: number, one: string, more = `${one}s`): string {
+  return `${n} ${n === 1 ? one : more}`;
+}
+
+/* ---------------------------------------------------------------- the Messages list */
+
+/** The big figure and the line under it. */
+export function listFigure(
+  rows: ReadonlyArray<{ unreadCount?: number | null; name: string }>,
+  side: Side
+): { figure: string; caption: string } {
+  const unread = rows.reduce((n, r) => n + Math.max(0, r.unreadCount || 0), 0);
+  const waiting = rows
+    .filter(r => (r.unreadCount || 0) > 0)
+    .map(r => firstName(r.name));
+  if (!rows.length)
+    return {
+      figure: "No messages",
+      caption:
+        side === "artist"
+          ? "Your conversations with clients will appear here."
+          : "Send an artist your idea and the conversation starts here.",
+    };
+  if (!unread)
+    return {
+      figure: "All read",
+      caption:
+        side === "artist"
+          ? `${plural(rows.length, "conversation")}, nothing waiting on you`
+          : rows.length === 1
+            ? `Your conversation with ${firstName(rows[0].name)}`
+            : `${plural(rows.length, "conversation")}, all caught up`,
+    };
+  const names =
+    waiting.length <= 2
+      ? waiting.join(" and ")
+      : `${waiting.slice(0, 2).join(", ")} and ${waiting.length - 2} more`;
+  return { figure: `${unread} unread`, caption: `From ${names}` };
+}
+
+/** "You: " before the person's own words on a list row. */
+export function rowPreview(
+  preview: string,
+  last: { senderId?: string | null; messageType?: string | null } | null,
+  meId: string | null | undefined
+): string {
+  if (
+    last &&
+    meId &&
+    last.senderId === meId &&
+    (last.messageType === "text" || last.messageType === "image")
+  )
+    return `You: ${preview}`;
+  return preview;
+}
+
+/* ---------------------------------------------------------------- the stream */
+
+export interface StreamMessage {
+  id: number;
+  senderId: string;
+  createdAt: string | null;
+  messageType: string;
+}
+
+export type StreamEntry<M extends StreamMessage> =
+  | { kind: "day"; key: string; label: string }
+  | {
+      kind: "message";
+      key: string;
+      message: M;
+      /** Close the run: the time (and read state) goes under this message. */
+      endsRun: boolean;
+      /** Messages in the run this one closes, oldest first. */
+      run: M[];
+    };
+
+const RUN_GAP_MS = 10 * 60000;
+
+/**
+ * Day lines and runs. A run is consecutive written messages (text and photos) from one person within
+ * ten minutes on one day; the time is shown once, under the last of them. Cards and pills stand alone.
+ */
+export function layoutStream<M extends StreamMessage>(
+  messages: readonly M[],
+  now: Date,
+  isWritten: (m: M) => boolean
+): StreamEntry<M>[] {
+  const out: StreamEntry<M>[] = [];
+  let lastDay = "";
+  let run: M[] = [];
+  messages.forEach((m, i) => {
+    const date = when(m.createdAt);
+    const key = date ? dayKey(date) : lastDay;
+    if (date && key !== lastDay) {
+      lastDay = key;
+      out.push({ kind: "day", key: `day-${key}`, label: dayLabel(date, now) });
+    }
+    const written = isWritten(m);
+    if (written) run.push(m);
+    const next = messages[i + 1];
+    const nextDate = next ? when(next.createdAt) : null;
+    const endsRun =
+      written &&
+      (!next ||
+        !isWritten(next) ||
+        next.senderId !== m.senderId ||
+        !date ||
+        !nextDate ||
+        nextDate.getTime() - date.getTime() > RUN_GAP_MS ||
+        dayKey(nextDate) !== key);
+    out.push({
+      kind: "message",
+      key: `m-${m.id}`,
+      message: m,
+      endsRun,
+      run: endsRun ? run : [],
+    });
+    if (endsRun || !written) run = [];
+  });
+  return out;
+}
+
+/** The tone of a system line. Colour always comes with the words. */
+export function pillTone(text: string): Tone | null {
+  if (/\b(reminder|link sent)\b/i.test(text)) return null;
+  if (
+    /could not|cancel|refund|no-show|no show|lapsed|declin|withdrawn|expired/i.test(
+      text
+    )
+  )
+    return "attention";
+  if (
+    /\b(deposit paid|balance paid|paid in (full|cash)|forms? signed|booked|accepted|confirmed)\b/i.test(
+      text
+    )
+  )
+    return "paid";
+  return null;
+}
+
+/* ---------------------------------------------------------------- the request card */
+
+export interface RequestSummary {
+  /** The client's own words. */
+  idea: string;
+  /** Placement, size, timeframe and styles, as the request gave them. */
+  facts: { label: string; value: string }[];
+}
+
+const FACT_LABELS = ["Style", "Placement", "Size", "Timeframe"];
+const NOT_GIVEN = /^(to discuss|flexible|not sure yet)$/i;
+
+/**
+ * The summary the server writes when a request arrives (funnel.submitPublicBooking): a first line,
+ * a blank line, the description, then "Style:", "Placement:", "Size:" and "Timeframe:" lines.
+ * Anything else is not a request summary and stays a plain line.
+ */
+export function readRequestSummary(text: string): RequestSummary | null {
+  const match = /^New booking request from [^\n]*\n\n([\s\S]*)$/.exec(
+    String(text || "")
+  );
+  if (!match) return null;
+  const lines = match[1].split("\n");
+  const facts: RequestSummary["facts"] = [];
+  while (lines.length) {
+    const last = lines[lines.length - 1];
+    const fact = /^(Style|Placement|Size|Timeframe): (.*)$/.exec(last);
+    if (!fact) break;
+    lines.pop();
+    const value = fact[2].trim();
+    if (value && !NOT_GIVEN.test(value))
+      facts.unshift({ label: fact[1], value });
+  }
+  facts.sort(
+    (a, b) => FACT_LABELS.indexOf(a.label) - FACT_LABELS.indexOf(b.label)
+  );
+  return { idea: lines.join("\n").trim(), facts };
+}
+
+/* ---------------------------------------------------------------- the pinned line */
+
+export interface PinSession {
+  id: number;
+  status: string;
+  startsAt: string;
+  endsAt?: string | null;
+  sessionIndex?: number | null;
+  sessionTotal?: number | null;
+  remainingCents: number;
+  paymentStatus?: string | null;
+  pendingRequest?: { amountCents: number } | null;
+}
+export interface PinPlan {
+  id: number;
+  status: string;
+  requiresDeposit?: boolean | null;
+  paymentState?: string | null;
+}
+export interface Pin {
+  text: string;
+  tone: Tone | null;
+  /** Show the calendar icon: the line names a sitting. */
+  calendar: boolean;
+  /** The sitting the line is about, if any. */
+  sessionId: number | null;
+}
+
+export function sittingWords(
+  s: Pick<PinSession, "sessionIndex" | "sessionTotal">
+): string {
+  return (s.sessionTotal || 0) > 1
+    ? `sitting ${s.sessionIndex || 1} of ${s.sessionTotal}`
+    : "your sitting";
+}
+
+/**
+ * The line under the name: the most pressing thing wins. Money asked for, then a deposit on its way,
+ * then the next sitting, then a quote waiting for its deposit.
+ */
+export function pinnedLine(input: {
+  side: Side;
+  sessions: readonly PinSession[];
+  plans: readonly PinPlan[];
+  next: PinSession | null | undefined;
+  offerName?: string | null;
+  clientName?: string | null;
+  now: Date;
+}): Pin {
+  const { side, sessions, plans, next, now } = input;
+  const asked = sessions
+    .filter(
+      s =>
+        !!s.pendingRequest &&
+        s.remainingCents > 0 &&
+        s.paymentStatus !== "fully_paid" &&
+        !["cancelled", "no-show"].includes(s.status)
+    )
+    .at(-1);
+  if (asked)
+    return {
+      text: `Balance due, ${formatAud(asked.remainingCents)}`,
+      tone: "waiting",
+      calendar: false,
+      sessionId: asked.id,
+    };
+  if (plans.some(p => p.status === "pending" && p.paymentState))
+    return {
+      text: "Deposit confirming",
+      tone: "waiting",
+      calendar: false,
+      sessionId: null,
+    };
+  if (input.offerName)
+    return {
+      text: `Offer open: ${input.offerName}`,
+      tone: "waiting",
+      calendar: false,
+      sessionId: null,
+    };
+  const start = next ? when(next.startsAt) : null;
+  if (next && start) {
+    const words =
+      (next.sessionTotal || 0) > 1
+        ? `sitting ${next.sessionIndex || 1} of ${next.sessionTotal}`
+        : "next sitting";
+    return {
+      text: `${dayTime(start, now)}, ${words}`,
+      tone: null,
+      calendar: true,
+      sessionId: next.id,
+    };
+  }
+  if (plans.some(p => p.status === "pending" && p.requiresDeposit))
+    return {
+      text:
+        side === "client"
+          ? "Quote ready, deposit not paid yet"
+          : `Quote sent, ${firstName(input.clientName)} has not paid the deposit yet`,
+      tone: "waiting",
+      calendar: false,
+      sessionId: null,
+    };
+  return {
+    text: "No sitting booked",
+    tone: null,
+    calendar: false,
+    sessionId: null,
+  };
+}
+
+/* ---------------------------------------------------------------- quick replies */
+
+/**
+ * A few words to start a reply with. They only go into the message box: nothing is sent until the
+ * person presses Send, so they can change the words first.
+ */
+export function quickReplies(input: {
+  side: Side;
+  next: PinSession | null | undefined;
+  pendingQuote: boolean;
+  balanceDue: boolean;
+  now: Date;
+}): string[] {
+  const start = input.next ? when(input.next.startsAt) : null;
+  const today = !!start && dayDiff(start, input.now) === 0;
+  if (input.side === "artist") {
+    if (today)
+      return [
+        "Running 10 minutes late",
+        "See you soon",
+        "Eat well before you come in",
+      ];
+    if (input.pendingQuote)
+      return ["Any questions about the quote?", "Thanks, got it"];
+    if (start)
+      return [
+        "Thanks, got it",
+        "See you then",
+        "Can you send a photo of the spot?",
+      ];
+    return [
+      "Thanks, got it",
+      "Can you send a photo of the spot?",
+      "How big are you thinking?",
+    ];
+  }
+  if (today)
+    return ["On my way", "Running a few minutes late", "What should I bring?"];
+  if (input.balanceDue)
+    return ["Thanks, I will pay that now", "Can I pay on the day?"];
+  if (input.pendingQuote)
+    return ["Thanks", "Is the date flexible?", "How much is left on the day?"];
+  if (start) return ["Thanks", "What should I bring?", "Can I move my time?"];
+  return ["Thanks", "How much would it cost?", "When is your next opening?"];
+}

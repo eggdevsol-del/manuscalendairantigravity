@@ -17,6 +17,16 @@ vi.mock("@/lib/trpc", () => {
   return {
     trpc: {
       appointments: { getClientBookings: q("bookings") },
+      sessionPlans: { getByClient: q("plans") },
+      waitlist: {
+        list: q("waitlist"),
+        join: { useMutation: () => ({ mutate: vi.fn() }) },
+        leave: { useMutation: () => ({ mutate: vi.fn() }) },
+        accept: { useMutation: () => ({ mutate: vi.fn() }) },
+      },
+      clientProfile: { getConsentForms: q("consent") },
+      artistSettings: { getPublicByArtistId: q("settings") },
+      forms: { getPendingForms: q("pending") },
       conversations: { list: q("conversations") },
       offers: { list: q("offers") },
       aftercare: { getForBooking: q("aftercare") },
@@ -42,53 +52,50 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("client landing", () => {
-  it("shows the next sitting, healing, forms and requests from real bookings", () => {
+  it("puts one booking in focus, with its figure, rings and next step, and lists the others", () => {
     m.data = {
       "bookings:upcoming": {
         appointments: [
           {
-            id: 5, conversationId: 2, startsAt: at(7, 10), endsAt: at(7, 16), status: "confirmed",
-            projectName: "Botanical sleeve", sessionIndex: 2, sessionTotal: 3, artist: { name: "Rory Vale" },
-            pendingFormCount: 1, balanceDueCents: 120000,
+            id: 5, sessionPlanId: 9, conversationId: 2, startsAt: at(7, 10), endsAt: at(7, 16), timeZone: "Australia/Brisbane",
+            status: "confirmed", projectName: "Botanical sleeve", sessionIndex: 2, sessionTotal: 3, serviceName: null,
+            studioName: "Vale Studio", artist: { id: "rory", name: "Rory Vale" }, pendingFormCount: 1,
+            amountPaidCents: 30000, estimateCents: 150000, balanceDueCents: 120000, paymentRequest: null, completedAt: null,
           },
         ],
-        pendingRequests: [{ id: 1, artistName: "Mia Chen", description: "A small moth", conversationId: 8 }],
+        pendingRequests: [{ id: 1, artistName: "Mia Chen", description: "A small moth", status: "new", conversationId: 8 }],
         pendingConsults: [],
       },
       "bookings:past": {
-        appointments: [{ id: 4, status: "completed", endsAt: at(1, 15), completedAt: at(1, 15), projectName: "Dagger", artist: { name: "Rory Vale" }, conversationId: 2 }],
-      },
-      aftercare: {
-        daysSince: 4,
-        totalDays: 30,
-        isHealed: false,
-        template: { phases: [{ id: 1, fromDay: 1, toDay: 7, label: "Peeling", instruction: "Don't pick" }] },
-      },
-      conversations: [{ id: 2, otherUser: { name: "Rory Vale" }, unreadCount: 2, lastMessage: { content: "See you Saturday!", messageType: "text" } }],
-      feed: {
-        cards: [
-          { id: 9, artistId: "a", artistName: "Ana Ink", artistCity: "Brisbane", artistSlug: "anaink", keywords: ["Fine line"], tags: [], imageUrl: "/p9.jpg", mediaType: "image" },
-          { id: 8, artistId: "a", artistName: "Ana Ink", artistCity: "Brisbane", artistSlug: "anaink", keywords: ["Fine line"], tags: [], imageUrl: "/p8.jpg", mediaType: "image" },
+        appointments: [
+          {
+            id: 4, sessionPlanId: null, status: "completed", startsAt: at(1, 10), endsAt: at(1, 15), completedAt: at(1, 15),
+            timeZone: "Australia/Brisbane", projectName: "Dagger", sessionIndex: 1, sessionTotal: 1, serviceName: null,
+            studioName: null, artist: { id: "lee", name: "Lee Hart" }, conversationId: 3, pendingFormCount: 0,
+            amountPaidCents: 40000, estimateCents: 40000, balanceDueCents: 0, paymentRequest: null,
+          },
         ],
       },
+      plans: [],
+      waitlist: [],
+      consent: [],
+      conversations: [{ id: 2, otherUser: { name: "Rory Vale", publicSlug: "rory" }, unreadCount: 2, lastMessage: { content: "See you Saturday!", messageType: "text" } }],
     };
     render(<ClientHome />);
-    // My tattoos: one postcard for each tattoo, with the sittings done.
-    expect(
-      screen.getByRole("link", { name: "Botanical sleeve with Rory Vale, 0 of 3 sittings done" })
-    ).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Dagger with Rory Vale, 1 of 1 sittings done" })).toBeTruthy();
-    // Discover: one card for each artist, opening their page.
-    expect(screen.getByRole("link", { name: "Ana Ink, Brisbane" }).getAttribute("href")).toBe("/anaink");
-    expect(screen.getByText("Next sitting in 3 days")).toBeTruthy();
-    expect(screen.getByText("with Rory Vale · sitting 2 of 3")).toBeTruthy();
-    expect(screen.getByText("D4")).toBeTruthy();
-    expect(screen.getByText("Day 4 of healing · Peeling")).toBeTruthy();
-    expect(screen.getByText("Don't pick")).toBeTruthy();
-    expect(screen.getByText("1 form for Botanical sleeve")).toBeTruthy();
-    expect(screen.getByText("Waiting on Mia Chen")).toBeTruthy();
-    expect(screen.getByText("Rory Vale · 2 new")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+    // the soonest sitting is in focus: its figure, the booking steps and the forms it needs
+    expect(screen.getByText("3 days")).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Where your booking is up to" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Sign your forms" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Forms, 1 to sign" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Rory Vale, open their page" }).getAttribute("href")).toBe("/rory");
+    expect(screen.getByRole("link", { name: "Messages, 2 new" }).getAttribute("href")).toBe("/conversations");
+    // the other bookings wait in a quiet list
+    const others = screen.getByRole("region", { name: "Your other bookings" });
+    expect(within(others).getByText("Dagger")).toBeTruthy();
+    expect(within(others).getByText("Mia Chen · Request sent")).toBeTruthy();
+    // nothing is orphaned: every other client page is a tap away
+    for (const href of ["/bookings", "/bookings#vouchers", "/purchases", "/waitlist", "/discover", "/settings"])
+      expect(document.querySelector(`a[href="${href}"]`)).toBeTruthy();
   });
 });
 

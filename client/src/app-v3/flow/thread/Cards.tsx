@@ -1,0 +1,714 @@
+import { useState, type ReactNode } from "react";
+import { trpc } from "@/lib/trpc";
+import { bookingDate } from "@/features/workspace/bookingPresentation";
+import { hasReadMessage } from "@/features/chat/readReceipt";
+import { BalanceCheckoutSheet } from "../../pages/Checkout";
+import {
+  Button,
+  Card,
+  KV,
+  Steps,
+  StatusDot,
+  StatusLine,
+  type Tone,
+} from "../controls";
+import { cx } from "../cx";
+import { Icon } from "../icons";
+import { formatAud, formatAudShort } from "../money";
+import { Postcard } from "../Photo";
+import {
+  firstName,
+  pillTone,
+  plural,
+  when,
+  type RequestSummary,
+  type Side,
+} from "./threadData";
+
+type Meta = Record<string, any>;
+
+/** "Thu 24 Dec", on the sitting's own clock. */
+function sittingDay(value: string, timeZone?: string | null): string {
+  const date = when(value);
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-AU", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: timeZone || undefined,
+  })
+    .format(date)
+    .replace(",", "");
+}
+
+const SITTING_WORDS: Record<string, string> = {
+  confirmed: "Booked",
+  pending: "Awaiting confirmation",
+  completed: "Done",
+  cancelled: "Cancelled",
+  "no-show": "No-show",
+};
+
+/** A system line in the stream, centred, with a dot only when the words name a state. */
+export function Pill({ text }: { text: string }) {
+  const tone = pillTone(text);
+  return (
+    <div className="tf-thr-pill">
+      {tone ? <StatusDot tone={tone} /> : null}
+      <span>{text}</span>
+    </div>
+  );
+}
+
+/** Photos sent with a request (reference_grid, placement_grid). Each opens full size. */
+export function PhotoSet({ urls, label }: { urls: string[]; label: string }) {
+  return (
+    <div className="tf-thr-photoset" role="group" aria-label={label}>
+      <p className="tf-over">{label}</p>
+      <div className={cx("tf-thr-photos", urls.length === 1 && "is-one")}>
+        {urls.map((url, i) => (
+          <a
+            key={`${url}-${i}`}
+            className="tf-thr-shot"
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${label.toLowerCase()} ${i + 1} of ${urls.length}`}
+          >
+            <img src={url} alt="" loading="lazy" />
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The request that started the conversation, drawn from the summary the server wrote for it. The
+ * artist can quote it from here; the client sees their own idea.
+ */
+export function RequestCard({
+  summary,
+  side,
+  clientName,
+  photo,
+  onQuote,
+}: {
+  summary: RequestSummary;
+  side: Side;
+  clientName: string;
+  photo?: string | null;
+  /** Shown to the artist while the request has no quote yet. */
+  onQuote?: () => void;
+}) {
+  const first = firstName(clientName);
+  return (
+    <Card flush strong className="tf-thr-card tf-thr-req">
+      <Postcard
+        wide
+        src={photo || null}
+        idea={photo ? undefined : summary.idea}
+        name={side === "artist" ? `${first}’s idea` : "Your idea"}
+        sub={summary.facts
+          .filter(f => f.label === "Size" || f.label === "Timeframe")
+          .map(f => f.value)
+          .join(", ")}
+        tag="Request"
+      />
+      <div className="tf-thr-req-body">
+        {photo ? <p className="tf-thr-req-idea">{summary.idea}</p> : null}
+        {summary.facts.some(
+          f => f.label === "Style" || f.label === "Placement"
+        ) ? (
+          <ul className="tf-wrap tf-thr-req-facts" aria-label="Request details">
+            {summary.facts
+              .filter(f => f.label === "Style" || f.label === "Placement")
+              .map(f => (
+                <li key={f.label} className="tf-chip tf-chip--fact">
+                  <span className="tf-sr">{f.label}: </span>
+                  {f.value}
+                </li>
+              ))}
+          </ul>
+        ) : null}
+        {onQuote ? (
+          <Button kind="primary" big block icon="edit" onClick={onQuote}>
+            Quote this
+          </Button>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
+/** A booking proposal from the older booking flow. Still shown, and still opens its review sheet. */
+export function LegacyBookingCard({
+  conversationId,
+  metadata,
+  onReview,
+}: {
+  conversationId: number;
+  metadata: Meta;
+  onReview: () => void;
+}) {
+  const query = trpc.projects.summary.useQuery({ conversationId });
+  const ids = (
+    Array.isArray(metadata.appointmentIds)
+      ? metadata.appointmentIds
+      : [metadata.appointmentId || metadata.bookingId || metadata.id]
+  ).map(Number);
+  const sessions = (query.data?.sessions || []).filter(s => ids.includes(s.id));
+  const booked = sessions.some(s =>
+    ["confirmed", "completed", "cancelled", "no-show"].includes(s.status)
+  );
+  const name =
+    sessions.find(s => s.projectName)?.projectName ||
+    metadata.serviceName ||
+    "Tattoo sittings";
+  const status = String(metadata.status || "pending");
+  const closed = ["declined", "withdrawn", "cancelled"].includes(status);
+  const dates: string[] = Array.isArray(metadata.dates)
+    ? metadata.dates.filter((d: unknown): d is string => typeof d === "string")
+    : [];
+  return (
+    <Card
+      strong
+      className={cx("tf-thr-card", closed && !booked && "tf-thr-card--closed")}
+      aria-label={booked ? "Tattoo booking" : "Booking proposal"}
+    >
+      <div className="tf-thr-card-head">
+        <div className="tf-grow">
+          <div className="tf-over">
+            {booked ? "Tattoo booking" : "Booking proposal"}
+          </div>
+          <h3 className="tf-thr-card-title">{name}</h3>
+          {query.data?.location ? (
+            <p className="tf-thr-fine">{query.data.location}</p>
+          ) : null}
+        </div>
+        {typeof metadata.totalCost === "number" && !sessions.length ? (
+          <div className="tf-thr-card-price">
+            <span className="tf-num">
+              {formatAudShort(Math.round(metadata.totalCost * 100))}
+            </span>
+            <small>proposed</small>
+          </div>
+        ) : null}
+      </div>
+      {query.error ? (
+        <p className="tf-thr-fine" role="alert">
+          The booking details couldn’t load.{" "}
+          <button
+            type="button"
+            className="tf-thr-link"
+            onClick={() => void query.refetch()}
+          >
+            Try again
+          </button>
+        </p>
+      ) : null}
+      <ul className="tf-thr-sits" aria-label="Sitting dates">
+        {sessions.map((s, i) => (
+          <li
+            key={s.id}
+            className={cx(
+              "tf-thr-sit",
+              s.status === "confirmed" && "is-held",
+              s.status === "completed" && "is-done",
+              (s.status === "cancelled" || s.status === "no-show") && "is-gone"
+            )}
+          >
+            <i aria-hidden="true" />
+            <span>
+              <b>
+                Sitting {s.sessionIndex || i + 1},{" "}
+                {bookingDate(s.startsAt, s.timeZone)}
+              </b>
+              <small>
+                {SITTING_WORDS[s.status] || s.status}
+                {s.rescheduled ? ", moved" : ""},{" "}
+                {Math.round(
+                  (+new Date(s.endsAt) - +new Date(s.startsAt)) / 60000
+                )}{" "}
+                min. {formatAud(s.paidCents)} paid,{" "}
+                {formatAud(s.remainingCents)} left
+              </small>
+            </span>
+          </li>
+        ))}
+        {!sessions.length
+          ? dates.map((date, i) => (
+              <li
+                key={`${date}-${i}`}
+                className={cx("tf-thr-sit", closed && "is-gone")}
+              >
+                <i aria-hidden="true" />
+                <span>
+                  <b className={cx(closed && "tf-strike")}>
+                    {bookingDate(date)}
+                  </b>
+                  <small>
+                    Originally proposed
+                    {typeof metadata.serviceDuration === "number"
+                      ? `, ${metadata.serviceDuration} min`
+                      : ""}
+                  </small>
+                </span>
+              </li>
+            ))
+          : null}
+      </ul>
+      {!sessions.length ? (
+        <StatusLine
+          tone={
+            closed ? "attention" : status === "accepted" ? "paid" : "waiting"
+          }
+        >
+          {(
+            {
+              pending: "Waiting for an answer",
+              accepted: "Accepted",
+              declined: "Declined",
+              withdrawn: "Withdrawn",
+              cancelled: "Cancelled",
+            } as Record<string, string>
+          )[status] || status}
+        </StatusLine>
+      ) : null}
+      <div className="tf-thr-kvs">
+        {sessions.length ? (
+          <>
+            <KV
+              label="Estimate"
+              value={formatAud(
+                sessions.reduce((n, s) => n + s.estimateCents, 0)
+              )}
+            />
+            <KV
+              label="Paid"
+              value={formatAud(sessions.reduce((n, s) => n + s.paidCents, 0))}
+            />
+            <KV
+              label="Balance still to pay"
+              value={formatAud(
+                sessions.reduce((n, s) => n + s.remainingCents, 0)
+              )}
+              total
+            />
+          </>
+        ) : (
+          <>
+            {typeof metadata.totalCost === "number" ? (
+              <KV
+                label="Proposed estimate"
+                value={formatAud(Math.round(metadata.totalCost * 100))}
+              />
+            ) : null}
+            {typeof metadata.depositAmount === "number" ? (
+              <KV
+                label="Proposed deposit"
+                value={formatAud(Math.round(metadata.depositAmount * 100))}
+              />
+            ) : null}
+          </>
+        )}
+      </div>
+      {!booked &&
+      !["declined", "withdrawn", "cancelled", "accepted"].includes(status) ? (
+        <Button kind="white" block onClick={onReview}>
+          Review proposal
+        </Button>
+      ) : null}
+    </Card>
+  );
+}
+
+/**
+ * The balance the artist asked for (messages.requestBalance). Sent, then Seen once the client has
+ * read the message, then Paid once the server's sitting shows nothing left. The client pays through
+ * the existing balance checkout; the amount and booking fee come from funnel.getBalanceInfo, the
+ * same figures the checkout charges.
+ */
+export function PaymentRequestCard({
+  conversationId,
+  metadata,
+  readBy,
+  side,
+  clientId,
+  otherName,
+  current,
+}: {
+  conversationId: number;
+  metadata: Meta;
+  readBy: string | null;
+  side: Side;
+  clientId: string | null | undefined;
+  otherName: string;
+  /** The newest request for this sitting: only it can be paid from here. */
+  current: boolean;
+}) {
+  const bookingId = Number(metadata.bookingId || metadata.appointmentId) || 0;
+  const summary = trpc.projects.summary.useQuery(
+    { conversationId },
+    { enabled: conversationId > 0 }
+  );
+  const session = summary.data?.sessions.find(s => s.id === bookingId);
+  const paid =
+    !!session &&
+    (session.paymentStatus === "fully_paid" || session.remainingCents <= 0);
+  const owed = session
+    ? session.remainingCents
+    : Number(metadata.amountCents) || 0;
+  const wantsInfo =
+    side === "client" && current && bookingId > 0 && !!session && !paid;
+  const info = trpc.funnel.getBalanceInfo.useQuery(
+    { bookingId },
+    { enabled: wantsInfo }
+  );
+  const [paying, setPaying] = useState(false);
+  const seen = hasReadMessage(readBy, clientId);
+  const step = paid ? 3 : seen ? 2 : 1;
+  const amount = paid ? Number(metadata.amountCents) || 0 : owed;
+  const title =
+    metadata.sittingTitle ||
+    session?.projectName ||
+    (session ? `Sitting ${session.sessionIndex || 1}` : "Your sitting");
+  const other = firstName(otherName);
+  return (
+    <Card strong className="tf-thr-card" aria-label="Balance request">
+      <div className="tf-thr-card-head">
+        <div className="tf-grow">
+          <div className="tf-over">Balance request</div>
+          <h3 className="tf-thr-card-title">
+            {title}
+            {session && (session.sessionTotal || 0) > 1
+              ? `, ${session.sessionIndex} of ${session.sessionTotal}`
+              : ""}
+          </h3>
+        </div>
+        <div className="tf-thr-card-price">
+          <span className="tf-num">{formatAud(amount)}</span>
+          {session ? (
+            <small>{sittingDay(session.startsAt, session.timeZone)}</small>
+          ) : null}
+        </div>
+      </div>
+      <Steps
+        labels={["Sent", "Seen", "Paid"]}
+        current={step}
+        label="Balance request progress"
+      />
+      {summary.error ? (
+        <p className="tf-thr-fine" role="alert">
+          The balance couldn’t load.{" "}
+          <button
+            type="button"
+            className="tf-thr-link"
+            onClick={() => void summary.refetch()}
+          >
+            Try again
+          </button>
+        </p>
+      ) : null}
+      {paid ? (
+        <StatusLine tone="paid">Paid in full</StatusLine>
+      ) : !session ? null : side === "client" ? (
+        current ? (
+          <>
+            {info.data ? (
+              <p className="tf-thr-pays">
+                You pay{" "}
+                <b className="tf-num">
+                  {formatAud(info.data.clientTotalCents)}
+                </b>
+                <small>
+                  {formatAud(info.data.remainingBalanceCents)} balance plus the{" "}
+                  {formatAud(info.data.platformFeeCents)} booking fee
+                </small>
+              </p>
+            ) : info.isLoading ? (
+              <p className="tf-thr-fine">Working out the booking fee…</p>
+            ) : null}
+            <Button
+              kind="white"
+              big
+              block
+              icon="wallet"
+              onClick={() => setPaying(true)}
+            >
+              {info.data
+                ? `Review and pay ${formatAud(info.data.clientTotalCents)}`
+                : "Review and pay"}
+            </Button>
+          </>
+        ) : (
+          <p className="tf-thr-fine">
+            A newer request below replaces this one.
+          </p>
+        )
+      ) : (
+        <StatusLine tone="waiting">
+          {seen ? `${other} has seen it` : `Waiting for ${other} to open it`}
+        </StatusLine>
+      )}
+      <Button
+        small
+        kind="quiet"
+        href={`/projects/${conversationId}${bookingId ? `?session=${bookingId}` : ""}`}
+      >
+        Open the booking
+      </Button>
+      {paying && session ? (
+        <BalanceCheckoutSheet
+          open
+          onClose={() => {
+            setPaying(false);
+            void summary.refetch();
+            void info.refetch();
+          }}
+          appointmentId={session.id}
+          balanceDueCents={session.remainingCents}
+          artistName={summary.data?.artist?.name || "Your artist"}
+          projectName={String(title)}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
+/** A sitting moved under a promotion's terms: what changed, and the way to the booking. */
+export function RescheduleDepositCard({
+  conversationId,
+  metadata,
+  text,
+}: {
+  conversationId: number;
+  metadata: Meta;
+  text: string;
+}) {
+  const id = metadata.bookingId || metadata.appointmentId;
+  return (
+    <Card strong className="tf-thr-card">
+      <div className="tf-over">Rescheduled booking</div>
+      <p className="tf-thr-card-text">{text}</p>
+      <Button
+        small
+        kind="quiet"
+        href={`/projects/${conversationId}${id ? `?session=${id}` : ""}`}
+      >
+        Open the booking
+      </Button>
+    </Card>
+  );
+}
+
+/**
+ * A proposal to move a sitting (reschedules.get). The client agrees or declines; the artist can
+ * withdraw it. The words about what changes are the server's terms, as before.
+ */
+export function RescheduleCard({
+  id,
+  onChange,
+}: {
+  id: number;
+  onChange: () => void;
+}) {
+  const q = trpc.reschedules.get.useQuery({ id }, { refetchInterval: 3000 });
+  const resolve = trpc.reschedules.resolve.useMutation({
+    onSuccess: () => {
+      void q.refetch();
+      onChange();
+    },
+  });
+  const data = q.data;
+  const t = data?.terms;
+  if (q.isLoading)
+    return (
+      <Card className="tf-thr-card" aria-busy="true">
+        <p className="tf-sub">Loading the move…</p>
+      </Card>
+    );
+  if (q.error || !data || !t)
+    return (
+      <Card className="tf-thr-card" role="alert">
+        <p className="tf-sub">This move couldn’t load.</p>
+        <Button small onClick={() => void q.refetch()}>
+          Try again
+        </Button>
+      </Card>
+    );
+  const kept = data.status !== "pending" && data.status !== "accepted";
+  const tone: Tone | undefined =
+    data.status === "pending"
+      ? "waiting"
+      : data.status === "accepted"
+        ? "paid"
+        : "attention";
+  const words =
+    data.status === "pending"
+      ? data.isClient
+        ? "Waiting for your answer"
+        : "Waiting for the client’s answer"
+      : data.status === "accepted"
+        ? "Accepted, the date and balance are updated"
+        : `${data.status.charAt(0).toUpperCase()}${data.status.slice(1)}, the original booking is unchanged`;
+  const old = bookingDate(t.oldStart, t.timeZone);
+  const next = bookingDate(t.newStart, t.timeZone);
+  return (
+    <Card strong className="tf-thr-card" aria-label="Reschedule proposal">
+      <div className="tf-over">Reschedule proposal</div>
+      <h3 className="tf-thr-card-title">
+        Sitting {t.sessionIndex}
+        {t.offerName ? `, ${t.offerName}` : ""}
+      </h3>
+      <div className="tf-thr-move">
+        <span>
+          <small>{kept ? "Stays" : "From"}</small>
+          <b className={cx(!kept && "tf-strike")}>{old}</b>
+        </span>
+        <span className="tf-thr-move-arrow" aria-hidden="true">
+          <Icon name="forward" size={18} />
+        </span>
+        <span>
+          <small>{kept ? "Asked for" : "To"}</small>
+          <b className={cx(kept && "tf-strike")}>{next}</b>
+        </span>
+      </div>
+      <p className="tf-thr-fine">
+        This date is outside the promotion’s eligible dates.{" "}
+        {t.removedDiscountCents > 0
+          ? `The ${formatAud(t.removedDiscountCents)} discount on this sitting will be removed.`
+          : "Existing voucher credit stays applied."}{" "}
+        Other sittings keep their current terms.
+      </p>
+      <div className="tf-thr-kvs">
+        <KV label="Revised sitting total" value={formatAud(t.estimateCents)} />
+        <KV label="Already credited" value={formatAud(t.paidCents)} />
+        <KV
+          label="Balance still to pay"
+          value={formatAud(t.remainingCents)}
+          total
+        />
+      </div>
+      <StatusLine tone={tone}>{words}</StatusLine>
+      {data.status === "pending" ? (
+        <>
+          <p className="tf-thr-fine">
+            The original sitting stays booked until it is agreed. The proposed
+            time is held until {bookingDate(data.expiresAt, t.timeZone)}.
+            Agreeing does not charge anything.
+          </p>
+          <div className="tf-thr-card-actions tf-thr-card-actions--fill">
+            {data.isClient ? (
+              <>
+                <Button
+                  kind="primary"
+                  disabled={resolve.isPending}
+                  aria-label={`Agree to move to ${next}`}
+                  onClick={() => resolve.mutate({ id, action: "accept" })}
+                >
+                  Agree
+                </Button>
+                <Button
+                  disabled={resolve.isPending}
+                  onClick={() => resolve.mutate({ id, action: "decline" })}
+                >
+                  Decline
+                </Button>
+              </>
+            ) : (
+              <Button
+                disabled={resolve.isPending}
+                onClick={() => resolve.mutate({ id, action: "withdraw" })}
+              >
+                Withdraw the proposal
+              </Button>
+            )}
+          </div>
+        </>
+      ) : null}
+      {resolve.error ? (
+        <p className="tf-thr-fine" role="alert">
+          {resolve.error.message || "That did not go through. Try again."}
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
+/** An invitation to join a studio. */
+export function InviteCard({
+  metadata,
+  own,
+  onChange,
+}: {
+  metadata: Meta;
+  own: boolean;
+  onChange: () => void;
+}) {
+  const mutation = trpc.studios.respondToInvite.useMutation({
+    onSuccess: onChange,
+  });
+  const status = String(metadata.status || "pending");
+  const inviteId = Number(metadata.inviteId);
+  return (
+    <Card strong className="tf-thr-card" aria-label="Studio invitation">
+      <div className="tf-over">Studio invitation</div>
+      <h3 className="tf-thr-card-title">{metadata.studioName || "A studio"}</h3>
+      <StatusLine
+        tone={
+          status === "accepted"
+            ? "paid"
+            : status === "declined"
+              ? "attention"
+              : "waiting"
+        }
+      >
+        {(
+          {
+            pending: "Waiting for an answer",
+            accepted: "Joined",
+            declined: "Declined",
+          } as Record<string, string>
+        )[status] || status}
+      </StatusLine>
+      {!own && status === "pending" && inviteId > 0 ? (
+        <div className="tf-thr-card-actions tf-thr-card-actions--fill">
+          <Button
+            kind="primary"
+            disabled={mutation.isPending}
+            onClick={() => mutation.mutate({ inviteId, response: "accept" })}
+          >
+            Join studio
+          </Button>
+          <Button
+            disabled={mutation.isPending}
+            onClick={() => mutation.mutate({ inviteId, response: "decline" })}
+          >
+            Decline
+          </Button>
+        </div>
+      ) : null}
+      {mutation.error ? (
+        <p className="tf-thr-fine" role="alert">
+          {mutation.error.message}
+        </p>
+      ) : null}
+    </Card>
+  );
+}
+
+/** A plain card around a part drawn elsewhere (the offer card), so it sits in the stream like the rest. */
+export function CardFrame({
+  children,
+  label,
+}: {
+  children: ReactNode;
+  label?: string;
+}) {
+  return (
+    <div className="tf-thr-frame" role="group" aria-label={label}>
+      {children}
+    </div>
+  );
+}

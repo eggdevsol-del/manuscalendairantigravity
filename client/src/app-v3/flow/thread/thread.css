@@ -1,0 +1,1160 @@
+/* Tattoi Flow: Messages (tf-msgs-) and the thread (tf-thr-). Every colour is a wallpaper token, so the
+   eight wallpapers stay readable; nothing here reaches a page outside .tf-root. */
+
+/* ---------------------------------------------------------------- the Messages screen */
+.tf-root.tf-screen--messages .tf-figure-wrap {
+  margin: 4px 0 6px;
+}
+.tf-root .tf-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+}
+.tf-root .tf-msgs-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  min-width: 0;
+}
+.tf-root .tf-msgs-thread {
+  display: none;
+  min-width: 0;
+  min-height: 0;
+}
+.tf-root .tf-msgs.has-selection .tf-msgs-list {
+  display: none;
+}
+.tf-root .tf-msgs.has-selection .tf-msgs-thread {
+  display: flex;
+  flex-direction: column;
+}
+
+/* a phone with a conversation open: the thread takes the screen, and scrolls inside itself */
+.tf-root.tf-screen.tf-msgs-has-chat {
+  overflow: hidden;
+  padding: 0;
+}
+.tf-root.tf-screen.tf-msgs-has-chat > .tf-msgs {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.tf-root .tf-msgs.has-selection {
+  height: 100%;
+}
+.tf-root .tf-msgs.has-selection .tf-msgs-thread {
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+/* wide screens: the list beside the open conversation */
+@media (min-width: 900px) {
+  .tf-root.tf-screen.tf-screen--messages {
+    overflow: hidden;
+    padding: calc(var(--safe-top) + 6px) 24px 0;
+  }
+  .tf-root.tf-screen.tf-screen--messages > .tf-msgs {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    max-width: 1280px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    gap: 24px;
+  }
+  .tf-root .tf-msgs .tf-msgs-list,
+  .tf-root .tf-msgs.has-selection .tf-msgs-list {
+    display: flex;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    padding-bottom: calc(var(--safe-bottom) + 24px);
+    min-height: 0;
+  }
+  .tf-root .tf-msgs-list > * {
+    flex: none;
+  }
+  .tf-root .tf-msgs .tf-msgs-thread {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+  }
+}
+
+.tf-root .tf-msgs-pick {
+  margin: auto;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  color: var(--ink-2);
+  padding: 32px 16px;
+}
+.tf-root .tf-msgs-pick .tf-title {
+  color: var(--ink);
+}
+
+/* search */
+.tf-root .tf-msgs-search {
+  position: relative;
+}
+.tf-root .tf-msgs-search-icon {
+  position: absolute;
+  left: 15px;
+  top: 50%;
+  margin-top: -9px;
+  color: var(--ink-2);
+  pointer-events: none;
+  z-index: 1;
+  display: flex;
+}
+.tf-root .tf-msgs-search .tf-input.tf-input.tf-input {
+  padding-left: 44px;
+  border-radius: var(--r-pill);
+  background: var(--tf-glass);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  -webkit-appearance: none;
+  appearance: none;
+}
+.tf-root .tf-msgs-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.tf-root .tf-msgs-search.has-text .tf-input.tf-input.tf-input {
+  padding-right: 48px;
+}
+.tf-root .tf-msgs-search .tf-iconbtn {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  margin-top: calc(var(--tap) / -2);
+  color: var(--ink-2);
+  z-index: 1;
+}
+.tf-root .tf-msgs-views {
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 0 var(--gutter);
+}
+
+/* rows */
+.tf-root .tf-msgs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tf-root .tf-msgs-label {
+  font-size: var(--fs-cap);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  padding: 0 4px;
+}
+.tf-root .tf-msgs-rows {
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-msgs-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 72px;
+  padding: 14px var(--pad);
+  text-align: left;
+  position: relative;
+  color: var(--ink);
+  transition: background var(--t-fast);
+}
+.tf-root .tf-msgs-row + .tf-msgs-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 76px;
+  right: var(--pad);
+  height: 1px;
+  background: var(--hair);
+}
+.tf-root .tf-msgs-row:active,
+.tf-root .tf-msgs-row.is-open {
+  background: rgba(var(--ink-rgb), 0.08);
+}
+.tf-root .tf-msgs-row:focus-visible {
+  outline-offset: -3px;
+  border-radius: 20px;
+}
+.tf-root .tf-msgs-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tf-root .tf-msgs-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tf-root .tf-msgs-name {
+  font-size: 16.5px;
+  font-weight: 500;
+  min-width: 0;
+}
+.tf-root .tf-msgs-row.is-unread .tf-msgs-name {
+  font-weight: 650;
+}
+.tf-root .tf-msgs-time {
+  font-size: 13px;
+  color: var(--ink-2);
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-msgs-mid {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tf-root .tf-msgs-last {
+  font-size: 14.5px;
+  line-height: 1.35;
+  color: var(--ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.tf-root .tf-msgs-row.is-unread .tf-msgs-last {
+  color: var(--ink);
+}
+.tf-root .tf-msgs-unread {
+  flex: none;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  margin-top: 1px;
+  border-radius: 11px;
+  background: var(--attention);
+  color: var(--on-attention);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tf-root .tf-msgs-sit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--ink-2);
+  min-width: 0;
+}
+.tf-root .tf-msgs-next,
+.tf-root button.tf-card.tf-msgs-next {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  min-height: 64px;
+}
+.tf-root .tf-msgs-next b {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+}
+.tf-root .tf-msgs-next small {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-msgs-next-icon,
+.tf-root .tf-thr-info-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+  flex: none;
+}
+.tf-root .tf-msgs-empty,
+.tf-root .tf-msgs-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.tf-root .tf-msgs-note {
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+  padding: 0 4px;
+}
+/* the request postcards keep their own drawing; give them room to scroll sideways */
+.tf-root .tf-msgs-postcards {
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------- the thread shell */
+.tf-root.tf-thread {
+  display: flex;
+  gap: 20px;
+  min-width: 0;
+  min-height: 0;
+  /* inside a booking's Messages tab: a pane of its own */
+  height: min(78dvh, 760px);
+}
+.tf-root .tf-msgs-thread .tf-root.tf-thread,
+.tf-root .tf-msgs-thread .tf-thread {
+  height: 100%;
+}
+.tf-root .tf-thr-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+}
+.tf-root .tf-thr-context {
+  display: none;
+}
+@media (min-width: 1180px) {
+  .tf-root.tf-thread--context .tf-thr-context {
+    display: block;
+    flex: 0 0 260px;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+    padding-top: calc(var(--safe-top) + 6px);
+  }
+  .tf-root .tf-thr-context .v3-conversation-context {
+    display: flex;
+  }
+}
+.tf-root .tf-thr-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 var(--gutter) 8px;
+}
+.tf-root .tf-msgs-has-chat .tf-thr-head,
+.tf-root .tf-msgs-thread .tf-thr-head {
+  padding-top: calc(var(--safe-top) + 6px);
+}
+@media (min-width: 900px) {
+  .tf-root .tf-msgs-thread .tf-thr-head {
+    padding-top: 0;
+    padding-inline: 0;
+  }
+}
+.tf-root .tf-thr-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 9px 10px;
+  border-radius: 22px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--tf-glass);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root button.tf-thr-who:active {
+  transform: scale(0.985);
+}
+.tf-root .tf-thr-who-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tf-root .tf-thr-who-name {
+  font-size: 16.5px;
+  font-weight: 600;
+}
+.tf-root .tf-thr-who-pin {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  line-height: 1.3;
+  color: var(--ink-2);
+  min-width: 0;
+}
+.tf-root .tf-thr-who-go {
+  display: flex;
+  color: var(--ink-2);
+  flex: none;
+}
+@media (max-width: 379px) {
+  .tf-root .tf-thr-quote.tf-btn {
+    padding: 0 12px;
+  }
+}
+.tf-root .tf-thr-offer-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--tf-glass-strong);
+  box-shadow: var(--shadow-card);
+}
+.tf-root .tf-thr-offer-strip b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.tf-root .tf-thr-offer-strip small {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- the stream */
+.tf-root .tf-thr-stream {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 18px var(--gutter) 12px;
+  -webkit-mask-image: linear-gradient(
+    transparent,
+    #000 22px,
+    #000 calc(100% - 10px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    transparent,
+    #000 22px,
+    #000 calc(100% - 10px),
+    transparent
+  );
+}
+@media (min-width: 900px) {
+  .tf-root .tf-msgs-thread .tf-thr-stream {
+    padding-inline: 4px;
+  }
+}
+.tf-root .tf-thr-stream::-webkit-scrollbar {
+  display: none;
+}
+.tf-root .tf-thr-flow.v3-message-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 100%;
+  justify-content: flex-end;
+}
+.tf-root .tf-thr-flow > * {
+  flex: none;
+}
+.tf-root .tf-thr-stream:focus-visible {
+  outline-offset: -4px;
+  border-radius: 18px;
+}
+.tf-root .tf-thr-start {
+  align-self: center;
+  text-align: center;
+  max-width: 280px;
+  font-size: 13px;
+  color: var(--ink-2);
+  padding: 6px 0 2px;
+}
+.tf-root .tf-thr-older {
+  align-self: center;
+}
+.tf-root .tf-thr-day {
+  align-self: center;
+  margin: 12px 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.tf-root .tf-thr-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: min(82%, 560px);
+  align-self: flex-start;
+  align-items: flex-start;
+  min-width: 0;
+}
+.tf-root .tf-thr-msg.is-mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.tf-root .tf-thr-msg--card {
+  width: 92%;
+  max-width: 360px;
+  margin: 6px 0;
+  align-items: stretch;
+}
+.tf-root .tf-thr-msg--card.is-mine {
+  align-items: stretch;
+}
+.tf-root .tf-thr-msg.tf-thr-msg--pill {
+  align-self: center;
+  align-items: center;
+  max-width: 94%;
+}
+.tf-root .tf-thr-bubble {
+  padding: 9px 14px;
+  border-radius: 20px;
+  font-size: 16px;
+  line-height: 1.38;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--tf-glass-strong);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  box-shadow: var(--shadow-card);
+}
+.tf-root .tf-thr-msg.is-theirs .tf-thr-bubble {
+  border-bottom-left-radius: 7px;
+}
+.tf-root .tf-thr-msg.is-mine .tf-thr-bubble {
+  border-bottom-right-radius: 7px;
+  background: var(--tf-solid);
+  color: var(--tf-on-solid);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.tf-root .tf-thr-bubble--hidden {
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-thr-time {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  padding: 1px 6px 8px;
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-thr-time.is-mine {
+  align-self: flex-end;
+}
+.tf-root .tf-thr-report-link,
+.tf-root .tf-thr-link {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--edge);
+  font-weight: 500;
+  /* a quiet word, with a full-size target around it */
+  position: relative;
+  padding: 0 2px;
+}
+.tf-root .tf-thr-report-link::after,
+.tf-root .tf-thr-link::after {
+  content: "";
+  position: absolute;
+  inset: -14px -10px;
+}
+.tf-root .tf-thr-shot {
+  display: block;
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--well);
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root .tf-thr-shot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  pointer-events: none;
+}
+.tf-root .tf-thr-shot:active {
+  transform: scale(0.975);
+}
+.tf-root .tf-thr-shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tf-root .tf-thr-shot--one {
+  width: 210px;
+  max-width: 100%;
+  aspect-ratio: 4 / 5;
+}
+.tf-root .tf-thr-photoset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 240px;
+  max-width: 100%;
+}
+.tf-root .tf-thr-msg.is-mine .tf-thr-photoset .tf-over {
+  align-self: flex-end;
+}
+.tf-root .tf-thr-photos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.tf-root .tf-thr-photos .tf-thr-shot {
+  aspect-ratio: 1;
+  border-radius: 14px;
+}
+.tf-root .tf-thr-photos.is-one {
+  grid-template-columns: 1fr;
+}
+.tf-root .tf-thr-photos.is-one .tf-thr-shot {
+  aspect-ratio: 4 / 5;
+}
+.tf-root .tf-thr-pill {
+  text-wrap: balance;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 6px 0;
+  padding: 7px 14px;
+  border-radius: 16px;
+  text-align: center;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--tf-glass);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+  box-shadow: var(--shadow-card);
+}
+
+/* ---------------------------------------------------------------- cards in the stream */
+.tf-root .tf-thr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-radius: 22px;
+}
+.tf-root .tf-thr-card--closed {
+  opacity: 0.86;
+}
+.tf-root .tf-thr-card--closed .tf-thr-card-price .tf-num {
+  color: var(--ink-2);
+}
+.tf-root .tf-thr-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tf-root .tf-thr-card-title {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.22;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-thr-card-text {
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-thr-card-price {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: none;
+  text-align: right;
+}
+.tf-root .tf-thr-card-price .tf-num {
+  font-size: 26px;
+  font-weight: 300;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+.tf-root .tf-thr-card-price small {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+.tf-root .tf-thr-fine {
+  font-size: 13px;
+  line-height: 1.38;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-thr-bad {
+  color: var(--ink);
+}
+.tf-root .tf-thr-bad::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 7px;
+  background: var(--attention);
+  vertical-align: 1px;
+}
+.tf-root .tf-thr-pays {
+  font-size: 15px;
+  line-height: 1.3;
+}
+.tf-root .tf-thr-pays b {
+  font-weight: 600;
+}
+.tf-root .tf-thr-pays small {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+.tf-root .tf-thr-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tf-root .tf-thr-card-actions--fill > * {
+  flex: 1 1 0;
+}
+.tf-root .tf-thr-kvs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-thr-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-thr-plan > .tf-thr-card-actions,
+.tf-root .tf-thr-plan > .tf-thr-plan-notes {
+  padding: 0 6px;
+}
+.tf-root .tf-thr-card-pay {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tf-root .tf-thr-plan > .tf-thr-card-pay .tf-thr-fine {
+  text-align: center;
+}
+.tf-root .tf-thr-card--quote .tf-prop-dates b {
+  min-width: 0;
+}
+@media (max-width: 380px) {
+  .tf-root .tf-thr-card--quote .tf-prop-fig {
+    font-size: 44px;
+  }
+}
+.tf-root .tf-thr-danger.tf-btn {
+  color: var(--ink);
+  box-shadow: 0 0 0 1.5px var(--attention) inset;
+}
+
+/* sittings, as dots: held, done, gone */
+.tf-root .tf-thr-sits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-thr-sit {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.tf-root .tf-thr-sit > i {
+  width: 12px;
+  height: 12px;
+  margin-top: 4px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: 0 0 0 1.5px var(--ink-2) inset;
+}
+.tf-root .tf-thr-sit.is-held > i {
+  background: var(--ink);
+  box-shadow: none;
+}
+.tf-root .tf-thr-sit.is-done > i {
+  background: var(--paid);
+  box-shadow: none;
+}
+.tf-root .tf-thr-sit.is-gone > i {
+  box-shadow: 0 0 0 1.5px var(--ink-3) inset;
+}
+.tf-root .tf-thr-sit > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+  gap: 1px;
+}
+.tf-root .tf-thr-sit b {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.tf-root .tf-thr-sit small {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+/* the move card */
+.tf-root .tf-thr-move {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.tf-root .tf-thr-move > span {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: 1.25;
+}
+.tf-root .tf-thr-move small {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-thr-move b {
+  font-size: 15px;
+  font-weight: 600;
+}
+.tf-root .tf-thr-move b.tf-strike {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.tf-root .tf-thr-move .tf-thr-move-arrow {
+  flex: none;
+  color: var(--ink-2);
+  margin-top: 16px;
+}
+
+/* the request card */
+.tf-root .tf-thr-req .tf-postcard {
+  border-radius: 22px 22px 0 0;
+  height: 190px;
+}
+.tf-root .tf-thr-req-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px var(--pad) var(--pad);
+}
+.tf-root .tf-thr-req-idea {
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-thr-req-facts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  gap: 6px;
+}
+
+/* parts drawn elsewhere (the offer card), framed to sit in the stream */
+.tf-root .tf-thr-frame {
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------- the foot */
+.tf-root .tf-thr-foot {
+  flex: none;
+  padding: 4px var(--gutter) calc(var(--safe-bottom) + 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+@media (min-width: 900px) {
+  .tf-root .tf-msgs-thread .tf-thr-foot {
+    padding-inline: 0;
+  }
+}
+.tf-root .tf-thr-quick {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 2px var(--gutter);
+}
+.tf-root .tf-thr-quick::-webkit-scrollbar {
+  display: none;
+}
+.tf-root .tf-thr-quick .tf-chip {
+  flex: none;
+  background: var(--tf-glass-strong);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+}
+.tf-root .tf-thr-send-error {
+  font-size: 14px;
+  color: var(--ink);
+}
+.tf-root .tf-thr-send-error::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 7px;
+  background: var(--attention);
+}
+.tf-root .tf-thr-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.tf-root .tf-thr-attach {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+  background: var(--tf-glass-strong);
+  box-shadow: var(--shadow-card);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root .tf-thr-attach:active {
+  transform: scale(0.92);
+}
+.tf-root .tf-thr-attach:disabled {
+  color: var(--ink-3);
+}
+.tf-root .tf-thr-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 2px 6px 16px;
+  border-radius: 24px;
+  min-height: 48px;
+  background: var(--tf-glass-strong);
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3);
+  backdrop-filter: blur(var(--blur)) saturate(1.3);
+}
+.tf-root .tf-thr-field:focus-within {
+  box-shadow:
+    0 0 0 2px var(--ink) inset,
+    0 0 0 5px var(--focus-halo);
+}
+.tf-root .tf-thr-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.35;
+  padding: 6px 0;
+  max-height: 132px;
+  outline: none;
+  scrollbar-width: none;
+}
+.tf-root .tf-thr-field .tf-thr-input:focus,
+.tf-root .tf-thr-field .tf-thr-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.tf-root .tf-thr-input::placeholder {
+  color: var(--ink-2);
+  opacity: 1;
+}
+.tf-root .tf-thr-send {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  flex: none;
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  transition:
+    transform var(--t-fast) var(--ease),
+    background var(--t-fast);
+}
+.tf-root .tf-thr-send:disabled {
+  background: var(--well);
+  color: var(--ink-2);
+}
+.tf-root .tf-thr-send:not(:disabled):active {
+  transform: scale(0.9);
+}
+.tf-root .tf-thr-blocked {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: start;
+}
+.tf-root .tf-thr-blocked-icon {
+  display: flex;
+  color: var(--ink);
+  /* sits on the title's first line */
+  padding-top: 1px;
+}
+.tf-root .tf-thr-blocked-title {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 22px;
+  margin-bottom: 2px;
+}
+.tf-root .tf-thr-blocked .tf-btn {
+  align-self: center;
+}
+
+/* while a thread is open and no sheet is up, toasts and undo pills sit just above its foot
+   (Composer measures it) */
+body:has(.tf-thread .tf-thr-foot):not(:has(.tf-sheet-layer.is-open))
+  .tf-root.tf-toasts {
+  bottom: calc(var(--tf-thr-foot-h, 0px) + 8px);
+}
+
+/* ---------------------------------------------------------------- the info sheet and reports */
+.tf-root .tf-thr-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.tf-root .tf-thr-info-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  padding-bottom: 6px;
+}
+.tf-root .tf-thr-info-head .tf-title {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-thr-info-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.tf-root .tf-thr-info-rows .tf-row {
+  padding-left: var(--pad);
+  padding-right: var(--pad);
+}
+.tf-root .tf-thr-info-h {
+  font-size: 16.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.tf-root .tf-thr-info-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-thr-info-line {
+  gap: 14px;
+  align-items: center;
+}
+.tf-root .tf-thr-info-line .tf-btn {
+  flex: none;
+}
+.tf-root .tf-thr-info-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tf-root .tf-thr-info-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-thr-report {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-thr-report .tf-chips {
+  flex-wrap: wrap;
+}
+.tf-root .tf-thr-report .tf-chip {
+  white-space: normal;
+  text-align: left;
+}
+.tf-root .tf-thr-field-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.tf-root .tf-thr-report-done {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tf-root .tf-thr-report-done:focus {
+  outline: none;
+}
+.tf-root .tf-thr-report-pick {
+  margin-bottom: 14px;
+}
+.tf-root .tf-thr-report-pick .tf-chips {
+  flex-wrap: wrap;
+}
+.tf-root .tf-thr-report-pick .tf-chip {
+  white-space: normal;
+  text-align: left;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-thr-who,
+  .tf-root .tf-thr-shot,
+  .tf-root .tf-thr-attach,
+  .tf-root .tf-thr-send {
+    transition: none;
+  }
+}

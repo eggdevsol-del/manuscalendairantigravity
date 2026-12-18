@@ -1,0 +1,1370 @@
+/* Tattoi Flow: the client's My booking, the Forms sheet and the Aftercare sheet. Every rule sits under
+   .tf-root and takes its colours from the wallpaper tokens, so all eight wallpapers read. Prefix: tf-mb-. */
+
+/* ------------------------------------------------------------------ shared bits */
+.tf-root .tf-mb-strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-mb-centre {
+  text-align: center;
+}
+/* large quiet surfaces are light glass with a hairline, never a dark slab (--well stays for tracks and inputs) */
+.tf-root .tf-mb-why,
+.tf-root .tf-mb-pending,
+.tf-root .tf-mb-pad,
+.tf-root .tf-mb-phase,
+.tf-root .tf-mb-yn,
+.tf-root .tf-mb-msg,
+.tf-root .tf-mb-added {
+  background: rgba(var(--ink-rgb), 0.08);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-mb-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--well);
+  color: var(--ink);
+}
+.tf-root .tf-mb-why {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--r-inner);
+  font-size: var(--fs-sub);
+  color: var(--ink);
+  line-height: 1.4;
+}
+.tf-root .tf-mb-why p {
+  margin: 0;
+  align-self: center;
+}
+
+/* ------------------------------------------------------------------ top, figure, timeline */
+.tf-root .tf-mb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--tap);
+}
+.tf-root .tf-mb-orb {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--tap);
+  padding: 0 14px 0 0;
+  border-radius: var(--r-pill);
+  text-align: left;
+  max-width: 44%;
+}
+.tf-root .tf-mb-orb-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+.tf-root .tf-mb-orb-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+.tf-root .tf-mb-orb-sub {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 379px) {
+  .tf-root .tf-mb-orb-sub {
+    display: none;
+  }
+  .tf-root .tf-mb-orb-name {
+    font-size: 16px;
+  }
+}
+.tf-root .tf-mb-figure {
+  margin-top: 18px;
+}
+.tf-root .tf-mb-figure .tf-figure {
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-mb-figure .tf-figure-cap {
+  max-width: 34ch;
+  text-wrap: pretty;
+}
+.tf-root .tf-mb-timeline {
+  margin: 10px 0 2px;
+}
+.tf-root .tf-mb-timeline .tf-step:first-child {
+  padding-left: 0;
+}
+.tf-root .tf-mb-timeline .tf-step:last-child {
+  padding-right: 0;
+}
+.tf-root .tf-mb-sentence {
+  margin: 12px 0 0;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+/* ------------------------------------------------------------------ three rings */
+.tf-root .tf-mb-rings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+.tf-root .tf-mb-rings .tf-mb-ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 14px 6px 12px;
+  text-align: center;
+  min-width: 0;
+  transition: transform var(--t-fast) var(--ease);
+}
+.tf-root button.tf-mb-ring:active {
+  transform: scale(0.97);
+}
+.tf-root .tf-mb-ring .tf-ring {
+  margin-bottom: 8px;
+}
+.tf-root .tf-mb-ring-title {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+.tf-root .tf-mb-ring-sub {
+  display: block;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-mb-ring-sub > span {
+  display: block;
+  white-space: nowrap;
+}
+.tf-root .tf-mb-ring-glyph {
+  display: inline-flex;
+  color: var(--ink);
+}
+.tf-root .tf-ring .tf-mb-ring-glyph svg,
+.tf-root .tf-ring .tf-mb-done-tick svg {
+  position: static;
+  inset: auto;
+  width: auto;
+  height: auto;
+  transform: none;
+  overflow: visible;
+}
+.tf-root .tf-mb-ring.is-idle .tf-mb-ring-glyph {
+  color: var(--ink-3);
+}
+
+/* ------------------------------------------------------------------ the Next card and the offer card */
+.tf-root .tf-mb-next,
+.tf-root .tf-mb-offer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--pad);
+}
+.tf-root .tf-mb-next-title {
+  margin: 4px 0 0;
+  font-size: 24px;
+  font-weight: 300;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.tf-root .tf-mb-next-text {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: var(--ink-2);
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+.tf-root .tf-mb-offer-title {
+  margin: 4px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-weight: inherit;
+}
+.tf-root .tf-mb-offer-lead {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-offer-title .tf-mb-offer-when {
+  margin-top: 0;
+}
+.tf-root .tf-mb-offer-when {
+  margin-top: 4px;
+  font-size: 24px;
+  font-weight: 300;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.tf-root .tf-mb-offer .tf-sub {
+  margin: 0 0 10px;
+  line-height: 1.4;
+}
+.tf-root .tf-mb-offer .tf-cap {
+  margin: 6px 0 0;
+}
+
+/* ------------------------------------------------------------------ groups */
+.tf-root .tf-mb-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.tf-root .tf-mb-group {
+  transition: opacity var(--t) var(--ease);
+}
+.tf-root .tf-mb-group.is-dim {
+  opacity: 0.82;
+}
+.tf-root .tf-mb-group-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 68px;
+  padding: 12px var(--pad);
+  text-align: left;
+  border-radius: inherit;
+}
+.tf-root .tf-mb-group-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tf-root .tf-mb-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.tf-root .tf-mb-group-sub {
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-chev {
+  flex: none;
+  display: inline-flex;
+  color: var(--ink-2);
+  transition: transform var(--t) var(--ease);
+}
+.tf-root [aria-expanded="true"] > .tf-mb-chev {
+  transform: rotate(180deg);
+}
+.tf-root .tf-mb-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px var(--pad) var(--pad);
+}
+.tf-root .tf-mb-group-body > * {
+  margin: 0;
+}
+.tf-root .tf-mb-group-body.is-fresh {
+  animation: tf-mb-open var(--t-slow) var(--ease) both;
+}
+@keyframes tf-mb-open {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* My tattoo */
+.tf-root .tf-mb-photos {
+  margin: 0 calc(var(--pad) * -1);
+  padding: 0 var(--pad);
+  gap: 8px;
+}
+.tf-root .tf-mb-photo {
+  width: 104px;
+}
+.tf-root .tf-mb-idea {
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-mb-total {
+  text-align: right;
+  flex: none;
+}
+.tf-root .tf-mb-sits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-mb-sit {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 0 0 14px 0;
+  min-width: 0;
+}
+.tf-root .tf-mb-sit:last-child {
+  padding-bottom: 0;
+}
+.tf-root .tf-mb-sit::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 18px;
+  bottom: -4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--hair);
+}
+.tf-root .tf-mb-sit:last-child::before {
+  display: none;
+}
+.tf-root .tf-mb-sit-dot {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--well);
+  box-shadow: 0 0 0 2px rgba(var(--ink-rgb), 0.5) inset;
+}
+.tf-root .tf-mb-sit.is-done .tf-mb-sit-dot {
+  background: var(--paid);
+  box-shadow: none;
+}
+.tf-root .tf-mb-sit.is-next .tf-mb-sit-dot {
+  background: var(--tf-accent);
+  box-shadow: 0 0 0 4px rgba(var(--tf-accent-rgb), 0.3);
+}
+.tf-root .tf-mb-sit.is-gone .tf-mb-sit-when {
+  text-decoration: line-through;
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-sit-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tf-root .tf-mb-sit-when {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-mb-sit-tag {
+  flex: none;
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-mb-place {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tf-root .tf-mb-added {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--tap);
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sub);
+}
+.tf-root .tf-mb-tick {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paid);
+  color: var(--on-paid);
+}
+
+/* Messages */
+.tf-root .tf-mb-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-mb-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  min-width: 0;
+}
+.tf-root .tf-mb-msg.is-mine {
+  background: rgba(var(--ink-rgb), 0.16);
+}
+.tf-root .tf-mb-msg.is-system {
+  background: none;
+  box-shadow: none;
+  padding: 0 2px;
+}
+.tf-root .tf-mb-msg-who {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-msg-text {
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+/* Ask to move */
+.tf-root .tf-mb-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--r-inner);
+}
+.tf-root .tf-mb-pending .tf-btn {
+  align-self: flex-start;
+  margin: 2px 0 -4px -15px;
+}
+.tf-root .tf-mb-group .tf-slide-label {
+  padding-right: 14px;
+}
+.tf-root .tf-mb-group .tf-slide-label span {
+  white-space: nowrap;
+}
+@media (max-width: 379px) {
+  .tf-root .tf-mb-group .tf-slide-label {
+    font-size: 15px;
+  }
+}
+.tf-root .tf-mb-pending p {
+  margin: 0;
+}
+.tf-root .tf-mb-move-rows {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-mb-move-rows > div {
+  display: contents;
+}
+.tf-root .tf-mb-move-rows dt {
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-move-rows dd {
+  margin: 0;
+}
+.tf-root .tf-mb-move-rows .tf-strike {
+  color: var(--ink-2);
+}
+
+.tf-root .tf-mb-slots .tf-chips {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tf-root .tf-mb-slots .tf-chip {
+  align-items: center;
+  padding: 8px 6px;
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+}
+
+/* Earlier time */
+.tf-root .tf-mb-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  opacity: 0;
+  transition: opacity var(--t) var(--ease);
+}
+.tf-root .tf-mb-saved.is-on {
+  opacity: 1;
+}
+
+.tf-root .tf-mb-foot {
+  display: block;
+  margin: 10px 0 0;
+  font-size: var(--fs-cap);
+  color: var(--ink-2);
+  text-align: center;
+  text-wrap: balance;
+}
+.tf-root .tf-mb-foot svg {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+/* ------------------------------------------------------------------ forms */
+.tf-root .tf-mb-forms-intro {
+  gap: 14px;
+  padding: 2px 2px 4px;
+}
+.tf-root .tf-mb-forms-intro .tf-title {
+  margin: 0 0 6px;
+  text-wrap: balance;
+}
+.tf-root .tf-mb-forms-intro .tf-sub {
+  margin: 0;
+}
+.tf-root .tf-mb-prog-label {
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-mb-qs {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 6px;
+}
+.tf-root .tf-mb-q {
+  padding: 12px 0;
+  border-top: 1px solid var(--hair);
+  border-radius: 2px;
+}
+.tf-root .tf-mb-q:first-of-type {
+  border-top: 0;
+  margin-top: 4px;
+}
+.tf-root .tf-mb-q-text {
+  font-size: 15px;
+  line-height: 1.35;
+}
+.tf-root .tf-mb-q-note {
+  margin: 0;
+  font-size: var(--fs-cap);
+  color: var(--ink-2);
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition:
+    max-height var(--t) var(--ease),
+    opacity var(--t) var(--ease),
+    margin var(--t) var(--ease);
+}
+.tf-root .tf-mb-q-note.is-on {
+  max-height: 48px;
+  opacity: 1;
+  margin-top: 8px;
+}
+.tf-root .tf-mb-q-note.is-on::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--waiting);
+}
+.tf-root .tf-mb-yn-pair {
+  flex: none;
+  display: inline-flex;
+  gap: 6px;
+}
+.tf-root .tf-mb-yn {
+  position: relative;
+  min-width: 64px;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  font-size: 15px;
+  font-weight: 500;
+  transition:
+    background var(--t-fast),
+    color var(--t-fast),
+    transform var(--t-fast) var(--ease);
+}
+.tf-root .tf-mb-yn:active {
+  transform: scale(0.95);
+}
+.tf-root .tf-mb-yn[aria-pressed="true"] {
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  box-shadow: none;
+  font-weight: 600;
+}
+.tf-root .tf-mb-qs > .tf-btn {
+  margin: 4px 0 6px;
+}
+.tf-root .is-nudge {
+  animation: tf-mb-nudge 520ms var(--ease);
+}
+@keyframes tf-mb-nudge {
+  0%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translateX(-5px);
+  }
+  65% {
+    transform: translateX(4px);
+  }
+}
+
+.tf-root .tf-mb-consent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tf-root .tf-mb-reveal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--tap);
+  text-align: left;
+  font-weight: 600;
+  border-radius: 10px;
+}
+.tf-root .tf-mb-points {
+  margin: 0 0 6px;
+  padding: 0 0 0 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-sub);
+  line-height: 1.4;
+  color: var(--ink);
+}
+.tf-root .tf-mb-points[hidden] {
+  display: none;
+}
+.tf-root .tf-mb-consent-tick {
+  gap: 12px;
+  min-height: var(--tap);
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.tf-root .tf-mb-sign {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-mb-sign > .tf-cap {
+  margin: 0;
+}
+.tf-root .tf-mb-sign-tools {
+  gap: 0;
+}
+.tf-root .tf-mb-pad {
+  position: relative;
+  height: 156px;
+  border-radius: var(--r-inner);
+  overflow: hidden;
+}
+.tf-root .tf-mb-pad-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+  border-radius: inherit;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tf-root .tf-mb-pad-canvas:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ink) inset;
+}
+.tf-root .tf-mb-pad-line {
+  position: absolute;
+  left: 44px;
+  right: 20px;
+  top: 70%;
+  height: 1px;
+  background: var(--edge);
+  pointer-events: none;
+}
+.tf-root .tf-mb-pad-x {
+  position: absolute;
+  left: 20px;
+  top: 70%;
+  margin-top: -17px;
+  display: inline-flex;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+.tf-root .tf-mb-pad-hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 34%;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 200;
+  color: var(--ink-3);
+  pointer-events: none;
+  transition: opacity var(--t-fast);
+}
+.tf-root .tf-mb-pad.has-ink .tf-mb-pad-hint {
+  opacity: 0;
+}
+.tf-root .tf-mb-pad-typed {
+  position: absolute;
+  left: 46px;
+  top: 70%;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--t-fast);
+}
+.tf-root .tf-mb-pad.is-typed .tf-mb-pad-typed {
+  opacity: 1;
+}
+.tf-root .tf-mb-back-row {
+  display: flex;
+  margin: -6px 0 -6px -8px;
+}
+
+.tf-root .tf-mb-answers {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.tf-root .tf-mb-answers li,
+.tf-root .tf-mb-answers-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  font-size: var(--fs-sub);
+  line-height: 1.35;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-answers li:first-child {
+  border-top: 0;
+}
+.tf-root .tf-mb-answer {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.tf-root .tf-mb-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0 4px;
+}
+.tf-root .tf-mb-done .tf-title,
+.tf-root .tf-mb-done .tf-sub {
+  margin: 0;
+}
+.tf-root .tf-mb-done .tf-sub {
+  max-width: 30ch;
+}
+.tf-root .tf-mb-done-tick {
+  display: inline-flex;
+  color: var(--paid);
+}
+.tf-root .tf-mb-done.is-fresh .tf-mb-done-tick {
+  animation: tf-mb-pop 420ms var(--ease) 380ms both;
+}
+@keyframes tf-mb-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.tf-root .tf-sheet-foot .tf-hint {
+  margin: 0;
+}
+.tf-root .tf-mb-sheet-foot {
+  background: linear-gradient(
+    rgba(var(--sheet-rgb), 0),
+    rgb(var(--sheet-rgb)) 22%
+  );
+}
+/* still the control people read and press: full ink on a quiet accent wash, 4.5:1 on every wallpaper */
+.tf-root .tf-sheet-foot .tf-btn.is-waiting {
+  opacity: 1;
+  background: color-mix(in srgb, var(--tf-accent) 24%, rgb(var(--sheet-rgb)));
+  color: var(--ink);
+}
+
+/* ------------------------------------------------------------------ aftercare */
+.tf-root .tf-mb-care-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.tf-root .tf-mb-care-top .tf-sub {
+  margin: 0;
+  max-width: 32ch;
+}
+.tf-root .tf-mb-care-ring {
+  position: relative;
+  width: 232px;
+  height: 232px;
+  flex: none;
+}
+.tf-root .tf-mb-care-ring svg {
+  display: block;
+}
+.tf-root .tf-mb-care-ring path {
+  fill: none;
+  stroke-linecap: butt;
+}
+.tf-root .tf-mb-care-track {
+  stroke: rgba(var(--ink-rgb), 0.13);
+}
+.tf-root .tf-mb-care-track.is-now {
+  stroke: rgba(var(--ink-rgb), 0.3);
+}
+.tf-root .tf-mb-care-fill {
+  stroke: var(--tf-accent);
+  stroke-linecap: round;
+}
+.tf-root .tf-mb-care-mark {
+  fill: var(--ink);
+  stroke: var(--tf-accent);
+  stroke-width: 4;
+}
+.tf-root .tf-mb-care-in {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  padding: 0 34px;
+}
+.tf-root .tf-mb-care-day {
+  font-size: 50px;
+  font-weight: 200;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-mb-care-of {
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-phases {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.tf-root .tf-mb-phase {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 60px;
+  padding: 9px 2px 8px;
+  border-radius: 16px;
+  min-width: 0;
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+}
+.tf-root .tf-mb-phase i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-bottom: 3px;
+  box-shadow: 0 0 0 1.5px var(--ink-2) inset;
+}
+.tf-root .tf-mb-phase.is-past i {
+  background: var(--tf-accent);
+  box-shadow: none;
+}
+.tf-root .tf-mb-phase.is-today i {
+  background: var(--tf-accent);
+  box-shadow: 0 0 0 3px rgba(var(--tf-accent-rgb), 0.32);
+}
+.tf-root .tf-mb-phase-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tf-root .tf-mb-phase-days {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-mb-phase[aria-pressed="true"] {
+  background: var(--tf-accent);
+  color: var(--tf-on-accent);
+  box-shadow: none;
+}
+.tf-root .tf-mb-phase[aria-pressed="true"] .tf-mb-phase-days {
+  color: var(--tf-on-accent);
+}
+.tf-root .tf-mb-phase[aria-pressed="true"] i {
+  box-shadow: 0 0 0 1.5px var(--tf-on-accent) inset;
+}
+.tf-root .tf-mb-phase[aria-pressed="true"].is-past i,
+.tf-root .tf-mb-phase[aria-pressed="true"].is-today i {
+  background: var(--tf-on-accent);
+  box-shadow: none;
+}
+.tf-root .tf-mb-tips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tf-root .tf-mb-tips > .tf-line {
+  min-height: 24px;
+}
+.tf-root .tf-mb-tips-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 300;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.tf-root .tf-mb-tips-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-mb-tips-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+.tf-root .tf-mb-tip-n {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: -1px;
+  background: var(--well);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-mb-check {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-mb-check > * {
+  margin: 0;
+}
+.tf-root .tf-mb-check .tf-btn--small {
+  align-self: flex-start;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-mb-group-body.is-fresh,
+  .tf-root .is-nudge,
+  .tf-root .tf-mb-done.is-fresh .tf-mb-done-tick {
+    animation: none;
+  }
+  .tf-root .tf-mb-q-note,
+  .tf-root .tf-mb-group,
+  .tf-root .tf-mb-chev {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ added for the app */
+.tf-root .tf-mb-top-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.tf-root .tf-mb-me {
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.tf-root .tf-mb-me .tf-avatar {
+  box-shadow: 0 0 0 1.5px var(--edge);
+}
+.tf-root .tf-mb-orb {
+  max-width: 60%;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.tf-root .tf-mb-hello {
+  font-size: 17px;
+}
+.tf-root .tf-mb-orb:focus-visible,
+.tf-root .tf-mb-me:focus-visible,
+.tf-root .tf-mb-more-link:focus-visible,
+.tf-root .tf-mb-group-head:focus-visible,
+.tf-root .tf-mb-reveal:focus-visible,
+.tf-root .tf-mb-yn:focus-visible,
+.tf-root .tf-mb-phase:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-mb-yn,
+.tf-root .tf-mb-phase {
+  color: var(--ink);
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+}
+.tf-root .tf-mb-yn {
+  font-size: 15px;
+  font-weight: 500;
+}
+.tf-root .tf-mb-yn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.tf-root .tf-mb-group-head,
+.tf-root .tf-mb-reveal {
+  color: var(--ink);
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.tf-root .tf-mb-reveal {
+  font-weight: 600;
+}
+.tf-root .tf-card.tf-mb-ring {
+  color: var(--ink);
+}
+.tf-root .tf-mb-ring .tf-ring {
+  margin-bottom: 8px;
+}
+.tf-root .tf-mb-q-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tf-root .tf-mb-q-note:not(:empty) {
+  max-height: 48px;
+  opacity: 1;
+  margin-top: 8px;
+}
+.tf-root .tf-mb-q-note:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--waiting);
+}
+.tf-root .tf-mb-q + .tf-mb-q,
+.tf-root div + div > .tf-mb-q {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-q {
+  border-top: 0;
+}
+.tf-root .tf-mb-qs > div + div > .tf-mb-q {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-forms,
+.tf-root .tf-mb-care {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.tf-root .tf-mb-form-line {
+  margin: 0 0 4px;
+  font-size: var(--fs-sub);
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-mb-gap {
+  display: block;
+  height: 6px;
+}
+.tf-root .tf-mb-form-text {
+  padding: 4px 0 8px;
+}
+.tf-root .tf-mb-form-text[hidden] {
+  display: none;
+}
+.tf-root .tf-mb-share {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-share--top {
+  border-top: 0;
+  padding-top: 0;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--hair);
+}
+.tf-root .tf-mb-read {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.tf-root .tf-mb-keep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-pad {
+  touch-action: none;
+}
+.tf-root .tf-mb-pad.is-disabled {
+  opacity: 0.6;
+}
+.tf-root .tf-mb-sign-tools {
+  display: inline-flex;
+}
+.tf-root .tf-mb-sig-img {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: var(--tf-solid);
+}
+.tf-root .tf-mb-saved-sig {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tf-root .tf-mb-why--bad {
+  box-shadow: 0 0 0 1.5px var(--attention) inset;
+}
+.tf-root .tf-mb-why--bad p {
+  margin: 0 0 4px;
+}
+.tf-root .tf-mb-foot-plain {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+.tf-root .tf-mb-foot-plain .tf-hint {
+  margin: 0;
+}
+.tf-root .tf-btn.is-waiting {
+  opacity: 1;
+  background: color-mix(in srgb, var(--tf-accent) 26%, rgb(var(--sheet-rgb)));
+  color: var(--ink);
+}
+.tf-root .tf-mb-care-ring {
+  margin: 0 auto;
+}
+.tf-root .tf-mb-phases {
+  grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
+}
+.tf-root .tf-mb-phase {
+  min-height: 60px;
+}
+.tf-root .tf-mb-others {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.tf-root .tf-mb-others > .tf-over {
+  margin: 0 4px 2px;
+}
+.tf-root button.tf-card.tf-mb-other {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  text-align: left;
+  color: var(--ink);
+}
+.tf-root .tf-mb-other-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tf-root .tf-mb-other-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-root .tf-mb-more {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  border-radius: var(--r-card);
+  overflow: hidden;
+  background: var(--tf-glass);
+  box-shadow: var(--shadow-card);
+}
+.tf-root .tf-mb-more-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 0 var(--pad);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 15px;
+}
+.tf-root .tf-mb-more-link + .tf-mb-more-link {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-more-link > span {
+  flex: 1 1 auto;
+}
+.tf-root .tf-mb-more-chev {
+  color: var(--ink-2);
+}
+.tf-root .tf-mb-idea {
+  margin: 0;
+}
+.tf-root .tf-mb-group-body .tf-photo {
+  margin: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-mb-q-note,
+  .tf-root .tf-mb-yn,
+  .tf-root .tf-mb-phase,
+  .tf-root .tf-mb-ring {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ all bookings */
+.tf-root .tf-mb-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tf-root .tf-mb-section > .tf-section-head {
+  margin: 6px 4px 0;
+}
+.tf-root .tf-mb-list {
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-mb-list > .tf-row + .tf-row {
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-project {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-mb-project .tf-row {
+  margin: 0 calc(var(--pad) * -1);
+  padding-left: var(--pad);
+  padding-right: var(--pad);
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-mb-project-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tf-root .tf-mb-done-toggle {
+  width: 100%;
+}
+.tf-root .tf-mb-care-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tf-root .tf-mb-list > .tf-row {
+  padding: 8px var(--pad);
+  min-height: 56px;
+}
+.tf-root .tf-mb-project .tf-row {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.tf-root button.tf-card.tf-mb-done-toggle {
+  display: flex;
+}
+
+/* /bookings#vouchers lands with the section's heading clear of the top bar */
+.tf-root #vouchers {
+  scroll-margin-top: 72px;
+}
+/* The app's floating notices (components/PaymentRequestBanner and its siblings, .tattoi-notice) sit
+   fixed above the bottom edge: while one shows, the last rows of My booking and All bookings scroll
+   clear of it instead of under it. */
+body:has(.tattoi-notice) .tf-root.tf-screen--my-booking,
+body:has(.tattoi-notice) .tf-root.tf-screen--bookings {
+  padding-bottom: calc(var(--safe-bottom) + 160px);
+}

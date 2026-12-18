@@ -1,0 +1,628 @@
+/* Tattoi Flow: the Pay sheet and the public payment pages. One big figure, the booking fee on its
+   own line, slide to pay the exact amount, Stripe's own card form, then Confirming until the server
+   has it. Every colour is a wallpaper token, so all eight wallpapers read. */
+
+.tf-root .tf-pay {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+/* in a sheet the drawing is the sheet body's own column, so the slide bar's foot stays sticky */
+.tf-root .tf-sheet-body > .tf-pay {
+  display: contents;
+}
+.tf-root .tf-sheet--pay .tf-sheet-body {
+  gap: 14px;
+}
+.tf-root .tf-pay-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  /* room for the app's payment banner (fixed 80 px up, about 66 px tall), which can sit over the
+     foot of the page */
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 168px);
+}
+.tf-root .tf-pay-page > .tf-pay {
+  gap: 14px;
+}
+
+/* who is paid */
+.tf-root .tf-pay-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding-right: 52px;
+}
+.tf-root .tf-pay-page .tf-pay-head {
+  padding-right: 0;
+}
+.tf-root .tf-pay-head-text {
+  min-width: 0;
+}
+.tf-root .tf-pay-head-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-pay-head-sub {
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* the one big figure */
+.tf-root .tf-pay-figure .tf-figure {
+  white-space: nowrap;
+  margin-top: 2px;
+}
+.tf-root .tf-pay-figure .tf-figure-cap {
+  margin-top: 6px;
+}
+
+/* split bar and plain rows */
+.tf-root .tf-pay-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 16px 10px;
+}
+.tf-root .tf-pay-lines .tf-split-legend {
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+.tf-root .tf-pay-lines .tf-split-legend span {
+  display: block;
+  padding-left: 18px;
+  text-indent: -18px;
+  line-height: 1.4;
+}
+.tf-root .tf-pay-lines .tf-split-key {
+  display: inline-block;
+  margin-right: 8px;
+  vertical-align: -1px;
+}
+.tf-root .tf-pay-lines .tf-split-legend b {
+  margin-left: 6px;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-pay-rows {
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-pay-rows .tf-kv > :first-child {
+  min-width: 0;
+}
+.tf-root .tf-pay-rows .tf-kv > :last-child {
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+/* sittings as dated dots, tap to open */
+.tf-root .tf-pay-sits {
+  border-radius: 18px;
+  background: var(--tf-glass);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  color: var(--ink);
+}
+.tf-root .tf-pay-sits-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 12px 6px 16px;
+  border-radius: 18px;
+  text-align: left;
+  font-size: 15px;
+  color: var(--ink);
+}
+.tf-root .tf-pay-sits-toggle:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-pay-sits-sum {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-root .tf-pay-sits-chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-2);
+  transition: transform var(--t) var(--ease);
+}
+.tf-root .tf-pay-sits-chev.is-open {
+  transform: rotate(180deg);
+}
+.tf-root .tf-pay-dots {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.tf-root .tf-pay-dots--one {
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--ink-2) inset;
+}
+.tf-root .tf-pay-dot.is-now {
+  background: var(--tf-accent);
+  box-shadow: none;
+}
+.tf-root .tf-pay-dot.is-done {
+  background: var(--paid);
+  box-shadow: none;
+}
+.tf-root .tf-pay-dots .tf-pay-dot + .tf-pay-dot {
+  margin-left: 9px;
+}
+.tf-root .tf-pay-dots .tf-pay-dot + .tf-pay-dot::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: 9px;
+  height: 1.5px;
+  margin-top: -0.75px;
+  background: var(--edge);
+}
+.tf-root .tf-pay-sits-list {
+  list-style: none;
+  margin: 0;
+  padding: 2px 16px 6px;
+  display: flex;
+  flex-direction: column;
+}
+.tf-root .tf-pay-sit {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-pay-sit .tf-pay-dot {
+  margin-top: 5px;
+}
+.tf-root .tf-pay-sit-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.tf-root .tf-pay-sit-when {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-pay-sit-note,
+.tf-root .tf-pay-sit-one {
+  font-size: 14px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.tf-root .tf-pay-sit-one {
+  margin: 0;
+  padding: 10px 16px 12px 46px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-pay-where {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 16px 14px 14px;
+  border-top: 1px solid var(--hair);
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+/* words */
+.tf-root .tf-pay-terms {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-small {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  text-align: center;
+}
+.tf-root .tf-pay-small--left {
+  text-align: left;
+}
+
+/* a calm notice: what the server said and the one thing to do */
+.tf-root .tf-pay-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--tf-glass-strong);
+  box-shadow: 0 0 0 1px var(--edge) inset;
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.4;
+}
+.tf-root .tf-pay-notice-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.tf-root .tf-pay-notice-text .tf-dot {
+  margin-top: 6px;
+  flex: none;
+}
+.tf-root .tf-pay-notice-act {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* offers */
+.tf-root .tf-pay-offers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* actions */
+.tf-root .tf-pay-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+.tf-root .tf-pay-quiet {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0 0;
+}
+.tf-root .tf-pay-quiet .tf-btn {
+  color: var(--ink);
+}
+
+/* decline with one confirm */
+.tf-root .tf-pay-decline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tf-root .tf-pay-decline-title {
+  font-size: 17px;
+  font-weight: 600;
+}
+.tf-root .tf-pay-decline-text {
+  font-size: 15px;
+  color: var(--ink-2);
+  margin-top: -4px;
+}
+
+/* the card step: Stripe's form, with its words in the wallpaper's ink */
+.tf-root .tf-pay-stripe {
+  --foreground: var(--ink);
+  --muted-foreground: var(--ink-2);
+  --primary: var(--tf-accent);
+  --primary-foreground: var(--tf-on-accent);
+  --v3-red: var(--attention);
+  --v3-red-soft: var(--tf-glass-strong);
+  --ivory-shadow: none;
+  --ivory-body: var(--font);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: var(--ink);
+}
+.tf-root .tf-pay-stripe-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-stripe-lead svg {
+  flex: none;
+  margin-top: 2px;
+}
+.tf-root .tf-pay-stripe button[type="submit"] {
+  min-height: var(--tap-primary);
+  border-radius: var(--r-pill) !important;
+}
+.tf-root .tf-pay-stripe button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-pay-stripe button[type="button"] {
+  min-height: var(--tap);
+}
+
+/* bank transfer and cash */
+.tf-root .tf-pay-other {
+  padding: 0;
+}
+.tf-root .tf-pay-other-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 18px;
+  border-radius: var(--r-card);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+}
+.tf-root .tf-pay-other-toggle:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-pay-other-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 16px 16px;
+  font-size: 15px;
+  color: var(--ink);
+}
+.tf-root .tf-pay-bank {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+.tf-root .tf-pay-bank > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-pay-bank dt {
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-bank dd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* the ring: turning while it confirms, closed with a tick when the server has it */
+.tf-root .tf-pay-ring {
+  display: inline-flex;
+  flex: none;
+  width: 56px;
+  height: 56px;
+}
+.tf-root .tf-pay-ring svg {
+  overflow: visible;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tf-root .tf-pay-ring-track {
+  stroke: var(--track);
+}
+.tf-root .tf-pay-ring-arc {
+  stroke: var(--ink);
+  stroke-dasharray: 40 158;
+  transform-origin: 28px 28px;
+  animation: tf-pay-turn 1100ms linear infinite;
+}
+.tf-root .tf-pay-ring-full,
+.tf-root .tf-pay-ring-tick {
+  stroke: var(--paid);
+}
+.tf-root .tf-pay-ring-full {
+  stroke-dasharray: 158;
+  stroke-dashoffset: 0;
+}
+.tf-root .tf-pay-ring-tick {
+  stroke-dasharray: 30;
+  stroke-dashoffset: 0;
+}
+.tf-root .tf-pay.is-fresh .tf-pay-ring-full {
+  animation: tf-pay-close 620ms cubic-bezier(0.5, 0.1, 0.3, 1) both;
+}
+.tf-root .tf-pay.is-fresh .tf-pay-ring-tick {
+  animation: tf-pay-tick 340ms var(--ease) 560ms both;
+}
+@keyframes tf-pay-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes tf-pay-close {
+  from {
+    stroke-dashoffset: 158;
+  }
+}
+@keyframes tf-pay-tick {
+  from {
+    stroke-dashoffset: 30;
+  }
+}
+
+.tf-root .tf-pay-wait,
+.tf-root .tf-pay-done,
+.tf-root .tf-pay-gone {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding-top: 4px;
+}
+.tf-root .tf-pay-wait-text {
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-done-figure .tf-figure,
+.tf-root .tf-pay-wait-figure .tf-figure {
+  font-size: 46px;
+}
+
+/* paid: what comes next */
+.tf-root .tf-pay-next.tf-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 12px 14px 14px;
+  text-align: left;
+  background: var(--tf-glass-strong);
+}
+.tf-root .tf-pay-next:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.tf-root .tf-pay-next-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--tf-solid);
+  color: var(--tf-on-solid);
+}
+.tf-root .tf-pay-next-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tf-root .tf-pay-next-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+.tf-root .tf-pay-next-sub {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-next-chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--ink-2);
+}
+
+/* cannot be paid any more */
+.tf-root .tf-pay-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  margin-bottom: 4px;
+  background: var(--well);
+  box-shadow: 0 0 0 1.5px var(--waiting) inset;
+  color: var(--waiting);
+}
+.tf-root .tf-pay-mark.is-attention {
+  box-shadow: 0 0 0 1.5px var(--attention) inset;
+  color: var(--attention);
+}
+.tf-root .tf-pay-mark.is-paid {
+  box-shadow: 0 0 0 1.5px var(--paid) inset;
+  color: var(--paid);
+}
+.tf-root .tf-pay-gone-title {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+}
+.tf-root .tf-pay-gone-text {
+  font-size: 16px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+/* loading */
+.tf-root .tf-pay-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 120px;
+  font-size: 16px;
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-spin {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid var(--track);
+  border-top-color: var(--ink);
+  animation: tf-pay-turn 900ms linear infinite;
+}
+
+/* the paid state rises in once, when the server has just confirmed it */
+.tf-root .tf-pay.is-fresh > * {
+  animation: tf-pay-in 420ms var(--ease) both;
+}
+.tf-root .tf-pay.is-fresh > :nth-child(2) {
+  animation-delay: 40ms;
+}
+.tf-root .tf-pay.is-fresh > :nth-child(3) {
+  animation-delay: 110ms;
+}
+.tf-root .tf-pay.is-fresh > :nth-child(4) {
+  animation-delay: 170ms;
+}
+.tf-root .tf-pay.is-fresh > :first-child {
+  animation: none;
+}
+@keyframes tf-pay-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tf-root .tf-pay-ring-arc,
+  .tf-root .tf-pay-spin {
+    animation: none;
+  }
+  .tf-root .tf-pay.is-fresh > *,
+  .tf-root .tf-pay.is-fresh .tf-pay-ring-full,
+  .tf-root .tf-pay.is-fresh .tf-pay-ring-tick {
+    animation: none;
+  }
+  .tf-root .tf-pay-sits-chev {
+    transition: none;
+  }
+}

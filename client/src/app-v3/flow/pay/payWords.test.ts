@@ -1,0 +1,321 @@
+import { describe, expect, it } from "vitest";
+import { calculateTransactionFees } from "@shared/fees";
+import { quoteOffer } from "@shared/offerRules";
+import {
+  FEE_LABEL,
+  amountChanged,
+  balanceLines,
+  bookingFee,
+  depositPercent,
+  planDots,
+  planDueLines,
+  planMoney,
+  planPaidLines,
+  rangeText,
+  refusalOf,
+  requestCheckoutRefusal,
+  whenText,
+} from "./payWords";
+
+const plan = {
+  items: [
+    {
+      id: 2,
+      sessionIndex: 2,
+      startsAt: "2027-01-27 00:00:00",
+      durationMinutes: 180,
+      estimateCents: 60000,
+      depositCents: 15000,
+    },
+    {
+      id: 1,
+      sessionIndex: 1,
+      startsAt: "2026-12-30 00:00:00",
+      durationMinutes: 240,
+      estimateCents: 90000,
+      depositCents: 22500,
+    },
+  ],
+  totalEstimateCents: 150000,
+  depositTotalCents: 37500,
+  platformFeeCents: 1275,
+};
+
+describe("the booking fee", () => {
+  it("is named from the shared rules", () => {
+    expect(FEE_LABEL).toBe("Booking fee, 3.4% (min A$5)");
+  });
+  it("matches the server's fee on every tier, and is nothing on nothing", () => {
+    for (const cents of [100, 14705, 60000, 123456])
+      for (const tier of ["free", "pro", "top"] as const)
+        expect(bookingFee(cents)).toBe(
+          calculateTransactionFees(cents, tier).platformFeeCents
+        );
+    expect(bookingFee(0)).toBe(0);
+  });
+  it("shows a percentage only when it is whole", () => {
+    expect(depositPercent(37500, 150000)).toBe(25);
+    expect(depositPercent(33333, 100000)).toBeNull();
+  });
+});
+
+describe("a quote's deposit", () => {
+  it("shows the server's deposit, fee and total today, sittings in order", () => {
+    const m = planMoney(plan);
+    expect(m.todayCents).toBe(38775);
+    expect(m.items.map(i => i.id)).toEqual([1, 2]);
+    expect(m.laterFeeCents).toBe(bookingFee(67500) + bookingFee(45000));
+    const lines = planDueLines(m);
+    expect(lines.rows.map(r => [r.label, r.cents])).toEqual([
+      ["Deposit, 25% of A$1,500", 37500],
+      ["Booking fee, 3.4% (min A$5)", 1275],
+      ["Total today", 38775],
+    ]);
+    expect(lines.parts.map(p => p.label)).toEqual([
+      "Paying now",
+      "On the days",
+    ]);
+  });
+
+  it("counts a voucher once: off the deposit, never off the later days", () => {
+    const m = planMoney(
+      {
+        items: [],
+        totalEstimateCents: 120000,
+        depositTotalCents: 20000,
+        platformFeeCents: 680,
+      },
+      10000
+    );
+    expect(m.depositCents).toBe(30000);
+    expect(m.laterCents).toBe(90000);
+    expect(m.todayCents).toBe(20680);
+    const rows = planDueLines(m).rows;
+    expect(rows.find(r => r.key === "credit")).toMatchObject({
+      label: "Voucher credit",
+      cents: 10000,
+      minus: true,
+    });
+    expect(rows.at(-1)).toMatchObject({ label: "Total today", cents: 20680 });
+  });
+
+  // What the server stores once a voucher is applied (setPlanOffer): quoteOffer's items and totals,
+  // and no booking fee when nothing is left to pay by card.
+  const one = {
+    id: 7,
+    sessionIndex: 1,
+    startsAt: "2026-12-30 00:00:00",
+    durationMinutes: 240,
+    estimateCents: 150000,
+    depositCents: 37500,
+  };
+  const voucher = (value: number, items = [one]) => {
+    const q = quoteOffer(
+      {
+        name: "Gift voucher",
+        kind: "voucher",
+        valueType: "fixed",
+        value,
+        currency: "AUD",
+      } as Parameters<typeof quoteOffer>[0],
+      value,
+      items
+    );
+    const stored = {
+      items: items.map(i => ({
+        ...i,
+        depositCents: q.items.find(x => x.id === i.id)!.depositCents,
+      })),
+      totalEstimateCents: q.totalEstimateCents,
+      depositTotalCents: q.depositTotalCents,
+      platformFeeCents: q.depositTotalCents
+        ? calculateTransactionFees(q.depositTotalCents, "free").platformFeeCents
+        : 0,
+    };
+    return { q, stored };
+  };
+
+  it("a voucher bigger than the deposit: nothing today, the rest stays on the day", () => {
+    const { q, stored } = voucher(50000);
+    expect(stored.depositTotalCents).toBe(0);
+    // with the server's per-sitting quote, and without it (after payment only the total is sent)
+    for (const m of [
+      planMoney(stored, q.creditCents, q.items),
+      planMoney(stored, q.creditCents),
+    ]) {
+      expect(m.todayCents).toBe(0);
+      expect(m.feeCents).toBe(0);
+      expect(m.depositCents).toBeNull();
+      // the server's remainingBalanceCents: estimate - deposit - credit
+      expect(m.each).toEqual([100000]);
+      expect(m.laterCents).toBe(100000);
+      const rows = planDueLines(m).rows.map(r => [r.label, r.cents, !!r.minus]);
+      expect(rows).toEqual([
+        ["Voucher credit, on your deposit and sitting days", 50000, false],
+        ["Deposit after your voucher", 0, false],
+        ["Booking fee, 3.4% (min A$5)", 0, false],
+        ["Total today", 0, false],
+      ]);
+      expect(planDots(m, false)[0].note).toBe(
+        "Your voucher covers the deposit, then A$1,000.00 + A$34.00 booking fee on the day"
+      );
+      const paid = planPaidLines(m).rows.map(r => [r.label, r.cents]);
+      expect(paid).toEqual([
+        ["Voucher credit, on your deposit and sitting days", 50000],
+        ["Left to pay on the day, booking fee included", 103400],
+      ]);
+    }
+  });
+
+  it("a voucher smaller than the deposit comes off it, once", () => {
+    const { q, stored } = voucher(10000);
+    const m = planMoney(stored, q.creditCents, q.items);
+    expect(m.cashCents).toBe(27500);
+    expect(m.depositCents).toBe(37500);
+    expect(m.todayCents).toBe(27500 + bookingFee(27500));
+    expect(m.each).toEqual([150000 - 27500 - 10000]);
+    expect(planDueLines(m).rows.map(r => [r.label, r.cents])).toEqual([
+      ["Deposit, 25% of A$1,500", 37500],
+      ["Voucher credit", 10000],
+      ["Booking fee, 3.4% (min A$5)", bookingFee(27500)],
+      ["Total today", 27500 + bookingFee(27500)],
+    ]);
+    expect(planDots(m, false)[0].note).toBe(
+      `Deposit A$275.00 after your voucher, then ${"A$1,125.00"} + A$38.25 booking fee on the day`
+    );
+    expect(planPaidLines(m).rows[0]).toMatchObject({
+      label: "Deposit paid by card, booking fee included",
+      cents: m.todayCents,
+    });
+  });
+
+  it("across sittings, each day's balance matches the server's", () => {
+    const items = [
+      one,
+      {
+        ...one,
+        id: 8,
+        sessionIndex: 2,
+        estimateCents: 50000,
+        depositCents: 12500,
+      },
+    ];
+    const { q, stored } = voucher(30000, items);
+    const m = planMoney(stored, q.creditCents, q.items);
+    const fromServer = q.items.map(
+      i => i.estimateCents - i.depositCents - i.creditCents
+    );
+    expect(m.each).toEqual(fromServer);
+    // and the same without the per-sitting quote, from the server's own allocation
+    expect(planMoney(stored, q.creditCents).each).toEqual(fromServer);
+  });
+
+  it("no deposit and no voucher: nothing today, no booking fee", () => {
+    const m = planMoney({
+      items: [{ ...one, depositCents: 0 }],
+      totalEstimateCents: 150000,
+      depositTotalCents: 0,
+      platformFeeCents: 500,
+    });
+    expect(m.feeCents).toBe(0);
+    expect(m.todayCents).toBe(0);
+    expect(planDueLines(m).rows.at(-1)).toMatchObject({ cents: 0 });
+  });
+
+  it("says plainly when the amount changed", () => {
+    expect(amountChanged(62040)).toEqual({
+      kind: "changed",
+      text: "The amount changed to A$620.40. Check it and slide again. Nothing was charged.",
+    });
+  });
+
+  it("says what each day costs, booking fee included", () => {
+    const dots = planDots(planMoney(plan), false);
+    expect(dots[0].index).toBe("1 of 2");
+    expect(dots[0].note).toBe(
+      "Deposit A$225.00, then A$675.00 + A$22.95 booking fee on the day"
+    );
+  });
+
+  it("after the deposit, what is left includes each day's fee", () => {
+    const rows = planPaidLines(planMoney(plan)).rows;
+    expect(rows[0]).toMatchObject({ cents: 38775 });
+    expect(rows[1]).toMatchObject({
+      label: "Left to pay over 2 sitting days, booking fees included",
+      cents: 112500 + bookingFee(67500) + bookingFee(45000),
+    });
+  });
+});
+
+describe("a balance", () => {
+  it("splits what is paid now from the fee", () => {
+    const lines = balanceLines({
+      dueCents: 60000,
+      feeCents: 2040,
+      totalCents: 62040,
+    });
+    expect(lines.rows.at(-1)).toMatchObject({ cents: 62040, total: true });
+    expect(lines.parts.map(p => p.label)).toEqual(["Balance", "Booking fee"]);
+  });
+  it("on a request, shows what was paid before", () => {
+    const lines = balanceLines({
+      dueCents: 60000,
+      feeCents: 2040,
+      totalCents: 62040,
+      paidSoFarCents: 20000,
+      priceCents: 80000,
+      label: "Requested payment",
+    });
+    expect(lines.parts.map(p => p.label)).toEqual([
+      "Paid so far",
+      "Paying now",
+    ]);
+  });
+});
+
+describe("dates", () => {
+  it("reads like the prototype, in the zone given", () => {
+    expect(whenText("2026-12-24 00:00:00", "Australia/Brisbane")).toBe(
+      "Thu 24 Dec, 10:00 am"
+    );
+    expect(rangeText("2026-12-24 00:00:00", 240, "Australia/Brisbane")).toBe(
+      "Thu 24 Dec, 10:00 am to 2:00 pm"
+    );
+  });
+});
+
+describe("the server's refusals", () => {
+  it("knows changed, busy and gone, keeping the server's words", () => {
+    expect(
+      refusalOf({
+        message:
+          "This balance has just changed. Refresh to see what is still owed.",
+      }).kind
+    ).toBe("changed");
+    expect(
+      refusalOf({
+        message:
+          "A payment for this sitting is already going through. Check back in a minute before paying again.",
+      })
+    ).toEqual({
+      kind: "busy",
+      text: "A payment for this sitting is already going through. Check back in a minute before paying again.",
+    });
+    expect(
+      refusalOf({
+        message:
+          "This deposit is already recorded or this proposal has been replaced. Refresh your bookings; do not pay again.",
+      }).kind
+    ).toBe("gone");
+    expect(refusalOf(null).text).toMatch(/Nothing was charged/);
+  });
+  it("turns the /pay/ checkout codes into calm words", () => {
+    expect(requestCheckoutRefusal("booking_changed")).toMatchObject({
+      kind: "changed",
+    });
+    expect(requestCheckoutRefusal("payment_confirming").kind).toBe("busy");
+    expect(requestCheckoutRefusal("whatever").text).toMatch(
+      /Nothing was charged/
+    );
+  });
+});

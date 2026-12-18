@@ -6,12 +6,17 @@ import { memoryLocation } from "wouter/memory-location";
 const m = vi.hoisted(() => ({
   user: { id: "mara", role: "artist" } as { id: string; role: string },
   sitting: vi.fn(),
+  // per-test changes to the project: the sitting's status and the forms waiting to be signed
+  status: "confirmed",
+  pending: [] as unknown[],
+  formsSheet: vi.fn(),
+  aftercare: vi.fn(),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: () => ({ user: m.user }) }));
 vi.mock("@/lib/trpc", () => {
   const query = (data: unknown) => ({
     useQuery: () => ({
-      data,
+      data: typeof data === "function" ? data() : data,
       isLoading: false,
       error: null,
       refetch: async () => {},
@@ -29,7 +34,7 @@ vi.mock("@/lib/trpc", () => {
   return {
     trpc: {
       projects: {
-        summary: query({
+        summary: query(() => ({
           conversationId: 11,
           client: { id: "hana", name: "Hana Sato" },
           artist: { id: "mara", name: "Mara Vale" },
@@ -41,7 +46,8 @@ vi.mock("@/lib/trpc", () => {
               projectName: "Half sleeve",
               startsAt: iso(4, 10),
               endsAt: iso(4, 14),
-              status: "confirmed",
+              status: m.status,
+              completedAt: m.status === "completed" ? iso(4, 14) : null,
               sessionPlanId: 5,
               sessionIndex: 1,
               sessionTotal: 1,
@@ -58,10 +64,10 @@ vi.mock("@/lib/trpc", () => {
           ],
           history: [],
           briefs: [],
-        }),
+        })),
         setProjectName: mutation,
       },
-      forms: { getPendingForms: query([]) },
+      forms: { getPendingForms: query(() => m.pending) },
       messages: { references: query([]) },
       aftercare: { getForBooking: query(null) },
       waitlist: { join: mutation },
@@ -83,8 +89,17 @@ vi.mock("./Checkout", () => ({
   BalanceCheckoutSheet: () => null,
 }));
 vi.mock("./Thread", () => ({ Thread: () => null }));
-vi.mock("@/features/booking/components/InlineFormSigning", () => ({
-  InlineFormSigning: () => null,
+vi.mock("../flow/client/FormsSheet", () => ({
+  FormsSheet: (props: any) => {
+    m.formsSheet(props);
+    return props.open ? <div role="dialog" aria-label="Forms sheet" /> : null;
+  },
+}));
+vi.mock("../flow/client/ClientAftercare", () => ({
+  ClientAftercare: (props: any) => {
+    m.aftercare(props);
+    return <p>Client aftercare for appointment {props.appointmentId}</p>;
+  },
 }));
 vi.mock("../components/SittingCard", () => ({
   SittingCard: ({ children, expanded, title }: any) => (
@@ -95,8 +110,8 @@ vi.mock("../components/SittingCard", () => ({
 import { UIDebugProvider } from "@/_core/contexts/UIDebugContext";
 import { BookingProject } from "./Booking";
 
-function mount() {
-  const location = memoryLocation({ path: "/projects/11?session=1" });
+function mount(path = "/projects/11?session=1") {
+  const location = memoryLocation({ path });
   return render(
     <UIDebugProvider>
       <Router hook={location.hook} searchHook={location.searchHook}>
@@ -108,6 +123,10 @@ function mount() {
 
 beforeEach(() => {
   m.sitting.mockClear();
+  m.formsSheet.mockClear();
+  m.aftercare.mockClear();
+  m.status = "confirmed";
+  m.pending = [];
 });
 
 describe("Booking for the artist", () => {
@@ -161,5 +180,52 @@ describe("Booking for the client", () => {
     expect(
       screen.getByRole("link", { name: /Message Mara Vale/ })
     ).toBeTruthy();
+  });
+
+  it("opens the Flow Forms sheet from ?action=forms for that sitting", () => {
+    m.pending = [
+      {
+        id: 3,
+        appointmentId: 1,
+        formType: "procedure_consent",
+        title: "Consent",
+        content: "",
+        status: "pending",
+      },
+    ];
+    mount("/projects/11?session=1&action=forms");
+    expect(screen.getByRole("dialog", { name: "Forms sheet" })).toBeTruthy();
+    expect(m.formsSheet).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        open: true,
+        appointmentId: 1,
+        artistName: "Mara Vale",
+      })
+    );
+  });
+
+  it("shows the client's aftercare, from the artist's plan, once the sitting is finished", () => {
+    m.status = "completed";
+    mount();
+    expect(screen.getByText("Client aftercare for appointment 1")).toBeTruthy();
+    expect(m.aftercare).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        appointmentId: 1,
+        conversationId: 11,
+        artistName: "Mara Vale",
+      })
+    );
+  });
+});
+
+describe("Booking's forms for the artist", () => {
+  beforeEach(() => {
+    m.user = { id: "mara", role: "artist" };
+  });
+
+  it("shows the client's forms as status only, with no sheet to open", () => {
+    mount("/projects/11?session=1&action=forms");
+    expect(screen.queryByRole("dialog", { name: "Forms sheet" })).toBeNull();
+    expect(m.formsSheet).not.toHaveBeenCalled();
   });
 });

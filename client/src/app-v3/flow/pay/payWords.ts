@@ -1,0 +1,611 @@
+/**
+ * The Pay sheet's words and money, worked out from what the server sent. Nothing here prices
+ * anything: every figure is a server amount, or the booking fee the shared rules (shared/fees) put
+ * on a later sitting's balance, the same way the server will when that day comes.
+ */
+import { allocateCents } from "@shared/offerRules";
+import {
+  MIN_PLATFORM_FEE_CENTS,
+  PAYMENT_TIERS,
+  calculateTransactionFees,
+} from "@shared/fees";
+import { instant } from "@/features/workspace/bookingPresentation";
+import { formatAud, formatAudShort } from "../money";
+import type { SplitPart } from "../SplitBar";
+
+/** "Booking fee, 3.4% (min A$5)": the client's fee, read from the shared rules. */
+export const FEE_LABEL = `Booking fee, ${+(PAYMENT_TIERS.free.platformFeeRate * 100).toFixed(2)}% (min ${formatAudShort(MIN_PLATFORM_FEE_CENTS)})`;
+
+/**
+ * The booking fee the client pays on top of a payment of `cents`. The platform fee rate and its
+ * minimum are the same on every plan (shared/fees PAYMENT_TIERS), so the tier does not change it.
+ * Nothing to pay means no fee.
+ */
+export function bookingFee(cents: number): number {
+  if (cents <= 0) return 0;
+  return calculateTransactionFees(cents, "free").platformFeeCents;
+}
+
+/** "A$600.00 + A$20.40 booking fee". What is paid on a sitting day is never shown without its fee. */
+export function withFee(cents: number): string {
+  return cents > 0
+    ? `${formatAud(cents)} + ${formatAud(bookingFee(cents))} booking fee`
+    : formatAud(0);
+}
+
+/** The deposit as a whole percentage of the price, or null when it is not a whole percentage. */
+export function depositPercent(
+  depositCents: number,
+  totalCents: number
+): number | null {
+  if (depositCents <= 0 || totalCents <= 0 || depositCents >= totalCents)
+    return null;
+  const pct = Math.round((depositCents / totalCents) * 100);
+  return Math.abs((pct / 100) * totalCents - depositCents) < 1 ? pct : null;
+}
+
+/* ---------------------------------------------------------------- dates */
+const parts = (date: Date, timeZone?: string) => {
+  const out: Record<string, string> = {};
+  for (const p of new Intl.DateTimeFormat("en-AU", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  }).formatToParts(date))
+    out[p.type] = p.value;
+  return out;
+};
+const clock = (p: Record<string, string>) =>
+  `${p.hour}:${p.minute} ${(p.dayPeriod || "").toLowerCase()}`.trim();
+
+/** "Sat 26 Dec". */
+export function dayText(value: string | Date, timeZone?: string): string {
+  const p = parts(instant(value), timeZone);
+  return `${p.weekday} ${p.day} ${p.month}`;
+}
+/** "Sat 26 Dec, 10:00 am". */
+export function whenText(value: string | Date, timeZone?: string): string {
+  const p = parts(instant(value), timeZone);
+  return `${p.weekday} ${p.day} ${p.month}, ${clock(p)}`;
+}
+/** "Sat 26 Dec, 10:00 am to 2:00 pm". */
+export function rangeText(
+  value: string | Date,
+  minutes: number,
+  timeZone?: string
+): string {
+  const start = instant(value);
+  const end = new Date(+start + Math.max(0, minutes) * 60000);
+  return `${whenText(start, timeZone)} to ${clock(parts(end, timeZone))}`;
+}
+/** "26 Dec to 9 Jan", or "26 to 30 Dec" inside one month. */
+export function spanText(
+  a: string | Date,
+  b: string | Date,
+  timeZone?: string
+): string {
+  const x = parts(instant(a), timeZone);
+  const y = parts(instant(b), timeZone);
+  return x.month === y.month
+    ? `${x.day} to ${y.day} ${y.month}`
+    : `${x.day} ${x.month} to ${y.day} ${y.month}`;
+}
+/** "4 h", "2 h 30 m". */
+export function durationText(minutes: number): string {
+  const whole = Math.max(0, Math.round(minutes));
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
+  return h && m ? `${h} h ${m} m` : h ? `${h} h` : `${m} m`;
+}
+
+/* ---------------------------------------------------------------- the drawing's model */
+export interface PayRow {
+  key: string;
+  label: string;
+  cents: number;
+  /** Taken off: drawn with a minus. */
+  minus?: boolean;
+  total?: boolean;
+}
+
+export interface PayDot {
+  key: string;
+  /** "Sat 26 Dec, 10:00 am to 2:00 pm" */
+  when: string;
+  /** "1 of 2": set when there is more than one. */
+  index?: string;
+  note?: string;
+  state: "now" | "done" | "later";
+}
+
+export interface PayLinesModel {
+  parts: SplitPart[];
+  rows: PayRow[];
+}
+
+/** Only the parts worth something are drawn, so the bar always ends on a rounded segment. */
+export const shownParts = (list: SplitPart[]) => list.filter(p => p.value > 0);
+
+/* ---------------------------------------------------------------- a quote's deposit */
+export interface PlanItem {
+  id: number;
+  sessionIndex: number;
+  startsAt: string;
+  durationMinutes: number;
+  estimateCents: number;
+  depositCents: number;
+}
+
+export interface PlanInput {
+  items: readonly PlanItem[];
+  totalEstimateCents: number;
+  depositTotalCents: number;
+  platformFeeCents: number | null;
+}
+
+/** One sitting's share of a voucher, as the server's quote has it (sessionPlans.offerOptions applied.items). */
+export interface ItemCredit {
+  id: number;
+  creditCents: number;
+}
+
+export interface PlanMoney {
+  /**
+   * The deposit before the voucher, or null when it cannot be known: when a voucher is bigger than a
+   * sitting's deposit, the server keeps only what is left after it (shared/offerRules quoteOffer).
+   */
+  depositCents: number | null;
+  /** The whole voucher credit on this booking. */
+  creditCents: number;
+  /** The deposit left to pay by card, from the server. */
+  cashCents: number;
+  /** The booking fee on that card payment: none when nothing is paid by card, as the server does. */
+  feeCents: number;
+  /** What the client pays today: the server's deposit plus its booking fee. */
+  todayCents: number;
+  /** The price the deposit is a part of. */
+  totalCents: number;
+  pct: number | null;
+  /** Still to pay on the sitting days, before their booking fees: the server's remaining balances. */
+  laterCents: number;
+  /** The booking fees on those days, when each sitting's balance is known; else null. */
+  laterFeeCents: number | null;
+  /** The balance of each sitting, in sitting order, when known. */
+  each: number[] | null;
+  /** Each sitting's share of the voucher, in sitting order, when known. */
+  credits: number[] | null;
+  items: PlanItem[];
+}
+
+/**
+ * Each sitting's share of the voucher: the server's quote when it is given and adds up, else the
+ * server's own allocation (allocateCents by estimate, the order the plan's items are stored in).
+ */
+function shareCredit(
+  items: readonly PlanItem[],
+  credit: number,
+  given?: readonly ItemCredit[] | null
+): number[] | null {
+  if (!items.length) return credit ? null : [];
+  if (!credit) return items.map(() => 0);
+  if (given?.length) {
+    const by = new Map(
+      given.map(g => [Number(g.id), Math.max(0, Number(g.creditCents) || 0)])
+    );
+    const list = items.map(i => by.get(i.id));
+    if (
+      list.every((c): c is number => c != null) &&
+      list.reduce((t, c) => t + c, 0) === credit
+    )
+      return list;
+  }
+  try {
+    const stored = [...items].sort((x, y) => x.id - y.id);
+    const shares = allocateCents(
+      credit,
+      stored.map(i => i.estimateCents)
+    );
+    const by = new Map(stored.map((i, k) => [i.id, shares[k]]));
+    return items.map(i => by.get(i.id) ?? 0);
+  } catch {
+    return null;
+  }
+}
+
+export function planMoney(
+  plan: PlanInput,
+  creditCents = 0,
+  itemCredits?: readonly ItemCredit[] | null
+): PlanMoney {
+  const items = [...plan.items].sort((a, b) => a.sessionIndex - b.sessionIndex);
+  const credit = Math.max(0, creditCents);
+  const cash = plan.depositTotalCents;
+  // sessionPlans.accept and setOffer charge no booking fee when there is no card payment
+  const fee = cash > 0 ? plan.platformFeeCents || 0 : 0;
+  const credits = shareCredit(items, credit, itemCredits);
+  // A sitting whose deposit is left after its voucher share took the whole share; one whose
+  // deposit is 0 may have kept part of it for the day, and how much is not sent.
+  const whole = credits
+    ? items.every((i, k) => !credits[k] || i.depositCents > 0)
+    : !credit || cash > 0;
+  const deposit = whole ? cash + credit : null;
+  const each =
+    credits && items.length
+      ? items.map((i, k) =>
+          Math.max(0, i.estimateCents - i.depositCents - credits[k])
+        )
+      : null;
+  const later = each
+    ? each.reduce((a, b) => a + b, 0)
+    : Math.max(0, plan.totalEstimateCents - cash - credit);
+  return {
+    depositCents: deposit,
+    creditCents: credit,
+    cashCents: cash,
+    feeCents: fee,
+    todayCents: cash + fee,
+    totalCents: plan.totalEstimateCents,
+    pct:
+      deposit == null ? null : depositPercent(deposit, plan.totalEstimateCents),
+    laterCents: later,
+    laterFeeCents: each ? each.reduce((t, c) => t + bookingFee(c), 0) : null,
+    each,
+    credits,
+    items,
+  };
+}
+
+/** "A$900.00 + A$30.60 in booking fees", or without the fee when the sittings are not known. */
+export function laterWords(m: PlanMoney): string {
+  if (!m.laterCents) return formatAud(0);
+  const many = m.items.length > 1;
+  if (m.laterFeeCents == null)
+    return `${formatAud(m.laterCents)} + a booking fee each day`;
+  return `${formatAud(m.laterCents)} + ${formatAud(m.laterFeeCents)} ${many ? "in booking fees" : "booking fee"}`;
+}
+
+/** The voucher row when part of it may be kept for the sitting days. */
+const SPREAD_CREDIT = "Voucher credit, on your deposit and sitting days";
+
+/** The split bar and rows of a quote waiting for its deposit. */
+export function planDueLines(m: PlanMoney): PayLinesModel {
+  const many = m.items.length > 1;
+  const parts: SplitPart[] = [];
+  if (m.creditCents)
+    parts.push({
+      value: m.creditCents,
+      tone: "paid",
+      label: "Voucher",
+      amount: formatAud(m.creditCents),
+    });
+  parts.push({
+    value: m.cashCents,
+    tone: "accent",
+    label: "Paying now",
+    amount: formatAud(m.cashCents),
+  });
+  parts.push({
+    value: m.laterCents,
+    tone: "hatch",
+    label: many ? "On the days" : "On the day",
+    amount: laterWords(m),
+  });
+  const rows: PayRow[] = [];
+  if (m.depositCents == null) {
+    rows.push(
+      { key: "credit", label: SPREAD_CREDIT, cents: m.creditCents },
+      { key: "amount", label: "Deposit after your voucher", cents: m.cashCents }
+    );
+  } else {
+    rows.push({
+      key: "amount",
+      label: m.pct
+        ? `Deposit, ${m.pct}% of ${formatAudShort(m.totalCents)}`
+        : "Deposit",
+      cents: m.depositCents,
+    });
+    if (m.creditCents)
+      rows.push({
+        key: "credit",
+        label: "Voucher credit",
+        cents: m.creditCents,
+        minus: true,
+      });
+  }
+  rows.push({ key: "fee", label: FEE_LABEL, cents: m.feeCents });
+  rows.push({
+    key: "total",
+    label: "Total today",
+    cents: m.todayCents,
+    total: true,
+  });
+  return { parts: shownParts(parts), rows };
+}
+
+/** The bar and rows of a quote whose deposit the server has recorded. */
+export function planPaidLines(m: PlanMoney): PayLinesModel {
+  const many = m.items.length > 1;
+  const parts: SplitPart[] = [
+    {
+      value: m.cashCents + m.creditCents,
+      tone: "paid",
+      label: m.creditCents ? "Paid, with your voucher" : "Paid",
+      amount: formatAud(m.cashCents + m.creditCents),
+    },
+    {
+      value: m.laterCents,
+      tone: "hatch",
+      label: many ? "On the days" : "On the day",
+      amount: laterWords(m),
+    },
+  ];
+  const rows: PayRow[] = [];
+  if (m.todayCents || !m.creditCents)
+    rows.push({
+      key: "paid",
+      label: m.creditCents
+        ? "Deposit paid by card, booking fee included"
+        : "Deposit paid, booking fee included",
+      cents: m.todayCents,
+    });
+  if (m.creditCents)
+    rows.push({
+      key: "credit",
+      label:
+        m.depositCents == null
+          ? SPREAD_CREDIT
+          : "Voucher credit on the deposit",
+      cents: m.creditCents,
+    });
+  if (m.laterCents)
+    rows.push(
+      m.laterFeeCents == null
+        ? {
+            key: "left",
+            label: many
+              ? "Left to pay on the sitting days, before booking fees"
+              : "Left to pay on the day, before its booking fee",
+            cents: m.laterCents,
+          }
+        : {
+            key: "left",
+            label: many
+              ? `Left to pay over ${m.items.length} sitting days, booking fees included`
+              : "Left to pay on the day, booking fee included",
+            cents: m.laterCents + m.laterFeeCents,
+          }
+    );
+  return { parts: shownParts(parts), rows };
+}
+
+/** Each sitting as a dated dot, with what is paid when. */
+export function planDots(m: PlanMoney, paid: boolean): PayDot[] {
+  const n = m.items.length;
+  return m.items.map((item, i) => {
+    const balance = m.each ? m.each[i] : null;
+    const share = m.credits ? m.credits[i] : 0;
+    const day = balance
+      ? `${withFee(balance)} on the day`
+      : "nothing on the day";
+    const note =
+      balance == null
+        ? undefined
+        : paid
+          ? balance
+            ? `${withFee(balance)} on the day`
+            : "Paid in full"
+          : !share
+            ? `Deposit ${formatAud(item.depositCents)}, then ${day}`
+            : item.depositCents
+              ? `Deposit ${formatAud(item.depositCents)} after your voucher, then ${day}`
+              : `Your voucher covers the deposit, then ${day}`;
+    return {
+      key: String(item.id),
+      when: rangeText(item.startsAt, item.durationMinutes),
+      index: n > 1 ? `${i + 1} of ${n}` : undefined,
+      note,
+      state: paid ? "done" : "now",
+    };
+  });
+}
+
+/** "Sat 26 Dec, 10:00 am to 2:00 pm" for one sitting, "2 sittings, 26 Dec to 9 Jan" for several. */
+export function dotsSummary(m: PlanMoney): string {
+  const first = m.items[0];
+  const last = m.items[m.items.length - 1];
+  if (!first) return "";
+  return m.items.length === 1
+    ? rangeText(first.startsAt, first.durationMinutes)
+    : `${m.items.length} sittings, ${spanText(first.startsAt, last.startsAt)}`;
+}
+
+/* ---------------------------------------------------------------- one balance */
+export interface BalanceInput {
+  /** What is owed, before the booking fee. */
+  dueCents: number;
+  feeCents: number;
+  totalCents: number;
+  discountCents?: number;
+  creditCents?: number;
+  /** Known only on a payment request: what the sitting has had paid so far, and its price. */
+  paidSoFarCents?: number;
+  priceCents?: number;
+  /** The words for the amount: "Balance", "Requested payment". */
+  label?: string;
+  /** The words for the total: "Total today", or "Total by card" where bank and cash are also open. */
+  totalLabel?: string;
+}
+
+/** The bar and rows of a balance or a payment request. */
+export function balanceLines(b: BalanceInput): PayLinesModel {
+  const discount = b.discountCents || 0;
+  const credit = b.creditCents || 0;
+  const cash = Math.max(0, b.dueCents - discount - credit);
+  const parts: SplitPart[] = [];
+  if (b.priceCents && b.priceCents > 0) {
+    const paid = Math.max(0, b.paidSoFarCents || 0);
+    const after = Math.max(0, b.priceCents - paid - b.dueCents);
+    parts.push(
+      {
+        value: paid,
+        tone: "paid",
+        label: "Paid so far",
+        amount: formatAud(paid),
+      },
+      {
+        value: b.dueCents,
+        tone: "accent",
+        label: "Paying now",
+        amount: formatAud(b.dueCents),
+      },
+      {
+        value: after,
+        tone: "hatch",
+        label: "Still to pay later",
+        amount: formatAud(after),
+      }
+    );
+  } else {
+    if (discount + credit)
+      parts.push({
+        value: discount + credit,
+        tone: "paid",
+        label: credit && !discount ? "Voucher" : "Offer",
+        amount: formatAud(discount + credit),
+      });
+    parts.push(
+      {
+        value: cash,
+        tone: "accent",
+        label: b.label || "Balance",
+        amount: formatAud(cash),
+      },
+      {
+        value: b.feeCents,
+        tone: "white",
+        label: "Booking fee",
+        amount: formatAud(b.feeCents),
+      }
+    );
+  }
+  const rows: PayRow[] = [
+    { key: "amount", label: b.label || "Balance", cents: b.dueCents },
+  ];
+  if (discount)
+    rows.push({
+      key: "discount",
+      label: "Discount",
+      cents: discount,
+      minus: true,
+    });
+  if (credit)
+    rows.push({
+      key: "credit",
+      label: "Voucher credit",
+      cents: credit,
+      minus: true,
+    });
+  rows.push({ key: "fee", label: FEE_LABEL, cents: b.feeCents });
+  rows.push({
+    key: "total",
+    label: b.totalLabel || "Total today",
+    cents: b.totalCents,
+    total: true,
+  });
+  return { parts: shownParts(parts), rows };
+}
+
+/* ---------------------------------------------------------------- what the server said no to */
+export type RefusalKind =
+  /** The amount changed under the client: refresh and look again. */
+  | "changed"
+  /** A payment is already going through: wait, never pay again. */
+  | "busy"
+  /** This can no longer be paid (taken, replaced, not pending). */
+  | "gone"
+  /** The artist cannot take card payments yet. */
+  | "setup"
+  /** Anything else, in the server's own words. */
+  | "other";
+
+export interface Refusal {
+  kind: RefusalKind;
+  text: string;
+}
+
+const SAID = [
+  {
+    kind: "gone" as const,
+    test: /no longer pending|no longer available|replaced|already recorded|already fully paid|already paid|temporarily held|refunded/i,
+  },
+  {
+    kind: "busy" as const,
+    test: /already going through|is confirming|is processing|still being confirmed|do not pay again|wait for confirmation|please wait/i,
+  },
+  {
+    kind: "changed" as const,
+    test: /just changed|request changed|refresh before paying|different checkout|being prepared|cancel this checkout/i,
+  },
+  { kind: "setup" as const, test: /payment setup|cannot accept a card/i },
+];
+
+/** A server refusal in calm words, read in order: "replaced ... do not pay again" is gone, not busy. The server's message is kept: it is written for the client. */
+export function refusalOf(error: unknown): Refusal {
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message: unknown }).message || "")
+      : typeof error === "string"
+        ? error
+        : "";
+  const text =
+    message.trim() || "That did not go through. Nothing was charged.";
+  const hit = SAID.find(s => s.test.test(text));
+  return { kind: hit?.kind ?? "other", text };
+}
+
+/** The /pay/ checkout's error codes (funnel.createPaymentRequestCheckout) in words. */
+export function requestCheckoutRefusal(code: string): Refusal {
+  switch (code) {
+    case "booking_changed":
+      return {
+        kind: "changed",
+        text: "This payment has just changed. Refresh to see what is still owed. Nothing was charged.",
+      };
+    case "payment_confirming":
+      return {
+        kind: "busy",
+        text: "A payment for this sitting is already going through. Check back in a minute before paying again.",
+      };
+    case "existing_payment_needs_review":
+      return {
+        kind: "busy",
+        text: "An earlier payment on this link needs your artist to check it. Nothing new was charged. Message them before paying again.",
+      };
+    case "artist_payment_setup_required":
+      return {
+        kind: "setup",
+        text: "Your artist has not finished setting up card payments yet. Nothing was charged. Message them to pay another way.",
+      };
+    case "already_paid":
+      return { kind: "gone", text: "This payment is already paid." };
+    default:
+      return {
+        kind: "gone",
+        text: "This link can no longer be paid. Nothing was charged. Ask your artist for a new link.",
+      };
+  }
+}
+
+/**
+ * The server set up a different amount from the one on the slide. Nothing goes to Stripe's form:
+ * the client looks at the new figure and slides again.
+ */
+export function amountChanged(cents: number): Refusal {
+  return {
+    kind: "changed",
+    text: `The amount changed to ${formatAud(cents)}. Check it and slide again. Nothing was charged.`,
+  };
+}

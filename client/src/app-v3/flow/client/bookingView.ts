@@ -1,0 +1,697 @@
+/* Pure rules for the client's My booking screen. The app lets a client hold bookings with several
+   artists, so the rows the server already sends (appointments.getClientBookings, sessionPlans.getByClient,
+   waitlist.list) are first gathered into bookings, then one is put in focus: a sitting that owes money,
+   else a quote waiting for its deposit, else the next sitting, else a tattoo that is healing, else the
+   latest request. Money comes from the shared fee rules (shared/fees), the same ones the server charges
+   with. Kept apart from React so it can be tested without the API. */
+import { calculateTransactionFees } from "@shared/fees";
+import { bookingProjectKey } from "@shared/clientBookingGroups";
+import { instant } from "@/features/workspace/bookingPresentation";
+import { projectTitle } from "../../design/lockHome";
+import { formatAud, formatAudShort } from "../money";
+
+const DAY = 24 * 60 * 60 * 1000;
+/** How long after a sitting the screen still looks after it, before the artist's aftercare says it is healed. */
+export const HEALING_LOOKBACK_DAYS = 60;
+
+/* ---------------------------------------------------------------- the rows, as the server sends them */
+export interface ClientSitting {
+  id: number;
+  sessionPlanId: number | null;
+  startsAt: string;
+  endsAt: string;
+  timeZone: string;
+  durationMinutes?: number;
+  status: string;
+  title?: string | null;
+  projectName: string | null;
+  sessionIndex: number | null;
+  sessionTotal: number | null;
+  serviceName: string | null;
+  studioName: string | null;
+  artist: { id: string; name: string };
+  amountPaidCents: number;
+  /** The deposit recorded as paid for this sitting, in cents (0 until it is). */
+  depositPaidCents?: number;
+  estimateCents: number;
+  balanceDueCents: number;
+  /** pending_deposit, deposit_paid, fully_paid or refunded, as the server stores it. */
+  paymentStatus?: string | null;
+  paymentRequest: { id: number; amountCents: number; token: string } | null;
+  pendingFormCount: number;
+  completedAt: string | null;
+  conversationId: number | null;
+  imageUrl?: string | null;
+  rescheduled?: boolean;
+}
+export interface ClientPlan {
+  id: number;
+  status: string;
+  conversationId: number | null;
+  projectName: string | null;
+  totalEstimateCents: number;
+  depositTotalCents: number;
+  platformFeeCents: number | null;
+  paymentState?: string | null;
+  requiresDeposit?: boolean;
+  items: {
+    id: number;
+    sessionIndex: number;
+    startsAt: string;
+    durationMinutes: number;
+    estimateCents: number;
+    depositCents: number;
+  }[];
+  artist: { id: string; name: string | null };
+  createdAt?: string | null;
+}
+export interface ClientRequest {
+  id: number;
+  artistName: string;
+  description: string | null;
+  status: string;
+  conversationId: number | null;
+}
+export interface ClientConsult {
+  id: number;
+  artistName: string;
+  subject?: string | null;
+  conversationId: number | null;
+}
+export interface WaitEntry {
+  id: number;
+  conversationId: number;
+  note: string | null;
+  status: string;
+  startsAt: string | null;
+  durationMinutes: number | null;
+  estimateCents: number | null;
+  depositCents: number | null;
+  expiresAt: string | null;
+  sessionPlanId: number | null;
+  planStatus: string | null;
+  expired: boolean;
+}
+
+/* ---------------------------------------------------------------- bookings */
+export type Stage =
+  | "request"
+  | "consult"
+  | "quote"
+  | "confirming"
+  | "unconfirmed"
+  | "owing"
+  | "today"
+  | "booked"
+  | "healing"
+  | "done"
+  | "cancelled";
+
+export interface Booking {
+  /** "plan:301", "session:503", "request:71", "consult:9": the address of the booking. */
+  key: string;
+  artistName: string;
+  artistId: string | null;
+  conversationId: number | null;
+  title: string;
+  /** Every sitting of the booking, earliest first. */
+  sittings: ClientSitting[];
+  plan: ClientPlan | null;
+  request: ClientRequest | null;
+  consult: ClientConsult | null;
+  imageUrl: string | null;
+  stage: Stage;
+  /** The sitting the screen is about: the owing one, else the next, else the last one done. */
+  sitting: ClientSitting | null;
+  /** The next sitting that is still to come. */
+  next: ClientSitting | null;
+  /** The last sitting that was finished. */
+  lastDone: ClientSitting | null;
+}
+
+const GONE = ["cancelled", "no-show"];
+const ms = (v: string) => instant(v).getTime();
+const isOwing = (s: ClientSitting) =>
+  !GONE.includes(s.status) &&
+  (!!s.paymentRequest || (s.status === "completed" && s.balanceDueCents > 0));
+const isAhead = (s: ClientSitting, now: number) =>
+  !GONE.includes(s.status) && s.status !== "completed" && ms(s.endsAt) > now;
+/**
+ * A sitting the server has not confirmed: still "pending" (appointments.create and bookProject make
+ * them so, with paymentStatus pending_deposit, until the deposit is received or the artist confirms).
+ * paymentStatus alone is not the test: some confirm paths record the deposit without touching it.
+ */
+export const isUnconfirmed = (s: ClientSitting) =>
+  s.status === "pending" &&
+  !s.depositPaidCents &&
+  (s.paymentStatus == null || s.paymentStatus === "pending_deposit");
+
+/** The day a time falls on, where the sitting is: "2026-12-18". */
+export function dayKey(t: number, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(t));
+}
+/** Whole days from today to a sitting's day, counted on calendar days where the sitting is. */
+export function daysTo(start: string, now: number, timeZone?: string): number {
+  const a = Date.parse(dayKey(ms(start), timeZone) + "T00:00:00Z");
+  const b = Date.parse(dayKey(now, timeZone) + "T00:00:00Z");
+  return Math.round((a - b) / DAY);
+}
+
+function stageOf(
+  b: Omit<Booking, "stage" | "sitting" | "next" | "lastDone">,
+  now: number
+): Pick<Booking, "stage" | "sitting" | "next" | "lastDone"> {
+  const live = b.sittings.filter(s => !GONE.includes(s.status));
+  const next = live.find(s => isAhead(s, now)) ?? null;
+  const done = live.filter(s => s.status === "completed");
+  const lastDone = done[done.length - 1] ?? null;
+  const owing = live.find(isOwing) ?? null;
+  if (b.request) return { stage: "request", sitting: null, next, lastDone };
+  if (b.consult) return { stage: "consult", sitting: null, next, lastDone };
+  if (owing) return { stage: "owing", sitting: owing, next, lastDone };
+  if (b.plan?.paymentState)
+    return { stage: "confirming", sitting: next, next, lastDone };
+  if (b.plan?.requiresDeposit)
+    return { stage: "quote", sitting: next, next, lastDone };
+  if (next && isUnconfirmed(next))
+    return { stage: "unconfirmed", sitting: next, next, lastDone };
+  if (next)
+    return {
+      stage:
+        daysTo(next.startsAt, now, next.timeZone) <= 0 ? "today" : "booked",
+      sitting: next,
+      next,
+      lastDone,
+    };
+  if (lastDone) {
+    const since = (now - ms(lastDone.completedAt || lastDone.endsAt)) / DAY;
+    return {
+      stage: since <= HEALING_LOOKBACK_DAYS ? "healing" : "done",
+      sitting: lastDone,
+      next,
+      lastDone,
+    };
+  }
+  return {
+    stage: "cancelled",
+    sitting: b.sittings[b.sittings.length - 1] ?? null,
+    next,
+    lastDone,
+  };
+}
+
+/** Lead statuses that mean the artist has sent a quote for the request. */
+const QUOTED = [
+  "proposal_sent",
+  "proposal_accepted",
+  "deposit_requested",
+  "deposit_pending",
+];
+
+/** Gathers the server's rows into bookings: one per plan (or lone sitting), request and consultation. */
+export function gatherBookings(
+  input: {
+    sittings: ClientSitting[];
+    plans: ClientPlan[];
+    requests?: ClientRequest[];
+    consults?: ClientConsult[];
+  },
+  now: number
+): Booking[] {
+  const byKey = new Map<string, ClientSitting[]>();
+  const seen = new Set<number>();
+  for (const s of [...input.sittings].sort(
+    (a, b) => ms(a.startsAt) - ms(b.startsAt)
+  )) {
+    if (seen.has(s.id)) continue;
+    seen.add(s.id);
+    const key = bookingProjectKey(s);
+    byKey.set(key, [...(byKey.get(key) ?? []), s]);
+  }
+  const out: Booking[] = [];
+  const add = (b: Omit<Booking, "stage" | "sitting" | "next" | "lastDone">) =>
+    out.push({ ...b, ...stageOf(b, now) });
+  for (const [key, sittings] of Array.from(byKey)) {
+    const first = sittings[0];
+    const plan = input.plans.find(p => p.id === first.sessionPlanId) ?? null;
+    add({
+      key,
+      artistName: first.artist.name,
+      artistId: first.artist.id,
+      conversationId: first.conversationId,
+      title:
+        projectTitle(
+          ...sittings.map(s => s.projectName),
+          plan?.projectName,
+          first.serviceName,
+          first.title
+        ) ?? "Your tattoo",
+      sittings,
+      plan,
+      request: null,
+      consult: null,
+      imageUrl: sittings.find(s => s.imageUrl)?.imageUrl ?? null,
+    });
+  }
+  // a quote with no sittings yet (or a deposit still being confirmed) is a booking of its own
+  for (const plan of input.plans) {
+    if (byKey.has(`plan:${plan.id}`)) continue;
+    if (!plan.paymentState && !plan.requiresDeposit) continue;
+    add({
+      key: `plan:${plan.id}`,
+      artistName: plan.artist.name || "Your artist",
+      artistId: plan.artist.id,
+      conversationId: plan.conversationId,
+      title: projectTitle(plan.projectName) ?? "Your quote",
+      sittings: [],
+      plan,
+      request: null,
+      consult: null,
+      imageUrl: null,
+    });
+  }
+  // A request the artist has answered with a quote is that quote's booking, not another one. One
+  // conversation is kept per artist and client, so a finished or healing booking there says nothing
+  // about a returning client's new request: only a quote still open, or a quoted request whose
+  // sittings are still to come, counts as its answer.
+  const quoted = new Set(
+    out
+      .filter(b => b.plan && (b.plan.requiresDeposit || b.plan.paymentState))
+      .map(b => b.conversationId)
+  );
+  const live = new Set(
+    out
+      .filter(b => !["healing", "done", "cancelled"].includes(b.stage))
+      .map(b => b.conversationId)
+  );
+  for (const r of input.requests ?? []) {
+    const c = r.conversationId;
+    if (c && (quoted.has(c) || (QUOTED.includes(r.status) && live.has(c))))
+      continue;
+    add({
+      key: `request:${r.id}`,
+      artistName: r.artistName,
+      artistId: null,
+      conversationId: r.conversationId,
+      title: "Your request",
+      sittings: [],
+      plan: null,
+      request: r,
+      consult: null,
+      imageUrl: null,
+    });
+  }
+  for (const c of input.consults ?? [])
+    add({
+      key: `consult:${c.id}`,
+      artistName: c.artistName,
+      artistId: null,
+      conversationId: c.conversationId,
+      title: "Consultation",
+      sittings: [],
+      plan: null,
+      request: null,
+      consult: c,
+      imageUrl: null,
+    });
+  return out;
+}
+
+/** A quote's first date, from its sittings or its plan items. */
+export function firstDate(b: Booking): string | null {
+  return b.next?.startsAt ?? b.plan?.items[0]?.startsAt ?? null;
+}
+
+const RANK: Record<Stage, number> = {
+  owing: 0,
+  quote: 1,
+  confirming: 1,
+  unconfirmed: 1,
+  today: 2,
+  booked: 2,
+  healing: 3,
+  request: 4,
+  consult: 5,
+  done: 6,
+  cancelled: 7,
+};
+
+/**
+ * The bookings in the order the screen offers them: what owes money, then quotes, then the next sitting,
+ * then healing, then requests. Within a kind: the soonest sitting, the newest quote or request.
+ */
+export function orderBookings(list: Booking[], now: number): Booking[] {
+  const when = (b: Booking) => {
+    if (b.stage === "owing" && b.sitting) return ms(b.sitting.startsAt);
+    if (
+      b.stage === "today" ||
+      b.stage === "booked" ||
+      b.stage === "unconfirmed"
+    )
+      return b.next ? ms(b.next.startsAt) : Infinity;
+    if (b.stage === "healing" || b.stage === "done")
+      return b.lastDone ? now - ms(b.lastDone.endsAt) : Infinity;
+    if (b.plan) return -(b.plan.id || 0);
+    return -Number(b.key.split(":")[1] || 0);
+  };
+  return [...list].sort(
+    (a, b) => RANK[a.stage] - RANK[b.stage] || when(a) - when(b)
+  );
+}
+
+/** The booking in focus: the one named in the address when it exists, else the first in order. */
+export function pickFocus(
+  list: Booking[],
+  now: number,
+  wanted?: string | null
+): { focus: Booking | null; others: Booking[] } {
+  const ordered = orderBookings(list, now).filter(b => b.stage !== "cancelled");
+  const focus =
+    (wanted && ordered.find(b => b.key === wanted)) || ordered[0] || null;
+  return { focus, others: ordered.filter(b => b !== focus) };
+}
+
+/* ---------------------------------------------------------------- money */
+/** The booking fee the client pays on top of an amount: 3.4 %, at least A$5 (shared/fees). Same on every tier. */
+export const bookingFee = (cents: number) =>
+  cents > 0 ? calculateTransactionFees(cents, "free").platformFeeCents : 0;
+
+/** What a sitting still owes, its booking fee and what the client pays for it. */
+export function balanceDue(s: ClientSitting) {
+  const dueCents = s.paymentRequest?.amountCents ?? s.balanceDueCents;
+  const feeCents = bookingFee(dueCents);
+  return { dueCents, feeCents, totalCents: dueCents + feeCents };
+}
+
+/** Paid so far against the whole booking (a quote counts as nothing paid of its total). */
+export function paidOf(b: Booking) {
+  const live = b.sittings.filter(s => !GONE.includes(s.status));
+  if (!live.length && b.plan)
+    return { paidCents: 0, totalCents: b.plan.totalEstimateCents };
+  return {
+    paidCents: live.reduce((n, s) => n + s.amountPaidCents, 0),
+    totalCents: live.reduce((n, s) => n + s.estimateCents, 0),
+  };
+}
+
+/** The deposit of a quote as the server sends it: the bundled deposit, its booking fee, the total today. */
+export function depositDue(plan: ClientPlan) {
+  const feeCents = plan.platformFeeCents ?? bookingFee(plan.depositTotalCents);
+  return {
+    depositCents: plan.depositTotalCents,
+    feeCents,
+    totalCents: plan.depositTotalCents + feeCents,
+  };
+}
+
+/* ---------------------------------------------------------------- words */
+/** The name the server falls back to when it has none: kept whole, never cut to "Your". */
+export const NO_ARTIST = "Your artist";
+export const firstName = (name: string) =>
+  name.trim() === NO_ARTIST ? NO_ARTIST : name.trim().split(/\s+/)[0] || name;
+/** The artist in the middle of a sentence: "Mia", or "your artist" when there is no name. */
+export const artistWord = (name: string | null | undefined) =>
+  name?.trim()
+    ? firstName(name) === NO_ARTIST
+      ? "your artist"
+      : firstName(name)
+    : "your artist";
+/** A sentence's first letter in capitals: "Your artist will…". */
+export const capital = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1);
+export const amount = (c: number) =>
+  c % 100 === 0 ? formatAudShort(c) : formatAud(c);
+
+/** "Thu 24 Dec, 10:00 am", where the sitting is. */
+export function fmtWhen(start: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-AU", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  })
+    .format(instant(start))
+    .replace(/^(\w{3}),/, "$1")
+    .replace(/[\u202f\u00a0]/g, " ")
+    .replace(/(\d)\s?(am|pm)/i, (_, d, ap) => `${d} ${ap.toLowerCase()}`);
+}
+/** "Thu 24 Dec". */
+export function fmtDay(start: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-AU", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone,
+  })
+    .format(instant(start))
+    .replace(/^(\w{3}),/, "$1");
+}
+/** "10:00 am". */
+export function fmtClock(start: string, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en-AU", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  })
+    .format(instant(start))
+    .replace(/[\u202f\u00a0]/g, " ")
+    .toLowerCase();
+}
+
+/** "sitting 2 of 4" for a plan of several, else nothing. */
+export function sittingOf(s: ClientSitting | null, capital = false): string {
+  if (!s || !s.sessionTotal || s.sessionTotal < 2) return "";
+  return `${capital ? "Sitting" : "sitting"} ${s.sessionIndex ?? 1} of ${s.sessionTotal}`;
+}
+
+export interface Headline {
+  /** The one big figure: "6 days", "Today 10:00 am", or an amount in cents. */
+  figure: string | { cents: number };
+  caption: string;
+  /** The one sentence under the steps. */
+  sentence: string;
+}
+
+/** The figure, its caption and the sentence, from the booking's stage. Healing takes the day from aftercare. */
+export function headline(
+  b: Booking,
+  now: number,
+  care?: { day: number; totalDays: number; isHealed: boolean } | null
+): Headline {
+  const first = artistWord(b.artistName);
+  const First = capital(first);
+  const s = b.sitting;
+  const tz = s?.timeZone;
+  switch (b.stage) {
+    case "request":
+      return {
+        figure: "Sent",
+        caption: `Your idea is with ${first}`,
+        sentence: `${First} is reading your idea. Their quote will show up here when it is ready.`,
+      };
+    case "consult":
+      return {
+        figure: "Consultation",
+        caption: b.consult?.subject || `Waiting for ${first} to pick a time`,
+        sentence: `${First} will reply in your messages with a time.`,
+      };
+    case "quote": {
+      const date = firstDate(b);
+      const d = depositDue(b.plan!);
+      return {
+        figure: { cents: d.totalCents },
+        caption: date
+          ? `to hold ${fmtWhen(date, b.next?.timeZone)}`
+          : "deposit and booking fee",
+        sentence: `${First} has quoted. Pay the deposit to hold your ${b.plan!.items.length > 1 ? "dates" : "date"}.`,
+      };
+    }
+    case "confirming":
+      return b.plan?.paymentState === "unverified"
+        ? {
+            figure: "Checking",
+            caption: "your deposit payment",
+            sentence:
+              "We could not check this payment just now. If you have paid, please do not pay again; this page checks again by itself.",
+          }
+        : {
+            figure: "Confirming",
+            caption: "your deposit payment",
+            sentence:
+              "Your payment is being confirmed. Please do not pay again; this page updates by itself.",
+          };
+    case "unconfirmed": {
+      const n = daysTo(s!.startsAt, now, tz);
+      return {
+        figure: n <= 0 ? "Today" : n === 1 ? "Tomorrow" : `${n} days`,
+        caption: `${n > 1 ? "until " : ""}${fmtWhen(s!.startsAt, tz)}, not confirmed yet`,
+        sentence: `Waiting for ${first} to confirm this date. It is not held until they confirm it or your deposit is received.`,
+      };
+    }
+    case "owing": {
+      const due = balanceDue(s!);
+      const after = s!.status === "completed";
+      return {
+        figure: { cents: due.totalCents },
+        caption: `to pay for ${sittingOf(s) || "your sitting"}${after ? "" : `, ${fmtDay(s!.startsAt, tz)}`}`,
+        sentence: after
+          ? "Sitting done. Pay the balance and you are finished for this one."
+          : `${First} has asked for the balance of ${sittingOf(s) || "your sitting"}.`,
+      };
+    }
+    case "today": {
+      const due = s!.balanceDueCents;
+      return {
+        figure: `Today ${fmtClock(s!.startsAt, tz)}`,
+        caption:
+          [sittingOf(s, true), s!.studioName ? `at ${s!.studioName}` : ""]
+            .filter(Boolean)
+            .join(" ") || `With ${first}`,
+        sentence: due
+          ? "Your date is held. The balance is paid today."
+          : "Your date is held and everything is paid.",
+      };
+    }
+    case "booked": {
+      const n = daysTo(s!.startsAt, now, tz);
+      return {
+        figure: n === 1 ? "Tomorrow" : `${n} days`,
+        caption: `${n === 1 ? "" : "until "}${fmtWhen(s!.startsAt, tz)}${sittingOf(s) ? `, ${sittingOf(s)}` : ""}`,
+        sentence: s!.balanceDueCents
+          ? "Your date is held. Nothing more to pay until the day."
+          : "Your date is held and everything is paid.",
+      };
+    }
+    case "healing": {
+      if (care && !care.isHealed)
+        return {
+          figure: `Day ${care.day}`,
+          caption: `of ${care.totalDays} days of healing`,
+          sentence: "All paid. Your tattoo is healing.",
+        };
+      if (care?.isHealed)
+        return {
+          figure: "Healed",
+          caption: `${care.totalDays} days of aftercare done`,
+          sentence: "All paid and all healed.",
+        };
+      return {
+        figure: "Healing",
+        caption: s ? `since ${fmtDay(s.completedAt || s.endsAt, tz)}` : "",
+        sentence: "All paid. Your tattoo is healing.",
+      };
+    }
+    case "done":
+      return {
+        figure: "All done",
+        caption: s ? `finished ${fmtDay(s.completedAt || s.endsAt, tz)}` : "",
+        sentence: "All paid and all healed.",
+      };
+    default:
+      return {
+        figure: "Cancelled",
+        caption: `With ${first}`,
+        sentence: "This booking was cancelled.",
+      };
+  }
+}
+
+/** The four booking steps and which one is being waited on. */
+export function bookingSteps(b: Booking): {
+  labels: string[];
+  current: number;
+} {
+  const labels = [
+    "Send your idea",
+    `${capital(artistWord(b.artistName))} quotes`,
+    "Pay the deposit",
+    "Date held",
+  ];
+  const current =
+    b.stage === "request" || b.stage === "consult"
+      ? 1
+      : b.stage === "quote" ||
+          b.stage === "confirming" ||
+          b.stage === "unconfirmed"
+        ? 2
+        : b.stage === "booked" || b.stage === "today" || b.stage === "owing"
+          ? 3
+          : 4;
+  return { labels, current };
+}
+
+/** A plan of several held sittings is tracked sitting by sitting (at most four at a time). */
+export function sittingSteps(
+  b: Booking,
+  now: number
+): { labels: string[]; subs: string[]; current: number } | null {
+  if (b.plan?.requiresDeposit || b.plan?.paymentState) return null;
+  if (b.stage === "unconfirmed") return null;
+  const live = b.sittings.filter(s => !GONE.includes(s.status));
+  if (live.length < 2) return null;
+  let cur = 0;
+  while (cur < live.length && live[cur].status === "completed") cur++;
+  const from = Math.max(0, Math.min(cur - 1, live.length - 4));
+  const shown = live.slice(from, from + 4);
+  return {
+    labels: shown.map((s, i) => `Sitting ${s.sessionIndex ?? from + i + 1}`),
+    subs: shown.map(s =>
+      s.status === "completed"
+        ? "Done"
+        : daysTo(s.startsAt, now, s.timeZone) === 0
+          ? "Today"
+          : fmtDay(s.startsAt, s.timeZone)
+    ),
+    current: cur - from,
+  };
+}
+
+/** One line for a booking in the switcher: "Owes A$620.40", "Quote waiting", "Thu 24 Dec". */
+export function statusWords(b: Booking): string {
+  switch (b.stage) {
+    case "owing":
+      return `${formatAud(balanceDue(b.sitting!).totalCents)} to pay`;
+    case "quote":
+      return "Quote waiting for its deposit";
+    case "confirming":
+      return "Payment being confirmed";
+    case "unconfirmed":
+      return `Not confirmed yet, ${fmtDay(b.sitting!.startsAt, b.sitting!.timeZone)}`;
+    case "today":
+      return `Today, ${fmtClock(b.sitting!.startsAt, b.sitting!.timeZone)}`;
+    case "booked":
+      return `Next ${fmtWhen(b.sitting!.startsAt, b.sitting!.timeZone)}`;
+    case "healing":
+      return "Healing";
+    case "request":
+      return "Request sent";
+    case "consult":
+      return "Consultation requested";
+    case "done":
+      return "All done";
+    default:
+      return "Cancelled";
+  }
+}
+
+/** The waitlist entry for a booking's conversation that is still live (waiting, or an offer not yet run out). */
+export function waitFor(
+  entries: WaitEntry[],
+  conversationId: number | null
+): WaitEntry | null {
+  if (!conversationId) return null;
+  return (
+    entries.find(
+      e =>
+        e.conversationId === conversationId &&
+        (e.status === "waiting" || (e.status === "offered" && !e.expired))
+    ) ?? null
+  );
+}

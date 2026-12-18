@@ -1,35 +1,25 @@
-import { ClientOffers } from "../components/Offers";
-import { Link } from "wouter";
-import { ChevronRight, ClipboardCheck } from "lucide-react";
-import { DetailsSheet } from "../components/DetailsSheet";
-import { ProjectProgress } from "../components/ProjectProgress";
-import {
-  orderedProjectGroups,
-  nextProjectSitting,
-} from "../data/projectProgress";
-import { SittingCard } from "../components/SittingCard";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { bookingProjectKey } from "../../../../shared/clientBookingGroups";
+import { ClientOffers } from "../components/Offers";
 import {
-  bookingDate,
-  money,
-  statusLabel,
-} from "@/features/workspace/bookingPresentation";
+  nextProjectSitting,
+  orderedProjectGroups,
+} from "../data/projectProgress";
+import { Button, Card, Row, SectionLabel, StatusChip } from "../flow/controls";
+import { FlowScreen, TopBar } from "../flow/FlowScreen";
+import { Icon } from "../flow/icons";
+import { formatAud } from "../flow/money";
+import { prefersReducedMotion } from "../flow/motion";
+import { amount, bookingFee, fmtWhen } from "../flow/client/bookingView";
+import "../flow/client/client.css";
 import { SessionPlanCheckoutSheet } from "./Checkout";
-import {
-  SittingDate,
-  Action,
-  ActionLink,
-  Feedback,
-  Panel,
-  Row,
-  Screen,
-  SummaryCard,
-  Section,
-  Status,
-} from "../design/primitives";
 
+/**
+ * All bookings (/bookings): every project with every artist, quotes and payment requests, forms to sign,
+ * requests and consultations, vouchers and offers, and completed projects. My booking (/home) shows one
+ * booking at a time; this is the whole list behind it.
+ */
 export default function ClientBookings() {
   const bookings = trpc.appointments.getClientBookings.useQuery({
     tab: "upcoming",
@@ -40,6 +30,7 @@ export default function ClientBookings() {
     id: number;
     conversationId: number;
   } | null>(null);
+  const [showDone, setShowDone] = useState(false);
   const pending = (plans.data || []).filter(
     p => p.paymentState || (p.requiresDeposit ?? p.status === "pending")
   );
@@ -58,295 +49,347 @@ export default function ClientBookings() {
       a.conversationId &&
       !["completed", "cancelled", "no-show"].includes(a.status)
   );
-  const formNotice = (
-    sitting: (typeof appointments)[number],
-    isNext = false
-  ) => (
-    <Link
-      key={sitting.id}
-      className="simple-notice"
-      href={`/projects/${sitting.conversationId}?session=${sitting.id}&action=forms`}
-    >
-      <ClipboardCheck />
-      <span>
-        <strong>
-          {isNext
-            ? "Forms needed for your next sitting"
-            : "Complete sitting forms"}
-        </strong>
-        <small>
-          {sitting.artist.name} ·{" "}
-          {bookingDate(sitting.startsAt, sitting.timeZone)}
-        </small>
-        <small>
-          {sitting.pendingFormCount}{" "}
-          {sitting.pendingFormCount === 1 ? "form" : "forms"} remaining
-        </small>
-      </span>
-      <ChevronRight />
-    </Link>
+  const formHref = (a: (typeof appointments)[number]) =>
+    `/projects/${a.conversationId}?session=${a.id}&action=forms`;
+  const formRow = (a: (typeof appointments)[number], isNext = false) => (
+    <Row
+      key={a.id}
+      href={formHref(a)}
+      lead={
+        <span className="tf-mb-ico" aria-hidden="true">
+          <Icon name="sign" size={20} />
+        </span>
+      }
+      title={
+        isNext ? "Forms needed for your next sitting" : "Complete sitting forms"
+      }
+      sub={`${a.artist.name} · ${fmtWhen(a.startsAt, a.timeZone)} · ${a.pendingFormCount} ${a.pendingFormCount === 1 ? "form" : "forms"} to sign`}
+      chevron
+    />
   );
+  const openPlan = (p: (typeof pending)[number]) =>
+    setPlan({ id: p.id, conversationId: p.conversationId || 0 });
+  const planRow = (p: (typeof pending)[number], title?: string) => {
+    const fee = p.platformFeeCents ?? bookingFee(p.depositTotalCents);
+    return (
+      <Row
+        key={p.id}
+        onClick={() => openPlan(p)}
+        title={
+          title ??
+          (p.paymentState
+            ? "Check payment status"
+            : "Review quote and pay the deposit")
+        }
+        sub={
+          p.paymentState
+            ? "Your payment is being confirmed. Please do not pay again."
+            : `${formatAud(p.depositTotalCents)} deposit plus ${formatAud(fee)} booking fee`
+        }
+        chevron
+      />
+    );
+  };
+
   const projectCards = (
-    groups: ReturnType<
-      typeof orderedProjectGroups<(typeof appointments)[number]>
-    >
-  ) => (
-    <div className="ivory-project-list">
-      {groups.map(sittings => {
-        const first = sittings[0];
-        const key = bookingProjectKey(first);
-        const upcoming = nextProjectSitting(sittings);
-        const proposal = pending.find(p => p.id === first.sessionPlanId);
-        return (
-          <Panel key={key} className="ivory-project-card">
+    list: ReturnType<typeof orderedProjectGroups<(typeof appointments)[number]>>
+  ) =>
+    list.map(sittings => {
+      const first = sittings[0];
+      const key = bookingProjectKey(first);
+      const upcoming = nextProjectSitting(sittings);
+      const proposal = pending.find(p => p.id === first.sessionPlanId);
+      const title =
+        sittings.find(a => a.projectName)?.projectName ||
+        first.serviceName ||
+        "Tattoo project";
+      return (
+        <Card key={key} className="tf-mb-project">
+          <div className="tf-line tf-line--between tf-line--top">
+            <div className="tf-grow">
+              <div className="tf-mb-strong">{title}</div>
+              <div className="tf-sub">{first.artist.name}</div>
+            </div>
+            <span className="tf-cap">
+              {sittings.filter(a => a.status === "completed").length} of{" "}
+              {sittings.length} done
+            </span>
+          </div>
+          <ol className="tf-mb-sits" aria-label="Project dates">
+            {sittings.map(a => (
+              <li
+                key={a.id}
+                className={
+                  ["cancelled", "no-show"].includes(a.status)
+                    ? "tf-mb-sit is-gone"
+                    : a.status === "completed"
+                      ? "tf-mb-sit is-done"
+                      : a.id === upcoming?.id
+                        ? "tf-mb-sit is-next"
+                        : "tf-mb-sit"
+                }
+              >
+                <i className="tf-mb-sit-dot" aria-hidden="true" />
+                <div className="tf-mb-sit-main">
+                  <div className="tf-mb-sit-when">
+                    {a.startsAt
+                      ? fmtWhen(a.startsAt, a.timeZone)
+                      : "Date to be arranged"}
+                  </div>
+                  <div className="tf-sub">
+                    {a.balanceDueCents > 0
+                      ? `${amount(a.balanceDueCents)} still to pay`
+                      : a.status === "completed"
+                        ? "Paid"
+                        : ""}
+                  </div>
+                </div>
+                {a.rescheduled ? (
+                  <StatusChip tone="waiting">Rescheduled</StatusChip>
+                ) : a.status === "completed" ? (
+                  <StatusChip tone="paid">Done</StatusChip>
+                ) : a.id === upcoming?.id ? (
+                  <span className="tf-mb-sit-tag">Next</span>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+          {proposal ? planRow(proposal) : null}
+          {sittings
+            .filter(a => a.paymentRequest)
+            .map(a => (
+              <Row
+                key={a.id}
+                href={`/pay/${a.paymentRequest!.token}`}
+                title={`Payment requested · ${formatAud(a.paymentRequest!.amountCents)}`}
+                sub={`Plus ${formatAud(bookingFee(a.paymentRequest!.amountCents))} booking fee`}
+                chevron
+              />
+            ))}
+          <div className="tf-mb-project-links">
+            <Button small href={`/home?booking=${encodeURIComponent(key)}`}>
+              Show on My booking
+            </Button>
             {first.conversationId ? (
-              <Link
-                className="simple-project-link"
+              <Button
+                small
+                kind="quiet"
                 href={`/projects/${first.conversationId}?project=${encodeURIComponent(key)}`}
               >
-                <span>
-                  <strong>
-                    {sittings.find(a => a.projectName)?.projectName ||
-                      first.serviceName ||
-                      "Tattoo project"}
-                  </strong>
-                  <small>{first.artist.name}</small>
-                </span>
-                <ChevronRight size={18} />
-              </Link>
-            ) : (
-              <h2>{first.serviceName || "Tattoo project"}</h2>
-            )}
-            <ProjectProgress sittings={sittings} />
-            <ul className="simple-project-dates" aria-label="Project dates">
-              {sittings.map(a => (
-                <li
-                  key={a.id}
-                  data-next={a.id === upcoming?.id}
-                  data-status={a.status}
-                >
-                  <span>
-                    {a.startsAt
-                      ? bookingDate(a.startsAt, a.timeZone)
-                      : "Date to be arranged"}
-                  </span>
-                  {a.rescheduled ? (
-                    <Status>Rescheduled</Status>
-                  ) : a.status === "completed" ? (
-                    <Status tone="success">Done</Status>
-                  ) : a.id === upcoming?.id ? (
-                    <Status>Next</Status>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-            {proposal && (
-              <Row
-                title={
-                  proposal.paymentState
-                    ? "Check payment status"
-                    : "Review proposal"
-                }
-                detail={
-                  proposal.paymentState
-                    ? undefined
-                    : `${money(proposal.depositTotalCents + (proposal.platformFeeCents || 0))} deposit & fee`
-                }
-                onClick={() =>
-                  setPlan({
-                    id: proposal.id,
-                    conversationId: proposal.conversationId || 0,
-                  })
-                }
-              />
-            )}
-            {sittings
-              .filter(a => a.paymentRequest)
-              .map(a => (
-                <Row
-                  key={a.id}
-                  title={`Payment requested · ${money(a.paymentRequest!.amountCents)}`}
-                  href={`/pay/${a.paymentRequest!.token}`}
-                />
-              ))}
-            {!first.conversationId &&
-              sittings.map((a, index) => (
-                <SittingCard
-                  key={a.id}
-                  title={`Sitting ${a.sessionIndex || index + 1}`}
-                  detail={bookingDate(a.startsAt, a.timeZone)}
-                >
-                  <p>
-                    {money(a.balanceDueCents)} remaining ·{" "}
-                    {statusLabel(a.status)}
-                  </p>
-                </SittingCard>
-              ))}
-          </Panel>
-        );
-      })}
-    </div>
-  );
-  return (
-    <Screen
-      title="My Tattoos"
-      subtitle="Your next sitting, and everything around it"
-      wide
-    >
-      <Feedback
-        loading={bookings.isLoading || plans.isLoading}
-        error={bookings.error || plans.error}
-        onRetry={() => {
-          void bookings.refetch();
-          void plans.refetch();
-        }}
-      />
-      {next && (
-        <Panel tone="next" className="simple-next">
-          <div className="simple-between">
-            <span className="simple-eyebrow">Your next sitting</span>
-            <Status>
-              {next.rescheduled ? "Rescheduled" : statusLabel(next.status)}
-            </Status>
+                Details and payments
+              </Button>
+            ) : null}
           </div>
-          <h2>
-            <SittingDate label={bookingDate(next.startsAt, next.timeZone)} />
-          </h2>
+        </Card>
+      );
+    });
+
+  const loading = bookings.isLoading || plans.isLoading;
+  const error = bookings.error || plans.error;
+  // /bookings#vouchers (from My booking) lands on the vouchers once the sections above have their
+  // height. The vouchers load on their own, so for a moment the page may be too short to bring them
+  // up: it lands again as they grow, until the client scrolls or touches the page themselves.
+  const landed = useRef(false);
+  useEffect(() => {
+    if (loading || landed.current) return;
+    if (typeof window === "undefined" || window.location.hash !== "#vouchers")
+      return;
+    const section = document.getElementById("vouchers");
+    if (!section) return;
+    landed.current = true;
+    const land = (smooth: boolean) =>
+      section.scrollIntoView?.({
+        block: "start",
+        behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto",
+      });
+    land(true);
+    if (typeof ResizeObserver === "undefined") return;
+    const grow = new ResizeObserver(() => land(false));
+    grow.observe(section);
+    const stop = () => {
+      grow.disconnect();
+      clearTimeout(timer);
+      for (const e of ["wheel", "touchstart", "keydown", "pointerdown"])
+        window.removeEventListener(e, stop, true);
+    };
+    const timer = setTimeout(stop, 2500);
+    for (const e of ["wheel", "touchstart", "keydown", "pointerdown"])
+      window.addEventListener(e, stop, true);
+    return stop;
+  }, [loading]);
+  const nothing =
+    !loading &&
+    !error &&
+    !groups.length &&
+    !pending.length &&
+    !requests.length &&
+    !consults.length;
+
+  return (
+    <FlowScreen name="bookings" tourTitle="All bookings">
+      <TopBar back="/home" title="All bookings" />
+      {loading ? (
+        <p className="tf-sub" role="status">
+          Loading your bookings…
+        </p>
+      ) : null}
+      {error ? (
+        <Card className="tf-stack" role="alert">
           <p>
-            {next.artist.name} ·{" "}
-            {next.projectName || next.serviceName || "Tattoo sitting"}
+            Your bookings could not be loaded. Check your connection and try
+            again.
           </p>
-          <p>
-            {next.studioName ? `${next.studioName} · ` : ""}
-            {next.durationMinutes ? `${next.durationMinutes / 60}h · ` : ""}
-            {money(next.balanceDueCents)} remaining
-          </p>
-          {next.conversationId && (
-            <div className="simple-action-pair">
-              <ActionLink
-                href={`/projects/${next.conversationId}?session=${next.id}`}
-                tone="secondary"
-              >
-                Sitting details
-              </ActionLink>
-              <ActionLink href={`/chat/${next.conversationId}`} tone="primary">
-                Message
-              </ActionLink>
-            </div>
-          )}
-          {dueForms.some(sitting => sitting.id === next.id) &&
-            formNotice(next, true)}
-        </Panel>
-      )}
-      {dueForms.some(sitting => sitting.id !== next?.id) && (
-        <Section title="Forms for other sittings">
-          {dueForms
-            .filter(sitting => sitting.id !== next?.id)
-            .map(sitting => formNotice(sitting))}
-        </Section>
-      )}
-      {standaloneProposals.length > 0 && (
-        <div className="v3-summary-list">
-          {standaloneProposals.map(p => (
-            <SummaryCard
-              key={p.id}
-              tone="attention"
-              title={p.projectName || "Booking proposal"}
-              detail={`${p.artist?.name || "Your artist"} · ${p.paymentState ? "Payment review" : p.items.length ? `${p.items.length} ${p.items.length === 1 ? "sitting" : "sittings"}` : "Dates unavailable"}`}
-              actionLabel={
-                p.paymentState
-                  ? "Check payment status"
-                  : "View booking proposal"
-              }
-              aria-haspopup="dialog"
-              onClick={() =>
-                setPlan({ id: p.id, conversationId: p.conversationId || 0 })
-              }
-            />
-          ))}
-        </div>
-      )}
-      <ClientOffers />
-      {groups.length > 0 && (
-        <Section title="Your projects">{projectCards(groups)}</Section>
-      )}
-      <DetailsSheet
-        className="ivory-completed-projects"
-        title={
-          <>
-            Completed projects{past.data ? ` · ${completedGroups.length}` : ""}
-          </>
-        }
-      >
-        <Feedback
-          loading={past.isLoading}
-          error={past.error}
-          onRetry={() => past.refetch()}
-        />
-        {completedGroups.length > 0 && projectCards(completedGroups)}
-        {!past.isLoading && !past.error && !completedGroups.length && (
-          <p className="v3-muted">No completed projects yet.</p>
-        )}
-      </DetailsSheet>
-      {!!requests.length && (
-        <Section title="Requests with your artists">
-          {requests.map(r => (
-            <Panel key={r.id}>
-              <h2>Request with {r.artistName}</h2>
-              <p>{r.description || "Your tattoo idea"}</p>
-              <Status>{statusLabel(r.status)}</Status>
-              <p>
-                Your request has been received. Proposed dates will appear when
-                your artist sends a plan.
-              </p>
-              <ActionLink
+          <Button
+            onClick={() => {
+              void bookings.refetch();
+              void plans.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        </Card>
+      ) : null}
+
+      {dueForms.length ? (
+        <>
+          {next && dueForms.some(a => a.id === next.id) ? (
+            <Card flush className="tf-mb-list">
+              {formRow(next, true)}
+            </Card>
+          ) : null}
+          {dueForms.some(a => a.id !== next?.id) ? (
+            <section
+              aria-label="Forms for other sittings"
+              className="tf-mb-section"
+            >
+              <SectionLabel>Forms for other sittings</SectionLabel>
+              <Card flush className="tf-mb-list">
+                {dueForms.filter(a => a.id !== next?.id).map(a => formRow(a))}
+              </Card>
+            </section>
+          ) : null}
+        </>
+      ) : null}
+
+      {standaloneProposals.length ? (
+        <section aria-label="Quotes" className="tf-mb-section">
+          <SectionLabel>Quotes</SectionLabel>
+          <Card flush className="tf-mb-list">
+            {standaloneProposals.map(p =>
+              planRow(
+                p,
+                `${p.projectName || "Booking proposal"} · ${p.artist?.name || "Your artist"}`
+              )
+            )}
+          </Card>
+        </section>
+      ) : null}
+
+      {groups.length ? (
+        <section aria-label="Your projects" className="tf-mb-section">
+          <SectionLabel>Your projects</SectionLabel>
+          {projectCards(groups)}
+        </section>
+      ) : null}
+
+      {requests.length || consults.length ? (
+        <section
+          aria-label="Requests with your artists"
+          className="tf-mb-section"
+        >
+          <SectionLabel>Requests with your artists</SectionLabel>
+          <Card flush className="tf-mb-list">
+            {requests.map(r => (
+              <Row
+                key={`r${r.id}`}
                 href={
                   r.conversationId
                     ? `/chat/${r.conversationId}`
                     : "/conversations"
                 }
-              >
-                Open conversation
-              </ActionLink>
-            </Panel>
-          ))}
-        </Section>
-      )}
-      {consults.map(c => (
-        <Panel key={c.id}>
-          <h2>Consultation with {c.artistName}</h2>
-          <ActionLink
-            href={
-              c.conversationId ? `/chat/${c.conversationId}` : "/conversations"
-            }
-          >
-            View messages
-          </ActionLink>
-        </Panel>
-      ))}
-      {!bookings.isLoading &&
-        !bookings.error &&
-        !plans.isLoading &&
-        !plans.error &&
-        !groups.length &&
-        !pending.length &&
-        !requests.length &&
-        !consults.length && (
-          <Panel>
-            <h2>No active bookings or requests</h2>
-            <p>
-              Send an idea through your artist’s booking link. Your request and
-              its progress will appear here.
+                title={`Request with ${r.artistName}`}
+                sub={
+                  r.description ||
+                  "Your tattoo idea. Dates appear when your artist sends a quote."
+                }
+                chevron
+              />
+            ))}
+            {consults.map(c => (
+              <Row
+                key={`c${c.id}`}
+                href={
+                  c.conversationId
+                    ? `/chat/${c.conversationId}`
+                    : "/conversations"
+                }
+                title={`Consultation with ${c.artistName}`}
+                sub={c.subject || "Waiting for a time"}
+                chevron
+              />
+            ))}
+          </Card>
+        </section>
+      ) : null}
+
+      <section
+        id="vouchers"
+        aria-label="Vouchers and offers"
+        className="tf-mb-section tf-mb-legacy"
+      >
+        <ClientOffers />
+      </section>
+
+      {nothing ? (
+        <Card className="tf-stack">
+          <p className="tf-mb-strong">No active bookings or requests</p>
+          <p className="tf-sub">
+            Send an idea through your artist&rsquo;s booking link. Your request
+            and its progress will appear here.
+          </p>
+          <Button href="/discover">Discover artists</Button>
+        </Card>
+      ) : null}
+
+      <section aria-label="Completed projects" className="tf-mb-section">
+        <button
+          type="button"
+          className="tf-card tf-mb-group-head tf-mb-done-toggle"
+          aria-expanded={showDone}
+          onClick={() => setShowDone(o => !o)}
+        >
+          <span className="tf-mb-group-main">
+            <span className="tf-mb-group-title">
+              Completed projects
+              {past.data ? ` · ${completedGroups.length}` : ""}
+            </span>
+          </span>
+          <span className="tf-mb-chev" aria-hidden="true">
+            <Icon name="down" size={18} />
+          </span>
+        </button>
+        {showDone ? (
+          past.isLoading ? (
+            <p className="tf-sub" role="status">
+              Loading…
             </p>
-            <ActionLink href="/conversations">Open messages</ActionLink>
-          </Panel>
-        )}
-      <DetailsSheet title={<> More options </>}>
-        <Row href="/waitlist" title="Cancellation offers" />
-        <Row href="/purchases" title="Your purchases" />
-        <Row href="/discover" title="Explore artists" />
-      </DetailsSheet>
-      {plan && (
+          ) : past.error ? (
+            <Button onClick={() => void past.refetch()}>Try again</Button>
+          ) : completedGroups.length ? (
+            projectCards(completedGroups)
+          ) : (
+            <p className="tf-sub">No completed projects yet.</p>
+          )
+        ) : null}
+      </section>
+
+      <Card flush className="tf-mb-list">
+        <Row href="/waitlist" title="Earlier-time offers" chevron />
+        <Row href="/purchases" title="Your purchases" chevron />
+        <Row href="/discover" title="Explore artists" chevron />
+      </Card>
+
+      {plan ? (
         <SessionPlanCheckoutSheet
           sessionPlanId={plan.id}
           conversationId={plan.conversationId}
@@ -356,7 +399,7 @@ export default function ClientBookings() {
             void bookings.refetch();
           }}
         />
-      )}
-    </Screen>
+      ) : null}
+    </FlowScreen>
   );
 }

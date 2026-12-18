@@ -1,0 +1,111 @@
+import { mediaUrls, objectFromJson } from "../../data/messagePresentation";
+import {
+  readRequestSummary,
+  type RequestSummary,
+  type Side,
+} from "./threadData";
+
+export type MessageKind =
+  | { kind: "reschedule"; requestId: number }
+  | { kind: "plan"; planId: number }
+  | { kind: "promo"; offerId: number }
+  | { kind: "invite" }
+  | { kind: "legacy" }
+  | { kind: "payreq"; bookingId: number }
+  | { kind: "resdeposit" }
+  | {
+      kind: "grid";
+      urls: string[];
+      label: string;
+      /** Sent with a booking request: the server writes these as system messages from the artist,
+       * but the photos are the client's. */
+      fromRequest: boolean;
+    }
+  | { kind: "photo"; url: string }
+  | { kind: "pill" }
+  | { kind: "request"; summary: RequestSummary }
+  | { kind: "text" };
+
+export interface KindInput {
+  messageType: string;
+  content: string;
+  metadata: string | null;
+}
+
+/**
+ * What a message is, in the order the thread has always read them: cards first (by metadata, which
+ * only the server writes for these), then photos, then system lines, then words.
+ */
+export function kindOf(m: KindInput): MessageKind {
+  const meta = objectFromJson(m.metadata);
+  if (meta.type === "reschedule_request")
+    return { kind: "reschedule", requestId: Number(meta.requestId) };
+  if (meta.type === "session_plan" || m.messageType === "session_plan")
+    return { kind: "plan", planId: Number(meta.sessionPlanId) };
+  if (meta.type === "promotion_interest")
+    return { kind: "promo", offerId: Number(meta.offerId) };
+  if (m.messageType === "studio_invite") return { kind: "invite" };
+  if (meta.type === "project_proposal") return { kind: "legacy" };
+  if (meta.type === "payment_request")
+    return {
+      kind: "payreq",
+      bookingId: Number(meta.bookingId || meta.appointmentId) || 0,
+    };
+  if (meta.type === "reschedule_deposit") return { kind: "resdeposit" };
+  const grid = objectFromJson(m.content);
+  const urls = mediaUrls(grid);
+  if (urls.length)
+    return {
+      kind: "grid",
+      urls,
+      label:
+        grid.type === "placement_grid"
+          ? "Placement photos"
+          : grid.type === "reference_grid"
+            ? "Reference photos"
+            : typeof grid.label === "string" && grid.label.trim()
+              ? grid.label.trim()
+              : "Photos",
+      fromRequest: m.messageType === "system",
+    };
+  if (m.messageType === "image" && /^https?:\/\//i.test(m.content))
+    return { kind: "photo", url: m.content };
+  if (
+    m.messageType === "balance_paid" ||
+    m.messageType === "session_plan_accepted"
+  )
+    return { kind: "pill" };
+  if (m.messageType === "system") {
+    const summary = readRequestSummary(m.content);
+    return summary ? { kind: "request", summary } : { kind: "pill" };
+  }
+  return { kind: "text" };
+}
+
+/**
+ * Words and photos a person wrote themselves, as opposed to booking and payment cards. Only these
+ * can be reported one by one, and only these are folded away after a block. Photos sent with a
+ * booking request are part of the request, which the server writes, so they are not.
+ */
+export function isWritten(k: MessageKind): boolean {
+  return (
+    k.kind === "text" ||
+    k.kind === "photo" ||
+    (k.kind === "grid" && !k.fromRequest)
+  );
+}
+
+/**
+ * Whether a message is the reader's own. The server writes a booking request (its summary and its
+ * photo sets) as system messages from the artist, but they carry the client's words and photos.
+ */
+export function isOwnMessage(
+  k: MessageKind,
+  senderId: string | null | undefined,
+  meId: string | null | undefined,
+  side: Side
+): boolean {
+  if (k.kind === "request" || (k.kind === "grid" && k.fromRequest))
+    return side === "client";
+  return !!meId && senderId === meId;
+}

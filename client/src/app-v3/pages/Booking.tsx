@@ -29,7 +29,9 @@ import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { isConversationClient } from "@/features/chat/conversationRole";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
-import { InlineFormSigning } from "@/features/booking/components/InlineFormSigning";
+import { FormsSheet } from "../flow/client/FormsSheet";
+import { ClientAftercare } from "../flow/client/ClientAftercare";
+import { fmtWhen } from "../flow/client/bookingView";
 import { SessionPlanCheckoutSheet } from "./Checkout";
 import { BalanceCheckoutSheet } from "./Checkout";
 import {
@@ -344,7 +346,7 @@ export function BookingProject({
                     detail={statusLabel(f.status)}
                     icon={f.status === "signed" ? <CheckCircle2 /> : <Circle />}
                     onClick={
-                      f.status !== "signed"
+                      client && f.status !== "signed"
                         ? () => (
                             setCollapsedSitting(session?.id || null),
                             setSign(true)
@@ -356,7 +358,7 @@ export function BookingProject({
               {!data.forms.some(f => f.appointmentId === session.id) && (
                 <p className="v3-muted">No forms attached to this session.</p>
               )}
-              {!!forms.data?.length && (
+              {client && !!forms.data?.length && (
                 <Action
                   onClick={() => (
                     setCollapsedSitting(session?.id || null),
@@ -394,8 +396,16 @@ export function BookingProject({
             ))}
           </Section>
         )}
-        {session?.status === "completed" && (
+        {session?.status === "completed" && !client && (
           <Aftercare appointmentId={session.id} />
+        )}
+        {session?.status === "completed" && client && (
+          <ClientAftercare
+            appointmentId={session.id}
+            conversationId={id}
+            artistName={data.artist?.name}
+            caption={`${nameOf(session.projectName)}, ${fmtWhen(session.startsAt, session.timeZone).replace(/,[^,]*$/, "")}`}
+          />
         )}
       </div>
       <aside className="v3-stack">
@@ -815,26 +825,24 @@ export function BookingProject({
           </Action>
         </form>
       </SheetShell>
-      <SheetShell
-        isOpen={sign}
-        onClose={() => {
-          setSign(false);
-          setCollapsedSitting(null);
-        }}
-        title="Consent forms"
-      >
-        {sign && (
-          <InlineFormSigning
-            pendingForms={forms.data || []}
-            onSuccess={refresh}
-            onClose={() => {
-              setSign(false);
-              setCollapsedSitting(null);
-              refresh();
-            }}
-          />
-        )}
-      </SheetShell>
+      {client && (
+        <FormsSheet
+          open={sign}
+          onClose={() => {
+            setSign(false);
+            setCollapsedSitting(null);
+            refresh();
+          }}
+          appointmentId={session?.id ?? null}
+          artistName={data?.artist?.name}
+          sittingLine={
+            session
+              ? `${session.sessionTotal && session.sessionTotal > 1 ? `Sitting ${session.sessionIndex} of ${session.sessionTotal}, ` : ""}${fmtWhen(session.startsAt, session.timeZone)}`
+              : null
+          }
+          onSigned={refresh}
+        />
+      )}
       {plan && (
         <SessionPlanCheckoutSheet
           sessionPlanId={plan}

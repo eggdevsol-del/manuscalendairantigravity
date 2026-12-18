@@ -1,0 +1,420 @@
+import { describe, expect, it } from "vitest";
+import {
+  balanceDue,
+  bookingFee,
+  bookingSteps,
+  daysTo,
+  depositDue,
+  firstName,
+  artistWord,
+  gatherBookings,
+  headline,
+  paidOf,
+  pickFocus,
+  sittingSteps,
+  waitFor,
+  type ClientPlan,
+  type ClientSitting,
+} from "./bookingView";
+
+const NOW = Date.parse("2026-12-18T00:00:00Z"); // 11 am in Melbourne
+const day = (n: number, h = 0) =>
+  new Date(NOW + n * 864e5 + h * 36e5).toISOString();
+
+function sitting(p: Partial<ClientSitting> & { id: number }): ClientSitting {
+  return {
+    sessionPlanId: null,
+    startsAt: day(5),
+    endsAt: day(5, 4),
+    timeZone: "Australia/Melbourne",
+    status: "confirmed",
+    projectName: null,
+    sessionIndex: 1,
+    sessionTotal: 1,
+    serviceName: "Half sleeve",
+    studioName: "Harbour Street Tattoo",
+    artist: { id: "kai", name: "Kai Nakamura" },
+    amountPaidCents: 15000,
+    estimateCents: 60000,
+    balanceDueCents: 45000,
+    paymentRequest: null,
+    pendingFormCount: 0,
+    completedAt: null,
+    conversationId: 102,
+    ...p,
+  };
+}
+function plan(p: Partial<ClientPlan> & { id: number }): ClientPlan {
+  return {
+    status: "pending",
+    conversationId: 101,
+    projectName: "Peonies",
+    totalEstimateCents: 150000,
+    depositTotalCents: 37500,
+    platformFeeCents: 1275,
+    paymentState: null,
+    requiresDeposit: true,
+    items: [
+      {
+        id: 1,
+        sessionIndex: 1,
+        startsAt: day(20),
+        durationMinutes: 240,
+        estimateCents: 75000,
+        depositCents: 18750,
+      },
+      {
+        id: 2,
+        sessionIndex: 2,
+        startsAt: day(40),
+        durationMinutes: 240,
+        estimateCents: 75000,
+        depositCents: 18750,
+      },
+    ],
+    artist: { id: "mia", name: "Mia Rossi" },
+    ...p,
+  };
+}
+
+describe("the booking fee", () => {
+  it("is 3.4 % with an A$5 floor, from shared/fees", () => {
+    expect(bookingFee(60000)).toBe(2040);
+    expect(bookingFee(5000)).toBe(500);
+    expect(bookingFee(0)).toBe(0);
+  });
+  it("is added to a payment request's amount, not the sitting's whole balance", () => {
+    const s = sitting({
+      id: 1,
+      balanceDueCents: 90000,
+      paymentRequest: { id: 1, amountCents: 60000, token: "t" },
+    });
+    expect(balanceDue(s)).toEqual({
+      dueCents: 60000,
+      feeCents: 2040,
+      totalCents: 62040,
+    });
+  });
+  it("takes a quote's deposit fee as the server sends it", () => {
+    expect(depositDue(plan({ id: 3 }))).toEqual({
+      depositCents: 37500,
+      feeCents: 1275,
+      totalCents: 38775,
+    });
+  });
+});
+
+describe("which booking is in focus", () => {
+  const owing = sitting({
+    id: 501,
+    sessionPlanId: 302,
+    paymentRequest: { id: 9, amountCents: 60000, token: "pr" },
+  });
+  const later = sitting({
+    id: 502,
+    sessionPlanId: 302,
+    sessionIndex: 2,
+    sessionTotal: 2,
+    startsAt: day(30),
+    endsAt: day(30, 5),
+  });
+  const healed = sitting({
+    id: 503,
+    artist: { id: "lena", name: "Lena Ortiz" },
+    conversationId: 103,
+    status: "completed",
+    startsAt: day(-9),
+    endsAt: day(-9, 3),
+    completedAt: day(-9, 3),
+    balanceDueCents: 0,
+    amountPaidCents: 60000,
+  });
+  const quote = plan({ id: 301 });
+  const request = {
+    id: 71,
+    artistName: "Noor Haddad",
+    description: "A moth",
+    status: "new",
+    conversationId: 104,
+  };
+
+  it("puts a sitting that owes money first, then a quote, then healing, then a request", () => {
+    const list = gatherBookings(
+      { sittings: [healed, later, owing], plans: [quote], requests: [request] },
+      NOW
+    );
+    const { focus, others } = pickFocus(list, NOW);
+    expect(focus?.key).toBe("plan:302");
+    expect(focus?.stage).toBe("owing");
+    expect(focus?.sittings.map(s => s.id)).toEqual([501, 502]);
+    expect(others.map(o => o.stage)).toEqual(["quote", "healing", "request"]);
+  });
+  it("shows the booking named in the address when it exists", () => {
+    const list = gatherBookings(
+      { sittings: [healed, owing], plans: [quote] },
+      NOW
+    );
+    expect(pickFocus(list, NOW, "session:503").focus?.artistName).toBe(
+      "Lena Ortiz"
+    );
+    expect(pickFocus(list, NOW, "plan:999").focus?.key).toBe("plan:302");
+  });
+  it("chooses the soonest sitting over a later one with another artist", () => {
+    const a = sitting({
+      id: 1,
+      startsAt: day(9),
+      endsAt: day(9, 2),
+      balanceDueCents: 0,
+    });
+    const b = sitting({
+      id: 2,
+      artist: { id: "x", name: "Other" },
+      startsAt: day(3),
+      endsAt: day(3, 2),
+      balanceDueCents: 0,
+    });
+    expect(
+      pickFocus(gatherBookings({ sittings: [a, b], plans: [] }, NOW), NOW).focus
+        ?.artistName
+    ).toBe("Other");
+  });
+  it("leaves out cancelled bookings and an accepted plan with no deposit owed", () => {
+    const gone = sitting({ id: 7, status: "cancelled" });
+    const accepted = plan({
+      id: 8,
+      status: "accepted",
+      requiresDeposit: false,
+    });
+    expect(
+      pickFocus(
+        gatherBookings({ sittings: [gone], plans: [accepted] }, NOW),
+        NOW
+      ).focus
+    ).toBeNull();
+  });
+  it("says a deposit is being confirmed and never asks for it again", () => {
+    const list = gatherBookings(
+      {
+        sittings: [],
+        plans: [
+          plan({ id: 5, paymentState: "succeeded", requiresDeposit: false }),
+        ],
+      },
+      NOW
+    );
+    const b = pickFocus(list, NOW).focus!;
+    expect(b.stage).toBe("confirming");
+    expect(headline(b, NOW).figure).toBe("Confirming");
+    expect(headline(b, NOW).sentence).toMatch(/do not pay again/);
+  });
+});
+
+describe("the words", () => {
+  it("counts days on the sitting's calendar", () => {
+    expect(daysTo(day(1), NOW, "Australia/Melbourne")).toBe(1);
+    expect(
+      daysTo(new Date(NOW + 6 * 36e5).toISOString(), NOW, "Australia/Melbourne")
+    ).toBe(0);
+  });
+  it("puts the quote's total today in the figure", () => {
+    const b = gatherBookings(
+      { sittings: [], plans: [plan({ id: 301 })] },
+      NOW
+    )[0];
+    expect(headline(b, NOW).figure).toEqual({ cents: 38775 });
+    expect(bookingSteps(b)).toEqual({
+      labels: ["Send your idea", "Mia quotes", "Pay the deposit", "Date held"],
+      current: 2,
+    });
+    expect(paidOf(b)).toEqual({ paidCents: 0, totalCents: 150000 });
+  });
+  it("tracks a held plan sitting by sitting", () => {
+    const s1 = sitting({
+      id: 1,
+      sessionPlanId: 9,
+      status: "completed",
+      startsAt: day(-3),
+      endsAt: day(-3, 4),
+      balanceDueCents: 0,
+      sessionTotal: 2,
+    });
+    const s2 = sitting({
+      id: 2,
+      sessionPlanId: 9,
+      sessionIndex: 2,
+      sessionTotal: 2,
+    });
+    const b = gatherBookings({ sittings: [s1, s2], plans: [] }, NOW)[0];
+    expect(b.stage).toBe("booked");
+    expect(sittingSteps(b, NOW)).toMatchObject({
+      labels: ["Sitting 1", "Sitting 2"],
+      subs: ["Done", expect.any(String)],
+      current: 1,
+    });
+    expect(headline(b, NOW).figure).toBe("5 days");
+  });
+  it("uses the artist's aftercare day for a healing tattoo", () => {
+    const s = sitting({
+      id: 1,
+      status: "completed",
+      startsAt: day(-9),
+      endsAt: day(-9, 3),
+      completedAt: day(-9, 3),
+      balanceDueCents: 0,
+    });
+    const b = gatherBookings({ sittings: [s], plans: [] }, NOW)[0];
+    expect(
+      headline(b, NOW, { day: 10, totalDays: 42, isHealed: false }).figure
+    ).toBe("Day 10");
+    expect(
+      headline(b, NOW, { day: 43, totalDays: 42, isHealed: true }).figure
+    ).toBe("Healed");
+  });
+});
+
+describe("the earlier-time list", () => {
+  it("finds a live entry for the conversation, never an offer that has run out", () => {
+    const e = {
+      id: 1,
+      conversationId: 102,
+      note: "",
+      status: "offered",
+      startsAt: null,
+      durationMinutes: null,
+      estimateCents: null,
+      depositCents: null,
+      expiresAt: null,
+      sessionPlanId: null,
+      planStatus: null,
+      expired: true,
+    };
+    expect(waitFor([e], 102)).toBeNull();
+    expect(waitFor([{ ...e, expired: false }], 102)?.id).toBe(1);
+    expect(waitFor([{ ...e, status: "waiting" }], 101)).toBeNull();
+  });
+});
+
+describe("a date the server has not confirmed", () => {
+  // appointments.bookProject and appointments.create make sittings "pending", pending_deposit
+  const unconfirmed = sitting({
+    id: 601,
+    status: "pending",
+    paymentStatus: "pending_deposit",
+    depositPaidCents: 0,
+    amountPaidCents: 0,
+    balanceDueCents: 60000,
+  });
+  it("is never told as held or paid", () => {
+    const b = gatherBookings({ sittings: [unconfirmed], plans: [] }, NOW)[0];
+    expect(b.stage).toBe("unconfirmed");
+    const h = headline(b, NOW);
+    expect(h.figure).toBe("5 days");
+    expect(h.sentence).toMatch(/^Waiting for Kai to confirm this date/);
+    expect(h.sentence).not.toMatch(/held and|everything is paid|Nothing more/);
+    expect(bookingSteps(b).current).toBe(2);
+    expect(sittingSteps(b, NOW)).toBeNull();
+  });
+  it("ranks with quotes, ahead of a confirmed sitting", () => {
+    const held = sitting({
+      id: 602,
+      artist: { id: "x", name: "Other Artist" },
+      conversationId: 109,
+      startsAt: day(2),
+      endsAt: day(2, 2),
+    });
+    const list = gatherBookings(
+      { sittings: [held, unconfirmed], plans: [] },
+      NOW
+    );
+    expect(pickFocus(list, NOW).focus?.stage).toBe("unconfirmed");
+  });
+  it("is held once the deposit is recorded or the artist confirms", () => {
+    for (const s of [
+      { ...unconfirmed, status: "confirmed" },
+      { ...unconfirmed, depositPaidCents: 15000 },
+    ]) {
+      const b = gatherBookings({ sittings: [s], plans: [] }, NOW)[0];
+      expect(b.stage).toBe("booked");
+    }
+  });
+});
+
+describe("a returning client's new request", () => {
+  const finished = sitting({
+    id: 503,
+    artist: { id: "lena", name: "Lena Ortiz" },
+    conversationId: 103,
+    status: "completed",
+    startsAt: day(-9),
+    endsAt: day(-9, 3),
+    completedAt: day(-9, 3),
+    balanceDueCents: 0,
+    amountPaidCents: 60000,
+  });
+  const lead = {
+    id: 81,
+    artistName: "Lena Ortiz",
+    description: "A second piece",
+    status: "new",
+    conversationId: 103,
+  };
+  it("stays on My booking though the same conversation has a finished booking", () => {
+    const list = gatherBookings(
+      { sittings: [finished], plans: [], requests: [lead] },
+      NOW
+    );
+    expect(list.map(b => b.key)).toContain("request:81");
+    const { focus, others } = pickFocus(list, NOW);
+    expect(focus?.key).toBe("session:503");
+    expect(others.map(b => b.key)).toEqual(["request:81"]);
+  });
+  it("is the quote's booking once the artist has quoted it", () => {
+    const quote = plan({ id: 310, conversationId: 103 });
+    const list = gatherBookings(
+      {
+        sittings: [finished],
+        plans: [quote],
+        requests: [{ ...lead, status: "proposal_sent" }],
+      },
+      NOW
+    );
+    expect(list.map(b => b.key)).not.toContain("request:81");
+    expect(list.map(b => b.key)).toContain("plan:310");
+  });
+});
+
+describe("a deposit that could not be checked", () => {
+  it("does not say the bank has it", () => {
+    const b = gatherBookings(
+      {
+        sittings: [],
+        plans: [
+          plan({ id: 6, paymentState: "unverified", requiresDeposit: false }),
+        ],
+      },
+      NOW
+    )[0];
+    expect(b.stage).toBe("confirming");
+    const h = headline(b, NOW);
+    expect(h.sentence).toMatch(/could not check this payment/);
+    expect(h.sentence).toMatch(/do not pay again/);
+  });
+});
+
+describe("an artist with no name", () => {
+  it('is never cut to "Your"', () => {
+    expect(firstName("Your artist")).toBe("Your artist");
+    expect(artistWord(null)).toBe("your artist");
+    expect(artistWord("Your artist")).toBe("your artist");
+    expect(artistWord("Mia Rossi")).toBe("Mia");
+    const b = gatherBookings(
+      {
+        sittings: [],
+        plans: [plan({ id: 7, artist: { id: "a", name: null } })],
+      },
+      NOW
+    )[0];
+    expect(headline(b, NOW).sentence).toMatch(/^Your artist has quoted\./);
+    expect(bookingSteps(b).labels[1]).toBe("Your artist quotes");
+  });
+});

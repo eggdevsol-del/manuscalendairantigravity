@@ -144,7 +144,10 @@ describe("isolated artist screen controls", () => {
     await waitFor(() =>
       expect(screen.getByText("Choose your saved service")).toBeTruthy()
     );
-    const service = screen
+    // the Quote sheet's own service, not the Next sitting card on the list behind it
+    const service = within(
+      document.querySelector<HTMLElement>('[data-practice-surface="Quote"]')!
+    )
       .getAllByText("Full-day tattoo")
       .find(el => el.closest("button"));
     fireEvent.click(service!.closest("button")!);
