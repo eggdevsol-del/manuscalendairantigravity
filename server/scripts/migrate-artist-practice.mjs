@@ -479,7 +479,12 @@ try {
     const [rows] = await db.query(
       "SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='supplierOrders' AND COLUMN_NAME='status'"
     );
-    const match = /^enum\((.*)\)$/i.exec(rows[0]?.COLUMN_TYPE ?? "");
+    const type = rows[0]?.COLUMN_TYPE ?? "";
+    // Some databases keep the status as plain text (varchar), which already stores 'abandoned'.
+    const text = /^varchar\((\d+)\)$/i.exec(type);
+    if (text && Number(text[1]) >= "abandoned".length)
+      return { values: ["pending", "paid", "failed", "refunded", "abandoned"], nullable: false, text: true };
+    const match = /^enum\((.*)\)$/i.exec(type);
     if (!match)
       throw new Error(
         "Unexpected supplierOrders.status definition. Review the migration before deployment."
