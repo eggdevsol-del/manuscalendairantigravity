@@ -34,5 +34,5 @@ describe("calendar placement and display", () => {
     );
   });
   it("keeps minor currency units exact", () =>
-    expect(money(15051)).toBe("$150.51"));
+    expect(money(15051)).toBe("A$150.51"));
 });

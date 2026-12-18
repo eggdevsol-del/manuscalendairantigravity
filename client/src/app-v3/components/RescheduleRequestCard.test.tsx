@@ -43,8 +43,8 @@ beforeEach(() => {
 });
 it("client sees revised money and explicit agreement action", () => {
   render(<RescheduleRequestCard id={1} onChange={() => {}} />);
-  expect(screen.getByText("$1,000.00")).toBeTruthy();
-  expect(screen.getByText("$800.00")).toBeTruthy();
+  expect(screen.getByText("A$1,000.00")).toBeTruthy();
+  expect(screen.getByText("A$800.00")).toBeTruthy();
   fireEvent.click(screen.getByText("Agree & reschedule"));
   expect(m.mutate).toHaveBeenCalledWith({ id: 1, action: "accept" });
 });

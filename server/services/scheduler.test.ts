@@ -11,7 +11,28 @@ const m = vi.hoisted(() => ({
   forms: vi.fn(),
   aftercare: vi.fn(),
   bookNow: vi.fn(),
+  tracking: vi.fn(),
+  // for the real tracking poll: its database and the store reader
+  db: null as any,
+  read: vi.fn(),
 }));
+vi.mock("./supplierFulfilment", () => ({ pollSupplierTracking: m.tracking }));
+// only the real tracking poll, loaded with vi.importActual below, reaches these
+vi.mock("./core", () => ({
+  getDb: async () => m.db,
+  withDatabaseTransaction: async (work: (tx: unknown) => unknown) => work(m.db),
+}));
+vi.mock("./email", () => ({ sendEmail: vi.fn() }));
+vi.mock("./shopifyDraftOrder", () => ({ createShopifyDraftOrder: vi.fn() }));
+vi.mock("./shopifyAdminApi", () => {
+  class ShopifyAccessDeniedError extends Error {}
+  class ShopifyUnavailableError extends Error {}
+  return {
+    readDraftOrderFulfilment: m.read,
+    ShopifyAccessDeniedError,
+    ShopifyUnavailableError,
+  };
+});
 vi.mock("./bookNowHolds", () => ({ releaseBookNowHolds: m.bookNow }));
 vi.mock("./balanceReminder", () => ({
   sendMorningBalanceReminders: m.balance,
@@ -72,6 +93,7 @@ beforeEach(() => {
   m.forms.mockResolvedValue({});
   m.aftercare.mockResolvedValue({});
   m.bookNow.mockResolvedValue({});
+  m.tracking.mockResolvedValue({ checked: 0, changed: 0 });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -90,6 +112,7 @@ describe("the tick", () => {
       ["expire move requests", 5],
       ["forms day before", 5],
       ["aftercare check-ins", 5],
+      ["supplier order tracking", 60],
     ]);
     expect(new Set(STEPS.map(s => s.name)).size).toBe(STEPS.length);
   });
@@ -150,6 +173,7 @@ describe("the tick", () => {
     expect(m.moves).toHaveBeenCalledWith(now);
     expect(m.forms).toHaveBeenCalledWith(now);
     expect(m.aftercare).toHaveBeenCalledWith(now);
+    expect(m.tracking).toHaveBeenCalledWith(now);
     // the balance service decides what is due on each sitting's clock, so it runs every tick
     expect(m.balance).toHaveBeenCalledWith(now);
   });
@@ -177,6 +201,7 @@ describe("the balance reminder step", () => {
       "expire move requests": "ran",
       "forms day before": "ran",
       "aftercare check-ins": "ran",
+      "supplier order tracking": "ran",
     });
     expect(
       (await runTick(at("2027-01-01T21:05:00Z")))?.["balance reminders"]
@@ -211,6 +236,93 @@ describe("the book-now hold step", () => {
     expect(m.bookNow.mock.calls.map(c => c[0])).toEqual([
       at("2027-01-01T21:00:00Z"),
       at("2027-01-01T21:05:00Z"),
+    ]);
+  });
+});
+
+describe("the supplier tracking step", () => {
+  it("runs after the five-minute booking and money steps in a tick", async () => {
+    const order: string[] = [];
+    m.bookNow.mockImplementation(async () => void order.push("holds"));
+    m.lapse.mockImplementation(async () => void order.push("lapse"));
+    m.balance.mockImplementation(async () => void order.push("balance"));
+    m.tracking.mockImplementation(async () => void order.push("tracking"));
+    await runTick(at("2027-01-01T00:00:00Z"));
+    expect(order[order.length - 1]).toBe("tracking");
+  });
+
+  it("gives the tick back within its budget when every store hangs, so the next tick runs", async () => {
+    const actual = await vi.importActual<typeof import("./supplierFulfilment")>(
+      "./supplierFulfilment"
+    );
+    const { ShopifyUnavailableError } = await import("./shopifyAdminApi");
+    const start = +at("2027-01-01T00:00:00Z");
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    try {
+      // 50 due orders, each from its own store, and every store hangs until the read times out
+      const due = Array.from({ length: 50 }, (_, n) => ({
+        id: n + 1,
+        supplierId: n + 1,
+        shopifyDraftOrderId: `${n + 1}`,
+      }));
+      let store = 0;
+      const rows: any = {
+        where: () => rows,
+        orderBy: () => rows,
+        limit: async () => due,
+      };
+      m.db = {
+        select: () => ({ from: () => rows }),
+        update: () => ({
+          set: () => ({ where: async () => [{ affectedRows: 1 }] }),
+        }),
+        query: {
+          suppliers: {
+            findFirst: async () => ({ id: ++store, merchantId: store }),
+          },
+          merchants: {
+            findFirst: async () => ({
+              id: store,
+              shopifyDomain: `s${store}.myshopify.com`,
+              shopifyToken: "t",
+            }),
+          },
+        },
+      };
+      m.read.mockImplementation(
+        async (_d: string, _t: string, _id: string, opts: any) => {
+          // the read's own timeout: at most 8 s, cut to the poll's time left
+          vi.setSystemTime(Date.now() + Math.min(opts.timeoutMs, 8000));
+          throw new ShopifyUnavailableError("timed out");
+        }
+      );
+      m.tracking.mockImplementation((now: Date) =>
+        actual.pollSupplierTracking(now)
+      );
+      const first = await runTick(new Date(start));
+      expect(first?.["supplier order tracking"]).toBe("ran");
+      // without the budget this tick would have waited 50 x 8 s, past the next two ticks
+      expect(Date.now() - start).toBeLessThanOrEqual(
+        actual.TRACK_BUDGET_MS + 1000
+      );
+      expect(m.read.mock.calls.length).toBeLessThan(due.length);
+      const next = await runTick(new Date(start + 5 * MIN));
+      expect(next?.["release book-now holds"]).toBe("ran");
+      expect(m.bookNow).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads stores hourly, and a failing read does not stop the steps before it", async () => {
+    const start = +at("2027-01-01T00:00:00Z");
+    m.tracking.mockRejectedValueOnce(new Error("store down"));
+    const first = await runTick(new Date(start));
+    expect(first?.["supplier order tracking"]).toBe("failed");
+    expect(first?.["aftercare check-ins"]).toBe("ran");
+    for (let t = 5; t <= 125; t += 5) await runTick(new Date(start + t * MIN));
+    expect(m.tracking.mock.calls.map(c => (+c[0] - start) / MIN)).toEqual([
+      0, 60, 120,
     ]);
   });
 });

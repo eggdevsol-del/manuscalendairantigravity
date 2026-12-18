@@ -1155,16 +1155,34 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   metadata: JSON.stringify({ supplierOrderId: orderId }),
                 });
 
-                // Commit fulfilment work with the payment receipt; retry provider failures.
-                if (order.supplier?.merchantId)
-                  await db.insert(notificationOutbox).values({
-                    eventType: "shopify_supplier_order",
-                    payloadJson: JSON.stringify({ orderId }),
-                  });
+                // Commit the hand-off with the payment receipt; retry provider failures. A store
+                // gets a draft order; an email supplier is emailed only when the artist turned it on.
+                const { queueSupplierHandOff } =
+                  await import("./supplierFulfilment");
+                await queueSupplierHandOff(db, order);
 
                 console.log(
                   `[Stripe] Supplier Order ${orderId} completed successfully`
                 );
+              } else if (
+                order &&
+                !order.shippingAddress &&
+                session.payment_intent &&
+                order.stripePaymentIntentId === session.payment_intent
+              ) {
+                // Recorded as paid from its payment intent first, which carries no address: keep the
+                // address the checkout collected, so the supplier hand-off can use it.
+                const shippingDetails =
+                  session.collected_information?.shipping_details ||
+                  (session as any).shipping_details;
+                if (shippingDetails)
+                  await db
+                    .update(supplierOrders)
+                    .set({
+                      shippingAddress: JSON.stringify(shippingDetails),
+                      shippingName: shippingDetails.name || null,
+                    })
+                    .where(eq(supplierOrders.id, orderId));
               }
             }
             break;
@@ -1688,11 +1706,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   metadata: JSON.stringify({ supplierOrderId: orderId }),
                 });
 
-                if (order.supplier?.merchantId)
-                  await db.insert(notificationOutbox).values({
-                    eventType: "shopify_supplier_order",
-                    payloadJson: JSON.stringify({ orderId }),
-                  });
+                const { queueSupplierHandOff } =
+                  await import("./supplierFulfilment");
+                await queueSupplierHandOff(db, order);
 
                 console.log(`[Stripe PI] Supplier Order ${orderId} completed`);
               }

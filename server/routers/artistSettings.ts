@@ -104,6 +104,7 @@ export const artistSettingsRouter = router({
           remindForms: 0,
           remindAftercare: 0,
           reminderHour: 7,
+          emailSupplierOrders: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -255,6 +256,8 @@ export const artistSettingsRouter = router({
           .min(0, "Choose an hour from 0 to 23.")
           .max(23, "Choose an hour from 0 to 23.")
           .optional(),
+        /** 1 emails each paid supply order to a supplier without a store (off by default). */
+        emailSupplierOrders: z.number().int().min(0).max(1).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {

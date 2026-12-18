@@ -6,7 +6,7 @@ import { Icon, type IconName } from "../icons";
 import { AvatarOrb } from "../Ring";
 import { FlowSheet } from "../Sheet";
 import { undoPill } from "../Toast";
-import { ReportForm } from "./ReportForm";
+import { ReportForm, useMyReports } from "./ReportForm";
 import { firstName, type Pin, type Side } from "./threadData";
 
 export interface ArtistTools {
@@ -74,6 +74,14 @@ export function InfoSheet(props: InfoSheetProps) {
   const first = firstName(name);
   const [reporting, setReporting] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
+  // the caller's own reports here, so the Report card remembers them after a reload
+  const reports = useMyReports(conversationId, open);
+  const whole = reports.find(r => r.messageId == null) || null;
+  const reportedNote = whole
+    ? `You reported this conversation earlier. ${whole.reviewed ? "We have reviewed your report." : "We review reports within 24 hours."}`
+    : reports.length
+      ? `You reported a message in this conversation earlier. ${reports[0].reviewed ? "We have reviewed your report." : "We review reports within 24 hours."}`
+      : null;
   const block = trpc.safety.block.useMutation();
   const unblock = trpc.safety.unblock.useMutation();
   useEffect(() => {
@@ -233,6 +241,11 @@ export function InfoSheet(props: InfoSheetProps) {
                   Tell us if something is wrong. To report one message, use
                   Report under it in the conversation.
                 </p>
+                {reportedNote ? (
+                  <p className="tf-thr-fine" role="note">
+                    {reportedNote}
+                  </p>
+                ) : null}
               </div>
               <Button small icon="flag" onClick={() => setReporting(true)}>
                 Report

@@ -240,6 +240,11 @@ export const artistSettings = mysqlTable(
     remindAftercare: tinyint().notNull().default(0),
     reminderHour: tinyint().notNull().default(7),
     // end lane b5-reminders
+    // lane b9-supplier-fulfilment (server/migrations/20261223-supplier-fulfilment.sql): 1 emails each
+    // paid supply order to a supplier without a connected store (its contact email); 0 (the default)
+    // keeps today's behaviour, where the artist tells the supplier themselves or taps to send it
+    emailSupplierOrders: tinyint().notNull().default(0),
+    // end lane b9-supplier-fulfilment
   },
   table => [unique("artistSettings_publicSlug_unique").on(table.publicSlug)]
 );
@@ -2737,7 +2742,27 @@ export const supplierOrders = mysqlTable("supplierOrders", {
   shippingAddress: text(),
   createdAt: timestamp().notNull().defaultNow(),
   updatedAt: timestamp().notNull().defaultNow(),
-});
+  // lane b9-supplier-fulfilment (server/migrations/20261223-supplier-fulfilment.sql): where a paid order
+  // is after the hand-off. Only moves forward: with_supplier (the supplier's store has the draft or the
+  // supplier was emailed), shipped (a fulfilment with tracking was read from the store), delivered (read
+  // from the store, or the artist said it arrived). NULL: not handed off by Tattoi, or paid before this.
+  fulfilmentStatus: mysqlEnum(["with_supplier", "shipped", "delivered"]),
+  supplierNotifiedAt: datetime({ mode: "date" }),
+  shopifyOrderId: varchar({ length: 255 }),
+  trackingNumber: varchar({ length: 255 }),
+  trackingUrl: text(),
+  trackingCompany: varchar({ length: 100 }),
+  shippedAt: datetime({ mode: "date" }),
+  estimatedDeliveryAt: datetime({ mode: "date" }),
+  deliveredAt: datetime({ mode: "date" }),
+  /** When the tracking poll last read (or claimed) this order. */
+  fulfilmentCheckedAt: datetime({ mode: "date" }),
+  // end lane b9-supplier-fulfilment
+}, table => [
+  // lane b9-supplier-fulfilment: the tracking poll's scan
+  index("supplier_orders_fulfilment_idx").on(table.status, table.fulfilmentStatus),
+  // end lane b9-supplier-fulfilment
+]);
 
 export const supplierOrderItems = mysqlTable("supplierOrderItems", {
   id: int().autoincrement().primaryKey(),
@@ -3422,3 +3447,37 @@ export const leadClaimLinks = mysqlTable(
 
 export type SelectLeadClaimLink = InferSelectModel<typeof leadClaimLinks>;
 // end lane b6-claim-link
+
+// lane b9-aftercare (server/migrations/20261223-aftercare-checkins.sql): a client's daily check-in on
+// how a finished sitting is healing, one per healing day. The day is worked out on the server
+// (shared/healingDay.ts), never taken from the client. Seen only by the sitting's client and artist;
+// deleted and exported with the client's account. Nothing is stored until a client taps a check-in.
+export const aftercareCheckins = mysqlTable(
+  "aftercare_checkins",
+  {
+    id: int().autoincrement().primaryKey(),
+    appointmentId: int()
+      .notNull()
+      .references(() => appointments.id, { onDelete: "cascade" }),
+    clientId: varchar({ length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    artistId: varchar({ length: 64 }).notNull(),
+    day: int().notNull(),
+    state: mysqlEnum(["good", "red", "worried"]).notNull(),
+    note: varchar({ length: 500 }),
+    createdAt: datetime({ mode: "string" })
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: datetime({ mode: "string" })
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
+  },
+  t => [
+    unique("aftercare_checkin_day").on(t.appointmentId, t.day),
+    index("aftercare_checkin_artist").on(t.artistId, t.createdAt),
+  ]
+);
+
+export type SelectAftercareCheckin = InferSelectModel<typeof aftercareCheckins>;
+// end lane b9-aftercare

@@ -590,6 +590,22 @@ describe("deleteAccount", () => {
       ]);
     });
 
+    // lane b9-aftercare
+    it("removes the client's own aftercare check-ins, and only those", async () => {
+      await deleteAccount(u);
+      expect(DELETED_TABLES).toContain(schema.aftercareCheckins);
+      expect(writesTo(schema.aftercareCheckins)).toEqual([
+        {
+          op: "delete",
+          table: schema.aftercareCheckins,
+          where: {
+            sql: `${col(schema.aftercareCheckins.clientId)} = ?`,
+            params: [u],
+          },
+        },
+      ]);
+    });
+
     it("leaves the artist's procedure log as it is", async () => {
       await deleteAccount(u);
       expect(writesTo(schema.procedureLogs)).toEqual([]);

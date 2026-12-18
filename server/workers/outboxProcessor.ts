@@ -8,7 +8,10 @@ import { notificationOutbox, appointments, users } from "../../drizzle/schema";
 import { eq, lt, and, or, isNull, lte, asc } from "drizzle-orm";
 import { sendPushNotification } from "../services/pushService";
 import { sendEmail } from "../services/email";
-import { fulfilSupplierOrder } from "../services/supplierFulfilment";
+import {
+  fulfilSupplierOrder,
+  notifySupplierByEmail,
+} from "../services/supplierFulfilment";
 let running = false;
 let timer: ReturnType<typeof setInterval> | undefined;
 const mysql = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
@@ -76,6 +79,11 @@ export async function deliverOutboxItem(
   }
   if (item.eventType === "shopify_supplier_order") {
     await fulfilSupplierOrder(db, payload.orderId);
+    return;
+  }
+  if (item.eventType === "supplier_order_email") {
+    // Once per order: the order row is locked and supplierNotifiedAt checked; the provider key is the order's.
+    await notifySupplierByEmail(db, Number(payload.orderId));
     return;
   }
   if (item.eventType === "lead_claim_link") {

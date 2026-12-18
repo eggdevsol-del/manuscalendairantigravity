@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { usePractice } from "@/features/practice/PracticeContext";
 import { trpc } from "@/lib/trpc";
 import {
   REPORT_DETAILS_MAX,
@@ -14,13 +15,67 @@ export type ReportTarget = { conversationId?: number; messageId?: number };
 
 /* A report sent from a conversation is remembered while the app is open, so the form can say so
    when it is opened again. It never stops a new report: each opening starts a new one, as the
-   server takes several a day. The server keeps no record the reporter can read back. */
+   server takes several a day. After a reload the same note comes from the server's record of the
+   caller's own reports (safety.myReports), which says only whether a report has been reviewed. */
 const sent = new Map<string, { reason: ReportReason; at: number }>();
 const keyOf = (t: ReportTarget) =>
   t.messageId ? `m${t.messageId}` : `c${t.conversationId}`;
 /** Forget remembered reports (tests). */
 export function resetSentReports() {
   sent.clear();
+}
+
+/** One of the signed-in person's own reports, as safety.myReports gives it. */
+export interface MyReport {
+  id: number;
+  conversationId: number | null;
+  messageId: number | null;
+  reason: ReportReason;
+  createdAt: string | null;
+  reviewed: boolean;
+}
+
+/**
+ * The caller's own reports in one conversation, newest first. Practice has no server, so it asks
+ * nothing and has none. A failed read is no reports: the note is a courtesy, never a gate.
+ */
+export function useMyReports(
+  conversationId: number | undefined,
+  enabled = true
+): MyReport[] {
+  return useMyReportsAnswer(conversationId, enabled).reports;
+}
+
+/**
+ * The same, and whether the answer is in: `settled` is true once the read has finished (or
+ * failed), and at once when nothing is asked (practice, or no conversation yet).
+ */
+function useMyReportsAnswer(
+  conversationId: number | undefined,
+  enabled = true
+): { reports: MyReport[]; settled: boolean } {
+  const practice = usePractice();
+  const asks = enabled && !practice && !!conversationId && conversationId > 0;
+  const query = trpc.safety.myReports.useQuery(
+    { conversationId: conversationId ?? 0 },
+    { enabled: asks, staleTime: 60_000, retry: false }
+  );
+  return {
+    reports: (!practice && query.data) || [],
+    settled: !asks || query.isSuccess || query.isError,
+  };
+}
+
+/** The newest report of the caller's on this target: the message, or the whole conversation. */
+export function reportedEarlier(
+  reports: MyReport[],
+  target: ReportTarget
+): MyReport | null {
+  return (
+    reports.find(r =>
+      target.messageId ? r.messageId === target.messageId : r.messageId == null
+    ) || null
+  );
 }
 
 /**
@@ -49,13 +104,41 @@ export function ReportForm({
     null
   );
   // read once per opening: a report sent earlier is mentioned above a fresh form
-  const [earlier] = useState(() => sent.get(keyOf(target)) || null);
+  const [remembered] = useState(() => sent.get(keyOf(target)) || null);
+  // After a reload, the server's record of the caller's own reports says the same. It is also
+  // read once per opening, the first time the answer is in, so a refetch never adds or moves the
+  // note while the form is open. An answer already in when the form opens goes above the
+  // reasons; one that comes in later goes below the buttons, so nothing the person may be
+  // tapping moves. Once a report is sent in this opening the server's answer is no longer read,
+  // so "Report something else" shows the same form as before.
+  const answer = useMyReportsAnswer(target.conversationId);
+  const [stored, setStored] = useState<{
+    report: MyReport | null;
+    late: boolean;
+  } | null>(() =>
+    answer.settled
+      ? { report: reportedEarlier(answer.reports, target), late: false }
+      : null
+  );
+  const sentHere = useRef(false);
+  const found = reportedEarlier(answer.reports, target);
+  useEffect(() => {
+    if (stored || !answer.settled || sentHere.current) return;
+    setStored({ report: found, late: true });
+  }, [stored, answer.settled, found]);
+  const fromServer = remembered ? null : stored?.report;
+  const earlier =
+    remembered ?? (fromServer ? { reason: fromServer.reason } : null);
+  const earlierLate = !remembered && !!stored?.late;
   const thanks = useRef<HTMLDivElement>(null);
+  const utils = trpc.useUtils();
   const report = trpc.safety.report.useMutation({
     onSuccess: () => {
       const entry = { reason: reason!, at: Date.now() };
       sent.set(keyOf(target), entry);
+      sentHere.current = true;
       setDone(entry);
+      void utils.safety.myReports.invalidate();
     },
   });
   useEffect(() => {
@@ -67,6 +150,14 @@ export function ReportForm({
     setDetails("");
     setDone(null);
   };
+
+  const earlierNote = earlier ? (
+    <p className="tf-thr-fine" role="note">
+      You reported {target.messageId ? subject : "this conversation"} earlier (
+      {REPORT_REASON_LABELS[earlier.reason].toLowerCase()}). If something new
+      has happened, you can report it again here.
+    </p>
+  ) : null;
 
   if (done)
     return (
@@ -118,13 +209,7 @@ export function ReportForm({
           Pick the closest reason. They are not told who reported them.
         </p>
       </div>
-      {earlier ? (
-        <p className="tf-thr-fine" role="note">
-          You reported {subject} earlier (
-          {REPORT_REASON_LABELS[earlier.reason].toLowerCase()}). If something
-          new has happened, you can report it again here.
-        </p>
-      ) : null}
+      {earlier && !earlierLate ? earlierNote : null}
       <Chips
         options={REPORT_REASONS.map(value => ({
           value,
@@ -170,6 +255,7 @@ export function ReportForm({
           {report.isPending ? "Sending…" : "Send report"}
         </Button>
       </div>
+      {earlier && earlierLate ? earlierNote : null}
     </form>
   );
 }

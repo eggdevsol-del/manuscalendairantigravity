@@ -11,14 +11,17 @@
 
    sendAftercareCheckIns (artistSettings.remindAftercare = 1): as each phase of a completed sitting's
    aftercare plan begins, the client gets a push "Day N: <phase>" that opens the aftercare plan. Days
-   are counted as the plan the client opens counts them (aftercare.getForBooking: day 1 is the first 24
-   hours after completedAt), so the push and the sheet agree. A phase is sent on the day it begins, or
+   are counted as the plan the client opens counts them (shared/healingDay.ts, which
+   aftercare.getForBooking also uses: day 1 is the sitting's own date on its clock, day 2 starts at the
+   next local midnight), so the push and the sheet agree. A phase is sent on the day it begins, or
    the day after when the job could not send it then; turning the switch on never sends a note for a
    phase already under way. Sent between the reminder hour and 21:00 on the sitting's clock, never
    overnight. Each send is claimed with INSERT IGNORE into aftercare_reminders (unique on sitting and
    phase) in the same transaction as the push, under the sitting's row lock with the switch and the
    sitting read again, so a phase is sent once whatever runs the job. A sitting with no template of
-   its own uses the artist's default, as the plan does. The client's reply reaches the artist in the
+   its own uses the artist's default, as the plan does, and an artist with no template at all uses the
+   standard plan (STANDARD_PLAN_PHASES, template 0, phase ids -1 to -5), which is the plan the client
+   is shown in that case. The client's reply reaches the artist in the
    thread.
 
    Both jobs page through every candidate by id, so none is crowded out however many there are.
@@ -39,6 +42,11 @@ import {
   sql,
 } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
+import {
+  healingDay as healingDayOf,
+  STANDARD_PLAN_DAYS,
+  STANDARD_PLAN_PHASES,
+} from "../../shared/healingDay";
 import { getDb, withDatabaseTransaction } from "./core";
 import { formatWhen, postSystemMessage, queuePush, toInstant } from "./notify";
 import {
@@ -362,10 +370,15 @@ type Phase = {
 
 /**
  * The healing day a sitting is on at `now`, counted as the aftercare plan the client opens counts it
- * (aftercare.getForBooking): day 1 is the first 24 hours after the sitting was completed.
+ * (aftercare.getForBooking, through shared/healingDay.ts): day 1 is the sitting's own date on its
+ * clock, and each local midnight starts the next day.
  */
-export function healingDay(now: Date, completedAt: Date): number {
-  return Math.floor((+now - +completedAt) / DAY) + 1;
+export function healingDay(
+  now: Date,
+  completedAt: Date,
+  timeZone?: string | null
+): number {
+  return healingDayOf({ completedAt, timeZone }, 0, now)?.day ?? 0;
 }
 
 /**
@@ -385,7 +398,7 @@ export function aftercarePhaseDue(
   const today = localParts(now, timeZone);
   if (today.hour < reminderHour || !beforeEvening(now, timeZone, reminderHour))
     return null;
-  const day = healingDay(now, completedAt);
+  const day = healingDay(now, completedAt, timeZone);
   if (day < 1) return null;
   // the phase that began today, or yesterday; when two qualify, the one that began most recently
   const current = phases
@@ -453,7 +466,8 @@ export async function sendAftercareCheckIns(
         s.artistSettings,
         eq(s.artistSettings.userId, s.appointments.artistId)
       )
-      .innerJoin(
+      // a left join: an artist with no template at all follows the standard plan
+      .leftJoin(
         s.aftercareTemplates,
         sql`${s.aftercareTemplates.id} = ${planTemplateId}`
       )
@@ -468,14 +482,14 @@ export async function sendAftercareCheckIns(
             stamp(new Date(+now - AFTERCARE_MAX_DAYS * DAY))
           ),
           // still inside its plan (a day of slack)
-          sql`${s.appointments.completedAt} >= CAST(${stamp(now)} AS DATETIME) - INTERVAL (${s.aftercareTemplates.totalDays} + 1) DAY`
+          sql`${s.appointments.completedAt} >= CAST(${stamp(now)} AS DATETIME) - INTERVAL (COALESCE(${s.aftercareTemplates.totalDays}, ${STANDARD_PLAN_DAYS}) + 1) DAY`
         )
       )
       .orderBy(asc(s.appointments.id))
       .limit(limit);
 
-  /** Each template's phases, read once per run. */
-  const phasesOf = new Map<number, Phase[]>();
+  /** Each template's phases, read once per run. Template 0 is the standard plan, never stored. */
+  const phasesOf = new Map<number, Phase[]>([[0, [...STANDARD_PLAN_PHASES]]]);
 
   await eachPage(pageSize, read, async sittings => {
     const missing = Array.from(
@@ -517,13 +531,13 @@ export async function sendAftercareCheckIns(
       );
     const already = new Set(sent.map(x => `${x.appointmentId}:${x.phaseId}`));
     for (const sitting of sittings) {
-      if (!sitting.completedAt || !sitting.templateId) continue;
+      if (!sitting.completedAt) continue;
       const due = aftercarePhaseDue(
         now,
         toInstant(sitting.completedAt),
         sitting.timeZone,
         reminderHourOf(sitting.reminderHour),
-        phasesOf.get(sitting.templateId) ?? []
+        phasesOf.get(sitting.templateId ?? 0) ?? []
       );
       if (!due || already.has(`${sitting.id}:${due.phase.id}`)) continue;
       try {

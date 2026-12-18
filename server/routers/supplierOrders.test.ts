@@ -1,5 +1,5 @@
 // @vitest-environment node
-import {beforeEach,describe,it,expect,vi} from 'vitest';
+import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
 import * as schema from '../../drizzle/schema';
 import {MySqlDialect} from 'drizzle-orm/mysql-core';
 const dialect=new MySqlDialect();
@@ -239,5 +239,85 @@ describe('closing one unpaid checkout (shared with the backfill script)',()=>{
   mocks.stripe.mockRejectedValue(new Error('No such checkout.session'));
   expect(await closeUnpaidSupplierCheckout(db,{id:5,stripeCheckoutSessionId:'cs_lost'})).toBe('unchecked');
   expect(orderUpdates()).toEqual([]);
+ });
+});
+
+// lane b9-supplier-fulfilment: the artist's own order actions, through the real service under the order's row lock
+describe('artist order actions',()=>{
+ const listed=db.select;
+ let row:any,supplierRow:any,outbox:any[];
+ const as=(role:string,id='artist')=>supplierOrdersRouter.createCaller({user:{id,role},req:{},res:{}} as any);
+ beforeEach(()=>{
+  row={id:1,artistId:'artist',supplierId:2,status:'paid',createdAt:new Date(Date.now()-86400000),shippingAddress:'{"name":"Ada","address":{"line1":"1 A St","city":"Perth"}}',shippingName:'Ada',supplierNotifiedAt:null,fulfilmentStatus:null,shopifyDraftOrderId:null,deliveredAt:null};
+  supplierRow={name:'Ink House',contactEmail:'orders@ink.test',merchantId:null};outbox=[];
+  (db as any).select=()=>({from:(table:unknown)=>{const c:any={where:()=>c,limit:()=>c,
+   for:(mode:string)=>{mocks.locks.push({table,mode,skipLocked:false});return c;},
+   then:(ok:any,fail:any)=>Promise.resolve(table===schema.supplierOrders?(row?[{...row}]:[]):table===schema.suppliers?[supplierRow]:outbox).then(ok,fail)};return c;}});
+ });
+ afterEach(()=>{(db as any).select=listed;});
+ const queued=()=>mocks.inserts.filter(i=>i.table===schema.notificationOutbox).map(i=>i.values);
+ it('queues the supplier email for the artist\'s own paid order, under its lock, in one transaction',async()=>{
+  expect(await caller().sendOrderToSupplier({orderId:1})).toEqual({queued:true});
+  expect(mocks.transactions).toBe(1);
+  expect(mocks.locks[0]).toEqual({table:schema.supplierOrders,mode:'update',skipLocked:false});
+  expect(queued()).toEqual([{eventType:'supplier_order_email',payloadJson:'{"orderId":1}'}]);
+ });
+ it('queues nothing more while one is waiting, or once the supplier was emailed',async()=>{
+  outbox=[{id:9}];
+  expect(await caller().sendOrderToSupplier({orderId:1})).toEqual({queued:false});
+  outbox=[];row.supplierNotifiedAt=new Date();
+  expect(await caller().sendOrderToSupplier({orderId:1})).toEqual({queued:false});
+  expect(queued()).toEqual([]);
+ });
+ it('treats another artist\'s order as not found',async()=>{
+  row.artistId='someone-else';
+  await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'NOT_FOUND'});
+  await expect(caller().markSupplierOrderDelivered({orderId:1})).rejects.toMatchObject({code:'NOT_FOUND'});
+  row=null;
+  await expect(caller().markSupplierOrderDelivered({orderId:1})).rejects.toMatchObject({code:'NOT_FOUND'});
+  expect(queued()).toEqual([]);expect(orderUpdates()).toEqual([]);
+ });
+ it('needs a paid order',async()=>{
+  for(const status of ['pending','abandoned','refunded']){
+   row.status=status;
+   await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:'Only a paid order can be sent to the supplier.'});
+   await expect(caller().markSupplierOrderDelivered({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:'Only a paid order can be marked as arrived.'});
+  }
+  expect(queued()).toEqual([]);expect(orderUpdates()).toEqual([]);
+ });
+ it('refuses a supplier with its own store or no email, calmly',async()=>{
+  supplierRow.merchantId=7;
+  await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:expect.stringContaining('own store')});
+  supplierRow={name:'Ink House',contactEmail:null,merchantId:null};
+  await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:expect.stringContaining('no email address')});
+ });
+ it('refuses an order already marked arrived, or too old to send, so the supplier never gets it twice',async()=>{
+  row.fulfilmentStatus='delivered';
+  await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:'You marked this order as arrived, so there is nothing to send.'});
+  row.fulfilmentStatus=null;row.createdAt=new Date(Date.now()-15*86400000);
+  await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:'This order is too old to send from Tattoi. Contact Ink House yourself.'});
+  expect(queued()).toEqual([]);
+ });
+ it('marks the artist\'s own paid order arrived, and again changes nothing',async()=>{
+  expect(await caller().markSupplierOrderDelivered({orderId:1})).toMatchObject({fulfilmentStatus:'delivered'});
+  expect(orderUpdates()).toEqual([{table:schema.supplierOrders,values:{fulfilmentStatus:'delivered',deliveredAt:expect.any(Date)}}]);
+  row.fulfilmentStatus='delivered';row.deliveredAt=new Date('2027-01-02T00:00:00Z');
+  expect(await caller().markSupplierOrderDelivered({orderId:1})).toEqual({fulfilmentStatus:'delivered',deliveredAt:row.deliveredAt});
+  expect(orderUpdates()).toHaveLength(1);
+ });
+ it('is for artists only',async()=>{
+  await expect(as('client').sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'FORBIDDEN'});
+  await expect(as('client').markSupplierOrderDelivered({orderId:1})).rejects.toMatchObject({code:'FORBIDDEN'});
+  expect(mocks.transactions).toBe(0);
+ });
+});
+describe('order status with tracking',()=>{
+ it('adds where the order is after the hand-off',async()=>{
+  mocks.order={id:1,status:'paid',shopifyDraftOrderId:'900',shopifyDraftOrderName:'#D9',fulfilmentStatus:'shipped',trackingNumber:'AP1',trackingUrl:'https://t.test/AP1',trackingCompany:'Australia Post',shippedAt:new Date('2027-01-03T00:00:00Z'),estimatedDeliveryAt:null,deliveredAt:null,supplierNotifiedAt:null};
+  expect(await caller().getSupplierOrderStatus({orderId:1})).toEqual({success:true,status:'paid',shopifyDraftOrderId:'900',shopifyDraftOrderName:'#D9',fulfilmentStatus:'shipped',supplierNotifiedAt:null,trackingNumber:'AP1',trackingUrl:'https://t.test/AP1',trackingCompany:'Australia Post',shippedAt:new Date('2027-01-03T00:00:00Z'),estimatedDeliveryAt:null,deliveredAt:null});
+ });
+ it('reports no tracking for an order paid before tracking existed',async()=>{
+  mocks.order.status='paid';
+  expect(await caller().getSupplierOrderStatus({orderId:1})).toMatchObject({fulfilmentStatus:null,trackingNumber:null,estimatedDeliveryAt:null});
  });
 });

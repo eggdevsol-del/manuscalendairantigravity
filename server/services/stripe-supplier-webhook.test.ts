@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../drizzle/schema";
 
-const state = vi.hoisted(() => ({ db: null as any }));
+const state = vi.hoisted(() => ({ db: null as any, settings: null as any }));
 vi.mock("./appointmentService", () => ({ createProcedureLog: vi.fn() }));
 vi.mock("./core", async original => ({
   ...(await original<typeof import("./core")>()),
@@ -29,6 +29,7 @@ function database(order: any) {
     query: new Proxy(
       {
         supplierOrders: { findFirst: async () => order && { ...order } },
+        artistSettings: { findFirst: async () => state.settings ?? undefined },
       } as Record<string, unknown>,
       {
         get: (known, table: string) =>
@@ -127,6 +128,7 @@ const ledgerRows = (inserts: { table: unknown; values: any }[]) =>
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  state.settings = null;
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_fixture");
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
@@ -267,5 +269,123 @@ describe("supplier checkout session", () => {
     expect(name(0)).toHaveLength(100);
     expect(name(0)).toBe(longName.slice(0, 100));
     expect(name(1)).toBe("Free Shipping");
+  });
+});
+
+// lane b9-supplier-fulfilment: what each paid branch hands to the supplier
+const piSucceeded = () => ({
+  id: "evt_pi",
+  type: "payment_intent.succeeded",
+  data: {
+    object: {
+      id: "pi_supply",
+      metadata: {
+        type: "supplier_order",
+        orderId: "41",
+        platformFeeCents: "300",
+      },
+    },
+  },
+});
+const handOffs = (inserts: { table: unknown; values: any }[]) =>
+  inserts
+    .filter(i => i.table === schema.notificationOutbox)
+    .map(i => [i.values.eventType, i.values.payloadJson]);
+const emailSupplier = { merchantId: null, contactEmail: "orders@ink.test" };
+
+describe.each([
+  ["checkout.session.completed", completed],
+  ["payment_intent.succeeded", piSucceeded],
+])("the supplier hand-off on %s", (_name, event) => {
+  it("sends a store supplier's order to its store", async () => {
+    const db = database(pendingOrder());
+    await deliver(event());
+    expect(handOffs(db.inserts)).toEqual([
+      ["shopify_supplier_order", '{"orderId":41}'],
+    ]);
+  });
+
+  it("emails a supplier without a store when the artist turned it on", async () => {
+    state.settings = { userId: "artist", emailSupplierOrders: 1 };
+    const db = database(pendingOrder({ supplier: emailSupplier }));
+    await deliver(event());
+    expect(handOffs(db.inserts)).toEqual([
+      ["supplier_order_email", '{"orderId":41}'],
+    ]);
+  });
+
+  it("queues nothing with the switch off, keeping today's behaviour", async () => {
+    state.settings = { userId: "artist", emailSupplierOrders: 0 };
+    const db = database(pendingOrder({ supplier: emailSupplier }));
+    await deliver(event());
+    expect(handOffs(db.inserts)).toEqual([]);
+    expect(ledgerRows(db.inserts)).toHaveLength(1);
+  });
+
+  it("queues nothing for a supplier with no store and no email", async () => {
+    state.settings = { userId: "artist", emailSupplierOrders: 1 };
+    const db = database(
+      pendingOrder({ supplier: { merchantId: null, contactEmail: null } })
+    );
+    await deliver(event());
+    expect(handOffs(db.inserts)).toEqual([]);
+  });
+
+  it("hands off once when the payment is delivered twice", async () => {
+    state.settings = { userId: "artist", emailSupplierOrders: 1 };
+    const db = database(pendingOrder({ supplier: emailSupplier }));
+    await deliver(event());
+    await deliver(event());
+    expect(handOffs(db.inserts)).toHaveLength(1);
+  });
+});
+
+describe("the delivery address when the payment intent was recorded first", () => {
+  const withAddress = () => {
+    const e = completed();
+    (e.data.object as any).collected_information = {
+      shipping_details: {
+        name: "Kai Nakamura",
+        address: { line1: "12 Smith St", city: "Fitzroy", country: "AU" },
+      },
+    };
+    return e;
+  };
+
+  it("keeps the checkout's address on the paid order, changing nothing else", async () => {
+    const order = pendingOrder({
+      status: "paid",
+      stripePaymentIntentId: "pi_supply",
+      shippingAddress: null,
+    });
+    const db = database(order);
+    await deliver(withAddress());
+    expect(orderWrites(db.updates)).toHaveLength(1);
+    expect(orderWrites(db.updates)[0].values).toEqual({
+      shippingAddress: expect.stringContaining("12 Smith St"),
+      shippingName: "Kai Nakamura",
+    });
+    expect(ledgerRows(db.inserts)).toEqual([]);
+    expect(handOffs(db.inserts)).toEqual([]);
+  });
+
+  it("never overwrites a stored address or another payment's order", async () => {
+    const stored = pendingOrder({
+      status: "paid",
+      stripePaymentIntentId: "pi_supply",
+      shippingAddress: '{"address":{"line1":"1 A St"}}',
+    });
+    let db = database(stored);
+    await deliver(withAddress());
+    expect(orderWrites(db.updates)).toEqual([]);
+    db = database(
+      pendingOrder({
+        status: "paid",
+        stripePaymentIntentId: "pi_other",
+        shippingAddress: null,
+      })
+    );
+    await deliver(withAddress());
+    expect(orderWrites(db.updates)).toEqual([]);
   });
 });

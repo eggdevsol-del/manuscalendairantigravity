@@ -399,16 +399,18 @@ export function BookingProject({
         {session?.status === "completed" && !client && (
           <Aftercare appointmentId={session.id} />
         )}
-        {session?.status === "completed" && client && (
-          <ClientAftercare
-            key={session.id}
-            appointmentId={session.id}
-            conversationId={id}
-            openOnArrival={focused && qs.get("action") === "aftercare"}
-            artistName={data.artist?.name}
-            caption={`${nameOf(session.projectName)}, ${fmtWhen(session.startsAt, session.timeZone).replace(/,[^,]*$/, "")}`}
-          />
-        )}
+        {/* a confirmed sitting still to come shows the plan ahead (the server says which) */}
+        {(session?.status === "completed" || session?.status === "confirmed") &&
+          client && (
+            <ClientAftercare
+              key={session.id}
+              appointmentId={session.id}
+              conversationId={id}
+              openOnArrival={focused && qs.get("action") === "aftercare"}
+              artistName={data.artist?.name}
+              caption={`${nameOf(session.projectName)}, ${fmtWhen(session.startsAt, session.timeZone).replace(/,[^,]*$/, "")}`}
+            />
+          )}
       </div>
       <aside className="v3-stack">
         {session && client && (

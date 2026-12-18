@@ -276,7 +276,9 @@ export function MyBooking() {
     b?.stage === "owing" && !!b.sitting && isBalancePaying(b.sitting, now);
   useEffect(() => setPayingNow(paying), [paying, payingTick]);
 
-  const careSitting = b?.lastDone ?? null;
+  // the plan of the sitting just finished, else the plan ahead of the next confirmed sitting
+  const careSitting =
+    b?.lastDone ?? (b?.next?.status === "confirmed" ? b.next : null);
   const care = trpc.aftercare.getForBooking.useQuery(
     { appointmentId: careSitting?.id ?? 0 },
     { enabled: !!careSitting }
@@ -287,8 +289,11 @@ export function MyBooking() {
         totalDays: care.data.totalDays,
         daysSince: care.data.daysSince,
         isHealed: care.data.isHealed,
+        upcoming: care.data.upcoming,
       })
     : null;
+  /** The healing under way: none before the sitting, when the plan is only read ahead. */
+  const healing = careData && !careData.upcoming ? careData : null;
   const artistId = b?.artistId ?? b?.plan?.artist.id ?? null;
   const settings = trpc.artistSettings.getPublicByArtistId.useQuery(
     { artistId: artistId ?? "" },
@@ -345,12 +350,13 @@ export function MyBooking() {
   }, [search, formsSitting?.id, b?.key]);
   // ?action=aftercare (an aftercare check-in) opens the plan of the sitting just finished, once
   useEffect(() => {
-    if (qs.get("action") !== "aftercare" || !careSitting) return;
-    const k = `care:${b?.key}:${careSitting.id}`;
+    const done = b?.lastDone;
+    if (qs.get("action") !== "aftercare" || !done) return;
+    const k = `care:${b?.key}:${done.id}`;
     if (acted.current === k) return;
     acted.current = k;
-    setSheet({ kind: "care", sitting: careSitting });
-  }, [search, careSitting?.id, b?.key]);
+    setSheet({ kind: "care", sitting: done });
+  }, [search, b?.lastDone?.id, b?.key]);
 
   const loading = upcoming.isLoading || plans.isLoading;
   const failed = upcoming.error || plans.error;
@@ -467,11 +473,11 @@ export function MyBooking() {
   const told = headline(
     b,
     now,
-    careData
+    healing
       ? {
-          day: careData.day,
-          totalDays: careData.totalDays,
-          isHealed: careData.healed,
+          day: healing.day,
+          totalDays: healing.totalDays,
+          isHealed: healing.healed,
         }
       : null
   );
@@ -486,7 +492,7 @@ export function MyBooking() {
   const perSitting = sittingSteps(b, now);
   const steps = bookingSteps(b);
   const paid = paidOf(b);
-  const phase = careData ? careData.phases[careData.index] : null;
+  const phase = healing ? healing.phases[healing.index] : null;
   const artist = artistWord(b.artistName);
   const Artist = capital(artist);
   const notice = settings.data?.rescheduleNoticePeriodHours ?? null;
@@ -609,13 +615,14 @@ export function MyBooking() {
     if (
       b.stage === "healing" &&
       careSitting &&
+      healing &&
       care.data?.template &&
       !care.data.isHealed
     )
       return {
         title: phase
-          ? `Day ${careData!.day}, ${phase.label.toLowerCase()}`
-          : `Day ${careData!.day} of healing`,
+          ? `Day ${healing.day}, ${phase.label.toLowerCase()}`
+          : `Day ${healing.day} of healing`,
         text: phase?.instruction || `Follow ${artist}'s aftercare plan.`,
         label: "Today's aftercare",
         go: () => setSheet({ kind: "care", sitting: careSitting }),
@@ -940,26 +947,28 @@ export function MyBooking() {
           <RingTile
             title="Healing"
             value={
-              careData
-                ? careData.healed
+              healing
+                ? healing.healed
                   ? 1
-                  : careData.day / careData.totalDays
+                  : healing.day / healing.totalDays
                 : 0
             }
             label={
-              careData
-                ? careData.healed
+              healing
+                ? healing.healed
                   ? "Done"
-                  : `Day ${careData.day}`
+                  : `Day ${healing.day}`
                 : undefined
             }
-            glyph={careData ? undefined : "leaf"}
+            glyph={healing ? undefined : "leaf"}
             sub={
-              careData
-                ? careData.healed
-                  ? `All ${careData.totalDays} days`
+              healing
+                ? healing.healed
+                  ? `All ${healing.totalDays} days`
                   : (phase?.label ?? "Healing")
-                : "After your sitting"
+                : careData?.upcoming
+                  ? "Read your plan"
+                  : "After your sitting"
             }
             onClick={
               careSitting && care.data?.template

@@ -1,8 +1,10 @@
 import { TRPCError } from "@trpc/server";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { getDb } from "../services/core";
+import { userReports } from "../../drizzle/schema";
 import { sendEmail } from "../services/email";
 import * as safety from "../services/safety";
 import {
@@ -43,6 +45,21 @@ async function participantConversation(conversationId: number, userId: string) {
   )
     throw notParticipant();
   return conversation;
+}
+
+/** The most reports myReports gives back: enough for any thread, never a full history dump. */
+export const MY_REPORTS_LIMIT = 50;
+
+/** A stored database time ("YYYY-MM-DD HH:MM:SS", UTC) as an ISO instant, or null. */
+function isoUtc(value: string | Date | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date)
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  const text = value.trim();
+  const at = new Date(
+    /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(" ", "T")}Z`
+  );
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
 }
 
 export const safetyRouter = router({
@@ -141,6 +158,54 @@ export const safetyRouter = router({
       }
 
       return { received: true };
+    }),
+
+  /**
+   * The signed-in person's own reports, newest first, so the app can say "You reported this
+   * conversation earlier" after a reload. Only rows the caller sent: a report kept after its
+   * reporter's account was deleted has no reporter and is never returned to anyone. The review
+   * status is collapsed to reviewed or not, so a reporter never learns what action was taken, and
+   * nothing about the reported person or the details is sent back.
+   */
+  myReports: protectedProcedure
+    .input(
+      z
+        .object({ conversationId: z.number().int().positive().optional() })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const me = ctx.user.id;
+      if (!me) return [];
+      const instance = await database();
+      const rows = await instance
+        .select({
+          id: userReports.id,
+          conversationId: userReports.conversationId,
+          messageId: userReports.messageId,
+          reason: userReports.reason,
+          createdAt: userReports.createdAt,
+          status: userReports.status,
+        })
+        .from(userReports)
+        .where(
+          and(
+            isNotNull(userReports.reporterId),
+            eq(userReports.reporterId, me),
+            input?.conversationId
+              ? eq(userReports.conversationId, input.conversationId)
+              : undefined
+          )
+        )
+        .orderBy(desc(userReports.createdAt), desc(userReports.id))
+        .limit(MY_REPORTS_LIMIT);
+      return rows.map(row => ({
+        id: row.id,
+        conversationId: row.conversationId ?? null,
+        messageId: row.messageId ?? null,
+        reason: row.reason,
+        createdAt: isoUtc(row.createdAt),
+        reviewed: row.status !== "open",
+      }));
     }),
 
   /** Stop someone messaging you. Bookings and payments with them are left exactly as they are. */

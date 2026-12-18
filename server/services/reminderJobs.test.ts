@@ -117,12 +117,12 @@ vi.mock("./core", async () => {
       return Number(db.settings.remindAftercare) === 1
         ? all
             .filter(x => x.status === "completed" && x.completedAt)
+            // a left join: no template of its own and no default reads as null
             .map(x => ({
               ...x,
-              templateId: x.templateId ?? db.defaultTemplateId,
+              templateId: x.templateId ?? db.defaultTemplateId ?? null,
               reminderHour: db.settings.reminderHour,
             }))
-            .filter(x => x.templateId)
         : [];
     if (table === s.appointments && joins.length)
       return Number(db.settings.remindForms) === 1
@@ -220,9 +220,14 @@ vi.mock("./core", async () => {
 import {
   aftercarePhaseDue,
   firstSentence,
+  healingDay,
   remindFormsDayBefore,
   sendAftercareCheckIns,
 } from "./reminderJobs";
+import {
+  healingDay as sharedHealingDay,
+  STANDARD_PLAN_PHASES,
+} from "../../shared/healingDay";
 
 const sitting = (over: Partial<Sitting> = {}): Sitting => ({
   id: 4,
@@ -543,10 +548,10 @@ describe("aftercare check-ins", () => {
     await sendAftercareCheckIns(new Date("2026-12-01T05:10:00Z"));
     await sendAftercareCheckIns(new Date("2026-12-02T21:00:00Z"));
     expect(db.pushes).toHaveLength(1);
-    // day 4 begins 72 hours after it finished, 3:00 pm Fri 4 Dec: not at 7 am that morning (day 3)
-    await sendAftercareCheckIns(new Date("2026-12-03T21:00:00Z"));
-    await sendAftercareCheckIns(new Date("2026-12-04T04:55:00Z"));
+    // day 4 is Fri 4 Dec on the sitting's clock: nothing at 6:55 am, sent from 7 am
+    await sendAftercareCheckIns(new Date("2026-12-03T20:55:00Z"));
     expect(db.pushes).toHaveLength(1);
+    await sendAftercareCheckIns(new Date("2026-12-03T21:00:00Z"));
     await sendAftercareCheckIns(new Date("2026-12-04T05:00:00Z"));
     expect(db.pushes.map(p => p.title)).toEqual([
       "Day 1: Keep it clean",
@@ -582,9 +587,9 @@ describe("aftercare check-ins", () => {
     await sendAftercareCheckIns(new Date("2026-12-01T12:05:00Z"));
     await sendAftercareCheckIns(new Date("2026-12-01T18:00:00Z")); // 4 am
     expect(db.pushes).toEqual([]);
-    // 7 am is still inside the first 24 hours: day 1, as the plan shows it
+    // 7 am Wed 2 Dec is day 2 on the plan; phase one, missed overnight, goes then
     await sendAftercareCheckIns(new Date("2026-12-01T21:00:00Z"));
-    expect(db.pushes.map(p => p.title)).toEqual(["Day 1: Keep it clean"]);
+    expect(db.pushes.map(p => p.title)).toEqual(["Day 2: Keep it clean"]);
   });
 
   it("names the day the plan it opens shows", async () => {
@@ -592,11 +597,11 @@ describe("aftercare check-ins", () => {
     db.sittings.get(4).completedAt = "2026-11-30 05:00:00";
     db.phases = [phase(1, 1, 2, "Fresh"), phase(2, 3, 14, "Settling")];
     db.aftercareSent = [{ appointmentId: 4, phaseId: 1 }];
-    // 7:00 am Wed 2 Dec: 40 hours on, the plan says day 2, so no day 3 note yet
-    await sendAftercareCheckIns(new Date("2026-12-01T21:00:00Z"));
+    // 9:00 pm Tue 1 Dec: day 2 on the plan, so no day 3 note
+    await sendAftercareCheckIns(new Date("2026-12-01T11:00:00Z"));
     expect(db.pushes).toEqual([]);
-    // 3:00 pm Wed 2 Dec: day 3 on the plan, and in the note
-    await sendAftercareCheckIns(new Date("2026-12-02T05:00:00Z"));
+    // 7:00 am Wed 2 Dec: only 40 hours on, but day 3 on the plan, and in the note
+    await sendAftercareCheckIns(new Date("2026-12-01T21:00:00Z"));
     expect(db.pushes.map(p => p.title)).toEqual(["Day 3: Settling"]);
   });
 
@@ -634,6 +639,37 @@ describe("aftercare check-ins", () => {
     expect(sql).toContain("COALESCE(");
     expect(sql).toContain("t.isDefault = 1");
     expect(sql).toContain("`appointments`.`aftercareTemplateId`");
+  });
+
+  it("an artist with no template at all follows the standard plan the client is shown", async () => {
+    db.sittings.get(4).templateId = null;
+    db.defaultTemplateId = null;
+    await sendAftercareCheckIns(new Date("2026-12-01T05:05:00Z"));
+    expect(db.pushes).toEqual([
+      expect.objectContaining({
+        title: `Day 1: ${STANDARD_PLAN_PHASES[0].label}`,
+        data: expect.objectContaining({ phaseId: -1, day: 1 }),
+      }),
+    ]);
+    expect(db.aftercareSent).toEqual([{ appointmentId: 4, phaseId: -1 }]);
+    // sent once
+    await sendAftercareCheckIns(new Date("2026-12-01T05:10:00Z"));
+    expect(db.pushes).toHaveLength(1);
+    // the standard plan's second phase begins on day 3
+    await sendAftercareCheckIns(new Date("2026-12-03T05:00:00Z"));
+    expect(db.pushes.map(p => p.data.phaseId)).toEqual([-1, -2]);
+  });
+
+  it("counts the day as the plan the client opens does", () => {
+    const completed = new Date("2026-12-10T23:30:00Z");
+    const now = new Date("2026-12-11T22:00:00Z");
+    expect(healingDay(now, completed, "Australia/Sydney")).toBe(
+      sharedHealingDay(
+        { completedAt: "2026-12-10 23:30:00", timeZone: "Australia/Sydney" },
+        42,
+        now
+      )?.day
+    );
   });
 
   it("pages through every completed sitting, however many", async () => {
@@ -675,10 +711,10 @@ describe("aftercare check-ins", () => {
   it("stops when the plan ends", () => {
     const completed = new Date("2026-12-01T05:00:00Z");
     const last = [phase(4, 42, 42, "Healed")];
-    // day 42
+    // day 42: 8 am Mon 11 Jan in Brisbane
     expect(
       aftercarePhaseDue(
-        new Date("2027-01-11T22:00:00Z"),
+        new Date("2027-01-10T22:00:00Z"),
         completed,
         "Australia/Brisbane",
         7,
@@ -688,7 +724,7 @@ describe("aftercare check-ins", () => {
     // day 43
     expect(
       aftercarePhaseDue(
-        new Date("2027-01-12T22:00:00Z"),
+        new Date("2027-01-11T22:00:00Z"),
         completed,
         "Australia/Brisbane",
         7,
@@ -710,7 +746,7 @@ describe("aftercare check-ins", () => {
         db.phases
       )
     ).toBeNull();
-    // 9 am Wed 2 Dec there: day 1 of the plan, nine and a half hours on
+    // 9 am Wed 2 Dec there: day 2 of the plan on that clock, nine and a half hours on
     expect(
       aftercarePhaseDue(
         new Date("2026-12-01T20:00:00Z"),
@@ -719,7 +755,7 @@ describe("aftercare check-ins", () => {
         7,
         db.phases
       )
-    ).toMatchObject({ day: 1, phase: { id: 1 } });
+    ).toMatchObject({ day: 2, phase: { id: 1 } });
     // 9 pm there: stopped for the night
     expect(
       aftercarePhaseDue(

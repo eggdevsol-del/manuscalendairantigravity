@@ -213,6 +213,8 @@ const NEW_QUERIES: [string, unknown][] = [
   ["waitlist.slotAudience", { hasUpcoming: false }],
   ["artistSettings.get", undefined],
   ["safety.conversationStatus", { conversationId: 1 }],
+  ["safety.myReports", { conversationId: 1 }],
+  ["aftercare.checkIns", { appointmentId: 1 }],
   ["clientProfile.getConsentForms", undefined],
   ["conversations.getClients", undefined],
   ["projects.clientWorkspace", { clientId: "practice-client" }],
@@ -259,6 +261,8 @@ const NOT_ARTIST_SCREENS = new Set([
   "offers.balanceQuote",
   "offers.cancelBalanceCheckout",
   "sessionPlans.accept",
+  // a client's own healing check-in from My booking's Aftercare sheet; the artist only reads them
+  "aftercare.checkIn",
   // Book now: a client's Pick a time sheet; the artist's own page never offers it to them
   "sessionPlans.createFromService",
   "sessionPlans.getByClient",

@@ -10,6 +10,8 @@ const m = vi.hoisted(() => ({
   notes: [] as any[] | null,
   notesFor: [] as unknown[],
   remind: vi.fn(),
+  checkIns: [] as any[] | null,
+  checkInsFor: [] as unknown[],
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: "mara", role: "artist" } }),
@@ -55,6 +57,18 @@ vi.mock("@/lib/trpc", () => {
         })),
       },
       projects: { summary: query(() => m.summary) },
+      aftercare: {
+        checkIns: {
+          useQuery: (input: unknown) => {
+            m.checkInsFor.push(input);
+            return {
+              data: m.checkIns ?? undefined,
+              isLoading: !m.checkIns,
+              error: null,
+            };
+          },
+        },
+      },
       clientProfile: {
         getClientNotes: {
           useQuery: (input: unknown) => {
@@ -105,6 +119,7 @@ vi.mock("@/lib/trpc", () => {
   };
 });
 
+import { PracticeContext } from "@/features/practice/PracticeContext";
 import { resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
 import { SittingContent, SittingSheetHost, nowExtras } from "./SittingSheet";
@@ -176,6 +191,8 @@ beforeEach(() => {
   m.calError = null;
   m.notes = [];
   m.notesFor = [];
+  m.checkIns = [];
+  m.checkInsFor = [];
   m.remind.mockReset();
   m.remind.mockReturnValue({ remindedAt: new Date().toISOString() });
   resetSittingStore();
@@ -598,5 +615,80 @@ describe("the payment link from the calendar row", () => {
         { dayRows: [lapsed], summaryLoading: false, error: null }
       )
     ).toMatchObject({ pendingRequest: null, lapsedRequest: { id: 9 } });
+  });
+});
+
+describe("a finished sitting's healing check-ins", () => {
+  beforeEach(() => {
+    vi.setSystemTime(bne(6, 10));
+    m.summary = summary("completed");
+    m.rows = [row({ status: "completed", remainingBalanceCents: 0 })];
+  });
+
+  it("shows the client's check-ins day by day, with their note", () => {
+    m.checkIns = [
+      { day: 1, state: "good", note: null, createdAt: iso(bne(4, 20)) },
+      {
+        day: 2,
+        state: "worried",
+        note: "Quite warm around the edge",
+        createdAt: iso(bne(5, 9)),
+      },
+    ];
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    const strip = screen.getByRole("region", { name: "Healing check-ins" });
+    const items = within(strip).getAllByRole("listitem");
+    expect(items.map(i => i.textContent)).toEqual([
+      "Day 1: All good",
+      "Day 2: Worried Quite warm around the edge",
+    ]);
+    expect(strip).toHaveTextContent("Only you and Hana see these.");
+    expect(m.checkInsFor).toContainEqual({ appointmentId: 1 });
+  });
+
+  it("says so when the client has not checked in yet", () => {
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(
+      screen.getByRole("region", { name: "Healing check-ins" })
+    ).toHaveTextContent("Hana has not checked in yet.");
+  });
+
+  it("draws nothing while the check-ins load", () => {
+    m.checkIns = null;
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(
+      screen.queryByRole("region", { name: "Healing check-ins" })
+    ).toBeNull();
+  });
+
+  it("is hidden in practice, which has no stored check-ins", () => {
+    mount(
+      <PracticeContext.Provider value={{ exit: () => {}, simulate: () => {} }}>
+        <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+      </PracticeContext.Provider>
+    );
+    expect(
+      screen.queryByRole("region", { name: "Healing check-ins" })
+    ).toBeNull();
+    expect(m.checkInsFor).toEqual([]);
+  });
+
+  it("is not shown before the sitting is finished", () => {
+    vi.setSystemTime(bne(4, 10, 20));
+    m.summary = summary();
+    m.rows = [row()];
+    mount(
+      <SittingContent sitting={{ appointmentId: 1, conversationId: 11 }} />
+    );
+    expect(
+      screen.queryByRole("region", { name: "Healing check-ins" })
+    ).toBeNull();
+    expect(m.checkInsFor).toEqual([]);
   });
 });

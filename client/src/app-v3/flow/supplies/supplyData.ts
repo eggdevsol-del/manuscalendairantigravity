@@ -6,6 +6,7 @@ import {
   PAYMENT_TIERS,
   calculateTransactionFees,
 } from "@shared/fees";
+import { withinSupplierEmailWindow } from "@shared/supplierOrderSend";
 import { money } from "@/features/workspace/bookingPresentation";
 import { formatAud } from "../money";
 import {
@@ -303,6 +304,8 @@ export const dateText = (v: string | Date) =>
   new Date(v).toLocaleDateString("en-AU", { day: "numeric", month: "long" });
 
 /* ---------------------------------------------------------------- orders */
+export type FulfilmentStatus = "with_supplier" | "shipped" | "delivered";
+
 export type SupplyOrder = {
   id: number;
   supplierId: number;
@@ -315,6 +318,17 @@ export type SupplyOrder = {
   currency: string;
   shopifyDraftOrderId?: string | null;
   shopifyDraftOrderName?: string | null;
+  /** Where a paid order is after the hand-off; null when Tattoi did not hand it off. */
+  fulfilmentStatus?: FulfilmentStatus | string | null;
+  /** When the supplier was emailed the order. */
+  supplierNotifiedAt?: string | Date | null;
+  trackingNumber?: string | null;
+  trackingUrl?: string | null;
+  trackingCompany?: string | null;
+  shippedAt?: string | Date | null;
+  /** Only ever the supplier's own estimate; nothing is shown when it is missing. */
+  estimatedDeliveryAt?: string | Date | null;
+  deliveredAt?: string | Date | null;
   supplier?: {
     name: string;
     isActive?: number | null;
@@ -332,7 +346,13 @@ export type SupplyOrder = {
   }[];
 };
 
-export const ORDER_STEPS = ["Ordered", "Paid", "Sent to supplier"] as const;
+export const ORDER_STEPS = [
+  "Ordered",
+  "Paid",
+  "With supplier",
+  "Shipped",
+  "Delivered",
+] as const;
 
 /**
  * How long a pending checkout is treated as possibly paid, waiting on Stripe's confirmation. Applies only
@@ -350,12 +370,65 @@ export type OrderState = {
   detail: string;
 };
 
+const validDate = (v: string | Date | null | undefined) =>
+  v && Number.isFinite(ms(v)) ? new Date(v) : null;
+
 /**
- * Where an order is, from what the server records: pending, paid, abandoned, failed or refunded, and,
- * for a supplier that runs its own store, whether its draft order was created. Every checkout starts as
- * a pending order; one left unpaid closes as abandoned, so pending only says checkout was started.
- * Only suppliers that run their own store are passed the order by Tattoi; for the rest the payment is
- * the last thing recorded. Tattoi is not told when an order ships or arrives, so nothing says it has.
+ * Where a paid order is after the hand-off, from what the server records: the stored state, else with
+ * the supplier once their store has the draft or they were emailed, else null.
+ */
+export function fulfilmentOf(order: SupplyOrder): FulfilmentStatus | null {
+  if (
+    order.fulfilmentStatus === "delivered" ||
+    order.fulfilmentStatus === "shipped" ||
+    order.fulfilmentStatus === "with_supplier"
+  )
+    return order.fulfilmentStatus;
+  // orders handed off before the state was stored: a store's draft, or the email sent
+  return (order.supplier?.merchantId && order.shopifyDraftOrderId) ||
+    order.supplierNotifiedAt
+    ? "with_supplier"
+    : null;
+}
+
+/** A tracking link the app may open: a plain web address, never anything else. */
+export function trackingHref(order: SupplyOrder) {
+  const url = order.trackingUrl;
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The artist can say a paid order arrived until it is delivered. */
+export const canMarkArrived = (order: SupplyOrder) =>
+  order.status === "paid" && fulfilmentOf(order) !== "delivered";
+
+/**
+ * The artist can email a paid order to a supplier without a store that has an email address, until
+ * it has been sent or marked arrived, and only while the order is recent (the server's send window,
+ * shared/supplierOrderSend.ts): an older one was arranged some other way.
+ */
+export const canEmailOrder = (order: SupplyOrder, now: number = Date.now()) =>
+  order.status === "paid" &&
+  !order.supplier?.merchantId &&
+  !order.shopifyDraftOrderId &&
+  !order.supplierNotifiedAt &&
+  !!order.supplier?.contactEmail?.trim() &&
+  fulfilmentOf(order) === null &&
+  withinSupplierEmailWindow(order.createdAt, now);
+
+/**
+ * Where an order is, from what the server records: pending, paid, abandoned, failed or refunded, and for
+ * a paid order where it is after the hand-off: with the supplier (their store has the draft, or they were
+ * emailed), shipped (read from their store, with tracking) or delivered (read from their store, or the
+ * artist said it arrived). Every checkout starts as a pending order; one left unpaid closes as abandoned,
+ * so pending only says checkout was started. An arrival date is shown only when the supplier gave one.
  */
 export function orderState(order: SupplyOrder): OrderState {
   const supplier = order.supplier?.name || "the supplier";
@@ -369,30 +442,60 @@ export function orderState(order: SupplyOrder): OrderState {
         detail:
           "If you paid, this changes to Paid within a few minutes. If you closed checkout, nothing was charged.",
       };
-    case "paid":
-      if (!order.supplier?.merchantId)
+    case "paid": {
+      const stage = fulfilmentOf(order);
+      if (stage === "delivered") {
+        const on = validDate(order.deliveredAt);
         return {
-          label: "Paid",
+          label: "Delivered",
           tone: "paid",
-          step: null,
-          steps: null,
-          detail: `Payment is recorded. Shipping confirmation comes from ${supplier}.`,
+          step: ORDER_STEPS.length,
+          steps: ORDER_STEPS,
+          detail: on ? `Arrived ${dateText(on)}.` : "This order has arrived.",
         };
-      return order.shopifyDraftOrderId
+      }
+      if (stage === "shipped") {
+        const arrives = validDate(order.estimatedDeliveryAt);
+        const by = order.trackingCompany
+          ? ` with ${order.trackingCompany}`
+          : "";
+        const tracking = order.trackingNumber
+          ? ` Tracking number ${order.trackingNumber}.`
+          : "";
+        return {
+          label: arrives ? `Shipped · arrives ${dateText(arrives)}` : "Shipped",
+          tone: "paid",
+          step: 4,
+          steps: ORDER_STEPS,
+          detail: `${supplier} sent this order${by}.${tracking}${arrives ? ` They expect it to arrive ${dateText(arrives)}.` : ""}`,
+        };
+      }
+      if (stage === "with_supplier")
+        return {
+          label: "With supplier",
+          tone: "paid",
+          step: 3,
+          steps: ORDER_STEPS,
+          detail: order.supplier?.merchantId
+            ? `${supplier} has the order${order.shopifyDraftOrderName ? ` as ${order.shopifyDraftOrderName}` : ""}. Tracking shows here once their store marks it shipped.`
+            : `${supplier} was emailed this order. Tap Arrived when it reaches you.`,
+        };
+      return order.supplier?.merchantId
         ? {
-            label: "Sent to supplier",
+            label: "Paid",
             tone: "paid",
-            step: 3,
+            step: 2,
             steps: ORDER_STEPS,
-            detail: `${supplier} has the order${order.shopifyDraftOrderName ? ` as ${order.shopifyDraftOrderName}` : ""}. Shipping confirmation comes from them.`,
+            detail: `Payment is recorded and the order is being sent to ${supplier}’s store.`,
           }
         : {
             label: "Paid",
             tone: "paid",
             step: 2,
             steps: ORDER_STEPS,
-            detail: `Payment is recorded and the order is being sent to ${supplier}’s store.`,
+            detail: `Payment is recorded. Tell ${supplier} yourself: Tattoi has not sent them this order.`,
           };
+    }
     case "abandoned":
       return {
         label: "Checkout closed · Nothing was charged",

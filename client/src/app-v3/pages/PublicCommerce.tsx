@@ -504,7 +504,7 @@ export function PublicEvents() {
             <p>{event.locationUrl}</p>
           )}
           <p style={{ whiteSpace: "pre-wrap" }}>{event.description}</p>
-          <p>{money(event.priceCents)} AUD · platform fee shown at checkout</p>
+          <p>{money(event.priceCents)} · platform fee shown at checkout</p>
           <Action
             disabled={
               checkout.isPending ||

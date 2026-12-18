@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Button, Chips, StatusLine, TextField } from "../controls";
 import { cx } from "../cx";
@@ -9,11 +9,9 @@ import {
   CHECK_INS,
   careArcs,
   careOf,
-  readCheckIn,
   steps,
-  writeCheckIn,
+  useCheckIn,
   type Care,
-  type CheckIn,
 } from "./aftercare";
 import { artistWord, capital } from "./bookingView";
 import "./client.css";
@@ -29,9 +27,11 @@ export function CareRing({ care, size = 232 }: { care: Care; size?: number }) {
       role="img"
       style={{ width: size, height: size }}
       aria-label={
-        care.healed
-          ? `All ${care.totalDays} days done`
-          : `Day ${care.day} of ${care.totalDays}${phase ? `, ${phase.label}` : ""}`
+        care.upcoming
+          ? `A ${care.totalDays}-day plan, starting on the day of the sitting`
+          : care.healed
+            ? `All ${care.totalDays} days done`
+            : `Day ${care.day} of ${care.totalDays}${phase ? `, ${phase.label}` : ""}`
       }
     >
       <svg
@@ -69,12 +69,18 @@ export function CareRing({ care, size = 232 }: { care: Care; size?: number }) {
       </svg>
       <div className="tf-mb-care-in" aria-hidden="true">
         <span className="tf-mb-care-day">
-          {care.healed ? "Healed" : `Day ${care.day}`}
+          {care.upcoming
+            ? `${care.totalDays} days`
+            : care.healed
+              ? "Healed"
+              : `Day ${care.day}`}
         </span>
         <span className="tf-mb-care-of">
-          {care.healed
-            ? `${care.totalDays} days done`
-            : `of ${care.totalDays}${phase ? `, ${phase.label.toLowerCase()}` : ""}`}
+          {care.upcoming
+            ? "from your sitting"
+            : care.healed
+              ? `${care.totalDays} days done`
+              : `of ${care.totalDays}${phase ? `, ${phase.label.toLowerCase()}` : ""}`}
         </span>
       </div>
     </div>
@@ -93,7 +99,10 @@ export interface AftercareSheetProps {
   onMessage?: () => void;
 }
 
-/** The Aftercare sheet: the artist's own aftercare plan, today's place in it and a daily check-in. */
+/**
+ * The Aftercare sheet: the artist's own aftercare plan, today's place in it and a daily check-in kept
+ * with the booking. Before a confirmed sitting it shows the plan ahead, with no day and no check-in.
+ */
 export function AftercareSheet({
   open,
   onClose,
@@ -128,12 +137,14 @@ export function AftercareSheet({
         </p>
       ) : (
         <AftercareBody
-          key={appointmentId ?? 0}
+          // a new healing day (the plan read again past local midnight) starts the day afresh
+          key={`${appointmentId ?? 0}:${query.data.upcoming ? "ahead" : query.data.daysSince}`}
           care={careOf({
             phases: query.data.template.phases,
             totalDays: query.data.totalDays,
             daysSince: query.data.daysSince,
             isHealed: query.data.isHealed,
+            upcoming: query.data.upcoming,
           })}
           name={query.data.template.name}
           appointmentId={appointmentId!}
@@ -169,22 +180,23 @@ function AftercareBody({
 }) {
   const today = care.index;
   const [pick, setPick] = useState(today);
-  const [check, setCheck] = useState<CheckIn | null>(() =>
-    readCheckIn(appointmentId, care.day)
+  const checkIn = useCheckIn(
+    appointmentId,
+    care.day,
+    !care.healed && !care.upcoming
   );
+  const check = checkIn.value;
+  // the day the server kept the answer against, which is today's even when the plan was read yesterday
+  const notedDay = checkIn.savedDay ?? care.day;
   const [worry, setWorry] = useState(
     `Day ${care.day} and I am a bit worried about how my tattoo is healing. Could you take a look?`
   );
   const [sent, setSent] = useState(false);
   const send = trpc.messages.send.useMutation();
   const utils = trpc.useUtils();
-  useEffect(
-    () => writeCheckIn(appointmentId, care.day, check),
-    [appointmentId, care.day, check]
-  );
 
   const phase = care.phases[pick];
-  const isToday = !care.healed && pick === today;
+  const isToday = !care.healed && !care.upcoming && pick === today;
   const message = () => {
     onClose();
     onMessage?.();
@@ -204,8 +216,8 @@ function AftercareBody({
           aria-label={`The ${care.phases.length} phases`}
         >
           {care.phases.map((p, i) => {
-            const past = care.healed || i < today;
-            const now = !care.healed && i === today;
+            const past = care.healed || (!care.upcoming && i < today);
+            const now = !care.healed && !care.upcoming && i === today;
             return (
               <button
                 key={p.id}
@@ -238,7 +250,7 @@ function AftercareBody({
                 ? `Today, day ${care.day}`
                 : `Day ${phase.fromDay} to ${phase.toDay}`}
             </h2>
-            {!isToday && !care.healed && today >= 0 ? (
+            {!isToday && !care.healed && !care.upcoming && today >= 0 ? (
               <Button kind="quiet" small onClick={() => setPick(today)}>
                 Back to today
               </Button>
@@ -262,7 +274,17 @@ function AftercareBody({
         </section>
       ) : null}
 
-      {!care.healed ? (
+      {care.upcoming ? (
+        <div className="tf-mb-why" role="note">
+          <span className="tf-mb-ico" aria-hidden="true">
+            <Icon name="calendar" size={20} />
+          </span>
+          <p className="tf-grow">
+            This plan starts on the day of your sitting. Daily check-ins open
+            once {artist} marks it as finished.
+          </p>
+        </div>
+      ) : !care.healed ? (
         <section
           className="tf-card tf-mb-check"
           aria-labelledby="tf-mb-check-title"
@@ -274,22 +296,33 @@ function AftercareBody({
             label="How is it today"
             options={CHECK_INS}
             value={check}
-            allowNone
-            onChange={v => setCheck(v)}
+            onChange={v => {
+              if (v && !checkIn.saving) checkIn.write(v);
+            }}
           />
           <p className="tf-cap">
-            Kept on this device only, as a note for you. {capital(artist)} does
-            not see it unless you send a message.
+            Saved with your booking, so {artist} can see how it is healing.{" "}
+            {capital(artist)} is not notified, so send a message if you need
+            them.
           </p>
-          {check === "All good" ? (
+          {checkIn.error ? (
+            <p className="tf-hint tf-hint--bad" role="alert">
+              {readableError(checkIn.error)}
+            </p>
+          ) : checkIn.saving ? (
+            <p className="tf-cap" role="status">
+              Saving…
+            </p>
+          ) : null}
+          {checkIn.error ? null : check === "All good" ? (
             <div role="status">
-              <StatusLine tone="paid">Noted for day {care.day}.</StatusLine>
+              <StatusLine tone="paid">Noted for day {notedDay}.</StatusLine>
             </div>
           ) : check === "A bit red" ? (
             <>
               <div role="status">
                 <StatusLine tone="waiting">
-                  Noted for day {care.day}.
+                  Noted for day {notedDay}.
                 </StatusLine>
               </div>
               <p className="tf-sub">

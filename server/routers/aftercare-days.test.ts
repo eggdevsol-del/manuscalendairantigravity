@@ -29,7 +29,8 @@ describe("aftercare.getForBooking's day count", () => {
   });
 
   it("reads completedAt as UTC, so it matches the check-in push on any server", async () => {
-    // finished 23:30 UTC; 22 and a half hours later it is still day 1, on a server in Auckland too
+    // finished 23:30 UTC, 9:30 am Fri 11 Dec in Brisbane (the studio's default clock); 22 and a half
+    // hours later it is 8 am Sat 12 Dec there, so day 2, on a server in Auckland too
     const zone = process.env.TZ;
     process.env.TZ = "Pacific/Auckland";
     vi.setSystemTime(new Date("2026-12-11T22:00:00Z"));
@@ -46,9 +47,9 @@ describe("aftercare.getForBooking's day count", () => {
       .getForBooking({ appointmentId: 501 });
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;
-    expect(plan?.daysSince).toBe(1);
+    expect(plan?.daysSince).toBe(2);
     expect(plan?.daysSince).toBe(
-      healingDay(new Date(), new Date("2026-12-10T23:30:00Z"))
+      healingDay(new Date(), new Date("2026-12-10T23:30:00Z"), undefined)
     );
   });
 });

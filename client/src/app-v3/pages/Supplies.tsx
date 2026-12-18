@@ -306,7 +306,9 @@ function Directory() {
         what="your supply orders"
         onRetry={() => void orders.refetch()}
       />
-      {sorted.length ? <OrdersCard orders={sorted} now={now} /> : null}
+      {/* shown once the orders have loaded, even with none, so the artist can turn on emailing
+          suppliers before their first order */}
+      {orders.data ? <OrdersCard orders={sorted} now={now} /> : null}
       {sorted.length ? (
         <Link
           href="/supply-orders"

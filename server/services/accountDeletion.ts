@@ -66,6 +66,8 @@
  * | user_reports               | KEEP: safety evidence; its user links are SET NULL                     |
  * | lead_claim_links           | DELETE: emailed claim links to the person's address, for requests they |
  * |                            | sent, or on their own leads as an artist (no foreign key)              |
+ * | aftercare_checkins         | as client: DELETE, how their tattoo healed is health-adjacent; as      |
+ * |                            | artist: KEEP, the client's own record of their healing                 |
  */
 import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { MySqlTable } from "drizzle-orm/mysql-core";
@@ -154,6 +156,8 @@ export const DELETED_TABLES: MySqlTable[] = [
   schema.studioMembers,
   // lane b6-claim-link: emailed claim links (a sign-in credential for the address) go with the person
   schema.leadClaimLinks,
+  // lane b9-aftercare: the client's daily healing check-ins (health-adjacent) go with the client
+  schema.aftercareCheckins,
 ];
 
 export const DELETED_USER_NAME = "Deleted user";
@@ -523,6 +527,10 @@ async function erase(
     );
   await db.delete(s.moodboards).where(eq(s.moodboards.clientId, id));
   await db.delete(s.waitlistEntries).where(eq(s.waitlistEntries.clientId, id));
+  // lane b9-aftercare: how their tattoo healed is health-adjacent and theirs alone
+  await db
+    .delete(s.aftercareCheckins)
+    .where(eq(s.aftercareCheckins.clientId, id));
   await db
     .delete(s.savedDays)
     .where(

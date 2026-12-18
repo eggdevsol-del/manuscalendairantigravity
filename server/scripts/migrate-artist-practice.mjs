@@ -519,6 +519,100 @@ try {
       throw new Error(`${table}.${index} is missing after the batch 8 migration.`);
   if (!(await supplierStatus()).values.includes("abandoned"))
     throw new Error("supplierOrders.status has no 'abandoned' value after the batch 8 migration.");
+  // Server batch 9, in deploy order: server/migrations/20261223-aftercare-checkins.sql (a client's
+  // daily healing check-in on a finished sitting; nothing is written until a client taps one) and
+  // 20261223-supplier-fulfilment.sql (where a paid supply order is after the hand-off, its tracking,
+  // and the artist's switch to email paid orders to suppliers, off for everyone). Additive: one new
+  // empty table, nullable or defaulted columns and three indexes, each added only when missing. No
+  // records are changed: existing orders keep their status and show no tracking.
+  await db.query(`CREATE TABLE IF NOT EXISTS aftercare_checkins (
+ id int AUTO_INCREMENT NOT NULL,
+ appointmentId int NOT NULL,
+ clientId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ artistId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ day int NOT NULL,
+ state enum('good','red','worried') NOT NULL,
+ note varchar(500) NULL,
+ createdAt datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updatedAt datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ PRIMARY KEY (id),
+ UNIQUE KEY aftercare_checkin_day (appointmentId, day),
+ KEY aftercare_checkin_artist (artistId, createdAt),
+ CONSTRAINT fk_checkin_appt FOREIGN KEY (appointmentId) REFERENCES appointments (id) ON DELETE CASCADE,
+ CONSTRAINT fk_checkin_client FOREIGN KEY (clientId) REFERENCES users (id) ON DELETE CASCADE
+ )`);
+  const batchNineColumns = [
+    ["supplierOrders", "fulfilmentStatus", "ENUM('with_supplier','shipped','delivered') NULL"],
+    ["supplierOrders", "supplierNotifiedAt", "DATETIME NULL"],
+    ["supplierOrders", "shopifyOrderId", "VARCHAR(255) NULL"],
+    ["supplierOrders", "trackingNumber", "VARCHAR(255) NULL"],
+    ["supplierOrders", "trackingUrl", "TEXT NULL"],
+    ["supplierOrders", "trackingCompany", "VARCHAR(100) NULL"],
+    ["supplierOrders", "shippedAt", "DATETIME NULL"],
+    ["supplierOrders", "estimatedDeliveryAt", "DATETIME NULL"],
+    ["supplierOrders", "deliveredAt", "DATETIME NULL"],
+    ["supplierOrders", "fulfilmentCheckedAt", "DATETIME NULL"],
+    ["artistSettings", "emailSupplierOrders", "TINYINT NOT NULL DEFAULT 0"],
+  ];
+  for (const [table, column, definition] of batchNineColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  // supplierOrders.fulfilmentStatus must offer all three steps. A column made by hand before this step
+  // that lacks one has it appended after the values already there (nullable, as the file makes it), so
+  // MySQL changes only the column's definition; done only when a value is missing.
+  const fulfilmentSteps = ["with_supplier", "shipped", "delivered"];
+  const fulfilmentValues = async () => {
+    const [rows] = await db.query(
+      "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='supplierOrders' AND COLUMN_NAME='fulfilmentStatus'"
+    );
+    const type = rows[0]?.COLUMN_TYPE ?? "";
+    const text = /^varchar\((\d+)\)$/i.exec(type);
+    if (text && Number(text[1]) >= "with_supplier".length) return fulfilmentSteps;
+    const match = /^enum\((.*)\)$/i.exec(type);
+    if (!match)
+      throw new Error(
+        "Unexpected supplierOrders.fulfilmentStatus definition. Review the migration before deployment."
+      );
+    return [...match[1].matchAll(/'((?:[^']|'')*)'/g)].map(m => m[1].replace(/''/g, "'"));
+  };
+  const currentSteps = await fulfilmentValues();
+  if (!fulfilmentSteps.every(value => currentSteps.includes(value))) {
+    const values = [
+      ...currentSteps,
+      ...fulfilmentSteps.filter(value => !currentSteps.includes(value)),
+    ]
+      .map(value => `'${value.replace(/'/g, "''")}'`)
+      .join(",");
+    await db.query(
+      `ALTER TABLE supplierOrders MODIFY COLUMN fulfilmentStatus ENUM(${values}) NULL`
+    );
+  }
+  // A table made by hand before this step may lack a key: each is added only when absent. The unique
+  // key is what keeps one check-in per sitting and healing day.
+  const batchNineIndexes = [
+    ["aftercare_checkins", "aftercare_checkin_day", "UNIQUE INDEX", "(appointmentId, day)"],
+    ["aftercare_checkins", "aftercare_checkin_artist", "INDEX", "(artistId, createdAt)"],
+    ["supplierOrders", "supplier_orders_fulfilment_idx", "INDEX", "(status, fulfilmentStatus)"],
+  ];
+  for (const [table, index, kind, columns] of batchNineIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD ${kind} \`${index}\` ${columns}`);
+  }
+  for (const column of ["id", "appointmentId", "clientId", "artistId", "day", "state", "note", "createdAt", "updatedAt"])
+    if (!(await columnExists("aftercare_checkins", column)))
+      throw new Error(`aftercare_checkins.${column} is missing after the batch 9 migration.`);
+  for (const [table, column] of batchNineColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 9 migration.`);
+  const stepsAfter = await fulfilmentValues();
+  if (!fulfilmentSteps.every(value => stepsAfter.includes(value)))
+    throw new Error("supplierOrders.fulfilmentStatus lacks a step after the batch 9 migration.");
+  for (const [table, index] of batchNineIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 9 migration.`);
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

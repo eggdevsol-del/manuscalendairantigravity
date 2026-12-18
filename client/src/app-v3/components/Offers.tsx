@@ -503,7 +503,7 @@ export function OfferAudience({
       </label>
       {mode === "filtered" && <>
         <label>Lifetime paid<select value={filters.minSpendCents} onChange={e => setFilters({ ...filters, minSpendCents: Number(e.target.value) })}>
-          <option value={0}>Any amount</option>{[500,1000,2500,5000].map(n => <option key={n} value={n*100}>${n.toLocaleString()} or more</option>)}
+          <option value={0}>Any amount</option>{[500,1000,2500,5000].map(n => <option key={n} value={n*100}>{money(n*100).replace(/\.00$/, "")} or more</option>)}
         </select></label>
         <label>Completed bookings<select value={filters.minBookings} onChange={e => setFilters({ ...filters, minBookings: Number(e.target.value) })}>
           <option value={0}>Any number</option>{[1,3,5,10].map(n => <option key={n} value={n}>{n} or more</option>)}

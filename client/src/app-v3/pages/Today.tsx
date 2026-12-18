@@ -10,6 +10,7 @@ import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useBusinessTasks } from "@/features/dashboard/useBusinessTasks";
 import { money } from "@/features/workspace/bookingPresentation";
+import { orderState } from "../flow/supplies/supplyData";
 import {
   Action,
   ActionLink,
@@ -129,7 +130,7 @@ export default function Today() {
 
 function TodaySupplies() {
   const query = trpc.supplierOrders.getSupplierOrders.useQuery();
-  // Payment/handoff is the source of truth; the supplier integration has no delivery tracking.
+  // Where each paid order is comes from the server: paid, with the supplier, shipped or delivered.
   const paid = query.data?.filter(o => o.status === "paid") || [];
   const recent = paid.filter(
     o => new Date(o.createdAt).getTime() >= Date.now() - 30 * 86400000
@@ -145,14 +146,14 @@ function TodaySupplies() {
         <Row
           key={order.id}
           title={`${order.supplier?.name || "Supplier"} · #${order.id}`}
-          detail={`${order.items.reduce((n, item) => n + item.quantity, 0)} items · ${money(order.totalCents, order.currency)} · ${order.shopifyDraftOrderId ? "Sent to supplier" : "Supplier handoff pending"}`}
+          detail={`${order.items.reduce((n, item) => n + item.quantity, 0)} items · ${money(order.totalCents, order.currency)} · ${orderState(order).label}`}
           href={`/supply-orders?order=${order.id}`}
         />
       ))}
       {!!recent.length && (
         <p className="v3-muted">
-          Shipping and delivery dates are not supplied yet. Check your
-          supplier’s shipping confirmation.
+          Tracking shows when a supplier’s store marks an order shipped. Open an
+          order to mark it arrived.
         </p>
       )}
       {!query.isLoading && !query.error && !recent.length && (

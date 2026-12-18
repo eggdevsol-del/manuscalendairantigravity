@@ -145,12 +145,21 @@ export function projectPracticeStep(
     act("practice.completeExternal", {});
     b.cart = {};
   }
+  // The server keeps a shipped order 'paid' and says where it is in fulfilmentStatus.
   if (key === "supplies.tracking")
-    b.supplyOrders = (b.supplyOrders ?? []).map((o: any) => ({
-      ...o,
-      status: "shipped",
-      trackingNumber: "DEMO-001",
-    }));
+    b.supplyOrders = (b.supplyOrders ?? []).map((o: any) =>
+      o.status === "paid"
+        ? {
+            ...o,
+            fulfilmentStatus: "shipped",
+            trackingNumber: "DEMO-001",
+            trackingUrl: null,
+            trackingCompany: "Practice Post",
+            shippedAt: new Date().toISOString(),
+            estimatedDeliveryAt: null,
+          }
+        : o
+    );
   if (key === "shopfront.product")
     act("storefront.createProduct", {
       title: v.name,

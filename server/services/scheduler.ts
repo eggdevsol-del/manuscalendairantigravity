@@ -19,6 +19,7 @@ import { releaseBookNowHolds } from "./bookNowHolds";
 import { expireOffersStep } from "./offerExpiry";
 import { expireMoveRequestsStep } from "./moveRequestExpiry";
 import { aftercareCheckInsStep, formsDayBeforeStep } from "./reminderJobs";
+import { pollSupplierTracking } from "./supplierFulfilment";
 
 export type SchedulerStep = {
   /** For the log. Unique. */
@@ -66,6 +67,16 @@ export const paymentLinksStep: SchedulerStep = {
   run: now => expireLapsedPaymentRequests(now),
 };
 
+/**
+ * Supplier order tracking, read from each supplier's own store (Shopify draft orders). Polled because
+ * merchants connect with an Admin API token only. Claims each order in the database before reading it.
+ */
+export const supplierTrackingStep: SchedulerStep = {
+  name: "supplier order tracking",
+  everyMinutes: 60,
+  run: now => pollSupplierTracking(now),
+};
+
 /** Every step the tick runs, in order. */
 export const STEPS: SchedulerStep[] = [
   balanceReminderStep,
@@ -77,6 +88,7 @@ export const STEPS: SchedulerStep[] = [
   expireMoveRequestsStep,
   formsDayBeforeStep,
   aftercareCheckInsStep,
+  supplierTrackingStep,
 ];
 
 /** When each step last started, by name. */

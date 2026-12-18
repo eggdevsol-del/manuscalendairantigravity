@@ -227,3 +227,35 @@ describe("emailed claim links", () => {
     );
   });
 });
+// lane b9-supplier-fulfilment
+const supplier = vi.hoisted(() => ({ notify: vi.fn(), fulfil: vi.fn() }));
+vi.mock("../services/supplierFulfilment", () => ({
+  notifySupplierByEmail: supplier.notify,
+  fulfilSupplierOrder: supplier.fulfil,
+}));
+describe("supplier order emails", () => {
+  it("runs the supplier email for the order the job names, inside the job's transaction", async () => {
+    supplier.notify.mockResolvedValue("sent");
+    const db = { marker: true };
+    await deliverOutboxItem(item("supplier_order_email", { orderId: 41 }), db);
+    expect(supplier.notify).toHaveBeenCalledWith(db, 41);
+    expect(supplier.fulfil).not.toHaveBeenCalled();
+    // the service sends; the worker never mails the supplier itself
+    expect(mocks.email).not.toHaveBeenCalled();
+  });
+  it("still sends a store supplier's order to its store", async () => {
+    supplier.fulfil.mockResolvedValue(undefined);
+    const db = { marker: true };
+    await deliverOutboxItem(item("shopify_supplier_order", { orderId: 7 }), db);
+    expect(supplier.fulfil).toHaveBeenCalledWith(db, 7);
+    expect(supplier.notify).not.toHaveBeenCalled();
+  });
+  it("lets a failed send reach the outbox so the job is retried", async () => {
+    supplier.notify.mockRejectedValue(
+      new Error("The delivery address for this order is not recorded yet.")
+    );
+    await expect(
+      deliverOutboxItem(item("supplier_order_email", { orderId: 41 }), {})
+    ).rejects.toThrow("delivery address");
+  });
+});

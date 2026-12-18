@@ -10,8 +10,9 @@ import "./client.css";
 
 /**
  * The client's aftercare on a project page: today's place in the artist's plan, with the Aftercare
- * sheet behind it. Shows nothing until the artist has marked the sitting finished. With
- * `openOnArrival` (an aftercare check-in's link, ?action=aftercare) the sheet starts open.
+ * sheet behind it. Before a confirmed sitting it shows the plan ahead; for any other sitting not yet
+ * finished it shows nothing. With `openOnArrival` (an aftercare check-in's link, ?action=aftercare)
+ * the sheet starts open.
  */
 export function ClientAftercare({
   appointmentId,
@@ -46,6 +47,7 @@ export function ClientAftercare({
     totalDays: query.data.totalDays,
     daysSince: query.data.daysSince,
     isHealed: query.data.isHealed,
+    upcoming: query.data.upcoming,
   });
   const phase = care.phases[care.index];
   return (
@@ -59,25 +61,37 @@ export function ClientAftercare({
         </h2>
         <div className="tf-line">
           <Ring
-            value={care.healed ? 1 : care.day / care.totalDays}
+            value={
+              care.upcoming ? 0 : care.healed ? 1 : care.day / care.totalDays
+            }
             size={60}
             tone="paid"
-            label={care.healed ? "Done" : `Day ${care.day}`}
+            label={
+              care.upcoming ? "Ahead" : care.healed ? "Done" : `Day ${care.day}`
+            }
             title="Healing"
           />
           <div className="tf-grow">
             <div className="tf-mb-strong">
-              {care.healed
-                ? `All ${care.totalDays} days done`
-                : `Day ${care.day} of ${care.totalDays}${phase ? `, ${phase.label.toLowerCase()}` : ""}`}
+              {care.upcoming
+                ? `A ${care.totalDays}-day plan, from the day of your sitting`
+                : care.healed
+                  ? `All ${care.totalDays} days done`
+                  : `Day ${care.day} of ${care.totalDays}${phase ? `, ${phase.label.toLowerCase()}` : ""}`}
             </div>
-            {phase && !care.healed ? (
+            {care.upcoming ? (
+              <div className="tf-sub">
+                Read it before the day, so you know what the first days ask.
+              </div>
+            ) : phase && !care.healed ? (
               <div className="tf-sub">{phase.instruction}</div>
             ) : null}
           </div>
         </div>
         <Button block onClick={() => setOpen(true)}>
-          {care.healed ? "See the aftercare plan" : "Today's aftercare"}
+          {care.healed || care.upcoming
+            ? "See the aftercare plan"
+            : "Today's aftercare"}
         </Button>
       </section>
       <AftercareSheet

@@ -3,6 +3,9 @@ import { calculateTransactionFees } from "@shared/fees";
 import {
   ORDER_STEPS,
   addAtLeast,
+  canEmailOrder,
+  canMarkArrived,
+  trackingHref,
   awaitingPayment,
   deliveryText,
   feeLabel,
@@ -299,7 +302,7 @@ describe("orders", () => {
       "If you paid, this changes to Paid within a few minutes. If you closed checkout, nothing was charged."
     );
     expect(pending.detail).not.toMatch(/don.t pay again|confirming/i);
-    // a supplier with its own store is sent the order, so it has steps
+    // a supplier with its own store is sent the order: paid, then with the supplier
     const store = { name: "Northside Supply", merchantId: 7 };
     expect(orderState(order({ supplier: store }))).toMatchObject({
       label: "Paid",
@@ -309,12 +312,12 @@ describe("orders", () => {
     const sent = orderState(
       order({
         supplier: store,
-        shopifyDraftOrderId: "gid://1",
+        shopifyDraftOrderId: "1",
         shopifyDraftOrderName: "#D1",
       })
     );
-    expect(sent).toMatchObject({ label: "Sent to supplier", step: 3 });
-    expect(sent.detail).toContain("Shipping confirmation comes from them");
+    expect(sent).toMatchObject({ label: "With supplier", step: 3 });
+    expect(sent.detail).toContain("Northside Supply has the order as #D1");
     expect(orderState(order({ status: "failed" })).detail).toBe(
       "Nothing was charged for this order."
     );
@@ -332,19 +335,146 @@ describe("orders", () => {
         /deliver|arriv|ship/i
       );
   });
-  it("records only the payment for a supplier Tattoi does not pass orders to", () => {
+  it("asks the artist to tell a supplier Tattoi has not sent the order to", () => {
     const paid = orderState(
       order({ supplier: { name: "Northside Supply", merchantId: null } })
     );
     expect(paid).toEqual({
       label: "Paid",
       tone: "paid",
-      step: null,
-      steps: null,
+      step: 2,
+      steps: ORDER_STEPS,
       detail:
-        "Payment is recorded. Shipping confirmation comes from Northside Supply.",
+        "Payment is recorded. Tell Northside Supply yourself: Tattoi has not sent them this order.",
     });
     expect(paid.detail).not.toMatch(/passing|support/i);
+  });
+  it("steps through ordered, paid, with supplier, shipped and delivered", () => {
+    expect(ORDER_STEPS).toEqual([
+      "Ordered",
+      "Paid",
+      "With supplier",
+      "Shipped",
+      "Delivered",
+    ]);
+    const email = {
+      name: "Northside Supply",
+      merchantId: null,
+      contactEmail: "orders@northside.test",
+    };
+    const emailed = orderState(
+      order({
+        supplier: email,
+        supplierNotifiedAt: "2027-02-08T01:00:00Z",
+        fulfilmentStatus: "with_supplier",
+      })
+    );
+    expect(emailed).toMatchObject({ label: "With supplier", step: 3 });
+    expect(emailed.detail).toBe(
+      "Northside Supply was emailed this order. Tap Arrived when it reaches you."
+    );
+    const shipped = orderState(
+      order({
+        supplier: { name: "Northside Supply", merchantId: 7 },
+        shopifyDraftOrderId: "1",
+        fulfilmentStatus: "shipped",
+        trackingNumber: "AP123",
+        trackingCompany: "Australia Post",
+      })
+    );
+    expect(shipped).toMatchObject({ label: "Shipped", step: 4 });
+    expect(shipped.detail).toBe(
+      "Northside Supply sent this order with Australia Post. Tracking number AP123."
+    );
+    const delivered = orderState(
+      order({
+        fulfilmentStatus: "delivered",
+        deliveredAt: "2027-02-09T12:00:00Z",
+      })
+    );
+    expect(delivered).toMatchObject({ label: "Delivered", step: 5 });
+    expect(delivered.detail).toBe("Arrived 9 February.");
+  });
+  it("says when an order arrives only when the supplier gave a date", () => {
+    const base = {
+      supplier: { name: "Northside Supply", merchantId: 7 },
+      shopifyDraftOrderId: "1",
+      fulfilmentStatus: "shipped",
+    };
+    expect(orderState(order(base)).label).toBe("Shipped");
+    expect(orderState(order(base)).detail).not.toMatch(/arriv/i);
+    const dated = orderState(
+      order({ ...base, estimatedDeliveryAt: "2027-02-14T12:00:00Z" })
+    );
+    expect(dated.label).toBe("Shipped · arrives 14 February");
+    expect(dated.detail).toContain("arrive 14 February");
+    expect(
+      orderState(order({ ...base, estimatedDeliveryAt: "not a date" })).label
+    ).toBe("Shipped");
+  });
+  it("offers Arrived and the supplier email only where they apply", () => {
+    const email = {
+      name: "Northside Supply",
+      merchantId: null,
+      contactEmail: "orders@northside.test",
+    };
+    expect(canEmailOrder(order({ supplier: email }), now)).toBe(true);
+    expect(
+      canEmailOrder(
+        order({ supplier: email, supplierNotifiedAt: "2027-02-08T01:00:00Z" }),
+        now
+      )
+    ).toBe(false);
+    expect(
+      canEmailOrder(order({ supplier: { ...email, contactEmail: null } }), now)
+    ).toBe(false);
+    expect(
+      canEmailOrder(order({ supplier: { ...email, merchantId: 7 } }), now)
+    ).toBe(false);
+    expect(
+      canEmailOrder(order({ supplier: email, status: "pending" }), now)
+    ).toBe(false);
+    // marked arrived: the supplier would send the goods again
+    expect(
+      canEmailOrder(
+        order({ supplier: email, fulfilmentStatus: "delivered" }),
+        now
+      )
+    ).toBe(false);
+    // only recent orders, as the server allows: never one paid before Tattoi could pass it on
+    expect(
+      canEmailOrder(
+        order({ supplier: email, createdAt: new Date(now - 14 * DAY) }),
+        now
+      )
+    ).toBe(true);
+    expect(
+      canEmailOrder(
+        order({ supplier: email, createdAt: new Date(now - 14 * DAY - 1) }),
+        now
+      )
+    ).toBe(false);
+    expect(
+      canEmailOrder(
+        order({ supplier: email, createdAt: "2026-03-02T00:00:00Z" }),
+        now
+      )
+    ).toBe(false);
+    expect(canMarkArrived(order())).toBe(true);
+    expect(canMarkArrived(order({ fulfilmentStatus: "delivered" }))).toBe(
+      false
+    );
+    expect(canMarkArrived(order({ status: "refunded" }))).toBe(false);
+  });
+  it("opens only a plain web tracking link", () => {
+    expect(
+      trackingHref(order({ trackingUrl: "https://track.test/AP123" }))
+    ).toBe("https://track.test/AP123");
+    expect(
+      trackingHref(order({ trackingUrl: "javascript:alert(1)" }))
+    ).toBeNull();
+    expect(trackingHref(order({ trackingUrl: "not a url" }))).toBeNull();
+    expect(trackingHref(order())).toBeNull();
   });
   it("orders again at the quantities ordered, never past stock", () => {
     const lines = orderAgainLines(order(), products);

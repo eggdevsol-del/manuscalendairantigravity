@@ -273,6 +273,47 @@ describe("/pay/:token tells the artist it was opened", () => {
     expect(state.invalidateMine).toHaveBeenCalled();
   });
 
+  it("reads an 11:00 Sydney sitting as 11:00 in Australia/Sydney, wherever the client is", () => {
+    // 00:00 UTC on 24 December is 11:00 in Sydney (daylight time) and 10:00 in Brisbane
+    state.request = request({
+      sessionStartsAt: "2026-12-24T00:00:00Z",
+      sessionDate: "2026-12-24T00:00:00Z",
+      sessionTimeZone: "Australia/Sydney",
+    });
+    at("/pay/pr_x", <PaymentRequestPage />);
+    expect(
+      screen.getByText("for your sitting on Thu 24 Dec, 11:00 am")
+    ).toBeInTheDocument();
+  });
+
+  it("prefers sessionStartsAt, and falls back to sessionDate from an older server", () => {
+    state.request = request({
+      sessionStartsAt: "2026-12-24T03:30:00Z",
+      sessionDate: "2026-12-20T00:00:00Z",
+      sessionTimeZone: "Australia/Sydney",
+    });
+    const view = at("/pay/pr_x", <PaymentRequestPage />);
+    expect(
+      screen.getByText("for your sitting on Thu 24 Dec, 2:30 pm")
+    ).toBeInTheDocument();
+    view.unmount();
+    state.request = request({
+      sessionStartsAt: undefined,
+      sessionDate: "2026-12-24T00:00:00Z",
+      sessionTimeZone: "Australia/Sydney",
+    });
+    at("/pay/pr_x", <PaymentRequestPage />);
+    expect(
+      screen.getByText("for your sitting on Thu 24 Dec, 11:00 am")
+    ).toBeInTheDocument();
+  });
+
+  it("says only 'your appointment' when there is no sitting time", () => {
+    state.request = request({ sessionStartsAt: null, sessionDate: null });
+    at("/pay/pr_x", <PaymentRequestPage />);
+    expect(screen.getByText("for your appointment")).toBeInTheDocument();
+  });
+
   it("reads the sitting time from the ISO form the server sends", () => {
     state.request = request({ sessionDate: "2026-12-24T00:00:00Z" });
     at("/pay/pr_x", <PaymentRequestPage />);

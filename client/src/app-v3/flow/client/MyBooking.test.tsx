@@ -407,6 +407,45 @@ describe("?action=aftercare", () => {
   });
 });
 
+describe("the aftercare plan ahead of a confirmed sitting", () => {
+  const plan = {
+    template: {
+      phases: [
+        {
+          id: -1,
+          fromDay: 1,
+          toDay: 2,
+          label: "Fresh",
+          instruction: "Keep the wrap on.",
+        },
+      ],
+    },
+    upcoming: true,
+    daysSince: 0,
+    totalDays: 42,
+    isHealed: false,
+  };
+  it("lets the client read the plan before the day, with no healing day", () => {
+    given({ upcoming: [sitting({ balanceDueCents: 0 })] });
+    m.data.aftercare = plan;
+    render(<MyBooking />);
+    const tile = screen.getByRole("button", {
+      name: "Healing, Read your plan",
+    });
+    expect(tile.textContent).not.toMatch(/Day 0/);
+    fireEvent.click(tile);
+    expect(
+      screen.getByRole("dialog", { name: "Aftercare sheet" })
+    ).toBeTruthy();
+  });
+  it("stays as before with no plan to read", () => {
+    given({ upcoming: [sitting({ balanceDueCents: 0 })] });
+    render(<MyBooking />);
+    expect(screen.queryByRole("button", { name: /^Healing/ })).toBeNull();
+    expect(screen.getByText("After your sitting")).toBeTruthy();
+  });
+});
+
 describe("an earlier time", () => {
   const held = sitting({ balanceDueCents: 0 });
   it("joins and leaves the list with the server's own inputs", () => {

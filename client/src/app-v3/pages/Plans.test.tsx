@@ -73,8 +73,8 @@ beforeEach(() => {
 describe("Plans on the web", () => {
   it("shows prices and lets a Free artist choose Pro through checkout", () => {
     render(<Plans />);
-    expect(screen.getByText("$99.00")).toBeTruthy();
-    expect(screen.getByText("$499.00")).toBeTruthy();
+    expect(screen.getByText("A$99.00")).toBeTruthy();
+    expect(screen.getByText("A$499.00")).toBeTruthy();
     // nothing is bought until a plan is picked and its own button is pressed
     expect(screen.queryByRole("button", { name: "Choose Pro" })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: /^Pro,/ }));

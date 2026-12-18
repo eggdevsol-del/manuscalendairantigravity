@@ -16,9 +16,32 @@ const m = vi.hoisted(() => ({
   sendEmail: vi.fn(),
   createMessage: vi.fn(),
   queue: vi.fn(),
+  /** What the user_reports table holds for myReports, and the query it was asked. */
+  reports: [] as any[],
+  asked: null as null | {
+    fields: Record<string, unknown>;
+    where: unknown;
+    orderBy: unknown[];
+    limit: number;
+  },
+  db: null as any,
 }));
+m.db = {
+  select: (fields: Record<string, unknown>) => ({
+    from: () => ({
+      where: (where: unknown) => ({
+        orderBy: (...orderBy: unknown[]) => ({
+          limit: async (limit: number) => {
+            m.asked = { fields, where, orderBy, limit };
+            return m.reports;
+          },
+        }),
+      }),
+    }),
+  }),
+};
 vi.mock("../services/core", () => ({
-  getDb: async () => ({}),
+  getDb: async () => m.db,
   withDatabaseTransaction: async (work: any) => work(),
 }));
 vi.mock("../db", () => ({
@@ -39,7 +62,8 @@ vi.mock("../services/safety", () => ({
   messagingBlocked: async () => m.blocked,
   hasBlocked: async () => m.blockedByMe,
 }));
-import { safetyRouter } from "./safety";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
+import { MY_REPORTS_LIMIT, safetyRouter } from "./safety";
 import { messagesRouter } from "./messages";
 import * as schema from "../../drizzle/schema";
 import { REPORTS_PER_DAY, SAFETY_CONTACT } from "../../shared/safety";
@@ -63,7 +87,12 @@ beforeEach(() => {
   m.createReport.mockResolvedValue(71);
   m.sendEmail.mockResolvedValue(undefined);
   m.listBlocks.mockResolvedValue([]);
+  m.reports = [];
+  m.asked = null;
 });
+
+/** The SQL and its values, as MySQL would be sent them. */
+const sqlOf = (part: unknown) => new MySqlDialect().sqlToQuery(part as any);
 
 describe("report", () => {
   it("requires sign-in", async () => {
@@ -201,6 +230,138 @@ describe("report", () => {
     ).resolves.toEqual({ received: true });
     await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(2));
     error.mockRestore();
+  });
+});
+
+describe("myReports", () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: 3,
+    conversationId: 9,
+    messageId: null,
+    reason: "harassment",
+    createdAt: "2026-12-18 23:05:00",
+    status: "open",
+    ...over,
+  });
+
+  it("requires sign-in and asks nothing of the database", async () => {
+    await expect(
+      as(null).myReports({ conversationId: 9 })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(m.asked).toBeNull();
+  });
+
+  it("asks only for the caller's own rows, newest first, at most 50", async () => {
+    await as("client").myReports();
+    const where = sqlOf(m.asked!.where);
+    expect(where.sql).toContain("`user_reports`.`reporterId` is not null");
+    expect(where.sql).toContain("`user_reports`.`reporterId` = ?");
+    expect(where.sql).not.toContain("conversationId");
+    expect(where.params).toEqual(["client"]);
+    expect(m.asked!.orderBy.map(o => sqlOf(o).sql)).toEqual([
+      "`user_reports`.`createdAt` desc",
+      "`user_reports`.`id` desc",
+    ]);
+    expect(m.asked!.limit).toBe(MY_REPORTS_LIMIT);
+    expect(MY_REPORTS_LIMIT).toBe(50);
+  });
+
+  it("filters by conversation as well as by the caller", async () => {
+    await as("artist", "artist").myReports({ conversationId: 9 });
+    const where = sqlOf(m.asked!.where);
+    expect(where.sql).toContain("`user_reports`.`reporterId` = ?");
+    expect(where.sql).toContain("`user_reports`.`conversationId` = ?");
+    expect(where.params).toEqual(["artist", 9]);
+  });
+
+  it("never reads the reported person, the details or the slug", async () => {
+    await as("client").myReports({ conversationId: 9 });
+    expect(Object.keys(m.asked!.fields).sort()).toEqual([
+      "conversationId",
+      "createdAt",
+      "id",
+      "messageId",
+      "reason",
+      "status",
+    ]);
+  });
+
+  it("collapses the status to reviewed and sends nothing else back", async () => {
+    m.reports = [
+      row({ id: 5, status: "actioned", messageId: 44 }),
+      row({ id: 4, status: "reviewed" }),
+      // even if a row carried more, only the agreed fields leave the server
+      row({
+        id: 3,
+        status: "open",
+        reporterId: "client",
+        reportedUserId: "artist",
+        details: "private words",
+      }),
+    ];
+    const result = await as("client").myReports({ conversationId: 9 });
+    expect(result).toEqual([
+      {
+        id: 5,
+        conversationId: 9,
+        messageId: 44,
+        reason: "harassment",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: true,
+      },
+      {
+        id: 4,
+        conversationId: 9,
+        messageId: null,
+        reason: "harassment",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: true,
+      },
+      {
+        id: 3,
+        conversationId: 9,
+        messageId: null,
+        reason: "harassment",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: false,
+      },
+    ]);
+    const text = JSON.stringify(result);
+    expect(text).not.toContain("actioned");
+    expect(text).not.toContain("artist");
+    expect(text).not.toContain("private words");
+  });
+
+  it("gives an ISO instant whatever form the time is stored in", async () => {
+    m.reports = [
+      row({ id: 1, createdAt: "2026-12-18T23:05:00Z" }),
+      row({ id: 2, createdAt: new Date("2026-12-18T23:05:00Z") }),
+      row({ id: 3, createdAt: "not a time" }),
+    ];
+    const result = await as("client").myReports();
+    expect(result.map(r => r.createdAt)).toEqual([
+      "2026-12-18T23:05:00.000Z",
+      "2026-12-18T23:05:00.000Z",
+      null,
+    ]);
+  });
+
+  it("refuses a conversation id that is not a positive whole number", async () => {
+    await expect(
+      as("client").myReports({ conversationId: 0 })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      as("client").myReports({ conversationId: 1.5 })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(m.asked).toBeNull();
+  });
+
+  it("answers the same on a retry, and stores nothing", async () => {
+    m.reports = [row()];
+    const first = await as("client").myReports({ conversationId: 9 });
+    const second = await as("client").myReports({ conversationId: 9 });
+    expect(second).toEqual(first);
+    expect(m.createReport).not.toHaveBeenCalled();
   });
 });
 

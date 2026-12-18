@@ -78,7 +78,7 @@ export default function Events() {
           <p>{event.description}</p>
           <p>
             {event.ticketsSold} / {event.capacity} places booked ·{" "}
-            {money(event.priceCents)} AUD
+            {money(event.priceCents)}
           </p>
           {event.locationUrl && <p>{event.locationUrl}</p>}
         </Panel>

@@ -333,14 +333,17 @@ export function PaymentRequestPage() {
         });
     const ready = !offersOn || offers.ready;
     const card = total > 0;
+    // The sitting's start as an instant, read on the clock of the studio's time zone, so a
+    // client in another state sees the time the artist booked. sessionDate is kept for older servers.
+    const startsAt = info.sessionStartsAt || info.sessionDate;
     body = (
       <PayColumn state="due" busy={create.isPending || offers.starting}>
         {head}
         <PayFigure
           cents={total}
           caption={
-            info.sessionDate
-              ? `for your sitting on ${whenText(info.sessionDate, info.sessionTimeZone || undefined)}`
+            startsAt
+              ? `for your sitting on ${whenText(startsAt, info.sessionTimeZone || undefined)}`
               : "for your appointment"
           }
         />

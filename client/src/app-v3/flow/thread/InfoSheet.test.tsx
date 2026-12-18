@@ -5,6 +5,16 @@ import { MESSAGING_BLOCKED, REPORT_THANKS } from "@shared/safety";
 const m = vi.hoisted(() => ({
   calls: [] as { path: string; input: any }[],
   fail: {} as Record<string, string>,
+  /** What safety.myReports answers, and every input it was asked with while enabled. */
+  myReports: [] as any[],
+  /** While true, safety.myReports has not answered yet. */
+  pending: false,
+  asked: [] as any[],
+  invalidated: 0,
+  practice: null as null | Record<string, unknown>,
+}));
+vi.mock("@/features/practice/PracticeContext", () => ({
+  usePractice: () => m.practice,
 }));
 vi.mock("@/lib/trpc", () => {
   const { useState } = require("react");
@@ -36,7 +46,26 @@ vi.mock("@/lib/trpc", () => {
   });
   return {
     trpc: {
+      useUtils: () => ({
+        safety: {
+          myReports: {
+            invalidate: async () => {
+              m.invalidated += 1;
+            },
+          },
+        },
+      }),
       safety: {
+        myReports: {
+          useQuery: (input: any, options: { enabled?: boolean } = {}) => {
+            if (options.enabled === false)
+              return { data: undefined, isSuccess: false, isError: false };
+            m.asked.push(input);
+            if (m.pending)
+              return { data: undefined, isSuccess: false, isError: false };
+            return { data: m.myReports, isSuccess: true, isError: false };
+          },
+        },
         report: mutation("safety.report"),
         block: mutation("safety.block"),
         unblock: mutation("safety.unblock"),
@@ -83,6 +112,11 @@ function sheet(props: Partial<InfoSheetProps> = {}) {
 beforeEach(() => {
   m.calls = [];
   m.fail = {};
+  m.myReports = [];
+  m.pending = false;
+  m.asked = [];
+  m.invalidated = 0;
+  m.practice = null;
   resetSentReports();
 });
 afterEach(() => {
@@ -216,6 +250,179 @@ describe("the info sheet", () => {
     expect(screen.getByRole("button", { name: "Create promo" })).toBeDisabled();
     expect(screen.getByText(/Unblock Kai to book them in/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Unblock Kai" })).toBeEnabled();
+  });
+
+  it("remembers a report of this conversation after a reload, without saying what was done", () => {
+    m.myReports = [
+      {
+        id: 3,
+        conversationId: 102,
+        messageId: null,
+        reason: "scam",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: false,
+      },
+    ];
+    sheet();
+    expect(m.asked[0]).toEqual({ conversationId: 102 });
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "You reported this conversation earlier. We review reports within 24 hours."
+    );
+    // a new report is still possible, and the form says the same
+    fireEvent.click(screen.getByRole("button", { name: "Report" }));
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "You reported this conversation earlier (scam or fraud)"
+    );
+    expect(
+      screen.getByRole("button", { name: "Send report" })
+    ).toBeInTheDocument();
+  });
+
+  it("says a reviewed report was reviewed, and only that", () => {
+    m.myReports = [
+      {
+        id: 4,
+        conversationId: 102,
+        messageId: 7,
+        reason: "harassment",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: true,
+      },
+    ];
+    sheet();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "You reported a message in this conversation earlier. We have reviewed your report."
+    );
+    // a message report is not this conversation's report in the form
+    fireEvent.click(screen.getByRole("button", { name: "Report" }));
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("says nothing when the caller has not reported here", () => {
+    sheet();
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.queryByText(/reported/)).toBeNull();
+  });
+
+  it("asks nothing in practice, where there is no server", () => {
+    m.practice = { exit: () => {}, simulate: () => {} };
+    m.myReports = [
+      {
+        id: 3,
+        conversationId: 102,
+        messageId: null,
+        reason: "scam",
+        createdAt: null,
+        reviewed: false,
+      },
+    ];
+    sheet();
+    expect(m.asked).toEqual([]);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("reads the caller's reports again after a new one is sent", async () => {
+    sheet();
+    fireEvent.click(screen.getByRole("button", { name: "Report" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scam or fraud" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+    });
+    expect(m.invalidated).toBe(1);
+  });
+
+  it("never moves the reasons when the earlier report comes in after the form opens", () => {
+    m.pending = true;
+    const choices = [{ messageId: 7, text: "You owe me" }];
+    const view = render(
+      <ReportSheet conversationId={102} choices={choices} onClose={() => {}} />
+    );
+    expect(screen.queryByRole("note")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Scam or fraud" }));
+    // the answer comes in while the person is choosing
+    m.pending = false;
+    m.myReports = [
+      {
+        id: 5,
+        conversationId: 102,
+        messageId: 7,
+        reason: "harassment",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: false,
+      },
+    ];
+    view.rerender(
+      <ReportSheet conversationId={102} choices={choices} onClose={() => {}} />
+    );
+    const note = screen.getByRole("note");
+    expect(note).toHaveTextContent(
+      "You reported this message earlier (harassment or bullying)"
+    );
+    // below the buttons, so nothing above it moved
+    const chip = screen.getByRole("button", { name: "Scam or fraud" });
+    const send = screen.getByRole("button", { name: "Send report" });
+    expect(
+      chip.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      send.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("puts an earlier report known at opening above the reasons", () => {
+    m.myReports = [
+      {
+        id: 5,
+        conversationId: 102,
+        messageId: 7,
+        reason: "harassment",
+        createdAt: "2026-12-18T23:05:00.000Z",
+        reviewed: false,
+      },
+    ];
+    render(
+      <ReportSheet
+        conversationId={102}
+        choices={[{ messageId: 7, text: "You owe me" }]}
+        onClose={() => {}}
+      />
+    );
+    const note = screen.getByRole("note");
+    const chip = screen.getByRole("button", { name: "Scam or fraud" });
+    expect(
+      chip.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_PRECEDING
+    ).toBeTruthy();
+  });
+
+  it("reads the server's answer once per opening, so a new report adds no note to the same form", async () => {
+    sheet();
+    fireEvent.click(screen.getByRole("button", { name: "Report" }));
+    expect(screen.queryByRole("note")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Scam or fraud" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+    });
+    // the refetch now has the report just sent
+    m.myReports = [
+      {
+        id: 6,
+        conversationId: 102,
+        messageId: null,
+        reason: "scam",
+        createdAt: "2026-12-19T01:00:00.000Z",
+        reviewed: false,
+      },
+    ];
+    fireEvent.click(
+      screen.getByRole("button", { name: "Report something else" })
+    );
+    expect(
+      screen.getByRole("button", { name: "Send report" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/You reported this conversation earlier \(/)
+    ).toBeNull();
   });
 
   it("keeps the names the practice guides look for", () => {

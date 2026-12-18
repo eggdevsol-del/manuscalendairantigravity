@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link, useLocation } from "wouter";
 import { getAssetUrl } from "@/lib/assets";
+import { usePractice } from "@/features/practice/PracticeContext";
 import { trpc } from "@/lib/trpc";
 import { Button, Card, StatusDot } from "../controls";
 import { cx } from "../cx";
@@ -18,6 +19,11 @@ import { formatAud, formatAudShort } from "../money";
 import { Photo } from "../Photo";
 import { AvatarOrb, hueOf } from "../Ring";
 import { FlowSheet } from "../Sheet";
+import {
+  checkInOf,
+  checkInTone,
+  type StoredCheckIn,
+} from "../client/aftercare";
 import * as scheduling from "../scheduling";
 import { SplitBar } from "../SplitBar";
 import { MoreSheet, type MoreMode } from "./MoreSheet";
@@ -186,6 +192,77 @@ function LatestNoteCard({ clientId, now }: { clientId: string; now: number }) {
         {note.at != null
           ? `${fmtDay(note.at, now)}. Only you see this.`
           : "Only you see this."}
+      </span>
+    </Card>
+  );
+}
+
+/**
+ * The client's aftercare check-ins on a finished sitting, day by day. Only the artist and the client
+ * see them; nobody is notified when one comes in. Hidden in practice (no stored check-ins there yet)
+ * and on a host whose API has no check-ins (a test double without it).
+ */
+function CheckInStrip({
+  appointmentId,
+  first,
+}: {
+  appointmentId: number;
+  first: string;
+}) {
+  const practice = usePractice();
+  const api = (trpc as { aftercare?: { checkIns?: unknown } }).aftercare
+    ?.checkIns;
+  return api && !practice ? (
+    <CheckInList appointmentId={appointmentId} first={first} />
+  ) : null;
+}
+
+function CheckInList({
+  appointmentId,
+  first,
+}: {
+  appointmentId: number;
+  first: string;
+}) {
+  const list = trpc.aftercare.checkIns.useQuery(
+    { appointmentId },
+    { retry: (count, error) => error?.data?.code !== "FORBIDDEN" && count < 2 }
+  );
+  if (list.isLoading) return null;
+  const rows = (list.data ?? []) as StoredCheckIn[];
+  return (
+    <Card
+      tight
+      className="tf-sit-note tf-sit-checkins"
+      role="region"
+      aria-label="Healing check-ins"
+    >
+      <span className="tf-over">Healing check-ins</span>
+      {list.error ? (
+        <p className="tf-sub" role="alert">
+          The check-ins could not be loaded.
+        </p>
+      ) : rows.length ? (
+        <ul className="tf-stack" aria-label={`${first}’s check-ins`}>
+          {rows.map(row => (
+            <li key={row.day} className="tf-line">
+              <StatusDot tone={checkInTone(row.state)} />
+              <span className="tf-grow">
+                <span className="tf-sit-note-text">
+                  Day {row.day}: {checkInOf(row.state) ?? row.state}
+                </span>
+                {row.note ? <span className="tf-cap"> {row.note}</span> : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="tf-sub">
+          {first} has not checked in yet. Their daily check-ins show here.
+        </p>
+      )}
+      <span className="tf-cap">
+        Only you and {first} see these. You are not notified of them.
       </span>
     </Card>
   );
@@ -550,6 +627,9 @@ export function SittingBody({
         <FormsToSign v={shown} onChanged={data.refresh} />
       ) : null}
       {clientId ? <LatestNote clientId={clientId} now={now} /> : null}
+      {s.status === "completed" ? (
+        <CheckInStrip appointmentId={v.id} first={first} />
+      ) : null}
       <Balance v={shown} now={now} />
       {live ? (
         <NowCard

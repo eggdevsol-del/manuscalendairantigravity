@@ -73,6 +73,9 @@ export const BUSINESS_QUERIES = [
   "policies.getByType",
   "booking.getCalendarIndicators",
   "aftercare.getForBooking",
+  // batch 9: the practice client never checks in and the practice artist has made no reports
+  "aftercare.checkIns",
+  "safety.myReports",
   "notifications.list",
   "instagram.getLatestImport",
   "instagram.getImportStatus",
@@ -146,6 +149,8 @@ export const BUSINESS_MUTATIONS = [
   "billing.createPortalSession",
   "suppliers.scrapeShopifyStore",
   "supplierOrders.createSupplierCheckout",
+  "supplierOrders.sendOrderToSupplier",
+  "supplierOrders.markSupplierOrderDelivered",
   "waitlist.offer",
   "waitlist.offerMany",
   "waitlist.offerSlot",
@@ -548,6 +553,12 @@ export function queryBusinessControl(
       return [];
     case "aftercare.getForBooking":
       return { content: b.aftercare ?? "Aftercare overview" };
+    case "aftercare.checkIns":
+      // the practice client never checks in, so a sitting has none, as a real one starts
+      return [];
+    case "safety.myReports":
+      // a practice report is never stored (safety.report), so there is none to read back
+      return [];
     case "sessionPlans.offerOptions":
       return {
         choices: (b.issued ?? []).map((o: any) => ({
@@ -914,6 +925,15 @@ export function queryBusinessControl(
         status: order?.status ?? "pending",
         shopifyDraftOrderId: order?.shopifyDraftOrderId ?? null,
         shopifyDraftOrderName: order?.shopifyDraftOrderName ?? null,
+        // where the order is after the hand-off, as the server's readSupplierOrderStatus adds it
+        fulfilmentStatus: order?.fulfilmentStatus ?? null,
+        supplierNotifiedAt: order?.supplierNotifiedAt ?? null,
+        trackingNumber: order?.trackingNumber ?? null,
+        trackingUrl: order?.trackingUrl ?? null,
+        trackingCompany: order?.trackingCompany ?? null,
+        shippedAt: order?.shippedAt ?? null,
+        estimatedDeliveryAt: order?.estimatedDeliveryAt ?? null,
+        deliveredAt: order?.deliveredAt ?? null,
       };
     }
     case "supplierOrders.getReorderRecommendations": {
@@ -1789,6 +1809,51 @@ export function mutateBusinessControl(
         exchangeRate: 1,
         currency: "AUD",
         items: rows,
+      };
+    }
+    case "supplierOrders.sendOrderToSupplier": {
+      // a practice order never reaches a supplier; the refusal is the server's own shape
+      const { orderId } = z
+        .object({ orderId: z.number().int().positive() })
+        .parse(raw);
+      if (!(b.supplyOrders ?? []).some((o: any) => o.id === orderId))
+        throw new PracticeRefusal(
+          "NOT_FOUND",
+          "This order could not be found."
+        );
+      throw new PracticeRefusal(
+        "CONFLICT",
+        "Practice orders are not sent to suppliers."
+      );
+    }
+    case "supplierOrders.markSupplierOrderDelivered": {
+      // as the server: the artist's own paid order, once; marking it again changes nothing
+      const { orderId } = z
+        .object({ orderId: z.number().int().positive() })
+        .parse(raw);
+      const order = (b.supplyOrders ?? []).find((o: any) => o.id === orderId);
+      if (!order)
+        throw new PracticeRefusal(
+          "NOT_FOUND",
+          "This order could not be found."
+        );
+      if (order.status !== "paid")
+        throw new PracticeRefusal(
+          "CONFLICT",
+          "Only a paid order can be marked as arrived."
+        );
+      if (order.fulfilmentStatus !== "delivered") {
+        const deliveredAt = new Date().toISOString();
+        b.supplyOrders = b.supplyOrders.map((o: any) =>
+          o.id === orderId
+            ? { ...o, fulfilmentStatus: "delivered", deliveredAt }
+            : o
+        );
+      }
+      const stored = b.supplyOrders.find((o: any) => o.id === orderId);
+      return {
+        fulfilmentStatus: "delivered",
+        deliveredAt: stored.deliveredAt,
       };
     }
     case "waitlist.offer":

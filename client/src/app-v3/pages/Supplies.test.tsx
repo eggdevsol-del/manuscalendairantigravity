@@ -52,9 +52,18 @@ vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({
       storefront: { getArtistStorefront: { prefetch: vi.fn() } },
-      supplierOrders: { getSupplierOrders: { invalidate: vi.fn() } },
+      supplierOrders: {
+        getSupplierOrders: { invalidate: vi.fn() },
+        getSupplierOrderStatus: { invalidate: vi.fn() },
+      },
       suppliers: { invalidate: vi.fn() },
+      artistSettings: { get: { invalidate: vi.fn() } },
     }),
+    // OrdersCard's switch for emailing paid orders to suppliers (off, as the server defaults it)
+    artistSettings: {
+      get: query(() => ({ emailSupplierOrders: 0 })),
+      upsert: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+    },
     useQueries: (pick: (t: any) => unknown[]) =>
       pick({
         suppliers: {
@@ -107,6 +116,10 @@ vi.mock("@/lib/trpc", () => ({
         success: false,
         status: "pending",
       })),
+      sendOrderToSupplier: { useMutation: () => ({ mutateAsync: vi.fn() }) },
+      markSupplierOrderDelivered: {
+        useMutation: () => ({ mutateAsync: vi.fn() }),
+      },
       createSupplierCheckout: {
         useMutation: () => ({
           mutateAsync: (input: any) => {
@@ -684,11 +697,12 @@ describe("the directory", () => {
     expect(within(orders).getByText("Total paid")).toBeTruthy();
     expect(
       within(orders).getByText(
-        /Payment is recorded\. Shipping confirmation comes from Northside Supply/
+        /Payment is recorded\. Tell Northside Supply yourself/
       )
     ).toBeTruthy();
     expect(orders.textContent).not.toMatch(/passing|contact support/i);
-    expect(orders.textContent).not.toMatch(/Delivered|Arrives/);
+    // no arrival date is invented: only a supplier's own estimate is ever shown
+    expect(orders.textContent).not.toMatch(/arrives/i);
     expect(
       within(orders)
         .getByRole("link", { name: "Order these again" })
@@ -725,6 +739,17 @@ describe("the directory", () => {
       screen.queryByRole("status", { name: /Checkout not finished/ })
     ).toBeNull();
     expect(document.querySelector(".tf-sup-flight")).toBeNull();
+  });
+
+  it("offers the supplier email switch before the first order", () => {
+    m.orders = [];
+    show("/supplies");
+    expect(screen.getByText("No supply orders yet.")).toBeTruthy();
+    expect(
+      screen.getByRole("switch", {
+        name: "Send paid orders to suppliers by email",
+      })
+    ).toBeTruthy();
   });
 });
 

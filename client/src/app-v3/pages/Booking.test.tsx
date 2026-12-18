@@ -218,6 +218,20 @@ describe("Booking for the client", () => {
     );
   });
 
+  it("shows the plan ahead for a confirmed sitting still to come (the server answers upcoming)", () => {
+    m.status = "confirmed";
+    mount();
+    expect(m.aftercare).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appointmentId: 1, openOnArrival: false })
+    );
+  });
+
+  it("shows no aftercare for a sitting that was cancelled", () => {
+    m.status = "cancelled";
+    mount();
+    expect(m.aftercare).not.toHaveBeenCalled();
+  });
+
   it("opens the aftercare plan from an aftercare check-in's link (?action=aftercare)", () => {
     m.status = "completed";
     mount("/projects/11?session=1&action=aftercare");

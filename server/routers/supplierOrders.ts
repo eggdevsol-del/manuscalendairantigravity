@@ -19,7 +19,11 @@ import { effectivePaymentTier } from "../services/paymentEntitlements";
  */
 
 import { z } from "zod";
-import { router, protectedProcedure } from "../_core/trpc";
+import { router, protectedProcedure, artistProcedure } from "../_core/trpc";
+import {
+  markSupplierOrderDelivered,
+  sendOrderToSupplier,
+} from "../services/supplierFulfilment";
 import { getDb } from "../db";
 import { eq, and, desc, gte, inArray, isNull } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
@@ -372,6 +376,27 @@ export const supplierOrdersRouter = router({
     ),
 
   /**
+   * "Email this order to <supplier>": queues the supplier email for the artist's own paid order, once.
+   * For suppliers without their own store; refused calmly when there is nothing to send.
+   */
+  sendOrderToSupplier: artistProcedure
+    .input(z.object({ orderId: z.number().int().positive() }))
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(tx =>
+        sendOrderToSupplier(tx, ctx.user.id, input.orderId)
+      )
+    ),
+
+  /** "Arrived": the artist's own paid order reached them. Marking it again changes nothing. */
+  markSupplierOrderDelivered: artistProcedure
+    .input(z.object({ orderId: z.number().int().positive() }))
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(tx =>
+        markSupplierOrderDelivered(tx, ctx.user.id, input.orderId)
+      )
+    ),
+
+  /**
    * Get the artist's supplier order history.
    */
   getSupplierOrders: protectedProcedure.query(async ({ ctx }) => {
@@ -404,6 +429,15 @@ async function readSupplierOrderStatus(artistId: string, orderId: number) {
     status: order.status,
     shopifyDraftOrderId: order.shopifyDraftOrderId,
     shopifyDraftOrderName: order.shopifyDraftOrderName,
+    // lane b9-supplier-fulfilment: where the order is after the hand-off
+    fulfilmentStatus: order.fulfilmentStatus ?? null,
+    supplierNotifiedAt: order.supplierNotifiedAt ?? null,
+    trackingNumber: order.trackingNumber ?? null,
+    trackingUrl: order.trackingUrl ?? null,
+    trackingCompany: order.trackingCompany ?? null,
+    shippedAt: order.shippedAt ?? null,
+    estimatedDeliveryAt: order.estimatedDeliveryAt ?? null,
+    deliveredAt: order.deliveredAt ?? null,
   };
 }
 

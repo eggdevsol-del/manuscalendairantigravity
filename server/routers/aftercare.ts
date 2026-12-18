@@ -2,9 +2,17 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { protectedProcedure, artistProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, asc, sql } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
-import { toInstant } from "../services/notify";
+import {
+  STANDARD_PLAN_DAYS,
+  STANDARD_PLAN_PHASES,
+  healingDay,
+  utcInstant,
+} from "../../shared/healingDay";
+
+/** The answers a check-in can give, as stored. */
+export const CHECK_IN_STATES = ["good", "red", "worried"] as const;
 
 export const aftercareRouter = router({
   /**
@@ -114,8 +122,11 @@ export const aftercareRouter = router({
     }),
 
   /**
-   * Get aftercare data for a specific completed booking.
-   * Returns the template phases + day count so the client can render the timeline.
+   * The aftercare plan for one sitting, for its client or artist. A completed sitting gets the plan
+   * and the healing day it is on (shared/healingDay.ts: by the calendar on the sitting's clock). A
+   * confirmed sitting still to come gets the plan with upcoming: true, so the client can read it
+   * before the day. Any other sitting gets null. Nothing is written: an artist with no template gets
+   * the default plan, made up in memory.
    */
   getForBooking: protectedProcedure
     .input(z.object({ appointmentId: z.number() }))
@@ -137,61 +148,30 @@ export const aftercareRouter = router({
         throw new TRPCError({ code: "FORBIDDEN" });
       }
 
-      // Must be completed with a completedAt date
-      if (appointment.status !== "completed") {
-        return null;
-      }
+      const now = new Date();
+      const upcoming =
+        appointment.status === "confirmed" &&
+        (utcInstant(appointment.endTime)?.getTime() ?? 0) > now.getTime();
+      if (appointment.status !== "completed" && !upcoming) return null;
 
-      // Get the aftercare template (either the one saved on the appointment, or the artist's default)
-      const templateId = appointment.aftercareTemplateId;
-      let template;
+      const template = await planFor(dbRef, appointment);
 
-      if (templateId) {
-        template = await dbRef.query.aftercareTemplates.findFirst({
-          where: eq(schema.aftercareTemplates.id, templateId),
-          with: {
-            phases: {
-              orderBy: (phases, { asc }) => [asc(phases.sortOrder)],
-            },
-          },
-        });
-      }
+      if (upcoming)
+        return {
+          template,
+          upcoming: true,
+          daysSince: 0,
+          totalDays: template.totalDays,
+          isHealed: false,
+          completedAt: null,
+          artistId: appointment.artistId,
+        };
 
-      // Fallback to artist's default template
-      if (!template) {
-        template = await dbRef.query.aftercareTemplates.findFirst({
-          where: and(
-            eq(schema.aftercareTemplates.artistId, appointment.artistId),
-            eq(schema.aftercareTemplates.isDefault, 1)
-          ),
-          with: {
-            phases: {
-              orderBy: (phases, { asc }) => [asc(phases.sortOrder)],
-            },
-          },
-        });
-      }
-
-      // Auto-seed the default template if none exists for this artist
-      if (!template) {
-        template = await seedDefaultTemplate(dbRef, appointment.artistId);
-      }
-
-      if (!template) return null;
-
-      // Calculate day count. Database times carry no zone and are UTC (toInstant), so the count is
-      // the same on any server, and matches the aftercare check-ins (reminderJobs.ts healingDay).
-      const completedDate = toInstant(
-        appointment.completedAt ||
-          appointment.actualEndTime ||
-          appointment.endTime
-      );
-      const today = new Date();
-      const diffMs = today.getTime() - completedDate.getTime();
-      const daysSince = Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1;
-
+      const healing = healingDay(appointment, template.totalDays, now);
+      const daysSince = healing?.day ?? 1;
       return {
         template,
+        upcoming: false,
         daysSince,
         totalDays: template.totalDays,
         isHealed: daysSince > template.totalDays,
@@ -199,82 +179,172 @@ export const aftercareRouter = router({
         artistId: appointment.artistId,
       };
     }),
+
+  /**
+   * The client's check-in for today on a finished sitting: All good, A bit red or Worried. The day
+   * is worked out here from when the sitting was finished, never taken from the client, so nobody
+   * can fill in a past day. Checking in again the same day replaces that day's answer. Nobody is
+   * notified; Worried offers the client a message they send themselves.
+   */
+  checkIn: protectedProcedure
+    .input(
+      z.object({
+        appointmentId: z.number().int().positive(),
+        state: z.enum(CHECK_IN_STATES),
+        note: z.string().trim().max(500).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const dbRef = await db.getDb();
+      if (!dbRef) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+
+      const appointment = await dbRef.query.appointments.findFirst({
+        where: eq(schema.appointments.id, input.appointmentId),
+      });
+      if (!appointment) throw new TRPCError({ code: "NOT_FOUND" });
+      // only the person who was tattooed checks in; the artist reads them (checkIns)
+      if (appointment.clientId !== ctx.user.id)
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Only the client of this sitting can check in.",
+        });
+      if (appointment.status !== "completed")
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "Check-ins open once your artist marks the sitting as finished.",
+        });
+
+      const template = await planFor(dbRef, appointment);
+      const healing = healingDay(appointment, template.totalDays, new Date());
+      if (!healing || healing.day < 1 || healing.day > template.totalDays)
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: `Your ${template.totalDays}-day aftercare plan is finished, so there is nothing to check in. Message your artist if something does not look right.`,
+        });
+
+      const note = input.note ? input.note : null;
+      await dbRef
+        .insert(schema.aftercareCheckins)
+        .values({
+          appointmentId: appointment.id,
+          clientId: appointment.clientId,
+          artistId: appointment.artistId,
+          day: healing.day,
+          state: input.state,
+          note,
+        })
+        .onDuplicateKeyUpdate({
+          set: {
+            state: input.state,
+            note,
+            updatedAt: sql`CURRENT_TIMESTAMP`,
+          },
+        });
+      return { day: healing.day, state: input.state };
+    }),
+
+  /** The client's check-ins on one sitting, day by day, for that sitting's client or artist only. */
+  checkIns: protectedProcedure
+    .input(z.object({ appointmentId: z.number().int().positive() }))
+    .query(async ({ ctx, input }) => {
+      const dbRef = await db.getDb();
+      if (!dbRef) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+
+      const appointment = await dbRef.query.appointments.findFirst({
+        where: eq(schema.appointments.id, input.appointmentId),
+      });
+      if (!appointment) throw new TRPCError({ code: "NOT_FOUND" });
+      if (
+        appointment.clientId !== ctx.user.id &&
+        appointment.artistId !== ctx.user.id
+      )
+        throw new TRPCError({ code: "FORBIDDEN" });
+
+      const rows = await dbRef
+        .select({
+          day: schema.aftercareCheckins.day,
+          state: schema.aftercareCheckins.state,
+          note: schema.aftercareCheckins.note,
+          createdAt: schema.aftercareCheckins.createdAt,
+        })
+        .from(schema.aftercareCheckins)
+        .where(eq(schema.aftercareCheckins.appointmentId, appointment.id))
+        .orderBy(asc(schema.aftercareCheckins.day));
+      return rows.map(row => ({
+        day: row.day,
+        state: row.state,
+        note: row.note ?? null,
+        createdAt: (utcInstant(row.createdAt) ?? new Date(0)).toISOString(),
+      }));
+    }),
 });
 
-// ── Default Aftercare Phases ─────────────────────────────────────────────────
-// Standard 42-day / 5-phase tattoo aftercare template.
-// Auto-seeded when an artist has no template and a client views aftercare.
-
-const DEFAULT_PHASES = [
-  {
-    fromDay: 1,
-    toDay: 2,
-    label: "Fresh",
-    sortOrder: 0,
-    instruction:
-      "Keep the wrap on 4 hours. Wash with unscented soap, pat dry, no cream yet.",
-  },
-  {
-    fromDay: 3,
-    toDay: 6,
-    label: "Settling",
-    sortOrder: 1,
-    instruction:
-      "Thin layer of ointment twice daily. Expect plasma and tightness — do not pick.",
-  },
-  {
-    fromDay: 7,
-    toDay: 14,
-    label: "Peeling",
-    sortOrder: 2,
-    instruction:
-      "Peeling and itch. Switch to fragrance-free moisturiser. No pools, saunas or gym chalk.",
-  },
-  {
-    fromDay: 15,
-    toDay: 28,
-    label: "Settling",
-    sortOrder: 3,
-    instruction:
-      "Milky, cloudy look is normal — the top layer is still settling. Moisturise once daily.",
-  },
-  {
-    fromDay: 29,
-    toDay: 42,
-    label: "Healed",
-    sortOrder: 4,
-    instruction:
-      "Colour clears. SPF 50 on it any time it's in the sun, permanently.",
-  },
-];
+type PlanPhase = {
+  id: number;
+  templateId: number;
+  fromDay: number;
+  toDay: number;
+  label: string;
+  instruction: string;
+  sortOrder: number;
+};
+type Plan = {
+  id: number;
+  artistId: string;
+  name: string;
+  totalDays: number;
+  isDefault: number | null;
+  createdAt: string | null;
+  phases: PlanPhase[];
+};
 
 /**
- * Auto-create the default 5-phase aftercare template for an artist.
- * Called lazily when a client views aftercare and no template exists.
+ * The plan a sitting follows: the template saved on it, else the artist's default, else the standard
+ * plan made up in memory (id 0; nothing is written, so a client's read never creates rows).
  */
-async function seedDefaultTemplate(dbRef: any, artistId: string) {
-  const result = await dbRef.insert(schema.aftercareTemplates).values({
+async function planFor(
+  dbRef: NonNullable<Awaited<ReturnType<typeof db.getDb>>>,
+  appointment: { aftercareTemplateId?: number | null; artistId: string }
+): Promise<Plan> {
+  const withPhases = {
+    phases: {
+      orderBy: (phases: any, { asc }: any) => [asc(phases.sortOrder)],
+    },
+  } as const;
+  let template: Plan | undefined;
+  if (appointment.aftercareTemplateId)
+    template = (await dbRef.query.aftercareTemplates.findFirst({
+      where: eq(schema.aftercareTemplates.id, appointment.aftercareTemplateId),
+      with: withPhases,
+    })) as Plan | undefined;
+  if (!template)
+    template = (await dbRef.query.aftercareTemplates.findFirst({
+      where: and(
+        eq(schema.aftercareTemplates.artistId, appointment.artistId),
+        eq(schema.aftercareTemplates.isDefault, 1)
+      ),
+      with: withPhases,
+    })) as Plan | undefined;
+  if (!template) return defaultPlan(appointment.artistId);
+  return {
+    ...template,
+    phases: (template.phases ?? []).map(phase => ({
+      ...phase,
+      sortOrder: phase.sortOrder ?? 0,
+    })),
+  };
+}
+
+/** The standard plan (shared/healingDay.ts), in memory, for an artist who has none saved. */
+export function defaultPlan(artistId: string): Plan {
+  return {
+    id: 0,
     artistId,
     name: "Default",
-    totalDays: 42,
+    totalDays: STANDARD_PLAN_DAYS,
     isDefault: 1,
-  });
-  const templateId = Number(result[0].insertId);
-
-  for (const phase of DEFAULT_PHASES) {
-    await dbRef.insert(schema.aftercarePhases).values({
-      templateId,
-      ...phase,
-    });
-  }
-
-  // Return the freshly created template with phases
-  return dbRef.query.aftercareTemplates.findFirst({
-    where: eq(schema.aftercareTemplates.id, templateId),
-    with: {
-      phases: {
-        orderBy: (phases: any, { asc }: any) => [asc(phases.sortOrder)],
-      },
-    },
-  });
+    createdAt: null,
+    phases: STANDARD_PLAN_PHASES.map(phase => ({ ...phase })),
+  };
 }

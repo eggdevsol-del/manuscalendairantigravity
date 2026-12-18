@@ -166,7 +166,7 @@ export default function Waitlist() {
             <dl className="v3-facts">
               <div>
                 <dt>Session estimate</dt>
-                <dd>{money(row.estimateCents)} AUD</dd>
+                <dd>{money(row.estimateCents)}</dd>
               </div>
               <div>
                 <dt>Deposit</dt>

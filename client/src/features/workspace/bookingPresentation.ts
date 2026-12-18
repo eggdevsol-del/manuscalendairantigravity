@@ -1,3 +1,5 @@
+import { formatAud } from "@/app-v3/flow/money";
+
 /** Shared display rules. Money stays in cents; server timestamps are UTC. */
 export function instant(value: string | Date): Date {
   if (value instanceof Date) return value;
@@ -6,12 +8,19 @@ export function instant(value: string | Date): Date {
     /[zZ]$|[+-]\d{2}:\d{2}$/.test(normalized) ? normalized : normalized + "Z"
   );
 }
+/** The letters another currency is written with; anything else is its ISO code and a space. */
+const OTHER_DOLLARS: Record<string, string> = { NZD: "NZ$", USD: "US$" };
+/**
+ * Cents as money, always with its currency letters: "A$150.51", the way the Flow screens write it
+ * (flow/money formatAud). Payments are taken in Australian dollars only; another currency an older
+ * record may carry is written with its own letters ("NZ$40.00"), never as a bare "$".
+ */
 export function money(cents: number, currency = "AUD") {
-  return new Intl.NumberFormat("en-AU", {
-    style: "currency",
-    currency,
-    currencyDisplay: "narrowSymbol",
-  }).format(cents / 100);
+  const code = (currency || "AUD").toUpperCase();
+  const aud = formatAud(Math.round(cents));
+  if (code === "AUD") return aud;
+  const letters = OTHER_DOLLARS[code] ?? `${code} `;
+  return aud.replace("A$", letters);
 }
 export function bookingDate(
   value: string | Date,

@@ -60,7 +60,7 @@ export function Operations() {
                   <Panel key={plan.id}>
                     <Row
                       title={`Plan #${plan.id}`}
-                      detail={`Deposit ${money(plan.totalCents)} AUD`}
+                      detail={`Deposit ${money(plan.totalCents)}`}
                     />
                     <Action
                       disabled={check.isPending}
