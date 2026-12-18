@@ -122,6 +122,28 @@ try {
   );
   if (!openBalanceAfter.length)
     throw new Error("Open balance payment column is missing.");
+  // Server batch 1 (server/migrations/20261219-*.sql): when a sitting's forms were last reminded,
+  // and indexes for free times, the pending board, lapsed payment links and payment history paging.
+  const [formsReminded] = await db.query(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='appointments' AND COLUMN_NAME='formsRemindedAt'"
+  );
+  if (!formsReminded.length)
+    await db.query("ALTER TABLE appointments ADD COLUMN formsRemindedAt DATETIME NULL");
+  const batchOneIndexes = [
+    ["sessionPlanItems", "spi_starts_idx", "(startsAt)"],
+    ["reschedule_requests", "reschedule_window_idx", "(artistId, status, startsAt)"],
+    ["sessionPlans", "sp_artist_status", "(artistId, status)"],
+    ["payment_requests", "pr_status_expires_idx", "(status, expiresAt)"],
+    ["payment_ledger", "ledger_artist_created_idx", "(artistId, createdAt, id)"],
+  ];
+  for (const [table, index, columns] of batchOneIndexes) {
+    const [found] = await db.query(
+      "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?",
+      [table, index]
+    );
+    if (!found.length)
+      await db.query(`ALTER TABLE \`${table}\` ADD INDEX \`${index}\` ${columns}`);
+  }
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );
