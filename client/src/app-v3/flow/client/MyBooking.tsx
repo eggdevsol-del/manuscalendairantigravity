@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { useArtistWallpaper } from "../../design/wallpaper";
 import { messagePreview } from "../../data/messagePresentation";
 import {
   SessionPlanCheckoutSheet,
@@ -299,6 +300,9 @@ export function MyBooking() {
     { artistId: artistId ?? "" },
     { enabled: !!artistId }
   );
+  // the artist's wallpaper while their booking is open, only when they share it; the client's own
+  // comes back on leaving
+  useArtistWallpaper(artistId ? settings.data?.wallpaper : null);
 
   const [open, setOpen] = useState<string | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);

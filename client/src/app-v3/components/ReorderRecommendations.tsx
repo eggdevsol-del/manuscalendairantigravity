@@ -34,8 +34,14 @@ export function ReorderRecommendations({
             {r.due
               ? "Suggested now"
               : `Suggested ${new Date(r.dueAt).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}`}{" "}
-            · about every {r.intervalDays} days, based on {r.sampleOrders} paid
-            orders.
+            ·{" "}
+            {r.basis === "chair_hours" && r.coverHours
+              ? `going by the ${r.coverHours} chair hours your ${r.coverFrom === "learned" ? "orders last" : "usual order lasts"}`
+              : `about every ${r.intervalDays} days, based on ${r.sampleOrders} paid orders`}
+            {r.bookedHours14 != null
+              ? ` · ${Math.round(r.bookedHours14)} chair ${Math.round(r.bookedHours14) === 1 ? "hour" : "hours"} booked in the next 2 weeks`
+              : ""}
+            .
           </p>
           <p className="v3-muted">
             Review your stock first. Current prices and availability are checked

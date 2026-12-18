@@ -43,16 +43,21 @@ import {
   orderAgainLines,
   orderInFlight,
   plural,
+  rhythmLine,
   stockCap,
   subtotalOf,
   suppliesFigure,
   supplyMoney,
+  trayIsUsual,
   trayLines,
+  usualReorder,
   type SupplyFigure,
   type SupplyOrder,
   type SupplyProduct,
   type SupplyVariant,
+  type UsualItem,
 } from "../flow/supplies";
+import { UsualCard } from "../flow/supplies/cards";
 import "../flow/supplies/supplies.css";
 
 export default function Supplies() {
@@ -505,6 +510,13 @@ function Catalogue({ id }: { id: number }) {
   const create = trpc.supplierOrders.createSupplierCheckout.useMutation();
   const [created, setCreated] = useState<Created | null>(null);
   const [checkout, setCheckout] = useState(false);
+  // lane b10-supplies-usual: the usual order saved on the artist's account, and which slide opened checkout
+  const usualQuery = trpc.supplierOrders.getUsualOrder.useQuery({
+    supplierId: id,
+  });
+  const saveUsual = trpc.supplierOrders.setUsualOrder.useMutation();
+  const usualSlide = useRef<SlideBarHandle>(null);
+  const [checkoutFrom, setCheckoutFrom] = useState<"tray" | "usual">("tray");
 
   const mine = newest(
     ((orders.data || []) as SupplyOrder[]).filter(o => o.supplierId === id)
@@ -521,6 +533,8 @@ function Catalogue({ id }: { id: number }) {
       )
     : null;
   const usual = rhythm.data?.find(r => r.supplierId === id) ?? null;
+  const usualItems = (usualQuery.data?.items ?? []) as UsualItem[];
+  const usualCover = usualQuery.data?.coverHours ?? null;
   const flight = orderInFlight(mine, id, now, closed);
 
   const lines =
@@ -575,6 +589,66 @@ function Catalogue({ id }: { id: number }) {
     );
     if (added) toTray();
     else toast("Everything from that order is already in your tray");
+  };
+
+  /** Saves the usual order (the whole set), then reads it and the reorder date back. */
+  const storeUsual = async (
+    items: { variantId: number; quantity: number }[],
+    coverHours: number | null | undefined,
+    done: string
+  ) => {
+    try {
+      await saveUsual.mutateAsync({
+        supplierId: id,
+        items,
+        ...(coverHours === undefined ? {} : { coverHours }),
+      });
+      void usualQuery.refetch();
+      void rhythm.refetch();
+      toast(done, { icon: "check" });
+      return true;
+    } catch (error) {
+      toast(
+        error instanceof Error && error.message
+          ? error.message
+          : "Your usual order couldn’t be saved. Try again.",
+        { tone: "attention" }
+      );
+      return false;
+    }
+  };
+  /** Opens checkout for the tray or the usual order: stock and prices are checked by the server. */
+  const openCheckout = async (
+    from: "tray" | "usual",
+    items: { productId: number; variantId: number; quantity: number }[],
+    shippingRateName?: string
+  ) => {
+    try {
+      const data = await create.mutateAsync({
+        supplierId: id,
+        items,
+        shippingRateName,
+      });
+      setCheckoutFrom(from);
+      setCreated(data);
+      return { ok: true } as const;
+    } catch (error) {
+      // Stock or delivery moved since the tray loaded: show today's, and say what changed.
+      const code = (error as { data?: { code?: string } } | null)?.data?.code;
+      if (code === "CONFLICT") {
+        setShipping(null);
+        void rates.refetch();
+        void query.refetch();
+        if (from === "usual") void usualQuery.refetch();
+      }
+      return {
+        ok: false,
+        error:
+          error instanceof Error && error.message
+            ? error.message
+            : "Checkout couldn’t open. Try again.",
+      } as const;
+    }
   };
 
   // A link from an order (?reorder=12) fills the tray from it once, where stock allows.
@@ -696,40 +770,70 @@ function Catalogue({ id }: { id: number }) {
               const product = products.find(p => p.id === productId);
               if (product) setSelected({ product, variantId });
             }}
-            onCheckout={async shippingRateName => {
-              try {
-                const data = await create.mutateAsync({
-                  supplierId: id,
-                  items: inOrder.map(({ productId, variantId, quantity }) => ({
-                    productId,
-                    variantId,
-                    quantity,
-                  })),
-                  shippingRateName,
-                });
-                setCreated(data);
-                return { ok: true };
-              } catch (error) {
-                // Stock or delivery moved since the tray loaded: show today's, and say what changed.
-                const code = (error as { data?: { code?: string } } | null)
-                  ?.data?.code;
-                if (code === "CONFLICT") {
-                  setShipping(null);
-                  void rates.refetch();
-                  void query.refetch();
-                }
-                return {
-                  ok: false,
-                  error:
-                    error instanceof Error && error.message
-                      ? error.message
-                      : "Checkout couldn’t open. Try again.",
-                };
-              }
-            }}
+            onCheckout={shippingRateName =>
+              openCheckout(
+                "tray",
+                inOrder.map(({ productId, variantId, quantity }) => ({
+                  productId,
+                  variantId,
+                  quantity,
+                })),
+                shippingRateName
+              )
+            }
             afterCheckout={() => setCheckout(true)}
+            onMakeUsual={() =>
+              storeUsual(
+                inOrder.map(({ variantId, quantity }) => ({
+                  variantId,
+                  quantity,
+                })),
+                undefined,
+                `Saved as your usual order from ${name}`
+              )
+            }
+            isUsual={trayIsUsual(usualItems, inOrder)}
+            savingUsual={saveUsual.isPending}
           />
         </div>
+      ) : null}
+
+      {usualItems.length && supplier.data ? (
+        <UsualCard
+          ref={usualSlide}
+          supplierName={name}
+          currency={currency}
+          items={usualItems}
+          coverHours={usualCover}
+          rhythm={usual}
+          now={now}
+          saving={saveUsual.isPending}
+          onCoverHours={hours =>
+            storeUsual(
+              usualItems.map(({ variantId, quantity }) => ({
+                variantId,
+                quantity,
+              })),
+              hours,
+              hours
+                ? `Your usual order lasts about ${plural(hours, "chair hour")}`
+                : "The reorder date goes by your calendar and paid orders again"
+            )
+          }
+          onReorder={() =>
+            openCheckout(
+              "usual",
+              usualReorder(usualItems).lines.map(
+                ({ productId, variantId, quantity }) => ({
+                  productId,
+                  variantId,
+                  quantity,
+                })
+              )
+            )
+          }
+          afterReorder={() => setCheckout(true)}
+        />
       ) : null}
 
       {againShown && last ? (
@@ -748,6 +852,7 @@ function Catalogue({ id }: { id: number }) {
           supplierName={name}
           inTray={inTrayOf}
           onOpen={product => setSelected({ product, variantId: null })}
+          rhythmText={rhythmLine(usual, now)}
         />
       ) : null}
 
@@ -805,16 +910,21 @@ function Catalogue({ id }: { id: number }) {
             setCheckout(false);
             setCreated(null);
             slide.current?.reset();
+            usualSlide.current?.reset();
           }}
           onConfirmed={() => {
+            // a reorder of the usual leaves the tray as it was
+            if (checkoutFrom === "usual") return;
             setQuantities({});
             setTraySource(null);
           }}
           onPaid={() => {
             setCheckout(false);
             setCreated(null);
-            setQuantities({});
+            if (checkoutFrom === "tray") setQuantities({});
             slide.current?.reset();
+            usualSlide.current?.reset();
+            void rhythm.refetch();
           }}
         />
       ) : null}

@@ -1,8 +1,73 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WALLPAPERS, getWallpaper } from "../../design/wallpaper";
+import {
+  WALLPAPERS,
+  applyArtistWallpaper,
+  getWallpaper,
+} from "../../design/wallpaper";
 import { AppearanceCard } from "./AppearanceCard";
 import { SAVED_TICK_MS } from "./SavedTick";
+import { SAVE_SOON_MS } from "./useSerialSave";
+
+const mocks = vi.hoisted(() => ({
+  role: "client" as string | null,
+  settings: undefined as Record<string, unknown> | undefined,
+  mutate: vi.fn(),
+  setData: vi.fn(),
+  invalidate: vi.fn(),
+  asked: [] as { name: string; enabled: unknown }[],
+}));
+vi.mock("@/_core/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: mocks.role ? { id: "me", role: mocks.role, name: "Mika" } : null,
+  }),
+}));
+vi.mock("@/lib/trpc", () => {
+  const node = (path: string[]): any =>
+    new Proxy(() => undefined, {
+      get: (_target, key: string) => {
+        const name = path.join(".");
+        if (key === "useQuery")
+          return (_input: unknown, options: { enabled?: boolean } = {}) => {
+            mocks.asked.push({ name, enabled: options.enabled });
+            return {
+              data: options.enabled === false ? undefined : mocks.settings,
+              isFetched: true,
+            };
+          };
+        if (key === "useMutation")
+          return () => ({
+            mutateAsync: (input: unknown) => mocks.mutate(name, input),
+            isPending: false,
+          });
+        if (key === "useUtils") return () => node([]);
+        if (key === "setData")
+          return (input: unknown, update: (old: unknown) => unknown) =>
+            mocks.setData(name, update({ id: 1 }));
+        if (key === "invalidate")
+          return () => {
+            mocks.invalidate(name);
+            return Promise.resolve();
+          };
+        if (key === "then") return undefined;
+        return node([...path, key]);
+      },
+    });
+  return { trpc: node([]) };
+});
+
+const saves = () =>
+  mocks.mutate.mock.calls.filter(([name]) => name === "artistSettings.upsert");
+
+beforeEach(() => {
+  mocks.role = "client";
+  mocks.settings = undefined;
+  mocks.asked = [];
+  mocks.mutate.mockReset();
+  mocks.mutate.mockResolvedValue({});
+  mocks.setData.mockReset();
+  mocks.invalidate.mockReset();
+});
 
 describe("AppearanceCard", () => {
   beforeEach(() => {
@@ -77,13 +142,23 @@ describe("AppearanceCard", () => {
     expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
   });
 
-  it("marks the wallpaper on screen, and keeps it when that one is tapped", () => {
-    localStorage.setItem("tattoi-wallpaper", "ocean");
-    document.documentElement.dataset.wall = "forest";
-    render(<AppearanceCard />);
-    expect(screen.getByRole("radio", { name: "Forest" })).toBeChecked();
-    fireEvent.click(screen.getByRole("radio", { name: "Forest" }));
-    expect(getWallpaper()).toBe("forest");
+  it("marks this device's choice, not an artist's wallpaper still on screen", () => {
+    localStorage.setItem("tattoi-wallpaper", "violet");
+    // leaving an artist's booking puts the client's own back only after the next screen has drawn
+    const restore = applyArtistWallpaper("ocean");
+    try {
+      render(<AppearanceCard />);
+      expect(document.documentElement.dataset.wall).toBe("ocean");
+      expect(screen.getByRole("radio", { name: "Midnight" })).toBeChecked();
+      expect(screen.getByRole("radio", { name: "Ocean" })).not.toBeChecked();
+      expect(
+        screen.getAllByRole("radio").filter(r => r.tabIndex === 0)
+      ).toEqual([screen.getByRole("radio", { name: "Midnight" })]);
+    } finally {
+      restore();
+    }
+    expect(document.documentElement.dataset.wall).toBe("violet");
+    expect(screen.getByRole("radio", { name: "Midnight" })).toBeChecked();
   });
 
   it("is one tab stop, and the arrow keys choose", () => {
@@ -97,5 +172,182 @@ describe("AppearanceCard", () => {
     expect(getWallpaper()).toBe("white");
     fireEvent.keyDown(radios[7], { key: "ArrowRight" });
     expect(getWallpaper()).toBe("violet");
+  });
+});
+
+describe("AppearanceCard for a client", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    delete document.documentElement.dataset.wall;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps the choice on this device only and offers no sharing", async () => {
+    render(<AppearanceCard />);
+    expect(
+      screen.queryByRole("switch", { name: "Show my wallpaper to my clients" })
+    ).toBeNull();
+    expect(
+      mocks.asked.find(a => a.name === "artistSettings.get")?.enabled
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "Ocean" }));
+    await act(async () => {
+      vi.advanceTimersByTime(SAVE_SOON_MS);
+    });
+    expect(getWallpaper()).toBe("ocean");
+    expect(saves()).toEqual([]);
+  });
+});
+
+describe("AppearanceCard for an artist", () => {
+  const share = () =>
+    screen.getByRole("switch", { name: "Show my wallpaper to my clients" });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    delete document.documentElement.dataset.wall;
+    mocks.role = "artist";
+    mocks.settings = { wallpaper: null, shareWallpaper: 0 };
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("saves the choice with the settings after a pause, only the newest", async () => {
+    render(<AppearanceCard />);
+    fireEvent.click(screen.getByRole("radio", { name: "Ocean" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Forest" }));
+    expect(getWallpaper()).toBe("forest");
+    expect(saves()).toEqual([]);
+    await act(async () => {
+      vi.advanceTimersByTime(SAVE_SOON_MS);
+    });
+    expect(saves()).toEqual([
+      ["artistSettings.upsert", { wallpaper: "forest" }],
+    ]);
+    expect(mocks.setData).toHaveBeenCalledWith(
+      "artistSettings.get",
+      expect.objectContaining({ wallpaper: "forest" })
+    );
+    // kept by the server, so the next start may take the saved one again
+    expect(localStorage.getItem("tattoi-wallpaper-unsynced")).toBeNull();
+  });
+
+  it("sends what is waiting when the card goes away", async () => {
+    const { unmount } = render(<AppearanceCard />);
+    fireEvent.click(screen.getByRole("radio", { name: "Rose" }));
+    unmount();
+    await act(async () => {});
+    expect(saves()).toEqual([["artistSettings.upsert", { wallpaper: "rose" }]]);
+  });
+
+  it("stops saving once the card goes away", async () => {
+    const { unmount } = render(<AppearanceCard />);
+    unmount();
+    const { setWallpaper } = await import("../../design/wallpaper");
+    setWallpaper("dawn");
+    await act(async () => {
+      vi.advanceTimersByTime(SAVE_SOON_MS);
+    });
+    expect(saves()).toEqual([]);
+  });
+
+  it("says when the choice did not reach the other devices, and keeps it here", async () => {
+    mocks.mutate.mockRejectedValue(new Error("offline"));
+    render(<AppearanceCard />);
+    fireEvent.click(screen.getByRole("radio", { name: "White" }));
+    await act(async () => {
+      vi.advanceTimersByTime(SAVE_SOON_MS);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Saved on this device, but it did not reach your other devices."
+    );
+    expect(getWallpaper()).toBe("white");
+    // still waiting to reach the server, so the next start keeps it and sends it again
+    expect(
+      JSON.parse(localStorage.getItem("tattoi-wallpaper-unsynced")!)
+    ).toMatchObject({ id: "white" });
+    mocks.mutate.mockResolvedValue({});
+    fireEvent.click(screen.getByRole("radio", { name: "Ocean" }));
+    await act(async () => {
+      vi.advanceTimersByTime(SAVE_SOON_MS);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("is off by default and says the wallpaper stays on the artist's devices", () => {
+    render(<AppearanceCard />);
+    expect(share()).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(
+        "Off: your wallpaper stays on your devices. Clients see their own."
+      )
+    ).toBeInTheDocument();
+    expect(saves()).toEqual([]);
+  });
+
+  it("waits for the settings before it can be turned on", () => {
+    mocks.settings = undefined;
+    render(<AppearanceCard />);
+    expect(share()).toBeDisabled();
+  });
+
+  it("turns on with the wallpaper on screen when none is saved yet", async () => {
+    localStorage.setItem("tattoi-wallpaper", "sunset");
+    // an earlier save of it that never reached the server
+    localStorage.setItem(
+      "tattoi-wallpaper-unsynced",
+      JSON.stringify({ id: "sunset", user: null })
+    );
+    render(<AppearanceCard />);
+    await act(async () => {
+      fireEvent.click(share());
+    });
+    expect(saves()).toEqual([
+      ["artistSettings.upsert", { shareWallpaper: true, wallpaper: "sunset" }],
+    ]);
+    expect(localStorage.getItem("tattoi-wallpaper-unsynced")).toBeNull();
+    expect(mocks.setData).toHaveBeenCalledWith(
+      "artistSettings.get",
+      expect.objectContaining({ shareWallpaper: 1, wallpaper: "sunset" })
+    );
+    expect(mocks.invalidate).toHaveBeenCalledWith("feed");
+  });
+
+  it("turns on with only the switch when a wallpaper is saved", async () => {
+    mocks.settings = { wallpaper: "ocean", shareWallpaper: 0 };
+    render(<AppearanceCard />);
+    await act(async () => {
+      fireEvent.click(share());
+    });
+    expect(saves()).toEqual([
+      ["artistSettings.upsert", { shareWallpaper: true }],
+    ]);
+  });
+
+  it("shows the saved choice and what clients see, and turns off", async () => {
+    mocks.settings = { wallpaper: "ocean", shareWallpaper: 1 };
+    render(<AppearanceCard />);
+    expect(share()).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText(/^Your clients see Ocean on their booking/)
+    ).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(share());
+    });
+    expect(saves()).toEqual([
+      ["artistSettings.upsert", { shareWallpaper: false }],
+    ]);
+  });
+
+  it("puts the switch back and says so when saving fails", async () => {
+    mocks.mutate.mockRejectedValue(new Error("offline"));
+    render(<AppearanceCard />);
+    await act(async () => {
+      fireEvent.click(share());
+    });
+    expect(share()).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Showing your wallpaper did not save. Try again."
+    );
   });
 });

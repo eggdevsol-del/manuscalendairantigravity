@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   found: vi.fn(),
   tier: vi.fn(),
+  shareStudio: vi.fn(),
   users: [] as Record<string, unknown>[],
   portfolio: [] as Record<string, unknown>[],
 }));
@@ -25,6 +26,9 @@ vi.mock("../services/paymentEntitlements", () => ({
   effectivePaymentTier: mocks.tier,
 }));
 vi.mock("../services/core", () => ({ getDb: async () => null }));
+vi.mock("../services/userService", () => ({
+  shareStudio: mocks.shareStudio,
+}));
 
 import { feedRouter } from "./feed";
 
@@ -65,6 +69,7 @@ const open = (patch: Record<string, unknown> = {}) => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.tier.mockResolvedValue("pro");
+  mocks.shareStudio.mockResolvedValue(false);
   mocks.users = [
     { id: "artist", name: "Mia R", avatar: null, city: "Melbourne", bio: "" },
   ];
@@ -141,5 +146,84 @@ describe("the public artist page: prices and studio", () => {
     await expect(
       visitor().getPublicArtistProfile({ slug: "nobody" })
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});
+
+describe("the public artist page: wallpaper", () => {
+  const as = (id: string) =>
+    feedRouter.createCaller({
+      user: { id, role: id === "artist" ? "artist" : "client" },
+      req: {},
+      res: {},
+    } as any);
+  const page = (
+    patch: Record<string, unknown>,
+    caller = visitor()
+  ): Promise<{ wallpaper?: string | null }> => {
+    mocks.found.mockResolvedValue({ settings: settings(patch), movedTo: null });
+    return caller.getPublicArtistProfile({ slug: "mia" });
+  };
+
+  it("sends none until the artist shares it", async () => {
+    expect((await page({ wallpaper: "ocean" })).wallpaper).toBeNull();
+    expect(
+      (await page({ wallpaper: "ocean", shareWallpaper: 0 }, as("sam")))
+        .wallpaper
+    ).toBeNull();
+    expect((await page({})).wallpaper).toBeNull();
+  });
+
+  it("follows the share switch", async () => {
+    expect(
+      (await page({ wallpaper: "ocean", shareWallpaper: 1 })).wallpaper
+    ).toBe("ocean");
+    expect(
+      (await page({ wallpaper: "ocean", shareWallpaper: 1 }, as("sam")))
+        .wallpaper
+    ).toBe("ocean");
+    expect(
+      (await page({ wallpaper: null, shareWallpaper: 1 })).wallpaper
+    ).toBeNull();
+    for (const flag of [null, undefined, "1", true, 2])
+      expect(
+        (await page({ wallpaper: "ocean", shareWallpaper: flag })).wallpaper
+      ).toBeNull();
+  });
+
+  it("never passes on a stored value that is not a wallpaper", async () => {
+    expect(
+      (await page({ wallpaper: "<b>x</b>", shareWallpaper: 1 })).wallpaper
+    ).toBeNull();
+    expect(
+      (await page({ wallpaper: "<b>x</b>" }, as("artist"))).wallpaper
+    ).toBeNull();
+  });
+
+  it("shows the artist their own, shared or not, without asking about a studio", async () => {
+    expect((await page({ wallpaper: "ocean" }, as("artist"))).wallpaper).toBe(
+      "ocean"
+    );
+    expect(mocks.shareStudio).not.toHaveBeenCalled();
+  });
+
+  it("shows a member of the same studio the saved one", async () => {
+    mocks.shareStudio.mockResolvedValue(true);
+    expect((await page({ wallpaper: "ocean" }, as("kai"))).wallpaper).toBe(
+      "ocean"
+    );
+    expect(mocks.shareStudio).toHaveBeenCalledWith(fakeDb, "kai", "artist");
+  });
+
+  it("asks about a studio only for a signed-in viewer with something to show", async () => {
+    await page({ wallpaper: "ocean" });
+    await page({ wallpaper: null }, as("kai"));
+    await page({ wallpaper: "ocean", shareWallpaper: 1 }, as("kai"));
+    expect(mocks.shareStudio).not.toHaveBeenCalled();
+  });
+
+  it("sends none, and still answers, when the studio lookup fails", async () => {
+    mocks.shareStudio.mockRejectedValue(new Error("lost connection"));
+    const result = await page({ wallpaper: "ocean" }, as("kai"));
+    expect(result.wallpaper).toBeNull();
   });
 });

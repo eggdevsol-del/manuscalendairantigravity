@@ -606,6 +606,34 @@ describe("deleteAccount", () => {
       ]);
     });
 
+    // lane b10-supplies-usual
+    it("removes the artist's saved usual supply orders, and only theirs", async () => {
+      fixture.user = person("artist");
+      await deleteAccount(u);
+      expect(DELETED_TABLES).toEqual(
+        expect.arrayContaining([
+          schema.supplierUsualOrders,
+          schema.supplierUsualItems,
+        ])
+      );
+      for (const table of [
+        schema.supplierUsualItems,
+        schema.supplierUsualOrders,
+      ])
+        expect(writesTo(table)).toEqual([
+          {
+            op: "delete",
+            table,
+            where: {
+              sql: `${col((table as typeof schema.supplierUsualItems).artistId)} = ?`,
+              params: [u],
+            },
+          },
+        ]);
+      // the paid supply orders themselves are tax records and stay
+      expect(writesTo(schema.supplierOrders)).toEqual([]);
+    });
+
     it("leaves the artist's procedure log as it is", async () => {
       await deleteAccount(u);
       expect(writesTo(schema.procedureLogs)).toEqual([]);

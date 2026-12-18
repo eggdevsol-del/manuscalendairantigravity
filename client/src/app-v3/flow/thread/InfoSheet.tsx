@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { MESSAGING_BLOCKED } from "@shared/safety";
 import { trpc } from "@/lib/trpc";
+import { useArtistWallpaper } from "../../design/wallpaper";
 import { Button, Card, Row, StatusDot } from "../controls";
 import { Icon, type IconName } from "../icons";
 import { AvatarOrb } from "../Ring";
@@ -46,6 +47,19 @@ function Lead({ icon }: { icon: IconName }) {
       <Icon name={icon} size={20} />
     </span>
   );
+}
+
+/**
+ * The artist's wallpaper while a client has this sheet open, only when the artist shares it
+ * (artistSettings.getPublicByArtistId answers null otherwise); the client's own comes back on close.
+ */
+function ArtistWallpaper({ artistId }: { artistId: string }) {
+  const settings = trpc.artistSettings.getPublicByArtistId.useQuery(
+    { artistId },
+    { staleTime: 60_000 }
+  );
+  useArtistWallpaper(settings.data?.wallpaper);
+  return null;
 }
 
 /**
@@ -132,6 +146,9 @@ export function InfoSheet(props: InfoSheetProps) {
       bare
       label="About this conversation"
     >
+      {open && side === "client" && otherUserId ? (
+        <ArtistWallpaper artistId={otherUserId} />
+      ) : null}
       <div className="tf-thr-info">
         <div className="tf-thr-info-head">
           <AvatarOrb name={name} src={avatar} size={64} />

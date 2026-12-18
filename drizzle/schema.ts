@@ -245,6 +245,12 @@ export const artistSettings = mysqlTable(
     // keeps today's behaviour, where the artist tells the supplier themselves or taps to send it
     emailSupplierOrders: tinyint().notNull().default(0),
     // end lane b9-supplier-fulfilment
+    // lane b10-wallpaper (server/migrations/20261224-artist-wallpaper.sql): the artist's wallpaper, one of
+    // WALLPAPER_IDS in shared/wallpapers.ts, synced across their devices (NULL: each device keeps its own
+    // choice, as before). shareWallpaper 1 shows it to their clients; 0 (the default) keeps it to themselves
+    wallpaper: varchar({ length: 20 }),
+    shareWallpaper: tinyint().notNull().default(0),
+    // end lane b10-wallpaper
   },
   table => [unique("artistSettings_publicSlug_unique").on(table.publicSlug)]
 );
@@ -3481,3 +3487,46 @@ export const aftercareCheckins = mysqlTable(
 
 export type SelectAftercareCheckin = InferSelectModel<typeof aftercareCheckins>;
 // end lane b9-aftercare
+
+// lane b10-supplies-usual (server/migrations/20261224-supplier-usual.sql): an artist's usual order with
+// one supplier, saved only when they tap "Make this my usual". coverHours is how many chair hours it
+// lasts; null keeps due dates learned from paid orders. Preferences only: reordering still opens
+// checkout, nothing is charged from here. Both tables go with the artist's account.
+export const supplierUsualOrders = mysqlTable(
+  "supplier_usual_orders",
+  {
+    artistId: varchar({ length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    supplierId: int()
+      .notNull()
+      .references(() => suppliers.id, { onDelete: "cascade" }),
+    coverHours: int(),
+    updatedAt: timestamp().defaultNow().onUpdateNow(),
+  },
+  t => [primaryKey({ columns: [t.artistId, t.supplierId] })]
+);
+
+export const supplierUsualItems = mysqlTable(
+  "supplier_usual_items",
+  {
+    id: int().autoincrement().primaryKey(),
+    artistId: varchar({ length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    supplierId: int().notNull(),
+    variantId: int()
+      .notNull()
+      .references(() => supplierProductVariants.id, { onDelete: "cascade" }),
+    quantity: int().notNull(),
+  },
+  t => [unique("usual_item_unique").on(t.artistId, t.supplierId, t.variantId)]
+);
+
+export type SelectSupplierUsualOrder = InferSelectModel<
+  typeof supplierUsualOrders
+>;
+export type SelectSupplierUsualItem = InferSelectModel<
+  typeof supplierUsualItems
+>;
+// end lane b10-supplies-usual

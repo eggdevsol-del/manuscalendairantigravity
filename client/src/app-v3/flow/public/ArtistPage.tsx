@@ -6,6 +6,7 @@ import { trpc } from "@/lib/trpc";
 import { isNativeApp } from "@/lib/platform";
 import { ReportDialog } from "../../components/ReportDialog";
 import { landingFor } from "../../design/primitives";
+import { useArtistWallpaper, type WallpaperId } from "../../design/wallpaper";
 import { Button, Card, Row, StatusLine, Steps } from "../controls";
 import { FlowScreen, TopBar } from "../FlowScreen";
 import { Icon, type IconName } from "../icons";
@@ -56,6 +57,8 @@ export interface PublicArtistProfile {
   portfolio: WorkItem[];
   /** Set when the page was opened by a link name the artist moved away from: their link now. */
   movedTo?: string | null;
+  /** The artist's wallpaper, sent only when they share it with clients (or to the artist themselves). */
+  wallpaper?: WallpaperId | null;
 }
 
 /** The address with its last part (the old link name) swapped for the artist's link now. */
@@ -216,6 +219,8 @@ export function ArtistPage({
 }) {
   const [location, navigate] = useLocation();
   const utils = trpc.useUtils();
+  // the page wears the artist's wallpaper when they share it; the visitor's own comes back on leaving
+  useArtistWallpaper(artist.wallpaper);
   // an old link name: the address follows the artist to their link now, without a new history entry.
   // The page loaded for the old name is first given to the new one, so the host's query for the new
   // address already has it: the page (and a request sheet already open) stays up, with no reload.

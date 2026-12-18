@@ -1,4 +1,8 @@
-import { supplierRecommendations } from "../domain/supplierRecommendations";
+import {
+  oldestRelevantOrderAt,
+  supplierRecommendations,
+  type ReorderSitting,
+} from "../domain/supplierRecommendations";
 import {
   validateSupplierItem,
   resolveSupplierShipping,
@@ -25,7 +29,7 @@ import {
   sendOrderToSupplier,
 } from "../services/supplierFulfilment";
 import { getDb } from "../db";
-import { eq, and, desc, gte, inArray, isNull } from "drizzle-orm";
+import { eq, and, asc, desc, gte, inArray, isNull, lt } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { calculateTransactionFees, resolvePaymentTier } from "../domain/fees";
 import {
@@ -48,10 +52,134 @@ export const supplierOrdersRouter = router({
       with: { supplier: true, items: true },
       orderBy: [desc(schema.supplierOrders.createdAt)],
     });
-    return supplierRecommendations(
-      orders.filter(order => order.supplier?.isActive !== 0)
-    );
+    const active = orders.filter(order => order.supplier?.isActive !== 0);
+    const now = new Date();
+    // lane b10-supplies-usual: due dates from chair hours, where the usual order says how many it
+    // covers or two paid orders teach it. Without paid orders there is nothing to suggest.
+    const from = oldestRelevantOrderAt(active, now);
+    if (!from) return supplierRecommendations(active, now);
+    const [usual, sittings] = await Promise.all([
+      db
+        .select({
+          supplierId: schema.supplierUsualOrders.supplierId,
+          coverHours: schema.supplierUsualOrders.coverHours,
+        })
+        .from(schema.supplierUsualOrders)
+        .where(eq(schema.supplierUsualOrders.artistId, ctx.user.id)),
+      loadChairSittings(db, ctx.user.id, from, now),
+    ]);
+    return supplierRecommendations(active, now, {
+      coverHoursBySupplier: Object.fromEntries(
+        usual.map(u => [u.supplierId, u.coverHours])
+      ),
+      sittings,
+    });
   }),
+
+  /**
+   * The artist's usual order with one supplier, priced and stocked from today's catalogue. Items that
+   * are out of stock (or whose supplier stopped selling) are flagged, not dropped. Empty until saved.
+   */
+  getUsualOrder: artistProcedure
+    .input(z.object({ supplierId: z.number().int().positive() }))
+    .query(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database connection failed");
+      const [header, rows, supplier] = await Promise.all([
+        db
+          .select({ coverHours: schema.supplierUsualOrders.coverHours })
+          .from(schema.supplierUsualOrders)
+          .where(
+            and(
+              eq(schema.supplierUsualOrders.artistId, ctx.user.id),
+              eq(schema.supplierUsualOrders.supplierId, input.supplierId)
+            )
+          ),
+        db
+          .select({
+            variantId: schema.supplierUsualItems.variantId,
+            quantity: schema.supplierUsualItems.quantity,
+            productId: schema.supplierProducts.id,
+            title: schema.supplierProducts.title,
+            variantTitle: schema.supplierProductVariants.title,
+            priceCents: schema.supplierProductVariants.priceCents,
+            inventoryCount: schema.supplierProductVariants.inventoryCount,
+            stockExact: schema.supplierProductVariants.stockExact,
+          })
+          .from(schema.supplierUsualItems)
+          .innerJoin(
+            schema.supplierProductVariants,
+            eq(
+              schema.supplierProductVariants.id,
+              schema.supplierUsualItems.variantId
+            )
+          )
+          .innerJoin(
+            schema.supplierProducts,
+            eq(
+              schema.supplierProducts.id,
+              schema.supplierProductVariants.supplierProductId
+            )
+          )
+          .where(
+            and(
+              eq(schema.supplierUsualItems.artistId, ctx.user.id),
+              eq(schema.supplierUsualItems.supplierId, input.supplierId),
+              // an option since moved to another supplier's catalogue is not part of this order
+              eq(schema.supplierProducts.supplierId, input.supplierId)
+            )
+          )
+          .orderBy(asc(schema.supplierUsualItems.id)),
+        db.query.suppliers.findFirst({
+          where: eq(schema.suppliers.id, input.supplierId),
+        }),
+      ]);
+      const selling = !!supplier && supplier.isActive !== 0;
+      return {
+        items: rows.map(row => ({
+          variantId: row.variantId,
+          productId: row.productId,
+          title: row.title,
+          variantTitle: row.variantTitle,
+          priceCents: row.priceCents,
+          quantity: row.quantity,
+          available: selling && row.inventoryCount > 0,
+          stockExact: row.stockExact === 1,
+          // the exact count when stockExact, else 1 or 0 for available or not
+          inventoryCount: row.inventoryCount,
+        })),
+        coverHours: header[0]?.coverHours ?? null,
+      };
+    }),
+
+  /**
+   * "Make this my usual": replaces the artist's whole usual order with one supplier. Only options from
+   * that supplier's own catalogue are taken, and only while it sells. coverHours left out keeps the
+   * saved figure; null clears it. Nothing is ordered or charged here.
+   */
+  setUsualOrder: artistProcedure
+    .input(
+      z.object({
+        supplierId: z.number().int().positive(),
+        items: z
+          .array(
+            z.object({
+              variantId: z.number().int().positive(),
+              quantity: z.number().int().min(1).max(10000),
+            })
+          )
+          .max(100)
+          .refine(
+            items =>
+              new Set(items.map(item => item.variantId)).size === items.length,
+            "Combine duplicate variants into one line."
+          ),
+        coverHours: z.number().int().min(1).max(2000).nullable().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(tx => saveUsualOrder(tx, ctx.user.id, input))
+    ),
   /**
    * Get shipping rates for a supplier, filtered by artist's country.
    */
@@ -442,6 +570,145 @@ async function readSupplierOrderStatus(artistId: string, orderId: number) {
 }
 
 const SUPPLIER_GONE = "This supplier is no longer available for new orders.";
+
+/* lane b10-supplies-usual ------------------------------------------------------------------------ */
+export const USUAL_NOT_IN_CATALOGUE =
+  "Some of these items aren’t in this supplier’s catalogue any more. Refresh and try again.";
+
+/** How far ahead booked sittings are read for a due date: further than any order is likely to last. */
+const SITTINGS_AHEAD_MS = 60 * 86400000;
+
+/** A stored UTC datetime as MySQL compares it: "YYYY-MM-DD HH:MM:SS". */
+const sqlUtc = (d: Date) => d.toISOString().slice(0, 19).replace("T", " ");
+/** A stored appointment time (UTC, with or without a zone) as an instant. */
+const instantOf = (value: string | Date) => {
+  if (value instanceof Date) return value.getTime();
+  const text = value.trim();
+  return new Date(
+    /([zZ]|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text.replace(" ", "T")}Z`
+  ).getTime();
+};
+
+/**
+ * The artist's confirmed and completed sittings from `from` to 60 days ahead, with their length in
+ * minutes, for chair-hour due dates. Cancelled, pending and no-show sittings are not read.
+ */
+export async function loadChairSittings(
+  db: any,
+  artistId: string,
+  from: Date,
+  now: Date
+): Promise<ReorderSitting[]> {
+  const rows: { startTime: string; endTime: string; status: string }[] =
+    await db
+      .select({
+        startTime: schema.appointments.startTime,
+        endTime: schema.appointments.endTime,
+        status: schema.appointments.status,
+      })
+      .from(schema.appointments)
+      .where(
+        and(
+          eq(schema.appointments.artistId, artistId),
+          inArray(schema.appointments.status, ["confirmed", "completed"]),
+          gte(schema.appointments.startTime, sqlUtc(from)),
+          lt(
+            schema.appointments.startTime,
+            sqlUtc(new Date(now.getTime() + SITTINGS_AHEAD_MS))
+          )
+        )
+      );
+  return rows.flatMap(row => {
+    const start = instantOf(row.startTime);
+    const minutes = (instantOf(row.endTime) - start) / 60000;
+    return Number.isFinite(start) && minutes > 0
+      ? [{ start, minutes, status: row.status }]
+      : [];
+  });
+}
+
+/**
+ * Replaces the artist's usual order with one supplier, inside the caller's transaction. The header row
+ * is written first, so a second save for the same artist and supplier waits on its lock and the two
+ * replacements never interleave. Refuses (before writing) a supplier that stopped selling, and any
+ * option that is not in that supplier's own catalogue, checked with a join.
+ */
+export async function saveUsualOrder(
+  tx: any,
+  artistId: string,
+  input: {
+    supplierId: number;
+    items: { variantId: number; quantity: number }[];
+    coverHours?: number | null;
+  }
+) {
+  const [supplier]: { id: number; isActive: number }[] = await tx
+    .select({ id: schema.suppliers.id, isActive: schema.suppliers.isActive })
+    .from(schema.suppliers)
+    .where(eq(schema.suppliers.id, input.supplierId));
+  if (!supplier || supplier.isActive === 0)
+    throw new TRPCError({ code: "NOT_FOUND", message: SUPPLIER_GONE });
+
+  const ids = input.items.map(item => item.variantId);
+  if (ids.length) {
+    const owned: { id: number }[] = await tx
+      .select({ id: schema.supplierProductVariants.id })
+      .from(schema.supplierProductVariants)
+      .innerJoin(
+        schema.supplierProducts,
+        eq(
+          schema.supplierProducts.id,
+          schema.supplierProductVariants.supplierProductId
+        )
+      )
+      .where(
+        and(
+          inArray(schema.supplierProductVariants.id, ids),
+          eq(schema.supplierProducts.supplierId, input.supplierId)
+        )
+      );
+    const found = new Set(owned.map(row => row.id));
+    if (ids.some(id => !found.has(id)))
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: USUAL_NOT_IN_CATALOGUE,
+      });
+  }
+
+  const updatedAt = new Date();
+  await tx
+    .insert(schema.supplierUsualOrders)
+    .values({
+      artistId,
+      supplierId: input.supplierId,
+      coverHours: input.coverHours ?? null,
+      updatedAt,
+    })
+    .onDuplicateKeyUpdate({
+      set:
+        input.coverHours === undefined
+          ? { updatedAt }
+          : { coverHours: input.coverHours, updatedAt },
+    });
+  await tx
+    .delete(schema.supplierUsualItems)
+    .where(
+      and(
+        eq(schema.supplierUsualItems.artistId, artistId),
+        eq(schema.supplierUsualItems.supplierId, input.supplierId)
+      )
+    );
+  if (input.items.length)
+    await tx.insert(schema.supplierUsualItems).values(
+      input.items.map(item => ({
+        artistId,
+        supplierId: input.supplierId,
+        variantId: item.variantId,
+        quantity: item.quantity,
+      }))
+    );
+  return { saved: input.items.length };
+}
 
 /** Runs a catalogue or delivery check and turns its refusal into a calm TRPCError. */
 function asCheckoutRefusal<T>(check: () => T): T {

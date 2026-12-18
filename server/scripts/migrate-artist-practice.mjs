@@ -613,6 +613,91 @@ try {
   for (const [table, index] of batchNineIndexes)
     if (!(await indexExists(table, index)))
       throw new Error(`${table}.${index} is missing after the batch 9 migration.`);
+  // Server batch 10, in deploy order: server/migrations/20261224-artist-wallpaper.sql (the artist's
+  // synced wallpaper and their switch to show it to clients, off for everyone) and
+  // 20261224-supplier-usual.sql (an artist's usual order with a supplier and how many chair hours it
+  // lasts; nothing is written until an artist saves one). Additive: two defaulted or nullable columns
+  // and two new empty tables, each table, column and key added only when missing. No records are
+  // changed.
+  const batchTenColumns = [
+    ["artistSettings", "wallpaper", "VARCHAR(20) NULL"],
+    ["artistSettings", "shareWallpaper", "TINYINT NOT NULL DEFAULT 0"],
+  ];
+  for (const [table, column, definition] of batchTenColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  // A foreign key to a supplier or variant is made only when that table's id is a plain INT on InnoDB,
+  // as drizzle/schema.ts has it; a database that differs gets the table without that key rather than a
+  // failed deploy. The usual order works without it (account deletion removes these rows itself, and
+  // reads join the supplier's variants).
+  const intKeyOn = async table => {
+    const [rows] = await db.query(
+      "SELECT c.COLUMN_TYPE, t.ENGINE FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=? AND c.COLUMN_NAME='id'",
+      [table]
+    );
+    return Boolean(
+      rows[0] &&
+        /^int(\(\d+\))?$/i.test(rows[0].COLUMN_TYPE) &&
+        /^innodb$/i.test(rows[0].ENGINE ?? "")
+    );
+  };
+  const supplierKey = (await intKeyOn("suppliers"))
+    ? ",\n CONSTRAINT usual_supplier_fk FOREIGN KEY (supplierId) REFERENCES suppliers (id) ON DELETE CASCADE"
+    : "";
+  const variantKey = (await intKeyOn("supplierProductVariants"))
+    ? ",\n CONSTRAINT usual_item_variant_fk FOREIGN KEY (variantId) REFERENCES supplierProductVariants (id) ON DELETE CASCADE"
+    : "";
+  await db.query(`CREATE TABLE IF NOT EXISTS supplier_usual_orders (
+ artistId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ supplierId int NOT NULL,
+ coverHours int NULL,
+ updatedAt timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ PRIMARY KEY (artistId, supplierId),
+ CONSTRAINT usual_artist_fk FOREIGN KEY (artistId) REFERENCES users (id) ON DELETE CASCADE${supplierKey}
+ )`);
+  await db.query(`CREATE TABLE IF NOT EXISTS supplier_usual_items (
+ id int AUTO_INCREMENT NOT NULL,
+ artistId varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ supplierId int NOT NULL,
+ variantId int NOT NULL,
+ quantity int NOT NULL,
+ PRIMARY KEY (id),
+ UNIQUE KEY usual_item_unique (artistId, supplierId, variantId),
+ CONSTRAINT usual_item_artist_fk FOREIGN KEY (artistId) REFERENCES users (id) ON DELETE CASCADE${variantKey}
+ )`);
+  // A table made by hand before this step may lack the keys that keep one usual order per supplier and
+  // one line per variant: each is added only when absent.
+  if (!(await indexExists("supplier_usual_orders", "PRIMARY")))
+    await db.query("ALTER TABLE supplier_usual_orders ADD PRIMARY KEY (artistId, supplierId)");
+  const batchTenIndexes = [
+    ["supplier_usual_items", "usual_item_unique", "UNIQUE INDEX", "(artistId, supplierId, variantId)"],
+  ];
+  for (const [table, index, kind, columns] of batchTenIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD ${kind} \`${index}\` ${columns}`);
+  }
+  const batchTenTables = {
+    supplier_usual_orders: ["artistId", "supplierId", "coverHours", "updatedAt"],
+    supplier_usual_items: ["id", "artistId", "supplierId", "variantId", "quantity"],
+  };
+  for (const [table, column] of batchTenColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 10 migration.`);
+  for (const [table, names] of Object.entries(batchTenTables))
+    for (const column of names)
+      if (!(await columnExists(table, column)))
+        throw new Error(`${table}.${column} is missing after the batch 10 migration.`);
+  for (const [table, index] of batchTenIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 10 migration.`);
+  const [usualKey] = await db.query(
+    "SELECT COUNT(*) AS n FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='supplier_usual_orders' AND CONSTRAINT_NAME='PRIMARY'"
+  );
+  if (Number(usualKey[0]?.n ?? 0) !== 2)
+    throw new Error("supplier_usual_orders lacks its (artistId, supplierId) key after the batch 10 migration.");
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

@@ -609,13 +609,124 @@ export type Rhythm = {
   dueAt: string | Date;
   due: boolean;
   sampleOrders: number;
+  /** 'chair_hours' when the date comes from the hours a usual order covers; 'interval' (or missing) from the gaps between paid orders. */
+  basis?: "interval" | "chair_hours" | null;
+  /** Chair hours booked in the next two weeks, as the server read the calendar. Null or missing when unknown. */
+  bookedHours14?: number | null;
+  /** The chair hours the order covers (the usual order's, or learned), on the chair-hours basis. */
+  coverHours?: number | null;
+  coverFrom?: "usual" | "learned" | null;
+  /** Chair hours used since the last order, on the chair-hours basis. */
+  usedHours?: number | null;
 };
+
+/** A rhythm worth showing: the chair hours give a date from one order; the gaps between orders need two. */
+export const usableRhythm = (r: Rhythm | null | undefined) =>
+  r && (r.basis === "chair_hours" || r.sampleOrders >= 2) ? r : null;
+
+/** Whole days until a rhythm's due date, never below 0. */
+export const dueInDays = (r: Rhythm, now = Date.now()) =>
+  r.due ? 0 : Math.max(0, Math.ceil((ms(r.dueAt) - now) / DAY));
+
+/** "12 chair hours booked in the next 2 weeks" */
+export const bookedText = (hours: number) =>
+  `${plural(Math.round(hours), "chair hour")} booked in the next 2 weeks`;
+
+/**
+ * The one line for a supplier's rhythm: "Reorder due in 4 days · 12 chair hours booked in the next 2
+ * weeks", "Reorder due now · ...", or null when there is no usable rhythm. The hours are left out when
+ * the server could not read them.
+ */
+export function rhythmLine(r: Rhythm | null | undefined, now = Date.now()) {
+  const rhythm = usableRhythm(r);
+  if (!rhythm) return null;
+  const days = dueInDays(rhythm, now);
+  const due =
+    days <= 0 ? "Reorder due now" : `Reorder due in ${plural(days, "day")}`;
+  return rhythm.bookedHours14 != null
+    ? `${due} · ${bookedText(rhythm.bookedHours14)}`
+    : due;
+}
+
+/* ---------------------------------------------------------------- the usual order */
+/** A line of the artist's usual order as supplierOrders.getUsualOrder returns it, priced today. */
+export type UsualItem = {
+  variantId: number;
+  productId: number;
+  title: string;
+  variantTitle: string | null;
+  priceCents: number;
+  quantity: number;
+  /** False when the option is sold out or the supplier stopped selling: left out of a reorder. */
+  available: boolean;
+  /** The count is exact: a reorder never asks for more than it. Otherwise it only says available. */
+  stockExact: boolean;
+  inventoryCount?: number | null;
+};
+
+/** The choices for how many chair hours a usual order lasts; 0 is "not sure", saved as none. */
+export const COVER_HOURS = [10, 20, 30, 40, 60, 80] as const;
+
+/**
+ * What a one-slide reorder sends to checkout: the available lines at their usual quantity, brought down
+ * to an exact count where the supplier gives one. Sold-out lines are left out and counted in `left`.
+ */
+export function usualReorder(items: UsualItem[]) {
+  const lines = items.flatMap(item => {
+    if (!item.available) return [];
+    const cap =
+      item.stockExact && item.inventoryCount != null
+        ? Math.min(item.inventoryCount, LINE_CAP)
+        : LINE_CAP;
+    const quantity = Math.min(item.quantity, cap);
+    return quantity > 0
+      ? [
+          {
+            productId: item.productId,
+            variantId: item.variantId,
+            quantity,
+            priceCents: item.priceCents,
+          },
+        ]
+      : [];
+  });
+  return {
+    lines,
+    count: countOf(lines),
+    subtotalCents: subtotalOf(lines),
+    /** Lines left out: sold out, or no longer sold. */
+    left: items.length - lines.length,
+    /** Lines brought down to the supplier's exact count. */
+    fewer: lines.filter(
+      l =>
+        l.quantity <
+        (items.find(i => i.variantId === l.variantId)?.quantity ?? 0)
+    ).length,
+  };
+}
+
+/** Whether the tray holds exactly the usual order (same options, same quantities). */
+export function trayIsUsual(
+  usual: { variantId: number; quantity: number }[],
+  tray: { variantId: number; quantity: number }[]
+) {
+  const inTray = tray.filter(l => l.quantity > 0);
+  return (
+    usual.length > 0 &&
+    usual.length === inTray.length &&
+    usual.every(
+      u =>
+        inTray.find(l => l.variantId === u.variantId)?.quantity === u.quantity
+    )
+  );
+}
 
 export type SupplyFigure = { lead: string; value: string; caption: string };
 
 /**
- * The one big figure, from only what the server knows: when a reorder is due from the gaps between paid
- * orders (two or more), else what is in the tray, else the last order, else an empty tray.
+ * The one big figure, from only what the server knows: when a reorder is due (from the chair hours the
+ * usual order covers, or the gaps between two or more paid orders), else what is in the tray, else the
+ * last order, else an empty tray.
  */
 export function suppliesFigure(input: {
   rhythm?: Rhythm | null;
@@ -633,18 +744,24 @@ export function suppliesFigure(input: {
     input.chairHours != null
       ? ` ${plural(Math.round(input.chairHours), "chair hour")} booked in the next 2 weeks.`
       : "";
-  // the server needs two paid visits before it suggests a rhythm; one is not a rhythm
-  const r =
-    input.rhythm && input.rhythm.sampleOrders >= 2 ? input.rhythm : null;
+  // the gaps between paid orders need two visits; the chair hours a usual order covers need one
+  const r = usableRhythm(input.rhythm);
   if (r) {
-    const days = Math.ceil((ms(r.dueAt) - now) / DAY);
-    const about = `You restock${input.nameSupplier ? ` from ${r.supplierName}` : ""} about every ${plural(r.intervalDays, "day")}, going by ${plural(r.sampleOrders, "paid order")}.`;
-    return r.due || days <= 0
-      ? { lead: "Reorder due", value: "now", caption: about + chair }
+    const days = dueInDays(r, now);
+    const from = input.nameSupplier ? ` from ${r.supplierName}` : "";
+    const about =
+      r.basis === "chair_hours" && r.coverHours
+        ? `Your ${r.coverFrom === "learned" ? "orders" : "usual order"}${from} ${r.coverFrom === "learned" ? "last" : "lasts"} about ${plural(r.coverHours, "chair hour")}${r.usedHours != null ? `, and you have used ${plural(Math.round(r.usedHours), "hour")} since your last order` : ""}.`
+        : `You restock${from} about every ${plural(r.intervalDays, "day")}, going by ${plural(r.sampleOrders, "paid order")}.`;
+    // the server's count of booked hours when it gives one, else the calendar's here
+    const booked =
+      r.bookedHours14 != null ? ` ${bookedText(r.bookedHours14)}.` : chair;
+    return days <= 0
+      ? { lead: "Reorder due", value: "now", caption: about + booked }
       : {
           lead: "Reorder due in",
           value: plural(days, "day"),
-          caption: about + chair,
+          caption: about + booked,
         };
   }
   if (input.trayCount)

@@ -1252,3 +1252,39 @@ describe("requests", () => {
     ).toBeTruthy();
   });
 });
+
+describe("the artist's shared wallpaper", () => {
+  beforeEach(() => {
+    localStorage.setItem("tattoi-wallpaper", "forest");
+    document.documentElement.dataset.wall = "forest";
+  });
+  afterEach(() => {
+    localStorage.removeItem("tattoi-wallpaper");
+    delete document.documentElement.dataset.wall;
+  });
+
+  it("wears it while the booking is open, and the client's own after", () => {
+    given({ upcoming: [sitting()] });
+    m.data.settings = { wallpaper: "white" };
+    const { unmount } = render(<MyBooking />);
+    expect(document.documentElement.dataset.wall).toBe("white");
+    unmount();
+    expect(document.documentElement.dataset.wall).toBe("forest");
+    expect(localStorage.getItem("tattoi-wallpaper")).toBe("forest");
+  });
+
+  it("keeps the client's own when the artist does not share", () => {
+    given({ upcoming: [sitting()] });
+    m.data.settings = { wallpaper: null };
+    render(<MyBooking />);
+    expect(document.documentElement.dataset.wall).toBe("forest");
+  });
+
+  it("wears nothing new with no booking open", () => {
+    given({});
+    // whatever the settings query holds, no artist is open
+    m.data.settings = { wallpaper: "white" };
+    render(<MyBooking />);
+    expect(document.documentElement.dataset.wall).toBe("forest");
+  });
+});

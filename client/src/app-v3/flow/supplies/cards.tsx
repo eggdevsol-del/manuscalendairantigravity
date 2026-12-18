@@ -1,15 +1,22 @@
-import { Button, Card, Steps } from "../controls";
+import { forwardRef } from "react";
+import { Button, Card, Chips, Steps } from "../controls";
 import { Icon } from "../icons";
+import { SlideBar, type SlideBarHandle, type SlideResult } from "../SlideBar";
 import { ItemArt } from "./parts";
 import {
+  COVER_HOURS,
   countOf,
   dateText,
   dayText,
   optionLabel,
   orderState,
   plural,
+  rhythmLine,
   supplyMoney,
+  usualReorder,
+  type Rhythm,
   type SupplyOrder,
+  type UsualItem,
 } from "./supplyData";
 import type { StoreProduct, StoreVariant } from "../../design/supplyStore";
 
@@ -135,3 +142,141 @@ export function OrderAgainCard({
     </Card>
   );
 }
+
+export interface UsualCardProps {
+  supplierName: string;
+  /** The supplier's currency: the usual order's prices are in it. */
+  currency: string;
+  items: UsualItem[];
+  /** How many chair hours the usual order lasts; null when the artist has not said. */
+  coverHours: number | null;
+  /** This supplier's reorder rhythm, for "Reorder due in N days · X chair hours booked". */
+  rhythm?: Rhythm | null;
+  now?: number;
+  /** Saves how long the order lasts (null: not sure). Resolves once saved. */
+  onCoverHours: (hours: number | null) => Promise<unknown> | void;
+  /** True while a change to the usual order is being saved. */
+  saving?: boolean;
+  /** Opens checkout with the usual lines. Resolves once the server has priced it. */
+  onReorder: () => Promise<SlideResult>;
+  /** Runs once the slide has gone through: open the checkout here. */
+  afterReorder: () => void;
+}
+
+/**
+ * The artist's usual order with this supplier, saved on their account: its lines at today's prices
+ * (sold-out ones said, and left out of a reorder), how many chair hours it lasts, when it is next due,
+ * and one slide that opens secure checkout with it. The slide never pays: payment is confirmed in the
+ * checkout it opens.
+ */
+export const UsualCard = forwardRef<SlideBarHandle, UsualCardProps>(
+  function UsualCard(
+    {
+      supplierName,
+      currency,
+      items,
+      coverHours,
+      rhythm,
+      now = Date.now(),
+      onCoverHours,
+      saving,
+      onReorder,
+      afterReorder,
+    },
+    slideRef
+  ) {
+    const reorder = usualReorder(items);
+    const due = rhythmLine(rhythm, now);
+    const ready = reorder.lines.length > 0 && !saving;
+    // the hours the server learned from the calendar between paid orders, when it goes by those
+    const learned =
+      rhythm?.basis === "chair_hours" &&
+      rhythm.coverFrom === "learned" &&
+      rhythm.coverHours
+        ? rhythm.coverHours
+        : null;
+    return (
+      <Card className="tf-sup-again" aria-labelledby="tf-sup-usual-title">
+        <div className="tf-sup-head">
+          <h2 className="tf-h" id="tf-sup-usual-title">
+            Your usual
+          </h2>
+          <p className="tf-cap">
+            Saved on your account, at today’s prices from {supplierName}
+          </p>
+        </div>
+        {due ? (
+          <p className="tf-sub" role="status">
+            {due}
+          </p>
+        ) : null}
+        <ul className="tf-sup-again-lines" aria-label="Your usual order">
+          {items.map(item => {
+            const option = optionLabel(item.variantTitle);
+            return (
+              <li key={item.variantId}>
+                <span className="tf-grow">
+                  <span className="tf-sup-order-line-name">
+                    {item.quantity} × {item.title}
+                  </span>
+                  {option ? (
+                    <span className="tf-cap tf-sup-block">{option}</span>
+                  ) : null}
+                  {!item.available ? (
+                    <span className="tf-cap tf-sup-block">
+                      Sold out, left out of a reorder
+                    </span>
+                  ) : null}
+                </span>
+                <span className="tf-cap">
+                  {supplyMoney(item.priceCents * item.quantity, currency)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="tf-sup-ship">
+          <h3 className="tf-over">Lasts about</h3>
+          <Chips
+            label="How many chair hours your usual order lasts"
+            scroll
+            value={coverHours ?? 0}
+            onChange={v => {
+              if (v === null || saving) return;
+              void onCoverHours(v === 0 ? null : v);
+            }}
+            options={[
+              ...COVER_HOURS.map(h => ({ value: h, label: `${h} h` })),
+              { value: 0, label: "Not sure" },
+            ]}
+          />
+          <p className="tf-cap">
+            {coverHours
+              ? `The reorder date follows the chair hours in your calendar: about ${plural(coverHours, "hour")} per order.`
+              : learned
+                ? `Going by the ${plural(learned, "chair hour")} your orders have lasted. Say how many it lasts to set it yourself.`
+                : "Say how many chair hours it lasts and the reorder date follows your calendar. Until then it goes by the gaps between your paid orders."}
+          </p>
+        </div>
+        <SlideBar
+          ref={slideRef}
+          label={
+            reorder.lines.length
+              ? `Slide to reorder your usual, ${supplyMoney(reorder.subtotalCents, currency)}`
+              : "Nothing in your usual is in stock"
+          }
+          busyLabel="Checking stock and prices"
+          doneLabel="Ready to pay"
+          disabled={!ready}
+          onConfirm={onReorder}
+          after={afterReorder}
+          hint={
+            reorder.lines.length
+              ? `${plural(reorder.count, "item")} at today’s prices, before delivery and the fee.${reorder.left ? ` ${plural(reorder.left, "line")} sold out ${reorder.left === 1 ? "is" : "are"} left out.` : ""}${reorder.fewer ? ` ${plural(reorder.fewer, "line")} ${reorder.fewer === 1 ? "is" : "are"} brought down to what ${supplierName} has.` : ""} Opens secure checkout with the final total: nothing is paid until you confirm there.`
+              : `${supplierName} has none of these in stock right now.`
+          }
+        />
+      </Card>
+    );
+  }
+);

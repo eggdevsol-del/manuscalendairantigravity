@@ -21,6 +21,7 @@ import {
   waitlistList,
 } from "./practiceTwins";
 import { normalisePublicSlug, slugProblem } from "./publicSlug";
+import { supplierRecommendations } from "./reorderDue";
 export const BUSINESS_QUERIES = [
   "dashboard.getArtistOverview",
   "dashboard.getUpcomingWeek",
@@ -310,6 +311,128 @@ const supplierFixtureProducts = () => [
     supplyVariant(71, "Box of 1000", 900, 60),
   ]),
 ];
+/* ---- lane b10-supplies-usual: the practice artist's usual order, kept in sandbox.supplyUsual by supplier
+   id as { items: [{ variantId, quantity }], coverHours }. practiceUsualOrder and savePracticeUsualOrder
+   answer supplierOrders.getUsualOrder and setUsualOrder as the server does; the practice controls call
+   them. Nothing is ordered from it: reordering still opens the practice checkout. */
+type PracticeUsual = {
+  items: { variantId: number; quantity: number }[];
+  coverHours: number | null;
+};
+const usualInput = z.object({
+  supplierId: z.number().int().positive(),
+  items: z
+    .array(
+      z.object({
+        variantId: z.number().int().positive(),
+        quantity: z.number().int().min(1).max(10000),
+      })
+    )
+    .max(100),
+  coverHours: z.number().int().min(1).max(2000).nullable().optional(),
+});
+const practiceSupplierProducts = (s: PracticeState) =>
+  (s.sandbox?.supplierProducts ?? supplierFixtureProducts()) as any[];
+/** supplierOrders.getUsualOrder: empty until saved; out-of-stock options flagged, not dropped. */
+export function practiceUsualOrder(s: PracticeState, input: any) {
+  const supplierId = Number(input?.supplierId);
+  const saved = (s.sandbox?.supplyUsual?.[supplierId] ??
+    null) as PracticeUsual | null;
+  if (!saved) return { items: [], coverHours: null };
+  const products =
+    supplierId === supplier.id ? practiceSupplierProducts(s) : [];
+  return {
+    items: saved.items.flatMap(item => {
+      const product = products.find((p: any) =>
+        p.variants.some((v: any) => v.id === item.variantId)
+      );
+      const variant = product?.variants.find(
+        (v: any) => v.id === item.variantId
+      );
+      return product && variant
+        ? [
+            {
+              variantId: variant.id,
+              productId: product.id,
+              title: product.title,
+              variantTitle: variant.title,
+              priceCents: variant.priceCents,
+              quantity: item.quantity,
+              available: variant.inventoryCount > 0,
+              // the practice shelves give exact counts unless a row says otherwise
+              stockExact:
+                variant.stockExact == null || variant.stockExact === 1,
+              inventoryCount: variant.inventoryCount,
+            },
+          ]
+        : [];
+    }),
+    coverHours: saved.coverHours ?? null,
+  };
+}
+/** supplierOrders.setUsualOrder: replaces the whole usual order, with the server's refusals. */
+export function savePracticeUsualOrder(s: PracticeState, raw: any) {
+  const parsed = usualInput.safeParse(raw);
+  if (!parsed.success)
+    throw new PracticeRefusal(
+      "BAD_REQUEST",
+      parsed.error.issues[0]?.message ?? "Check the order and try again."
+    );
+  const input = parsed.data;
+  if (new Set(input.items.map(i => i.variantId)).size !== input.items.length)
+    throw new PracticeRefusal(
+      "BAD_REQUEST",
+      "Combine duplicate variants into one line."
+    );
+  if (input.supplierId !== supplier.id)
+    throw new PracticeRefusal(
+      "NOT_FOUND",
+      "This supplier is no longer available for new orders."
+    );
+  const ids = new Set(
+    practiceSupplierProducts(s).flatMap((p: any) =>
+      p.variants.map((v: any) => v.id)
+    )
+  );
+  if (input.items.some(i => !ids.has(i.variantId)))
+    throw new PracticeRefusal(
+      "BAD_REQUEST",
+      "Some of these items aren’t in this supplier’s catalogue any more. Refresh and try again."
+    );
+  const b = (s.sandbox ??= {});
+  const before = b.supplyUsual?.[input.supplierId] as PracticeUsual | undefined;
+  b.supplyUsual = {
+    ...(b.supplyUsual ?? {}),
+    [input.supplierId]: {
+      items: input.items.map(i => ({
+        variantId: i.variantId,
+        quantity: i.quantity,
+      })),
+      coverHours:
+        input.coverHours === undefined
+          ? (before?.coverHours ?? null)
+          : input.coverHours,
+    },
+  };
+  return { saved: input.items.length };
+}
+/** The practice reorder suggestions, worked out by the server's rule from the practice record. */
+function practiceReorderRecommendations(s: PracticeState, c: Context) {
+  const usual = (s.sandbox?.supplyUsual ?? {}) as Record<string, PracticeUsual>;
+  return supplierRecommendations(s.sandbox?.supplyOrders ?? [], new Date(), {
+    coverHoursBySupplier: Object.fromEntries(
+      Object.entries(usual).map(([id, u]) => [Number(id), u?.coverHours])
+    ),
+    sittings: c.sessions.map((a: any) => {
+      const start = Date.parse(a.startsAt ?? a.startTime);
+      return {
+        start,
+        minutes: (Date.parse(a.endsAt ?? a.endTime) - start) / 60000,
+        status: a.status,
+      };
+    }),
+  });
+}
 /** Standard delivery up to A$149.99, free from A$150, as supplier shipping zones set them. */
 const supplyRates = [
   {
@@ -936,32 +1059,10 @@ export function queryBusinessControl(
         deliveredAt: order?.deliveredAt ?? null,
       };
     }
-    case "supplierOrders.getReorderRecommendations": {
-      // One suggestion for the practice supplier from its newest paid order, as the server shapes it.
-      // sampleOrders counts real paid visits, so the screen can tell there is no rhythm yet.
-      const paidOrders = (b.supplyOrders ?? [])
-        .filter((o: any) => o.status === "paid")
-        .sort(
-          (x: any, y: any) => +new Date(y.createdAt) - +new Date(x.createdAt)
-        );
-      if (!paidOrders.length) return [];
-      const latest = paidOrders[0];
-      const dueAt = new Date(+new Date(latest.createdAt) + 30 * 86400000);
-      return [
-        {
-          supplierId: 1,
-          supplierName: supplier.name,
-          orderId: latest.id,
-          items: latest.items,
-          intervalDays: 30,
-          dueAt: dueAt.toISOString(),
-          due: +dueAt <= Date.now(),
-          sampleOrders: new Set(
-            paidOrders.map((o: any) => String(o.createdAt).slice(0, 10))
-          ).size,
-        },
-      ];
-    }
+    case "supplierOrders.getReorderRecommendations":
+      // The server's own rule (shared/reorderDue.ts): with the hours the usual order covers, the due
+      // date walks the practice sittings; otherwise two paid visits give the interval; one gives none.
+      return practiceReorderRecommendations(s, c);
     case "storefront.getProducts":
       return b.products ?? fixtureProducts();
     case "storefront.getSeminars":

@@ -110,6 +110,7 @@ const fullShape = {
   businessCountry: "AU",
   autoSendDepositInfo: 1,
   travelDates: row().travelDates,
+  wallpaper: null,
 };
 const noBank = (result: unknown) => {
   expect(result).not.toHaveProperty("bsb");
@@ -204,6 +205,7 @@ describe("artist settings shown to other people", () => {
         { name: "Custom sleeve", description: "By quote" },
         { name: "Touch-up", description: "" },
       ]),
+      wallpaper: null,
     });
     expect(result!.services).not.toContain("1200");
     expect(result!.services).not.toContain("Private");
@@ -267,6 +269,137 @@ describe("saving the studio address switch", () => {
       await expect(
         caller("artist", "artist").upsert({ showStudioAddress: value })
       ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+});
+
+const ocean = (patch: Record<string, unknown> = {}) =>
+  row({ wallpaper: "ocean", shareWallpaper: 0, ...patch });
+
+describe("the artist's wallpaper", () => {
+  it("is hidden from clients and strangers until the artist shares it", async () => {
+    mocks.settings.mockResolvedValue(ocean());
+    expect((await ask("stranger"))!.wallpaper).toBeNull();
+    mocks.hasBookingRelationship.mockResolvedValue(true);
+    expect((await ask("sam"))!.wallpaper).toBeNull();
+  });
+
+  it("goes to clients and strangers once shared", async () => {
+    mocks.settings.mockResolvedValue(ocean({ shareWallpaper: 1 }));
+    expect((await ask("stranger"))!.wallpaper).toBe("ocean");
+    mocks.hasBookingRelationship.mockResolvedValue(true);
+    expect((await ask("sam"))!.wallpaper).toBe("ocean");
+  });
+
+  it("is the artist's own, and their studio's, shared or not", async () => {
+    mocks.settings.mockResolvedValue(ocean());
+    expect((await ask("artist", "artist"))!.wallpaper).toBe("ocean");
+    mocks.shareStudio.mockResolvedValue(true);
+    expect((await ask("colleague", "artist"))!.wallpaper).toBe("ocean");
+  });
+
+  it("is null when none is saved, even when sharing is on", async () => {
+    mocks.settings.mockResolvedValue(
+      row({ wallpaper: null, shareWallpaper: 1 })
+    );
+    expect((await ask("stranger"))!.wallpaper).toBeNull();
+  });
+
+  it("never passes on a stored value that is not a wallpaper", async () => {
+    mocks.settings.mockResolvedValue(
+      row({ wallpaper: "<script>", shareWallpaper: 1 })
+    );
+    expect((await ask("stranger"))!.wallpaper).toBeNull();
+    expect((await ask("artist", "artist"))!.wallpaper).toBeNull();
+  });
+
+  it("treats a studio member as a stranger when the database is unavailable", async () => {
+    mocks.settings.mockResolvedValue(ocean());
+    mocks.getDb.mockResolvedValue(null);
+    mocks.shareStudio.mockResolvedValue(true);
+    expect((await ask("colleague", "artist"))!.wallpaper).toBeNull();
+  });
+
+  it("treats a client as a stranger when the database is unavailable", async () => {
+    mocks.settings.mockResolvedValue(ocean());
+    mocks.getDb.mockResolvedValue(null);
+    mocks.hasBookingRelationship.mockResolvedValue(true);
+    const result = await ask("sam");
+    expect(result!.wallpaper).toBeNull();
+    expect(result).not.toHaveProperty("travelDates");
+    // shared, the stranger's answer still carries it
+    mocks.settings.mockResolvedValue(ocean({ shareWallpaper: 1 }));
+    expect((await ask("sam"))!.wallpaper).toBe("ocean");
+  });
+});
+
+describe("saving the wallpaper", () => {
+  beforeEach(() => mocks.upsert.mockResolvedValue({}));
+  const save = (input: Record<string, unknown>) =>
+    caller("artist", "artist").upsert(input as any);
+
+  it("saves a wallpaper from the list", async () => {
+    for (const id of [
+      "violet",
+      "ocean",
+      "sunset",
+      "forest",
+      "rose",
+      "dawn",
+      "graphite",
+      "white",
+    ]) {
+      await save({ wallpaper: id });
+      expect(mocks.upsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({ userId: "artist", wallpaper: id })
+      );
+    }
+  });
+
+  it("refuses an id that is not a wallpaper, and saves nothing", async () => {
+    for (const value of ["", "Ocean", "midnight", "x".repeat(30), 3])
+      await expect(save({ wallpaper: value })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    expect(mocks.upsert).not.toHaveBeenCalled();
+  });
+
+  it("clears it with null, so each device keeps its own again", async () => {
+    await save({ wallpaper: null });
+    expect(mocks.upsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wallpaper: null })
+    );
+  });
+
+  it("leaves it alone when not sent", async () => {
+    await save({ showCity: 1 });
+    const sent = mocks.upsert.mock.lastCall![0];
+    expect(sent.wallpaper).toBeUndefined();
+    expect(sent.shareWallpaper).toBeUndefined();
+  });
+
+  it("stores the share switch as 1 or 0", async () => {
+    await save({ shareWallpaper: true });
+    expect(mocks.upsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ shareWallpaper: 1 })
+    );
+    await save({ shareWallpaper: false });
+    expect(mocks.upsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ shareWallpaper: 0 })
+    );
+    await expect(save({ shareWallpaper: 1 })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+  });
+
+  it("answers the artist's own settings with both, off and unset by default", async () => {
+    mocks.settings.mockResolvedValue(undefined);
+    const fresh = await caller("artist", "artist").get();
+    expect(fresh.wallpaper).toBeNull();
+    expect(fresh.shareWallpaper).toBe(0);
+    mocks.settings.mockResolvedValue(ocean({ shareWallpaper: 1 }));
+    const saved = await caller("artist", "artist").get();
+    expect(saved.wallpaper).toBe("ocean");
+    expect(saved.shareWallpaper).toBe(1);
   });
 });
 

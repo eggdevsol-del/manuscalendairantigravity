@@ -23,6 +23,8 @@ export interface ShelvesProps {
   /** How many of a product are in the tray, across its options. */
   inTray: (product: StoreProduct) => number;
   onOpen: (product: StoreProduct) => void;
+  /** "Reorder due in 4 days · 12 chair hours booked in the next 2 weeks", when there is a rhythm. */
+  rhythmText?: string | null;
 }
 
 /**
@@ -35,6 +37,7 @@ export function Shelves({
   supplierName,
   inTray,
   onOpen,
+  rhythmText,
 }: ShelvesProps) {
   const [search, setSearch] = useState("");
   // null shows every shelf; "" is the shelf of products without a category
@@ -64,6 +67,7 @@ export function Shelves({
       <SectionLabel id="tf-sup-shelves" trail={supplierName}>
         Shelves
       </SectionLabel>
+      {rhythmText ? <p className="tf-cap tf-sup-rhythm">{rhythmText}</p> : null}
       {products.length > 8 ? (
         <TextField
           label={`Search ${supplierName}`}

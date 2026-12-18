@@ -12,6 +12,8 @@ import { eq, and, asc, desc, sql, isNotNull, lt } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
 import { findArtistBySlug } from "../services/publicSlug";
+import { shareStudio } from "../services/userService";
+import { isWallpaperId, sharedWallpaper } from "../../shared/wallpapers";
 
 const R2_PUBLIC = (process.env.R2_PUBLIC_URL || "").replace(/\/$/, "");
 
@@ -344,7 +346,7 @@ export const feedRouter = router({
    */
   getPublicArtistProfile: publicProcedure
     .input(z.object({ slug: z.string() }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db)
         throw new TRPCError({
@@ -435,6 +437,17 @@ export const feedRouter = router({
             }
           : null;
 
+      // The wallpaper goes to visitors only when the artist shares it. The artist, and members of their
+      // studio, see their saved choice. A failed studio lookup never widens what is sent.
+      let wallpaper = sharedWallpaper(settings);
+      const viewer = ctx.user?.id;
+      if (!wallpaper && viewer && isWallpaperId(settings.wallpaper)) {
+        const own =
+          viewer === settings.userId ||
+          (await shareStudio(db, viewer, settings.userId).catch(() => false));
+        if (own) wallpaper = settings.wallpaper;
+      }
+
       return {
         id: user.id,
         displayName: settings.displayName || user.name || "Artist",
@@ -449,6 +462,7 @@ export const feedRouter = router({
         depositPercent,
         depositFixed,
         studio,
+        wallpaper,
         keywords: keywordsArray,
         portfolio: portfolioItems.map(p => ({
           id: p.id,

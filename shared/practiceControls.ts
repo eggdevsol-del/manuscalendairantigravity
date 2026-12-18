@@ -1,5 +1,6 @@
 import {
   PRACTICE_ARTIST,
+  PRACTICE_CHECK_INS,
   PRACTICE_CLIENT,
   PRACTICE_CLIENTS,
   PRACTICE_SETTINGS as defaultSettings,
@@ -23,6 +24,8 @@ import {
 } from "./bookingAvailability";
 import { PRACTICE_CHAPTERS } from "./practice";
 import { OutsideHoursError, unconfirmedOutsideHours } from "./businessHours";
+import { healingDay, STANDARD_PLAN_DAYS } from "./healingDay";
+import { isWallpaperId } from "./wallpapers";
 /** Adapter for real artist controls. All operations terminate in the private practice record. */
 import { z } from "zod";
 import {
@@ -65,7 +68,12 @@ import {
   threadLine,
   withdrawQuote,
 } from "./practiceTwins";
-import { refundLedgerRow, practiceLedger } from "./practiceBusinessControls";
+import {
+  refundLedgerRow,
+  practiceLedger,
+  practiceUsualOrder,
+  savePracticeUsualOrder,
+} from "./practiceBusinessControls";
 export { PracticeRefusal } from "./practiceTwins";
 const confirmedKeys = (raw: any): string[] =>
   Array.isArray(raw?.confirmedOutsideHours)
@@ -108,6 +116,8 @@ export const CONTROL_QUERIES = [
   "reschedules.list",
   "reschedules.freeStarts",
   "clientProfile.getConsentForms",
+  // batch 10: the artist's usual supply order
+  "supplierOrders.getUsualOrder",
 ] as const;
 export const CONTROL_MUTATIONS = [
   ...BUSINESS_MUTATIONS,
@@ -154,6 +164,8 @@ export const CONTROL_MUTATIONS = [
   "dashboard.resendPaymentRequest",
   "designBrief.generate",
   "designBrief.regenerate",
+  // batch 10: the artist's usual supply order
+  "supplierOrders.setUsualOrder",
 ] as const;
 /** Booking states with the client in the chair: the server reads these as confirmed and arrived. */
 const ARRIVED_STATES = ["arrived", "in progress", "in_progress"];
@@ -516,15 +528,158 @@ const contextOf = (s: PracticeState) => {
     settings: { ...defaultSettings, ...box.settings },
   };
 };
-/** A quote as the server reads it back: the current one, or one it replaced. */
-const planView = (s: PracticeState, plan: any) => ({
-  ...plan,
-  totalEstimateCents:
-    plan === s.sandbox?.plans?.[0] ? s.booking.price : plan.totalEstimateCents,
-  depositTotalCents:
-    plan === s.sandbox?.plans?.[0] ? s.booking.deposit : plan.depositTotalCents,
-  status: planStatus(s, plan),
+/** An instant as ISO, or null when it is missing or not a time (the server's isoOrNull). */
+const isoOrNull = (value: unknown) => {
+  if (value == null || value === "") return null;
+  const at = new Date(value as string);
+  return Number.isFinite(+at) ? at.toISOString() : null;
+};
+/**
+ * A quote as the server reads it back: the current one, or one it replaced, with its deadline as
+ * sessionPlans.withDeadline gives it (expiresAt as ISO, null when nothing is held; lapsed when closed
+ * as lapsed or its hold has run out).
+ */
+const planView = (s: PracticeState, plan: any) => {
+  const status = planStatus(s, plan);
+  return {
+    ...plan,
+    totalEstimateCents:
+      plan === s.sandbox?.plans?.[0]
+        ? s.booking.price
+        : plan.totalEstimateCents,
+    depositTotalCents:
+      plan === s.sandbox?.plans?.[0]
+        ? s.booking.deposit
+        : plan.depositTotalCents,
+    status,
+    expiresAt: isoOrNull(plan.expiresAt),
+    lapsed: status === "lapsed",
+  };
+};
+/* ---------------------------------------------------------------- batch 6 to 10 reads
+   What sessionPlans.getById, aftercare.checkIns and supplierOrders.getUsualOrder add, worked out from
+   the practice record alone. */
+const sum = (rows: number[]) => rows.reduce((n, cents) => n + cents, 0);
+/**
+ * The offer on the current quote as getById's offerSummary sends it: the price and deposit before the
+ * offer, whole and per sitting (matched by item id), and what it took off. Null with no offer on it,
+ * and for a quote it replaced.
+ */
+function offerSummaryOf(s: PracticeState, plan: any) {
+  const b = s.sandbox ?? {};
+  const applied = b.appliedOffer;
+  if (!applied || plan !== b.plans?.[0]) return null;
+  const items: any[] = plan.items ?? [];
+  const prices: unknown[] = b.originalPrices ?? [];
+  const deposits: unknown[] = b.originalDeposits ?? [];
+  const cents = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : null;
+  const whole = (rows: unknown[]) =>
+    rows.length === items.length && rows.every(v => cents(v) !== null)
+      ? sum(rows as number[])
+      : null;
+  return {
+    offerId: applied.offerId,
+    originalTotalEstimateCents: whole(prices),
+    discountCents: applied.discountCents ?? 0,
+    creditCents: applied.creditCents ?? 0,
+    originalDepositTotalCents: whole(deposits),
+    items: items.map((item, i) => ({
+      id: item.id,
+      originalDepositCents: cents(deposits[i]),
+      depositCents: item.depositCents,
+    })),
+  };
+}
+/**
+ * The client's forms still to sign for the current quote's sittings, as getById counts them: only once
+ * the deposit has booked them, and only on a sitting still to come. Practice issues one form, on the
+ * first sitting.
+ */
+function unsignedFormsOf(s: PracticeState, plan: any) {
+  if (plan !== s.sandbox?.plans?.[0] || !isBooked(s))
+    return { unsignedFormCount: 0, unsignedFormAppointmentId: null };
+  const now = Date.now();
+  const waiting =
+    s.booking.forms === "issued"
+      ? practiceSessions(s).filter(
+          a =>
+            a.id === 1 &&
+            ["pending", "confirmed"].includes(a.status) &&
+            Date.parse(a.startsAt) > now
+        )
+      : [];
+  return {
+    unsignedFormCount: waiting.length,
+    unsignedFormAppointmentId: waiting[0]?.id ?? null,
+  };
+}
+/** The quote that replaced a withdrawn one in a single step (its message names replacesPlanId). */
+function replacedByOf(s: PracticeState, plan: any): number | null {
+  if (planStatus(s, plan) !== "withdrawn") return null;
+  const details = Object.values(s.sandbox?.messageDetails ?? {}) as any[];
+  const found = details.find(
+    d =>
+      d?.metadata?.type === "session_plan" &&
+      d.metadata.replacesPlanId === plan.id
+  );
+  return found?.metadata?.sessionPlanId ?? null;
+}
+/** sessionPlans.getById: the plan view with everything the pay and thread screens read. */
+const planDetail = (s: PracticeState, plan: any) => ({
+  ...planView(s, plan),
+  offerSummary: offerSummaryOf(s, plan),
+  replacedBy: replacedByOf(s, plan),
+  ...unsignedFormsOf(s, plan),
 });
+const DAY_MS = 86400000;
+/**
+ * aftercare.checkIns on a practice sitting: the fixture check-ins once it is finished, only for the
+ * healing days that have come, oldest first, each stamped on its own day. A sitting not finished (or
+ * cancelled) has none, as a real one starts.
+ */
+function practiceCheckIns(s: PracticeState, input: any) {
+  const id = input?.appointmentId;
+  if (!Number.isInteger(id) || id < 1)
+    throw refusal("BAD_REQUEST", "Choose a sitting.");
+  const sitting = practiceSessions(s).find(a => a.id === id);
+  if (!sitting) throw refusal("NOT_FOUND", "This sitting could not be found.");
+  if (sitting.status !== "completed") return [];
+  const now = new Date();
+  const healing = healingDay(
+    {
+      actualEndTime: sitting.actualEndTime,
+      endTime: sitting.endsAt,
+      timeZone: sitting.timeZone,
+    },
+    STANDARD_PLAN_DAYS,
+    now
+  );
+  if (!healing) return [];
+  return PRACTICE_CHECK_INS.filter(row => row.day <= healing.day).map(row => ({
+    day: row.day,
+    state: row.state,
+    note: row.note,
+    createdAt: new Date(
+      Math.min(+now, +healing.finishedAt + (row.day - 1) * DAY_MS + 60 * 60000)
+    ).toISOString(),
+  }));
+}
+/**
+ * supplierOrders.getUsualOrder: lane b10-supplies-usual's twin (sandbox.supplyUsual) answers it, the same
+ * record its reorder suggestions read cover hours from. A missing or invalid supplier is refused first,
+ * as the server's input check does.
+ */
+function usualOrderOf(s: PracticeState, input: any) {
+  const supplierId = input?.supplierId;
+  if (!Number.isInteger(supplierId) || supplierId < 1)
+    throw refusal("BAD_REQUEST", "Choose a supplier.");
+  return practiceUsualOrder(s, { supplierId });
+}
+/** Switches the server stores as 1 or 0 from a number; anything else is refused as the server would. */
+const ZERO_ONE_KEYS = ["showStudioAddress", "emailSupplierOrders"] as const;
 export function queryPracticeControl(
   s: PracticeState,
   path: string,
@@ -535,6 +690,9 @@ export function queryPracticeControl(
       `This control is not connected to practice: ${path}. No live request was made.`
     );
   const box = s.sandbox ?? {};
+  // batch 10's reads answer here first, whatever the shared business list holds for them
+  if (path === "aftercare.checkIns") return practiceCheckIns(s, input);
+  if (path === "supplierOrders.getUsualOrder") return usualOrderOf(s, input);
   if (BUSINESS_QUERIES.includes(path as any))
     return queryBusinessControl(s, path, input, contextOf(s));
   switch (path) {
@@ -565,8 +723,29 @@ export function queryPracticeControl(
     case "auth.me":
       return { ...artist, ...box.artist };
     case "artistSettings.get":
-    case "artistSettings.getPublicByArtistId":
       return { ...defaultSettings, ...box.settings };
+    case "artistSettings.getPublicByArtistId": {
+      // the practice artist is the only one here, and reads their own page: the full booking shape,
+      // with their own wallpaper whether or not it is shared (getPublicByArtistId for self)
+      if (input?.artistId !== undefined && input.artistId !== PRACTICE_ARTIST)
+        return null;
+      const settings = { ...defaultSettings, ...box.settings } as any;
+      return {
+        businessName: settings.businessName ?? null,
+        displayName: settings.displayName ?? null,
+        businessAddress: settings.businessAddress ?? null,
+        depositAmount: settings.depositAmount ?? null,
+        depositPercentage: settings.depositPercentage ?? 25,
+        rescheduleNoticePeriodHours: settings.rescheduleNoticePeriodHours ?? 72,
+        services: settings.services,
+        businessCountry: settings.businessCountry ?? "AU",
+        autoSendDepositInfo: settings.autoSendDepositInfo ?? 0,
+        travelDates: settings.travelDates ?? JSON.stringify([]),
+        wallpaper: isWallpaperId(settings.wallpaper)
+          ? settings.wallpaper
+          : null,
+      };
+    }
     case "conversations.getClients":
       return peopleList(s);
     case "conversations.getById":
@@ -729,7 +908,7 @@ export function queryPracticeControl(
         [...(box.plans ?? []), ...(box.pastPlans ?? [])].find(
           (p: any) => p.id === id
         ) ?? (Number.isFinite(id) && id > 0 ? null : box.plans?.[0]);
-      return plan ? planView(s, plan) : null;
+      return plan ? planDetail(s, plan) : null;
     }
     case "designBrief.get":
     case "designBrief.generate":
@@ -861,6 +1040,9 @@ export function mutatePracticeControl(
     case "safety.unblock":
       data = block(s, raw, false);
       break;
+    case "supplierOrders.setUsualOrder":
+      data = savePracticeUsualOrder(s, raw);
+      break;
     case "safety.report":
       // nothing is stored or sent from practice: the answer is the one a real report gets
       s.notifications.push("Report preview · Nothing was sent.");
@@ -893,6 +1075,22 @@ export function mutatePracticeControl(
         .parse(raw);
       break;
     case "artistSettings.upsert":
+      // the new settings are checked as the server's input checks them: a wallpaper from the list or
+      // null, a share switch, and the studio address and supply-order email as 1 or 0
+      if (
+        raw?.wallpaper !== undefined &&
+        raw.wallpaper !== null &&
+        !isWallpaperId(raw.wallpaper)
+      )
+        throw refusal("BAD_REQUEST", "Choose one of the wallpapers.");
+      if (
+        raw?.shareWallpaper !== undefined &&
+        typeof raw.shareWallpaper !== "boolean"
+      )
+        throw refusal("BAD_REQUEST", "Turn sharing on or off.");
+      for (const key of ZERO_ONE_KEYS)
+        if (raw?.[key] !== undefined && raw[key] !== 0 && raw[key] !== 1)
+          throw refusal("BAD_REQUEST", "Turn this on or off.");
       // the reminder hour is a whole hour of the artist's day, as the server checks it
       if (
         raw?.reminderHour !== undefined &&
@@ -912,6 +1110,7 @@ export function mutatePracticeControl(
         "remindAftercare",
         "sendAutomatedReminders",
         "funnelEnabled",
+        "shareWallpaper",
       ])
         if (typeof raw?.[key] === "boolean") b.settings[key] = raw[key] ? 1 : 0;
       break;
@@ -1094,6 +1293,11 @@ export function mutatePracticeControl(
       b.originalPrices = v.sessions.map(a => a.estimateCents);
       b.originalDeposits = v.sessions.map(a => a.depositCents);
       const offer = b.issued?.find((o: any) => o.id === raw.offerId);
+      let applied: {
+        offerId: number;
+        discountCents: number;
+        creditCents: number;
+      } | null = null;
       if (offer) {
         const reason = offerEligibility(
           offer.rules,
@@ -1112,7 +1316,15 @@ export function mutatePracticeControl(
         s.booking.price = q.items.reduce((sum, a) => sum + a.estimateCents, 0);
         s.booking.deposit = q.items.reduce((sum, a) => sum + a.depositCents, 0);
         v.sessions = v.sessions.map((a, i) => ({ ...a, ...q.items[i] }));
+        applied = {
+          offerId: offer.id,
+          discountCents: q.discountCents,
+          creditCents: q.creditCents,
+        };
       }
+      // the offer this quote carries, as the server's offer application records it; a new quote
+      // without one carries none
+      b.appliedOffer = applied;
       const messageId = s.messages.length + 1;
       const plan = {
         id: planId,

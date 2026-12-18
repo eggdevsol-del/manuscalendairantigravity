@@ -1,7 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { calculateTransactionFees } from "@shared/fees";
+import { UsualCard } from "./cards";
+import { TrayCard } from "./TrayCard";
 import {
+  COVER_HOURS,
   ORDER_STEPS,
+  rhythmLine,
+  trayIsUsual,
+  usableRhythm,
+  usualReorder,
+  type Rhythm,
+  type TrayLine,
+  type UsualItem,
   addAtLeast,
   canEmailOrder,
   canMarkArrived,
@@ -598,5 +610,303 @@ describe("words", () => {
     expect(plural(1, "match", "matches")).toBe("1 match");
     expect(plural(3, "match", "matches")).toBe("3 matches");
     expect(plural(2, "item")).toBe("2 items");
+  });
+});
+
+// lane b10-supplies-usual
+describe("the reorder rhythm from chair hours", () => {
+  const chair: Rhythm = {
+    supplierId: 1,
+    supplierName: "Northside Supply",
+    intervalDays: 15,
+    dueAt: new Date(now + 4 * DAY).toISOString(),
+    due: false,
+    sampleOrders: 1,
+    basis: "chair_hours",
+    coverHours: 40,
+    coverFrom: "usual",
+    usedHours: 12.4,
+    bookedHours14: 20,
+  };
+  it("is usable from one order on the chair-hours basis, but the gaps between orders still need two", () => {
+    expect(usableRhythm(chair)).toBe(chair);
+    expect(
+      usableRhythm({ ...chair, basis: "interval", sampleOrders: 1 })
+    ).toBeNull();
+    // older answers without a basis read as the interval
+    expect(
+      usableRhythm({ ...chair, basis: undefined, sampleOrders: 2 })
+    ).not.toBeNull();
+    expect(usableRhythm(null)).toBeNull();
+  });
+  it("says when a reorder is due and the chair hours booked in the next 2 weeks", () => {
+    expect(rhythmLine(chair, now)).toBe(
+      "Reorder due in 4 days · 20 chair hours booked in the next 2 weeks"
+    );
+    expect(rhythmLine({ ...chair, bookedHours14: 1 }, now)).toBe(
+      "Reorder due in 4 days · 1 chair hour booked in the next 2 weeks"
+    );
+    expect(rhythmLine({ ...chair, due: true }, now)).toBe(
+      "Reorder due now · 20 chair hours booked in the next 2 weeks"
+    );
+    // the hours are left out when the server could not read them
+    expect(rhythmLine({ ...chair, bookedHours14: null }, now)).toBe(
+      "Reorder due in 4 days"
+    );
+    expect(rhythmLine({ ...chair, basis: "interval" }, now)).toBeNull();
+  });
+  it("leads the figure with the date and says what it goes by", () => {
+    expect(
+      suppliesFigure({
+        rhythm: chair,
+        trayCount: 0,
+        traySubtotal: 0,
+        currency: "AUD",
+        chairHours: 3,
+        now,
+      })
+    ).toEqual({
+      lead: "Reorder due in",
+      value: "4 days",
+      caption:
+        "Your usual order lasts about 40 chair hours, and you have used 12 hours since your last order. 20 chair hours booked in the next 2 weeks.",
+    });
+    expect(
+      suppliesFigure({
+        rhythm: { ...chair, coverFrom: "learned", usedHours: null },
+        trayCount: 0,
+        traySubtotal: 0,
+        currency: "AUD",
+        nameSupplier: true,
+        now,
+      }).caption
+    ).toBe(
+      "Your orders from Northside Supply last about 40 chair hours. 20 chair hours booked in the next 2 weeks."
+    );
+  });
+});
+
+describe("the usual order", () => {
+  const item = (over: Partial<UsualItem> = {}): UsualItem => ({
+    variantId: 11,
+    productId: 1,
+    title: "Dynamic Black",
+    variantTitle: "240 ml",
+    priceCents: 3800,
+    quantity: 4,
+    available: true,
+    stockExact: true,
+    inventoryCount: 10,
+    ...over,
+  });
+  it("reorders the available lines, brought down to an exact count, and counts what is left out", () => {
+    const r = usualReorder([
+      item(),
+      item({ variantId: 12, quantity: 5, inventoryCount: 2 }),
+      item({ variantId: 13, available: false, inventoryCount: 0 }),
+      item({
+        variantId: 14,
+        quantity: 30,
+        stockExact: false,
+        inventoryCount: 1,
+      }),
+    ]);
+    expect(r.lines.map(l => [l.variantId, l.quantity])).toEqual([
+      [11, 4],
+      [12, 2],
+      [14, 30],
+    ]);
+    expect(r).toMatchObject({
+      count: 36,
+      subtotalCents: 36 * 3800,
+      left: 1,
+      fewer: 1,
+    });
+    expect(usualReorder([]).lines).toEqual([]);
+  });
+  it("knows when the tray already is the usual order", () => {
+    const usual = [
+      { variantId: 11, quantity: 4 },
+      { variantId: 12, quantity: 1 },
+    ];
+    expect(
+      trayIsUsual(usual, [
+        { variantId: 12, quantity: 1 },
+        { variantId: 11, quantity: 4 },
+        { variantId: 13, quantity: 0 },
+      ])
+    ).toBe(true);
+    expect(trayIsUsual(usual, [{ variantId: 11, quantity: 4 }])).toBe(false);
+    expect(
+      trayIsUsual(usual, [
+        { variantId: 11, quantity: 3 },
+        { variantId: 12, quantity: 1 },
+      ])
+    ).toBe(false);
+    expect(trayIsUsual([], [])).toBe(false);
+  });
+  it("offers cover hours to pick from", () => {
+    expect(COVER_HOURS).toContain(40);
+  });
+
+  const card = (over: Partial<Parameters<typeof UsualCard>[0]> = {}) => {
+    const props = {
+      supplierName: "Northside Supply",
+      currency: "AUD",
+      items: [
+        item(),
+        item({
+          variantId: 12,
+          title: "Round Liner",
+          variantTitle: "Default Title",
+          quantity: 2,
+          available: false,
+          inventoryCount: 0,
+        }),
+      ],
+      coverHours: null,
+      rhythm: null,
+      now,
+      onCoverHours: vi.fn(),
+      onReorder: vi.fn(async () => ({ ok: true as const })),
+      afterReorder: vi.fn(),
+      ...over,
+    };
+    render(createElement(UsualCard, props));
+    return props;
+  };
+
+  it("shows the usual lines, says which are sold out, and reorders through checkout", async () => {
+    const props = card();
+    expect(screen.getByRole("heading", { name: "Your usual" })).toBeTruthy();
+    expect(screen.getByText("4 × Dynamic Black")).toBeTruthy();
+    expect(screen.getByText("Sold out, left out of a reorder")).toBeTruthy();
+    const slide = screen.getByRole("button", {
+      name: /Slide to reorder your usual, A\$152\.00/,
+    });
+    expect(
+      screen.getByText(/1 line sold out is left out\./).textContent
+    ).toContain("nothing is paid until you confirm there");
+    await act(async () => {
+      fireEvent.keyDown(slide, { key: "Enter" });
+    });
+    expect(props.onReorder).toHaveBeenCalledTimes(1);
+  });
+
+  it("will not reorder when nothing in it is in stock", () => {
+    const props = card({ items: [item({ available: false })] });
+    const slide = screen.getByRole("button", {
+      name: /Nothing in your usual is in stock/,
+    });
+    fireEvent.keyDown(slide, { key: "Enter" });
+    expect(props.onReorder).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("Northside Supply has none of these in stock right now.")
+    ).toBeTruthy();
+  });
+
+  it("sets how many chair hours it lasts, and shows when it is due", () => {
+    const props = card({
+      coverHours: 40,
+      rhythm: {
+        supplierId: 1,
+        supplierName: "Northside Supply",
+        intervalDays: 15,
+        dueAt: new Date(now + 4 * DAY).toISOString(),
+        due: false,
+        sampleOrders: 1,
+        basis: "chair_hours",
+        coverHours: 40,
+        bookedHours14: 20,
+      },
+    });
+    expect(
+      screen.getByText(
+        "Reorder due in 4 days · 20 chair hours booked in the next 2 weeks"
+      )
+    ).toBeTruthy();
+    const group = screen.getByRole("group", {
+      name: "How many chair hours your usual order lasts",
+    });
+    expect(group).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^60 h/ }));
+    expect(props.onCoverHours).toHaveBeenCalledWith(60);
+    fireEvent.click(screen.getByRole("button", { name: /Not sure/ }));
+    expect(props.onCoverHours).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not save the hours again while a save is out", () => {
+    const props = card({ saving: true });
+    fireEvent.click(screen.getByRole("button", { name: /^20 h/ }));
+    expect(props.onCoverHours).not.toHaveBeenCalled();
+  });
+});
+
+describe("Make this my usual, on the tray", () => {
+  const line: TrayLine = {
+    productId: 1,
+    variantId: 11,
+    title: "Dynamic Black",
+    option: "240 ml",
+    priceCents: 3800,
+    stock: 10,
+    exact: true,
+    stockText: "10 left",
+    quantity: 2,
+    imageUrl: null,
+  };
+  const tray = (over: Record<string, unknown> = {}) => {
+    const props = {
+      supplierName: "Northside Supply",
+      currency: "AUD",
+      caption: "At today’s prices",
+      lines: [line],
+      rates: [],
+      hasZones: false,
+      shipsToCountry: true,
+      artistCountry: "AU",
+      ratesLoading: false,
+      ratesError: false,
+      onRetryRates: vi.fn(),
+      artistCurrency: "AUD",
+      shipping: null,
+      onShipping: vi.fn(),
+      onQuantity: vi.fn(),
+      onOpen: vi.fn(),
+      onCheckout: vi.fn(async () => ({ ok: true as const })),
+      afterCheckout: vi.fn(),
+      onMakeUsual: vi.fn(),
+      ...over,
+    };
+    render(createElement(TrayCard, props));
+    return props;
+  };
+  it("saves the tray as the usual order", () => {
+    const props = tray();
+    fireEvent.click(screen.getByRole("button", { name: "Make this my usual" }));
+    expect(props.onMakeUsual).toHaveBeenCalledTimes(1);
+  });
+  it("says so when the tray already is the usual", () => {
+    tray({ isUsual: true });
+    expect(screen.getByText("This tray is your usual order.")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Make this my usual" })
+    ).toBeNull();
+  });
+  it("is disabled while the usual order is saving", () => {
+    tray({ savingUsual: true });
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Saving your usual",
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true);
+  });
+  it("is not offered with nothing in the tray", () => {
+    tray({ lines: [{ ...line, quantity: 0 }] });
+    expect(
+      screen.queryByRole("button", { name: "Make this my usual" })
+    ).toBeNull();
   });
 });

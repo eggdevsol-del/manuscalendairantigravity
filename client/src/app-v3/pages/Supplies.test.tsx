@@ -17,6 +17,13 @@ const m = vi.hoisted(() => ({
   rateInputs: [] as any[],
   ratesRefetch: vi.fn(),
   productsRefetch: vi.fn(),
+  /** supplierOrders.getUsualOrder's answer: the artist's usual order with the supplier. */
+  usual: null as null | { items: any[]; coverHours: number | null },
+  /** getSupplierOrderStatus's answer: success once the webhook has recorded the payment. */
+  status: { success: false, status: "pending" } as {
+    success: boolean;
+    status: string;
+  },
 }));
 const query = vi.hoisted(() => (data: () => unknown) => ({
   useQuery: () => ({
@@ -44,8 +51,19 @@ vi.mock("@/components/ui/overlays/sheet-shell", () => ({
     ) : null,
 }));
 vi.mock("@/components/ui/ssot/DotsCheckout", () => ({
-  DotsCheckout: ({ amountCents }: { amountCents: number }) => (
-    <p>Stripe payment form for {amountCents}</p>
+  DotsCheckout: ({
+    amountCents,
+    onComplete,
+  }: {
+    amountCents: number;
+    onComplete: () => void;
+  }) => (
+    <>
+      <p>Stripe payment form for {amountCents}</p>
+      <button type="button" onClick={onComplete}>
+        Pay in the Stripe form
+      </button>
+    </>
   ),
 }));
 vi.mock("@/lib/trpc", () => ({
@@ -112,10 +130,7 @@ vi.mock("@/lib/trpc", () => ({
           };
         },
       },
-      getSupplierOrderStatus: query(() => ({
-        success: false,
-        status: "pending",
-      })),
+      getSupplierOrderStatus: query(() => m.status),
       sendOrderToSupplier: { useMutation: () => ({ mutateAsync: vi.fn() }) },
       markSupplierOrderDelivered: {
         useMutation: () => ({ mutateAsync: vi.fn() }),
@@ -126,6 +141,26 @@ vi.mock("@/lib/trpc", () => ({
             m.calls.push({ path: "createSupplierCheckout", input });
             return m.checkout!(input);
           },
+        }),
+      },
+      getUsualOrder: {
+        useQuery: (input: { supplierId: number }) => ({
+          data:
+            input.supplierId === 1
+              ? (m.usual ?? { items: [], coverHours: null })
+              : { items: [], coverHours: null },
+          isLoading: false,
+          error: null,
+          refetch: vi.fn(),
+        }),
+      },
+      setUsualOrder: {
+        useMutation: () => ({
+          mutateAsync: (input: any) => {
+            m.calls.push({ path: "setUsualOrder", input });
+            return Promise.resolve({ saved: input.items.length });
+          },
+          isPending: false,
         }),
       },
     },
@@ -261,6 +296,8 @@ beforeEach(() => {
     },
   ];
   m.checkout = async () => created;
+  m.usual = null;
+  m.status = { success: false, status: "pending" };
   m.zones = {};
   m.rateInputs = [];
   m.ratesRefetch.mockReset();
@@ -667,6 +704,326 @@ describe("supplier checkout truth", () => {
       (document.querySelector(".tf-sup-flight") as HTMLElement | null)
         ?.textContent
     ).not.toMatch(/Checkout/);
+  });
+});
+
+describe("the usual order", () => {
+  const usualItem = (over: any = {}) => ({
+    variantId: 11,
+    productId: 1,
+    title: "Dynamic Black",
+    variantTitle: "240 ml",
+    priceCents: 3800,
+    quantity: 2,
+    available: true,
+    stockExact: true,
+    inventoryCount: 3,
+    ...over,
+  });
+  const liner = (over: any = {}) =>
+    usualItem({
+      variantId: 41,
+      productId: 4,
+      title: "Round Liner 3RL",
+      variantTitle: "Box of 20",
+      priceCents: 4200,
+      quantity: 1,
+      inventoryCount: 30,
+      ...over,
+    });
+  const usualCard = () =>
+    screen
+      .getByRole("heading", { name: "Your usual" })
+      .closest("[aria-labelledby=tf-sup-usual-title]") as HTMLElement;
+  const usualThumb = () =>
+    within(usualCard()).getByRole("button", { name: /Press Enter/ });
+  const trayThumb = () =>
+    screen.getByRole("button", { name: /Slide to check out.*Press Enter/ });
+  const saves = () => m.calls.filter(c => c.path === "setUsualOrder");
+  const basket = () =>
+    JSON.parse(sessionStorage.getItem("tattoi-supply-basket:mara:1") || "{}");
+  const rhythmOf = (over: any = {}) => ({
+    supplierId: 1,
+    supplierName: "Northside Supply",
+    orderId: 12,
+    intervalDays: 29,
+    dueAt: new Date(now + 4 * DAY - 60000).toISOString(),
+    due: false,
+    sampleOrders: 1,
+    items: [],
+    basis: "chair_hours",
+    coverHours: 30,
+    coverFrom: "usual",
+    usedHours: 18,
+    bookedHours14: 12,
+    ...over,
+  });
+
+  it("saves the tray as the usual order, leaving its chair hours as they were", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2, 41: 1 })
+    );
+    show("/supplies?supplier=1");
+    expect(screen.queryByRole("heading", { name: "Your usual" })).toBeNull();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Make this my usual" })
+      );
+    });
+    expect(saves()).toHaveLength(1);
+    const input = saves()[0].input;
+    expect(input.supplierId).toBe(1);
+    expect(
+      [...input.items].sort((a: any, b: any) => a.variantId - b.variantId)
+    ).toEqual([
+      { variantId: 11, quantity: 2 },
+      { variantId: 41, quantity: 1 },
+    ]);
+    // left out, the server keeps the saved figure; null would clear it
+    expect("coverHours" in input).toBe(false);
+    expect(
+      (
+        await screen.findAllByText(
+          "Saved as your usual order from Northside Supply"
+        )
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
+  it("says the tray is the usual order instead of offering to save it again", () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 11: 2, 41: 1 })
+    );
+    m.usual = { items: [usualItem(), liner()], coverHours: null };
+    show("/supplies?supplier=1");
+    expect(screen.getByText("This tray is your usual order.")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Make this my usual" })
+    ).toBeNull();
+  });
+
+  it("marks a sold-out line and reorders only what is in stock, within the exact count", async () => {
+    m.usual = {
+      items: [usualItem({ quantity: 5 }), liner({ available: false })],
+      coverHours: null,
+    };
+    show("/supplies?supplier=1");
+    const card = usualCard();
+    const lines = within(card).getByRole("list", { name: "Your usual order" });
+    const sold = within(lines).getByText("Sold out, left out of a reorder");
+    expect(sold.closest("li")?.textContent).toContain("Round Liner 3RL");
+    // 5 asked for, 3 in stock: 3 × A$38
+    expect(
+      within(card).getByRole("button", {
+        name: /Slide to reorder your usual, A\$114\.00/,
+      })
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(usualThumb(), { key: "Enter" });
+    });
+    expect(m.calls.filter(c => c.path === "createSupplierCheckout")).toEqual([
+      {
+        path: "createSupplierCheckout",
+        input: {
+          supplierId: 1,
+          items: [{ productId: 1, variantId: 11, quantity: 3 }],
+        },
+      },
+    ]);
+  });
+
+  it("keeps the reorder slide closed when nothing in the usual is in stock", async () => {
+    m.usual = {
+      items: [usualItem({ available: false }), liner({ available: false })],
+      coverHours: null,
+    };
+    show("/supplies?supplier=1");
+    const thumb = usualThumb();
+    expect(thumb.getAttribute("aria-label")).toMatch(
+      /Nothing in your usual is in stock/
+    );
+    expect(
+      thumb.getAttribute("aria-disabled") === "true" ||
+        (thumb as HTMLButtonElement).disabled
+    ).toBe(true);
+    await act(async () => {
+      fireEvent.keyDown(thumb, { key: "Enter" });
+    });
+    expect(m.calls.filter(c => c.path === "createSupplierCheckout")).toEqual(
+      []
+    );
+  });
+
+  /** Slides, reviews, pays in the Stripe form, hears the webhook's confirmation, then taps Done. */
+  const payFrom = async (thumbOf: () => HTMLElement) => {
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.keyDown(thumbOf(), { key: "Enter" });
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to secure checkout" })
+    );
+    m.status = { success: true, status: "paid" };
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Pay in the Stripe form" })
+      );
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Payment confirmed" })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  };
+
+  it("leaves the tray as it was after paying for a reorder of the usual", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 41: 4 })
+    );
+    m.usual = { items: [usualItem()], coverHours: null };
+    show("/supplies?supplier=1");
+    await payFrom(usualThumb);
+    expect(m.calls.at(-1)?.input.items).toEqual([
+      { productId: 1, variantId: 11, quantity: 2 },
+    ]);
+    expect(basket()).toEqual({ 41: 4 });
+    expect(screen.getByRole("heading", { name: "Your tray" })).toBeTruthy();
+  });
+
+  it("empties the tray after paying for the tray itself", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 41: 4 })
+    );
+    m.usual = { items: [usualItem()], coverHours: null };
+    show("/supplies?supplier=1");
+    await payFrom(trayThumb);
+    expect(m.calls.at(-1)?.input.items).toEqual([
+      { productId: 4, variantId: 41, quantity: 4 },
+    ]);
+    expect(basket()).toEqual({});
+    expect(screen.queryByRole("heading", { name: "Your tray" })).toBeNull();
+  });
+
+  it("keeps the tray when a reorder of the usual is refused, and opens no checkout", async () => {
+    sessionStorage.setItem(
+      "tattoi-supply-basket:mara:1",
+      JSON.stringify({ 41: 4 })
+    );
+    m.usual = { items: [usualItem()], coverHours: null };
+    m.checkout = async () => {
+      throw Object.assign(new Error("Dynamic Black just sold out."), {
+        data: { code: "CONFLICT" },
+      });
+    };
+    show("/supplies?supplier=1");
+    await act(async () => {
+      fireEvent.keyDown(usualThumb(), { key: "Enter" });
+    });
+    expect(
+      (await screen.findAllByText("Dynamic Black just sold out.")).length
+    ).toBeGreaterThan(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(basket()).toEqual({ 41: 4 });
+  });
+
+  it("saves how many chair hours the usual lasts", async () => {
+    m.usual = { items: [usualItem(), liner()], coverHours: null };
+    show("/supplies?supplier=1");
+    const hours = within(usualCard()).getByRole("group", {
+      name: "How many chair hours your usual order lasts",
+    });
+    await act(async () => {
+      fireEvent.click(within(hours).getByRole("button", { name: "30 h" }));
+    });
+    expect(saves().map(c => c.input)).toEqual([
+      {
+        supplierId: 1,
+        items: [
+          { variantId: 11, quantity: 2 },
+          { variantId: 41, quantity: 1 },
+        ],
+        coverHours: 30,
+      },
+    ]);
+  });
+
+  it("saves Not sure as no figure, never as 0 hours", async () => {
+    m.usual = { items: [usualItem()], coverHours: 30 };
+    show("/supplies?supplier=1");
+    expect(
+      within(usualCard()).getByText(
+        /follows the chair hours in your calendar: about 30 hours per order/
+      )
+    ).toBeTruthy();
+    const hours = within(usualCard()).getByRole("group", {
+      name: "How many chair hours your usual order lasts",
+    });
+    await act(async () => {
+      fireEvent.click(within(hours).getByRole("button", { name: "Not sure" }));
+    });
+    expect(saves().map(c => c.input)).toEqual([
+      {
+        supplierId: 1,
+        items: [{ variantId: 11, quantity: 2 }],
+        coverHours: null,
+      },
+    ]);
+    expect(
+      (
+        await screen.findAllByText(
+          "The reorder date goes by your calendar and paid orders again"
+        )
+      ).length
+    ).toBeGreaterThan(0);
+  });
+
+  it("says the date goes by learned chair hours when the server learned them", () => {
+    m.usual = { items: [usualItem()], coverHours: null };
+    m.rhythm = [rhythmOf({ coverFrom: "learned", sampleOrders: 3 })];
+    show("/supplies?supplier=1");
+    const card = usualCard();
+    expect(
+      within(card).getByText(
+        "Going by the 30 chair hours your orders have lasted. Say how many it lasts to set it yourself."
+      )
+    ).toBeTruthy();
+    expect(card.textContent).not.toMatch(/gaps between your paid orders/);
+  });
+
+  it("says the date goes by the gaps between paid orders on that basis", () => {
+    m.usual = { items: [usualItem()], coverHours: null };
+    m.rhythm = [
+      rhythmOf({
+        basis: "interval",
+        coverHours: null,
+        coverFrom: null,
+        sampleOrders: 2,
+      }),
+    ];
+    show("/supplies?supplier=1");
+    expect(
+      within(usualCard()).getByText(
+        /Until then it goes by the gaps between your paid orders/
+      )
+    ).toBeTruthy();
+  });
+
+  it("puts the chair-hours rhythm above the shelves", () => {
+    m.rhythm = [rhythmOf()];
+    show("/supplies?supplier=1");
+    const line = screen
+      .getAllByText(
+        "Reorder due in 4 days · 12 chair hours booked in the next 2 weeks"
+      )
+      .find(el => el.classList.contains("tf-sup-rhythm"));
+    expect(line).toBeTruthy();
   });
 });
 

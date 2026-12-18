@@ -9,6 +9,11 @@ import {
   mutatePracticeControl as mutate,
   queryPracticeControl as query,
 } from "./practiceControls";
+import {
+  practiceUsualOrder,
+  savePracticeUsualOrder,
+} from "./practiceBusinessControls";
+import { supplierRecommendations } from "./reorderDue";
 afterEach(() => vi.useRealTimers());
 /** The code a practice refusal carries, as the app reads it (error.data.code). */
 function codeOf(work: () => unknown): string | undefined {
@@ -62,10 +67,10 @@ describe("connected artist practice outcomes", () => {
     expect(
       query(state, "supplierOrders.getSupplierOrderStatus", { orderId: 1 })
     ).toMatchObject({ shopifyDraftOrderId: null, shopifyDraftOrderName: null });
+    // as on the server, one paid order is not yet a rhythm (lane b10-supplies-usual)
     expect(
-      query(state, "supplierOrders.getReorderRecommendations", {})[0].items[0]
-        .quantity
-    ).toBe(3);
+      query(state, "supplierOrders.getReorderRecommendations", {})
+    ).toEqual([]);
   });
   it("rejects stock overflow and duplicate variants without creating an order", () => {
     const state = seedPractice();
@@ -1636,5 +1641,115 @@ describe("practice waitlist, people and safety twins", () => {
     });
     expect(reported.data).toEqual({ received: true });
     expect(reported.state.notifications.at(-1)).toContain("Nothing was sent");
+  });
+});
+
+// lane b10-supplies-usual
+describe("the practice usual supply order and its due date", () => {
+  const paidOnce = () => {
+    let state = seedPractice();
+    state = mutate(state, "supplierOrders.createSupplierCheckout", {
+      items: [{ variantId: 1, quantity: 3 }],
+    }).state;
+    state = mutate(state, "practice.completeExternal", {}).state;
+    return mutate(state, "practice.completeExternal", {}).state;
+  };
+
+  it("is empty until saved, then reads back priced from the practice shelves", () => {
+    const state = seedPractice();
+    expect(practiceUsualOrder(state, { supplierId: 1 })).toEqual({
+      items: [],
+      coverHours: null,
+    });
+    expect(
+      savePracticeUsualOrder(state, {
+        supplierId: 1,
+        items: [
+          { variantId: 1, quantity: 3 },
+          { variantId: 62, quantity: 1 },
+        ],
+        coverHours: 24,
+      })
+    ).toEqual({ saved: 2 });
+    const usual = practiceUsualOrder(state, { supplierId: 1 });
+    expect(usual.coverHours).toBe(24);
+    expect(usual.items).toMatchObject([
+      { variantId: 1, quantity: 3, available: true, stockExact: true },
+      // sold out: flagged, not dropped
+      { variantId: 62, quantity: 1, available: false },
+    ]);
+    // replace semantics; the hours stay unless sent
+    savePracticeUsualOrder(state, {
+      supplierId: 1,
+      items: [{ variantId: 41, quantity: 2 }],
+    });
+    expect(practiceUsualOrder(state, { supplierId: 1 })).toMatchObject({
+      coverHours: 24,
+      items: [{ variantId: 41, quantity: 2 }],
+    });
+  });
+
+  it("refuses what the server refuses", () => {
+    const state = seedPractice();
+    const refused = (raw: any) =>
+      codeOf(() => savePracticeUsualOrder(state, raw));
+    expect(
+      refused({ supplierId: 1, items: [{ variantId: 999, quantity: 1 }] })
+    ).toBe("BAD_REQUEST");
+    expect(
+      refused({ supplierId: 2, items: [{ variantId: 1, quantity: 1 }] })
+    ).toBe("NOT_FOUND");
+    expect(
+      refused({
+        supplierId: 1,
+        items: [
+          { variantId: 1, quantity: 1 },
+          { variantId: 1, quantity: 2 },
+        ],
+      })
+    ).toBe("BAD_REQUEST");
+    expect(refused({ supplierId: 1, items: [], coverHours: 0 })).toBe(
+      "BAD_REQUEST"
+    );
+    expect(practiceUsualOrder(state, { supplierId: 1 }).items).toEqual([]);
+  });
+
+  it("dates one paid order from the usual order's hours, as the server does", () => {
+    const state = paidOnce();
+    expect(
+      query(state, "supplierOrders.getReorderRecommendations", {})
+    ).toEqual([]);
+    savePracticeUsualOrder(state, {
+      supplierId: 1,
+      items: [{ variantId: 1, quantity: 3 }],
+      coverHours: 40,
+    });
+    const [r] = query(state, "supplierOrders.getReorderRecommendations", {});
+    expect(r).toMatchObject({
+      supplierId: 1,
+      basis: "chair_hours",
+      coverHours: 40,
+      coverFrom: "usual",
+      sampleOrders: 1,
+    });
+    expect(r.items[0].quantity).toBe(3);
+    // the same answer the shared rule gives the server from the same record
+    const sessions = query(state, "appointments.getArtistCalendar", {});
+    const server = supplierRecommendations(
+      state.sandbox!.supplyOrders,
+      new Date(),
+      {
+        coverHoursBySupplier: { 1: 40 },
+        sittings: sessions.map((a: any) => ({
+          start: Date.parse(a.startTime),
+          minutes: (Date.parse(a.endTime) - Date.parse(a.startTime)) / 60000,
+          status: a.status,
+        })),
+      }
+    );
+    expect(
+      Math.abs(+new Date(r.dueAt) - +new Date(server[0].dueAt))
+    ).toBeLessThan(5000);
+    expect(r.bookedHours14).toBe(server[0].bookedHours14);
   });
 });

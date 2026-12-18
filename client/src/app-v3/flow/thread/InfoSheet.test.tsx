@@ -55,6 +55,12 @@ vi.mock("@/lib/trpc", () => {
           },
         },
       }),
+      // the artist's shared wallpaper on the client's side (tested in design/wallpaper.test.ts)
+      artistSettings: {
+        getPublicByArtistId: {
+          useQuery: () => ({ data: { wallpaper: null } }),
+        },
+      },
       safety: {
         myReports: {
           useQuery: (input: any, options: { enabled?: boolean } = {}) => {

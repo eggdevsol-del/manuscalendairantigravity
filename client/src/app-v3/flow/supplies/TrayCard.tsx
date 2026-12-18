@@ -46,6 +46,15 @@ export interface TrayCardProps {
   onCheckout: (shippingRateName: string | undefined) => Promise<SlideResult>;
   /** Runs once the slide has gone through: open the checkout here. */
   afterCheckout: () => void;
+  /**
+   * "Make this my usual": saves the lines in this order as the artist's usual order with the supplier.
+   * Left out, the button is not shown.
+   */
+  onMakeUsual?: () => Promise<unknown> | void;
+  /** The tray already holds exactly the usual order. */
+  isUsual?: boolean;
+  /** True while the usual order is being saved. */
+  savingUsual?: boolean;
 }
 
 /**
@@ -74,6 +83,9 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
       onOpen,
       onCheckout,
       afterCheckout,
+      onMakeUsual,
+      isUsual,
+      savingUsual,
     } = props;
     // the quantities a finger is moving, so every figure follows before the tray hears on release
     const [draft, setDraft] = useState<Record<number, number>>({});
@@ -322,6 +334,24 @@ export const TrayCard = forwardRef<SlideBarHandle, TrayCardProps>(
             </p>
           ) : null}
         </div>
+
+        {onMakeUsual && !empty ? (
+          isUsual ? (
+            <p className="tf-cap tf-sup-usual-note" role="status">
+              This tray is your usual order.
+            </p>
+          ) : (
+            <Button
+              kind="quiet"
+              block
+              icon="check"
+              disabled={savingUsual}
+              onClick={() => void onMakeUsual()}
+            >
+              {savingUsual ? "Saving your usual" : "Make this my usual"}
+            </Button>
+          )
+        ) : null}
 
         <SlideBar
           ref={slideRef}

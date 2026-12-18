@@ -27,6 +27,11 @@ import {
   settingsRefusalMessage,
   workScheduleIssues,
 } from "../../shared/settingsSchemas";
+import {
+  WALLPAPER_IDS,
+  isWallpaperId,
+  sharedWallpaper,
+} from "../../shared/wallpapers";
 
 export const artistSettingsRouter = router({
   get: artistProcedure.query(async ({ ctx }) => {
@@ -105,6 +110,8 @@ export const artistSettingsRouter = router({
           remindAftercare: 0,
           reminderHour: 7,
           emailSupplierOrders: 0,
+          wallpaper: null,
+          shareWallpaper: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -118,7 +125,8 @@ export const artistSettingsRouter = router({
    *   only the listed ones, with price, length and sittings only where the artist shows the price;
    * - anyone else: the names, the public services, the studio address only if the artist shows it,
    *   and the deposit percentage only beside a shown price. No travel dates or deposit amount.
-   * Bank details are never sent.
+   * The wallpaper is the artist's own choice for them and their studio, and for anyone else only when
+   * the artist shares it (null otherwise). Bank details are never sent.
    */
   getPublicByArtistId: protectedProcedure
     .input(z.object({ artistId: z.string() }))
@@ -136,6 +144,9 @@ export const artistSettingsRouter = router({
         businessCountry: settings.businessCountry,
         autoSendDepositInfo: settings.autoSendDepositInfo,
         travelDates: settings.travelDates,
+        wallpaper: isWallpaperId(settings.wallpaper)
+          ? settings.wallpaper
+          : null,
       };
       const viewer = ctx.user.id;
       if (viewer === input.artistId) return full;
@@ -149,8 +160,13 @@ export const artistSettingsRouter = router({
           ])
         : [false, false];
       if (colleague) return full;
+      const wallpaper = sharedWallpaper(settings);
       if (client)
-        return { ...full, services: publicServicesJson(settings.services) };
+        return {
+          ...full,
+          services: publicServicesJson(settings.services),
+          wallpaper,
+        };
 
       const depositPercentage = showsAnyPrice(settings.services)
         ? publicDepositPercent(settings, await effectivePaymentTier(settings))
@@ -161,7 +177,8 @@ export const artistSettingsRouter = router({
         | "displayName"
         | "businessAddress"
         | "depositPercentage"
-        | "services";
+        | "services"
+        | "wallpaper";
       const stranger: {
         [K in Exclude<keyof typeof full, Shown>]?: undefined;
       } & Pick<typeof full, Exclude<Shown, "depositPercentage">> & {
@@ -173,6 +190,7 @@ export const artistSettingsRouter = router({
           settings.showStudioAddress === 1 ? settings.businessAddress : null,
         depositPercentage,
         services: publicServicesJson(settings.services),
+        wallpaper,
       };
       return stranger;
     }),
@@ -258,6 +276,10 @@ export const artistSettingsRouter = router({
           .optional(),
         /** 1 emails each paid supply order to a supplier without a store (off by default). */
         emailSupplierOrders: z.number().int().min(0).max(1).optional(),
+        /** The artist's wallpaper on all their devices; null clears it, so each device keeps its own. */
+        wallpaper: z.enum(WALLPAPER_IDS).nullable().optional(),
+        /** Show the wallpaper to the artist's clients (off by default). */
+        shareWallpaper: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -356,6 +378,12 @@ export const artistSettingsRouter = router({
         remindAftercare:
           input.remindAftercare !== undefined
             ? input.remindAftercare
+              ? 1
+              : 0
+            : undefined,
+        shareWallpaper:
+          input.shareWallpaper !== undefined
+            ? input.shareWallpaper
               ? 1
               : 0
             : undefined,

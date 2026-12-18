@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -191,7 +191,7 @@ describe("practice audiences and issued offers", () => {
 
 /* ---------------------------------------------------------------- Every procedure a Flow screen calls */
 
-/** The procedures batches 1 to 5 added or changed, each with an input its screen sends. */
+/** The procedures batches 1 to 10 added or changed, each with an input its screen sends. */
 const NEW_QUERIES: [string, unknown][] = [
   [
     "appointments.freeSlots",
@@ -218,6 +218,14 @@ const NEW_QUERIES: [string, unknown][] = [
   ["clientProfile.getConsentForms", undefined],
   ["conversations.getClients", undefined],
   ["projects.clientWorkspace", { clientId: "practice-client" }],
+  // batches 6 to 10
+  ["sessionPlans.getById", { sessionPlanId: 1 }],
+  ["sessionPlans.getByConversation", { conversationId: 1 }],
+  ["supplierOrders.getUsualOrder", { supplierId: 1 }],
+  ["supplierOrders.getShippingRates", { supplierId: 1, subtotalCents: 5000 }],
+  ["supplierOrders.getSupplierOrderStatus", { orderId: 1 }],
+  ["artistSettings.getPublicByArtistId", { artistId: "practice-artist" }],
+  ["conversations.search", { q: "practice" }],
 ];
 const NEW_MUTATIONS = [
   "sessionPlans.remind",
@@ -244,6 +252,11 @@ const NEW_MUTATIONS = [
   "safety.unblock",
   "safety.report",
   "artistSettings.refreshStripeConnectStatus",
+  // batches 6 to 10
+  "artistSettings.upsert",
+  "supplierOrders.setUsualOrder",
+  "supplierOrders.markSupplierOrderDelivered",
+  "supplierOrders.sendOrderToSupplier",
 ];
 /**
  * Flow procedures only a client, a public visitor or a payer calls: their screens (My booking, the pay
@@ -350,5 +363,563 @@ describe("practice twins for every new and changed procedure", () => {
       }
     }
     expect(JSON.stringify(s)).toBe(before);
+  });
+});
+
+/* ---------------------------------------------------------------- Batches 6 to 10 */
+
+/** What a refused practice call threw, for its live code and words. */
+function refusalOf(run: () => unknown) {
+  try {
+    run();
+  } catch (error) {
+    return error as PracticeRefusal;
+  }
+  throw new Error("Expected a refusal");
+}
+/** Thursday 17 December 2026, 9 am in Brisbane. */
+const THURSDAY = new Date("2026-12-16T23:00:00Z");
+/** 9 am in Brisbane on a day of December 2026, as ISO. */
+const nineOn = (date: number) =>
+  new Date(Date.UTC(2026, 11, date - 1, 23)).toISOString();
+/** A practice quote for one sitting, sent with the artist's hold switched on. */
+function quoted(holdHours: 24 | 48 | 72 | null = 48) {
+  let s = seedPractice("2026-12-17");
+  s = mutatePracticeControl(s, "artistSettings.upsert", {
+    quoteHoldHours: holdHours,
+  }).state;
+  return mutatePracticeControl(s, "sessionPlans.create", {
+    conversationId: 1,
+    serviceName: "Full-day tattoo",
+    sessions: [
+      {
+        sessionIndex: 1,
+        startsAt: nineOn(22),
+        durationMinutes: 480,
+        estimateCents: 100000,
+        depositCents: 25000,
+      },
+    ],
+  }).state;
+}
+
+describe("practice twins of the batch 6 to 10 fields", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("starts every new setting off, as a new artist's row does", () => {
+    const settings = queryPracticeControl(
+      seedPractice(),
+      "artistSettings.get",
+      undefined
+    );
+    expect(settings).toMatchObject({
+      showStudioAddress: 0,
+      emailSupplierOrders: 0,
+      wallpaper: null,
+      shareWallpaper: 0,
+      publicOpenings: 0,
+    });
+    const rows = JSON.parse(settings.services);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      // prices stay private and nothing is bookable without a quote until switched on
+      expect(row.showPrice).toBe(false);
+      expect(row.bookNowLive).toBe(false);
+      expect(typeof row.name).toBe("string");
+      expect(typeof row.price).toBe("number");
+      expect(typeof row.duration).toBe("number");
+    }
+  });
+
+  it("saves the new settings as the server stores them, and refuses what it refuses", () => {
+    const s = seedPractice();
+    const saved = mutatePracticeControl(s, "artistSettings.upsert", {
+      wallpaper: "ocean",
+      shareWallpaper: true,
+      showStudioAddress: 1,
+      emailSupplierOrders: 1,
+    }).state;
+    expect(
+      queryPracticeControl(saved, "artistSettings.get", undefined)
+    ).toMatchObject({
+      wallpaper: "ocean",
+      shareWallpaper: 1,
+      showStudioAddress: 1,
+      emailSupplierOrders: 1,
+    });
+    // null clears the wallpaper, so each device keeps its own again; false stops sharing
+    const cleared = mutatePracticeControl(saved, "artistSettings.upsert", {
+      wallpaper: null,
+      shareWallpaper: false,
+    }).state;
+    expect(
+      queryPracticeControl(cleared, "artistSettings.get", undefined)
+    ).toMatchObject({ wallpaper: null, shareWallpaper: 0 });
+    for (const bad of [
+      { wallpaper: "neon" },
+      { wallpaper: 3 },
+      { shareWallpaper: 1 },
+      { showStudioAddress: 2 },
+      { emailSupplierOrders: true },
+    ]) {
+      const before = JSON.stringify(saved);
+      const refused = refusalOf(() =>
+        mutatePracticeControl(saved, "artistSettings.upsert", bad)
+      );
+      expect(refused, JSON.stringify(bad)).toBeInstanceOf(PracticeRefusal);
+      expect(refused.code).toBe("BAD_REQUEST");
+      expect(JSON.stringify(saved)).toBe(before);
+    }
+  });
+
+  it("reads the artist's own page as the server sends it to them", () => {
+    const s = mutatePracticeControl(seedPractice(), "artistSettings.upsert", {
+      wallpaper: "forest",
+    }).state;
+    const own = queryPracticeControl(s, "artistSettings.getPublicByArtistId", {
+      artistId: "practice-artist",
+    });
+    expect(Object.keys(own).sort()).toEqual(
+      [
+        "autoSendDepositInfo",
+        "businessAddress",
+        "businessCountry",
+        "businessName",
+        "depositAmount",
+        "depositPercentage",
+        "displayName",
+        "rescheduleNoticePeriodHours",
+        "services",
+        "travelDates",
+        "wallpaper",
+      ].sort()
+    );
+    // their own wallpaper, shared or not; never bank details or private switches
+    expect(own.wallpaper).toBe("forest");
+    expect(own).not.toHaveProperty("bsb");
+    expect(own).not.toHaveProperty("shareWallpaper");
+    expect(typeof own.services).toBe("string");
+    expect(
+      queryPracticeControl(s, "artistSettings.getPublicByArtistId", {
+        artistId: "someone-else",
+      })
+    ).toBeNull();
+  });
+
+  it("gives a quote its deadline, forms, offer and replacement as getById does", () => {
+    vi.useFakeTimers({ now: THURSDAY, toFake: ["Date"] });
+    const s = quoted(48);
+    const plan = queryPracticeControl(s, "sessionPlans.getById", {
+      sessionPlanId: 1,
+    });
+    expect(plan).toMatchObject({
+      id: 1,
+      status: "pending",
+      expiresAt: "2026-12-18T23:00:00.000Z",
+      lapsed: false,
+      unsignedFormCount: 0,
+      unsignedFormAppointmentId: null,
+      offerSummary: null,
+      replacedBy: null,
+    });
+    // the list reads the same deadline
+    expect(
+      queryPracticeControl(s, "sessionPlans.getByConversation", {
+        conversationId: 1,
+      })[0]
+    ).toMatchObject({ expiresAt: plan.expiresAt, lapsed: false });
+    // past the hold it lapses
+    vi.setSystemTime(new Date("2026-12-19T00:00:00Z"));
+    expect(
+      queryPracticeControl(s, "sessionPlans.getById", { sessionPlanId: 1 })
+    ).toMatchObject({ status: "lapsed", lapsed: true });
+  });
+
+  it("names the quote that replaced a withdrawn one", () => {
+    vi.useFakeTimers({ now: THURSDAY, toFake: ["Date"] });
+    const s = mutatePracticeControl(quoted(48), "sessionPlans.create", {
+      conversationId: 1,
+      serviceName: "Full-day tattoo",
+      replacesPlanId: 1,
+      sessions: [
+        {
+          sessionIndex: 1,
+          startsAt: nineOn(23),
+          durationMinutes: 480,
+          estimateCents: 90000,
+          depositCents: 20000,
+        },
+      ],
+    }).state;
+    expect(
+      queryPracticeControl(s, "sessionPlans.getById", { sessionPlanId: 1 })
+    ).toMatchObject({ status: "withdrawn", replacedBy: 2 });
+    expect(
+      queryPracticeControl(s, "sessionPlans.getById", { sessionPlanId: 2 })
+    ).toMatchObject({ status: "pending", replacedBy: null });
+  });
+
+  it("counts a form still to sign once the deposit books the sitting", () => {
+    vi.useFakeTimers({ now: THURSDAY, toFake: ["Date"] });
+    const s = quoted(null);
+    s.booking.status = "confirmed";
+    s.booking.forms = "issued";
+    expect(
+      queryPracticeControl(s, "sessionPlans.getById", { sessionPlanId: 1 })
+    ).toMatchObject({
+      unsignedFormCount: 1,
+      unsignedFormAppointmentId: 1,
+      expiresAt: null,
+      lapsed: false,
+    });
+    s.booking.forms = "signed";
+    expect(
+      queryPracticeControl(s, "sessionPlans.getById", { sessionPlanId: 1 })
+    ).toMatchObject({ unsignedFormCount: 0, unsignedFormAppointmentId: null });
+  });
+
+  it("sums the offer on a quote as offerSummary, whole and per sitting", () => {
+    vi.useFakeTimers({ now: THURSDAY, toFake: ["Date"] });
+    const s = quoted(48);
+    // the deposit before the offer, as sessionPlans.setOffer keeps it
+    s.sandbox!.originalPrices = [100000];
+    s.sandbox!.originalDeposits = [25000];
+    s.sandbox!.plans[0].items[0].depositCents = 22500;
+    s.sandbox!.appliedOffer = {
+      offerId: 3,
+      discountCents: 10000,
+      creditCents: 0,
+    };
+    const summary = queryPracticeControl(s, "sessionPlans.getById", {
+      sessionPlanId: 1,
+    }).offerSummary;
+    expect(summary).toEqual({
+      offerId: 3,
+      originalTotalEstimateCents: 100000,
+      discountCents: 10000,
+      creditCents: 0,
+      originalDepositTotalCents: 25000,
+      items: [{ id: 1, originalDepositCents: 25000, depositCents: 22500 }],
+    });
+    // a new quote without an offer carries none
+    const fresh = mutatePracticeControl(s, "sessionPlans.create", {
+      conversationId: 1,
+      serviceName: "Full-day tattoo",
+      replacesPlanId: 1,
+      sessions: [
+        {
+          sessionIndex: 1,
+          startsAt: nineOn(23),
+          durationMinutes: 480,
+          estimateCents: 90000,
+          depositCents: 20000,
+        },
+      ],
+    }).state;
+    expect(
+      queryPracticeControl(fresh, "sessionPlans.getById", { sessionPlanId: 2 })
+        .offerSummary
+    ).toBeNull();
+  });
+
+  it("shows the fixture check-ins on a finished sitting, only for days that have come", () => {
+    const s = seedPractice("2026-12-01");
+    // not finished yet: none, as a real sitting starts
+    vi.useFakeTimers({
+      now: new Date("2026-12-02T00:00:00Z"),
+      toFake: ["Date"],
+    });
+    expect(
+      queryPracticeControl(s, "aftercare.checkIns", { appointmentId: 1 })
+    ).toEqual([]);
+    s.booking.status = "completed";
+    // the sitting ended at 5 pm on 1 December in Brisbane; 2 December is healing day 2
+    const second = queryPracticeControl(s, "aftercare.checkIns", {
+      appointmentId: 1,
+    });
+    expect(second.map((r: any) => r.day)).toEqual([1, 2]);
+    vi.setSystemTime(new Date("2026-12-05T03:00:00Z"));
+    const fifth = queryPracticeControl(s, "aftercare.checkIns", {
+      appointmentId: 1,
+    });
+    expect(fifth.map((r: any) => r.day)).toEqual([1, 2, 4]);
+    for (const row of fifth) {
+      expect(["good", "red", "worried"]).toContain(row.state);
+      expect(row.note === null || typeof row.note === "string").toBe(true);
+      expect(Date.parse(row.createdAt)).toBeLessThanOrEqual(Date.now());
+    }
+    expect(
+      refusalOf(() =>
+        queryPracticeControl(s, "aftercare.checkIns", { appointmentId: 99 })
+      ).code
+    ).toBe("NOT_FOUND");
+    expect(
+      refusalOf(() => queryPracticeControl(s, "aftercare.checkIns", {})).code
+    ).toBe("BAD_REQUEST");
+  });
+
+  it("keeps a usual supply order: empty until saved, replaced whole, sold-out lines flagged", () => {
+    const s = seedPractice();
+    expect(
+      queryPracticeControl(s, "supplierOrders.getUsualOrder", { supplierId: 1 })
+    ).toEqual({ items: [], coverHours: null });
+    const saved = mutatePracticeControl(s, "supplierOrders.setUsualOrder", {
+      supplierId: 1,
+      items: [
+        { variantId: 21, quantity: 2 },
+        { variantId: 62, quantity: 1 },
+      ],
+      coverHours: 40,
+    });
+    const usual = queryPracticeControl(
+      saved.state,
+      "supplierOrders.getUsualOrder",
+      { supplierId: 1 }
+    );
+    expect(usual).toEqual({
+      items: [
+        {
+          variantId: 21,
+          productId: 2,
+          title: "Lining black ink",
+          variantTitle: "120 ml",
+          priceCents: 1900,
+          quantity: 2,
+          available: true,
+          stockExact: true,
+          inventoryCount: 12,
+        },
+        {
+          variantId: 62,
+          productId: 6,
+          title: "Nitrile gloves",
+          variantTitle: "Large, box of 100",
+          priceCents: 2200,
+          quantity: 1,
+          // out of stock: flagged, not dropped
+          available: false,
+          stockExact: true,
+          inventoryCount: 0,
+        },
+      ],
+      coverHours: 40,
+    });
+    // the server's answer: how many lines were saved
+    expect(saved.data).toEqual({ saved: 2 });
+    // kept where the reorder suggestions read it
+    expect(saved.state.sandbox!.supplyUsual).toEqual({
+      1: {
+        items: [
+          { variantId: 21, quantity: 2 },
+          { variantId: 62, quantity: 1 },
+        ],
+        coverHours: 40,
+      },
+    });
+    expect(saved.state.sandbox!.usualOrders).toBeUndefined();
+    // the same save again changes nothing
+    const again = mutatePracticeControl(
+      saved.state,
+      "supplierOrders.setUsualOrder",
+      {
+        supplierId: 1,
+        items: [
+          { variantId: 21, quantity: 2 },
+          { variantId: 62, quantity: 1 },
+        ],
+        coverHours: 40,
+      }
+    );
+    expect(again.data).toEqual({ saved: 2 });
+    expect(again.state.sandbox!.supplyUsual).toEqual(
+      saved.state.sandbox!.supplyUsual
+    );
+    // a new list replaces the old one; left-out cover hours stay, null clears them
+    const replaced = mutatePracticeControl(
+      saved.state,
+      "supplierOrders.setUsualOrder",
+      { supplierId: 1, items: [{ variantId: 71, quantity: 3 }] }
+    ).state;
+    const now = queryPracticeControl(replaced, "supplierOrders.getUsualOrder", {
+      supplierId: 1,
+    });
+    expect(now.items.map((i: any) => [i.variantId, i.quantity])).toEqual([
+      [71, 3],
+    ]);
+    expect(now.coverHours).toBe(40);
+    const cleared = mutatePracticeControl(
+      replaced,
+      "supplierOrders.setUsualOrder",
+      { supplierId: 1, items: [], coverHours: null }
+    ).state;
+    expect(
+      queryPracticeControl(cleared, "supplierOrders.getUsualOrder", {
+        supplierId: 1,
+      })
+    ).toEqual({ items: [], coverHours: null });
+  });
+
+  it("refuses a usual order the server would refuse, and keeps the record as it was", () => {
+    const s = seedPractice();
+    const before = JSON.stringify(s);
+    const many = Array.from({ length: 101 }, (_, i) => ({
+      variantId: i + 1,
+      quantity: 1,
+    }));
+    for (const [input, code] of [
+      [
+        { supplierId: 1, items: [{ variantId: 999, quantity: 1 }] },
+        "BAD_REQUEST",
+      ],
+      [
+        {
+          supplierId: 1,
+          items: [
+            { variantId: 21, quantity: 1 },
+            { variantId: 21, quantity: 2 },
+          ],
+        },
+        "BAD_REQUEST",
+      ],
+      [
+        { supplierId: 1, items: [{ variantId: 21, quantity: 0 }] },
+        "BAD_REQUEST",
+      ],
+      [
+        { supplierId: 1, items: [{ variantId: 21, quantity: 10001 }] },
+        "BAD_REQUEST",
+      ],
+      [{ supplierId: 1, items: many }, "BAD_REQUEST"],
+      [{ supplierId: 1, items: [], coverHours: 2001 }, "BAD_REQUEST"],
+      [{ supplierId: 1, items: [], coverHours: 1.5 }, "BAD_REQUEST"],
+      [{ supplierId: 2, items: [] }, "NOT_FOUND"],
+      [{}, "BAD_REQUEST"],
+    ] as const) {
+      const refused = refusalOf(() =>
+        mutatePracticeControl(s, "supplierOrders.setUsualOrder", input)
+      );
+      expect(refused, JSON.stringify(input)).toBeInstanceOf(PracticeRefusal);
+      expect(refused.code, JSON.stringify(input)).toBe(code);
+    }
+    expect(JSON.stringify(s)).toBe(before);
+    expect(
+      refusalOf(() =>
+        queryPracticeControl(s, "supplierOrders.getUsualOrder", {})
+      ).code
+    ).toBe("BAD_REQUEST");
+  });
+
+  it("refuses a usual order in the server's words", () => {
+    const s = seedPractice();
+    const said = (input: any) =>
+      refusalOf(() =>
+        mutatePracticeControl(s, "supplierOrders.setUsualOrder", input)
+      );
+    expect(
+      said({ supplierId: 1, items: [{ variantId: 999, quantity: 1 }] })
+    ).toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "Some of these items aren’t in this supplier’s catalogue any more. Refresh and try again.",
+    });
+    expect(
+      said({
+        supplierId: 1,
+        items: [
+          { variantId: 21, quantity: 1 },
+          { variantId: 21, quantity: 2 },
+        ],
+      })
+    ).toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Combine duplicate variants into one line.",
+    });
+    expect(said({ supplierId: 2, items: [] })).toMatchObject({
+      code: "NOT_FOUND",
+      message: "This supplier is no longer available for new orders.",
+    });
+  });
+
+  it("dates the reorder suggestion from cover hours saved through practice", () => {
+    let s = seedPractice();
+    s = mutatePracticeControl(s, "supplierOrders.createSupplierCheckout", {
+      items: [{ variantId: 21, quantity: 3 }],
+    }).state;
+    s = mutatePracticeControl(s, "practice.completeExternal", {}).state;
+    s = mutatePracticeControl(s, "practice.completeExternal", {}).state;
+    // one paid order and no usual order: no suggestion yet
+    expect(
+      queryPracticeControl(s, "supplierOrders.getReorderRecommendations", {})
+    ).toEqual([]);
+    s = mutatePracticeControl(s, "supplierOrders.setUsualOrder", {
+      supplierId: 1,
+      items: [{ variantId: 21, quantity: 3 }],
+      coverHours: 40,
+    }).state;
+    const [r] = queryPracticeControl(
+      s,
+      "supplierOrders.getReorderRecommendations",
+      {}
+    );
+    expect(r).toMatchObject({
+      supplierId: 1,
+      basis: "chair_hours",
+      coverHours: 40,
+      coverFrom: "usual",
+    });
+    // clearing the hours through practice takes the suggestion away again
+    s = mutatePracticeControl(s, "supplierOrders.setUsualOrder", {
+      supplierId: 1,
+      items: [{ variantId: 21, quantity: 3 }],
+      coverHours: null,
+    }).state;
+    expect(
+      queryPracticeControl(s, "supplierOrders.getReorderRecommendations", {})
+    ).toEqual([]);
+  });
+
+  it("answers the supplier fields batches 8 and 9 added, with the right types", () => {
+    const s = seedPractice();
+    const rates = queryPracticeControl(s, "supplierOrders.getShippingRates", {
+      supplierId: 1,
+      subtotalCents: 5000,
+    });
+    expect(typeof rates.hasZones).toBe("boolean");
+    expect(typeof rates.shipsToCountry).toBe("boolean");
+    expect(Array.isArray(rates.eligible)).toBe(true);
+    const status = queryPracticeControl(
+      s,
+      "supplierOrders.getSupplierOrderStatus",
+      { orderId: 1 }
+    );
+    for (const key of [
+      "fulfilmentStatus",
+      "supplierNotifiedAt",
+      "trackingNumber",
+      "trackingUrl",
+      "trackingCompany",
+      "shippedAt",
+      "estimatedDeliveryAt",
+      "deliveredAt",
+    ])
+      expect(status, key).toHaveProperty(key, null);
+    expect(
+      queryPracticeControl(s, "safety.myReports", { conversationId: 1 })
+    ).toEqual([]);
+    // a practice order never reaches a supplier, and an unknown one is not found
+    expect(
+      refusalOf(() =>
+        mutatePracticeControl(s, "supplierOrders.sendOrderToSupplier", {
+          orderId: 1,
+        })
+      ).code
+    ).toBe("NOT_FOUND");
+    expect(
+      refusalOf(() =>
+        mutatePracticeControl(s, "supplierOrders.markSupplierOrderDelivered", {
+          orderId: 1,
+        })
+      ).code
+    ).toBe("NOT_FOUND");
   });
 });

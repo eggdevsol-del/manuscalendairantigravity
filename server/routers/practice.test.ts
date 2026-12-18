@@ -338,3 +338,153 @@ describe("practice twins of the batch 1 to 5 procedures through the API", () => 
     expect((await a.session()).revision).toBe(1);
   });
 });
+
+describe("practice twins of the batch 6 to 10 procedures through the API", () => {
+  it("accepts the new reads and answers them from the practice row", async () => {
+    const a = caller();
+    await a.session();
+    expect(
+      await a.controlQuery({
+        path: "supplierOrders.getUsualOrder",
+        input: { supplierId: 1 },
+      })
+    ).toEqual({ items: [], coverHours: null });
+    expect(
+      await a.controlQuery({
+        path: "aftercare.checkIns",
+        input: { appointmentId: 1 },
+      })
+    ).toEqual([]);
+    expect(
+      await a.controlQuery({
+        path: "safety.myReports",
+        input: { conversationId: 1 },
+      })
+    ).toEqual([]);
+    expect(
+      await a.controlQuery({
+        path: "sessionPlans.getById",
+        input: { sessionPlanId: 1 },
+      })
+    ).toBeNull();
+    expect(
+      await a.controlQuery({ path: "artistSettings.get", input: undefined })
+    ).toMatchObject({
+      showStudioAddress: 0,
+      emailSupplierOrders: 0,
+      wallpaper: null,
+      shareWallpaper: 0,
+    });
+    expect(
+      await a.controlQuery({
+        path: "artistSettings.getPublicByArtistId",
+        input: { artistId: "practice-artist" },
+      })
+    ).toMatchObject({ wallpaper: null });
+    expect(
+      await a.controlQuery({
+        path: "conversations.search",
+        input: { q: "practice" },
+      })
+    ).toEqual(expect.any(Array));
+    // anything else is still refused before the practice row is read
+    await expect(
+      a.controlQuery({ path: "supplierOrders.getUsualOrders" as any })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("saves the usual order and the new settings only in the artist's own row", async () => {
+    const a = caller();
+    await a.session();
+    const usual = await a.controlMutation({
+      revision: 0,
+      path: "supplierOrders.setUsualOrder",
+      input: {
+        supplierId: 1,
+        items: [{ variantId: 21, quantity: 2 }],
+        coverHours: 30,
+      },
+    });
+    expect(usual.data).toEqual({ saved: 1 });
+    expect(
+      await a.controlQuery({
+        path: "supplierOrders.getUsualOrder",
+        input: { supplierId: 1 },
+      })
+    ).toMatchObject({
+      coverHours: 30,
+      items: [
+        expect.objectContaining({
+          variantId: 21,
+          quantity: 2,
+          stockExact: true,
+          inventoryCount: 12,
+        }),
+      ],
+    });
+    await a.controlMutation({
+      revision: 1,
+      path: "artistSettings.upsert",
+      input: {
+        wallpaper: "dawn",
+        shareWallpaper: true,
+        showStudioAddress: 1,
+        emailSupplierOrders: 0,
+      },
+    });
+    expect(
+      await a.controlQuery({ path: "artistSettings.get", input: undefined })
+    ).toMatchObject({ wallpaper: "dawn", shareWallpaper: 1 });
+    // another artist's practice row is untouched
+    const b = caller("artist-b");
+    await b.session();
+    expect(
+      await b.controlQuery({
+        path: "supplierOrders.getUsualOrder",
+        input: { supplierId: 1 },
+      })
+    ).toEqual({ items: [], coverHours: null });
+    expect([...store.keys()].sort()).toEqual(["artist-a", "artist-b"]);
+  });
+
+  it("keeps the new refusals' codes and saves nothing on them", async () => {
+    const a = caller();
+    await a.session();
+    await expect(
+      a.controlMutation({
+        revision: 0,
+        path: "artistSettings.upsert",
+        input: { wallpaper: "neon" },
+      })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Choose one of the wallpapers.",
+    });
+    await expect(
+      a.controlMutation({
+        revision: 0,
+        path: "supplierOrders.setUsualOrder",
+        input: { supplierId: 1, items: [{ variantId: 999, quantity: 1 }] },
+      })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "Some of these items aren’t in this supplier’s catalogue any more. Refresh and try again.",
+    });
+    await expect(
+      a.controlMutation({
+        revision: 0,
+        path: "supplierOrders.sendOrderToSupplier",
+        input: { orderId: 1 },
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      a.controlMutation({
+        revision: 0,
+        path: "supplierOrders.markSupplierOrderDelivered",
+        input: { orderId: 1 },
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await a.session()).revision).toBe(0);
+  });
+});

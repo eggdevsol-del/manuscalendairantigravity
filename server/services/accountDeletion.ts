@@ -68,6 +68,8 @@
  * |                            | sent, or on their own leads as an artist (no foreign key)              |
  * | aftercare_checkins         | as client: DELETE, how their tattoo healed is health-adjacent; as      |
  * |                            | artist: KEEP, the client's own record of their healing                 |
+ * | supplier_usual_orders, supplier_usual_items                                                       |
+ * |                            | DELETE: the artist's own saved usual supply order and its cover hours  |
  */
 import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { MySqlTable } from "drizzle-orm/mysql-core";
@@ -158,6 +160,9 @@ export const DELETED_TABLES: MySqlTable[] = [
   schema.leadClaimLinks,
   // lane b9-aftercare: the client's daily healing check-ins (health-adjacent) go with the client
   schema.aftercareCheckins,
+  // lane b10-supplies-usual: the artist's saved usual supply order is purely their own
+  schema.supplierUsualOrders,
+  schema.supplierUsualItems,
 ];
 
 export const DELETED_USER_NAME = "Deleted user";
@@ -611,6 +616,13 @@ async function erase(
   await db
     .delete(s.artistPracticeSessions)
     .where(eq(s.artistPracticeSessions.artistId, id));
+  // lane b10-supplies-usual: the saved usual supply orders (their paid orders stay, above)
+  await db
+    .delete(s.supplierUsualItems)
+    .where(eq(s.supplierUsualItems.artistId, id));
+  await db
+    .delete(s.supplierUsualOrders)
+    .where(eq(s.supplierUsualOrders.artistId, id));
   // the link names the artist moved away from: free again, like their current one below
   await db
     .delete(s.artistSlugHistory)

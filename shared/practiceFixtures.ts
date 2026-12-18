@@ -1,4 +1,6 @@
 /** Universal fictional tutorial records. Never production IDs. */
+import { BOOK_NOW_KEY } from "./publicServices";
+import type { WallpaperId } from "./wallpapers";
 export const PRACTICE_ARTIST = "practice-artist";
 export const PRACTICE_CLIENT = "practice-client";
 export const PRACTICE_CLIENTS = [
@@ -54,11 +56,20 @@ export const PRACTICE_SETTINGS = {
   remindAftercare: 0,
   reminderHour: 7,
   sendAutomatedReminders: 1,
-  services: JSON.stringify([
-    { name: "Full-day tattoo", duration: 480, price: 1000, sittings: 1 },
-    { name: "Half-day tattoo", duration: 240, price: 600, sittings: 1 },
-    { name: "Sleeve project", duration: 480, price: 1000, sittings: 6 },
-  ]),
+  // the studio address and supply-order emails stay off until switched on
+  showStudioAddress: 0,
+  emailSupplierOrders: 0,
+  // each device keeps its own wallpaper until the artist picks one, and none is shown to clients
+  wallpaper: null as WallpaperId | null,
+  shareWallpaper: 0,
+  // prices stay private and nothing is bookable without a quote until the artist turns it on
+  services: JSON.stringify(
+    [
+      { name: "Full-day tattoo", duration: 480, price: 1000, sittings: 1 },
+      { name: "Half-day tattoo", duration: 240, price: 600, sittings: 1 },
+      { name: "Sleeve project", duration: 480, price: 1000, sittings: 6 },
+    ].map(row => ({ ...row, showPrice: false, [BOOK_NOW_KEY]: false }))
+  ),
   workSchedule: JSON.stringify(
     Object.fromEntries(
       [
@@ -89,3 +100,20 @@ export const PRACTICE_ARTIST_PROFILE = {
   email: "artist@example.test",
   hasCompletedOnboarding: 1,
 };
+/**
+ * The practice client's healing check-ins on a finished sitting, by healing day (aftercare.checkIns).
+ * Only the days that have come by now are shown, each on its own day after the finish.
+ */
+export const PRACTICE_CHECK_INS: readonly {
+  day: number;
+  state: "good" | "red" | "worried";
+  note: string | null;
+}[] = [
+  { day: 1, state: "good", note: null },
+  {
+    day: 2,
+    state: "red",
+    note: "A little red around the leaves this morning.",
+  },
+  { day: 4, state: "good", note: "Settling down. The film came off cleanly." },
+];
