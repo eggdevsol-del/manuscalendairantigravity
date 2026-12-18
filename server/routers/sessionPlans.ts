@@ -44,7 +44,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { eq, and, desc, gte, inArray } from "drizzle-orm";
+import { eq, and, desc, gt, gte, inArray } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { createDepositPaymentIntent } from "../services/paymentIntents";
 import { postSystemMessage } from "../services/notify";
@@ -135,6 +135,84 @@ const isoOrNull = (value: string | null | undefined) => {
   const at = readPlanStamp(value);
   return at ? at.toISOString() : null;
 };
+
+/** Stripe states in which the client's own payment of a quote is going through. */
+const OWN_PAYMENT_GOING = new Set(["processing", "succeeded", "requires_capture"]);
+
+/**
+ * The words for an accept past the hold while the client's own card check (3D Secure) is still open:
+ * nothing is charged yet, but it may be if they finish it, so they are never told the quote lapsed.
+ */
+export const CARD_CHECK_MESSAGE =
+  "Your bank is still checking this payment. Finish the card check if it is open, then check Bookings for confirmation; do not pay again.";
+
+/**
+ * A quote's deadline as the screens read it: `expiresAt` as ISO (null when the quote holds nothing and
+ * never lapses), and `lapsed`: closed as lapsed, or still pending with its hold run out. A pending quote
+ * with a `paymentState` (its payment on its way, or a checkout the caller could not check) or a
+ * `depositRecorded` is never called lapsed: a payment that went through is always honoured. The caller
+ * must pass what it knows of the payment; a raw row with a checkout is passed as possibly paying.
+ */
+export function withDeadline<
+  T extends {
+    status: string;
+    expiresAt?: string | null;
+    paymentState?: string | null;
+    depositRecorded?: boolean;
+  },
+>(plan: T, now: Date) {
+  const paying = !!plan.paymentState || !!plan.depositRecorded;
+  return {
+    ...plan,
+    expiresAt: isoOrNull(plan.expiresAt),
+    lapsed:
+      plan.status === "lapsed" ||
+      (plan.status === "pending" &&
+        !paying &&
+        quoteExpired(plan.expiresAt, now)),
+  };
+}
+
+/** A JSON snapshot read calmly: anything unreadable is an empty object. */
+function readJson(text: string | null | undefined): Record<string, any> {
+  try {
+    const parsed = JSON.parse(text || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A whole number of cents from a snapshot, or null when it is missing or not a count of cents. */
+const centsOrNull = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+
+/**
+ * The deposit before an offer, from the plan as it was when the offer was applied
+ * (offerApplications.originalJson, written by setPlanOffer): the whole deposit and each sitting's,
+ * matched to the plan's items by id. A missing field reads as null (very old applications).
+ */
+export function originalDeposits(
+  originalJson: string | null | undefined,
+  items: readonly { id: number; depositCents: number }[]
+) {
+  const original = readJson(originalJson);
+  const before = new Map<number, number | null>();
+  if (Array.isArray(original.items))
+    for (const row of original.items)
+      if (row && typeof row === "object" && Number.isSafeInteger(row.id))
+        before.set(row.id, centsOrNull(row.depositCents));
+  return {
+    originalDepositTotalCents: centsOrNull(original.depositTotalCents),
+    items: items.map(item => ({
+      id: item.id,
+      originalDepositCents: before.get(item.id) ?? null,
+      depositCents: item.depositCents,
+    })),
+  };
+}
 
 /** The studio rule getArtistCalendar uses: an active owner or manager of the artist's active studio. */
 async function requireStudioManagerOf(
@@ -653,12 +731,41 @@ export const sessionPlansRouter = router({
         if (plan.clientId !== ctx.user.id)
           throw new TRPCError({ code: "FORBIDDEN" });
         // A held quote whose time ran out is not paid: no checkout is made. A payment that already
-        // succeeded is still honoured by fulfilment, which never checks expiry.
+        // succeeded is still honoured by fulfilment, which never checks expiry. If the client's own
+        // checkout is already going through (they paid just before the deadline), that is what they
+        // are told: never to pay again, and never that the quote lapsed.
         if (
           plan.status === "lapsed" ||
           (plan.status === "pending" && quoteExpired(plan.expiresAt, new Date()))
-        )
+        ) {
+          if (plan.status === "pending" && plan.stripeSessionId) {
+            let own: { status: string } | null;
+            try {
+              own = await stripe.paymentIntents.retrieve(plan.stripeSessionId);
+            } catch (error: any) {
+              // a checkout Stripe no longer has cannot be going through
+              if (error?.code !== "resource_missing")
+                throw new TRPCError({
+                  code: "CONFLICT",
+                  message:
+                    "We could not check this payment just now. Try again in a minute.",
+                });
+              own = null;
+            }
+            if (own && OWN_PAYMENT_GOING.has(own.status))
+              throw new TRPCError({
+                code: "CONFLICT",
+                message:
+                  "This payment is already processing. Check Bookings for confirmation; do not pay again.",
+              });
+            if (own?.status === "requires_action")
+              throw new TRPCError({
+                code: "CONFLICT",
+                message: CARD_CHECK_MESSAGE,
+              });
+          }
           throw new TRPCError({ code: "CONFLICT", message: LAPSED_MESSAGE });
+        }
         if (plan.status !== "pending")
           throw new TRPCError({
             code: "BAD_REQUEST",
@@ -1045,7 +1152,20 @@ export const sessionPlansRouter = router({
         orderBy: desc(schema.sessionPlans.createdAt),
       });
 
-      return plans;
+      // Read from the database alone, so a quote with a checkout may be paying: it is not called lapsed
+      // here. Only the lapse run, which asks Stripe first, closes it as 'lapsed'.
+      const now = new Date();
+      return plans.map(plan => {
+        const { expiresAt, lapsed } = withDeadline(
+          {
+            status: plan.status,
+            expiresAt: plan.expiresAt,
+            paymentState: plan.stripeSessionId ? "unverified" : null,
+          },
+          now
+        );
+        return { ...plan, expiresAt, lapsed };
+      });
     }),
 
   /**
@@ -1065,7 +1185,10 @@ export const sessionPlansRouter = router({
       orderBy: desc(schema.sessionPlans.createdAt),
     });
 
-    return readPresentedPlans(dbRef, plans);
+    const now = new Date();
+    return (await readPresentedPlans(dbRef, plans)).map(plan =>
+      withDeadline(plan, now)
+    );
   }),
 
   /**
@@ -1285,9 +1408,46 @@ export const sessionPlansRouter = router({
               originalTotalEstimateCents: q.original,
               discountCents: q.discountCents,
               creditCents: q.creditCents || 0,
+              // the deposit before the offer, whole and per sitting (null when not recorded)
+              ...originalDeposits(application.originalJson, plan.items ?? []),
             };
           })()
         : null;
+      // This client's forms still to sign for this quote's sittings. Forms are made when the deposit
+      // books the sittings (fulfilment), so a quote not yet paid has none.
+      const sittingIds = (plan.items ?? [])
+        .map(item => item.appointmentId)
+        .filter((id): id is number => id != null);
+      // Only sittings still to come count: a sitting that was cancelled, is over or has started keeps
+      // its item's appointmentId and its unsigned forms, but nobody signs for it now.
+      const unsigned = sittingIds.length
+        ? await dbRef
+            .select({
+              appointmentId: schema.consentForms.appointmentId,
+              startTime: schema.appointments.startTime,
+            })
+            .from(schema.consentForms)
+            .innerJoin(
+              schema.appointments,
+              eq(schema.appointments.id, schema.consentForms.appointmentId)
+            )
+            .where(
+              and(
+                eq(schema.consentForms.clientId, plan.clientId),
+                eq(schema.consentForms.status, "pending"),
+                inArray(schema.consentForms.appointmentId, sittingIds),
+                inArray(schema.appointments.status, ["pending", "confirmed"]),
+                gt(schema.appointments.startTime, planStamp(new Date()))
+              )
+            )
+        : [];
+      // the sitting with a form to sign that starts first, for the Forms sheet
+      const unsignedFormAppointmentId =
+        [...unsigned].sort(
+          (a, b) =>
+            +readStamp(a.startTime) - +readStamp(b.startTime) ||
+            (a.appointmentId ?? 0) - (b.appointmentId ?? 0)
+        )[0]?.appointmentId ?? null;
       // the quote that replaced this one in a single step (sessionPlans.create replacesPlanId)
       const replacedBy =
         plan.status === "withdrawn"
@@ -1302,11 +1462,16 @@ export const sessionPlansRouter = router({
               }
             })?.id ?? null)
           : null;
-      return {
-        ...plan,
-        ...presented.find(p => p.id === plan.id),
-        offerSummary,
-        replacedBy,
-      };
+      return withDeadline(
+        {
+          ...plan,
+          ...presented.find(p => p.id === plan.id),
+          offerSummary,
+          replacedBy,
+          unsignedFormCount: unsigned.length,
+          unsignedFormAppointmentId,
+        },
+        new Date()
+      );
     }),
 });

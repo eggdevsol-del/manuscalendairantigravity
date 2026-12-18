@@ -9,6 +9,16 @@ import {
   artistWord,
   gatherBookings,
   headline,
+  arrivalWords,
+  canCheckIn,
+  checkedIn,
+  inChair,
+  LAPSED_SHOWN_DAYS,
+  paidInFull,
+  isUnconfirmed,
+  planLapsed,
+  planPayBy,
+  statusWords,
   moveRequestFor,
   moveStage,
   moveSummary,
@@ -373,18 +383,23 @@ describe("a returning client's new request", () => {
     expect(focus?.key).toBe("session:503");
     expect(others.map(b => b.key)).toEqual(["request:81"]);
   });
-  it("is the quote's booking once the artist has quoted it", () => {
+  it("is shown as the server sends it: the server leaves out a request its quote answers", () => {
+    // appointments.getClientBookings drops a request once a quote or a sitting answers it, so a
+    // request that still arrives here is a booking of its own and is never hidden a second time
     const quote = plan({ id: 310, conversationId: 103 });
     const list = gatherBookings(
       {
         sittings: [finished],
         plans: [quote],
-        requests: [{ ...lead, status: "proposal_sent" }],
+        requests: [{ ...lead, status: "new" }],
       },
       NOW
     );
-    expect(list.map(b => b.key)).not.toContain("request:81");
-    expect(list.map(b => b.key)).toContain("plan:310");
+    expect(list.map(b => b.key)).toEqual([
+      "session:503",
+      "plan:310",
+      "request:81",
+    ]);
   });
 });
 
@@ -567,5 +582,411 @@ describe("withdrawnWords", () => {
       expect(
         withdrawnWords(status, "Kai Moana", at, "Australia/Brisbane")
       ).toBe("This request had already closed. Your sitting stays as it is");
+  });
+});
+
+describe("the deposit state", () => {
+  it("is read from the payment state the server records", () => {
+    const base = sitting({
+      id: 1,
+      status: "pending",
+      depositPaidCents: 0,
+      amountPaidCents: 0,
+    });
+    expect(isUnconfirmed({ ...base, paymentStatus: "pending_deposit" })).toBe(
+      true
+    );
+    expect(isUnconfirmed({ ...base, paymentStatus: "deposit_paid" })).toBe(
+      false
+    );
+    expect(isUnconfirmed({ ...base, paymentStatus: "fully_paid" })).toBe(false);
+    // a row written before every confirm path set the state still counts its recorded deposit
+    expect(
+      isUnconfirmed({
+        ...base,
+        paymentStatus: "pending_deposit",
+        depositPaidCents: 15000,
+      })
+    ).toBe(false);
+  });
+});
+
+describe("in the chair", () => {
+  // 11 am in Melbourne: the sitting started at 10:04 am and runs until 2 pm
+  const chair = sitting({
+    id: 701,
+    startsAt: day(0, -1),
+    endsAt: day(0, 3),
+    arrived: true,
+    startedAt: new Date(NOW - 56 * 6e4).toISOString(),
+    arrivedAt: new Date(NOW - 56 * 6e4).toISOString(),
+  });
+
+  it("is the stage once the client is checked in, until the sitting is done", () => {
+    const b = gatherBookings({ sittings: [chair], plans: [] }, NOW)[0];
+    expect(b.stage).toBe("chair");
+    expect(b.sitting?.id).toBe(701);
+    const h = headline(b, NOW);
+    expect(h.figure).toBe("In the chair");
+    expect(h.caption).toBe("since 10:04 am");
+    expect(h.sentence).toMatch(/under way/);
+    expect(statusWords(b)).toBe("In the chair");
+    expect(bookingSteps(b).current).toBe(3);
+    expect(arrivalWords(chair)).toBe("In the chair since 10:04 am");
+    expect(canCheckIn(chair, NOW)).toBe(false);
+  });
+
+  it("goes by the server's arrived: an Undo after the first minutes keeps the start time, not the check-in", () => {
+    // the artist tapped Arrived at 10:04 and Undo at 10:20: clientArrived is 0, actualStartTime stays
+    const undone = { ...chair, arrived: false };
+    expect(checkedIn(undone)).toBe(false);
+    expect(inChair(undone, NOW)).toBe(false);
+    expect(arrivalWords(undone)).toBeNull();
+    // so the client can check themselves in when they really arrive
+    expect(canCheckIn(undone, NOW)).toBe(true);
+    const b = gatherBookings({ sittings: [undone], plans: [] }, NOW)[0];
+    expect(b.stage).not.toBe("chair");
+    expect(inChair({ ...chair, arrived: true, startedAt: null }, NOW)).toBe(
+      true
+    );
+  });
+
+  it("falls back to the start time for a row sent without arrived", () => {
+    const older = { ...chair, arrived: undefined };
+    expect(checkedIn(older)).toBe(true);
+    expect(inChair(older, NOW)).toBe(true);
+    expect(checkedIn({ ...older, startedAt: null, arrivedAt: null })).toBe(
+      false
+    );
+  });
+
+  it("says everything is paid only when the price is covered", () => {
+    const paid = {
+      ...chair,
+      amountPaidCents: 60000,
+      estimateCents: 60000,
+      balanceDueCents: 0,
+    };
+    const b = (s: ClientSitting) =>
+      gatherBookings({ sittings: [s], plans: [] }, NOW)[0];
+    expect(paidInFull(paid)).toBe(true);
+    expect(headline(b(paid), NOW).sentence).toBe(
+      "Your sitting is under way and everything is paid."
+    );
+    // priced on the day: nothing in cents yet, so nothing is called paid though no balance is stored
+    const unpriced = {
+      ...chair,
+      amountPaidCents: 15000,
+      estimateCents: 0,
+      balanceDueCents: 0,
+      paymentStatus: "deposit_paid",
+    };
+    expect(paidInFull(unpriced)).toBe(false);
+    expect(headline(b(unpriced), NOW).sentence).toBe(
+      "Your sitting is under way."
+    );
+    // a balance stored too low still has a state that says the deposit only
+    const tooLow = {
+      ...chair,
+      balanceDueCents: 0,
+      paymentStatus: "deposit_paid",
+    };
+    expect(headline(b(tooLow), NOW).sentence).toBe(
+      "Your sitting is under way."
+    );
+    expect(paidInFull({ ...unpriced, paymentStatus: "fully_paid" })).toBe(true);
+  });
+
+  it("ends once the sitting is done, and is never a sitting not booked", () => {
+    expect(inChair({ ...chair, completedAt: day(0) }, NOW)).toBe(false);
+    expect(inChair({ ...chair, status: "completed" }, NOW)).toBe(false);
+    expect(inChair({ ...chair, status: "pending" }, NOW)).toBe(false);
+    const done = gatherBookings(
+      {
+        sittings: [
+          {
+            ...chair,
+            status: "completed",
+            completedAt: day(0),
+            balanceDueCents: 0,
+          },
+        ],
+        plans: [],
+      },
+      NOW
+    )[0];
+    expect(done.stage).toBe("healing");
+  });
+
+  it("does not stay in the chair days later when nobody marked it done", () => {
+    const old = { ...chair, startsAt: day(-3), endsAt: day(-3, 4) };
+    expect(inChair(old, NOW)).toBe(false);
+  });
+
+  it("asks for an open balance first, and comes before other bookings", () => {
+    const owing = {
+      ...chair,
+      paymentRequest: { id: 3, amountCents: 45000, token: "t" },
+    };
+    expect(gatherBookings({ sittings: [owing], plans: [] }, NOW)[0].stage).toBe(
+      "owing"
+    );
+    const quote = plan({ id: 320 });
+    const { focus } = pickFocus(
+      gatherBookings({ sittings: [chair], plans: [quote] }, NOW),
+      NOW
+    );
+    expect(focus?.stage).toBe("chair");
+  });
+});
+
+describe("a quote that holds its dates", () => {
+  const held = plan({
+    id: 330,
+    items: [
+      {
+        id: 1,
+        sessionIndex: 1,
+        startsAt: day(20),
+        durationMinutes: 240,
+        estimateCents: 75000,
+        depositCents: 18750,
+      },
+    ],
+    // Sat 19 Dec, 9:00 am in Perth (1:00 am UTC)
+    expiresAt: "2026-12-19T01:00:00Z",
+  });
+
+  it("says pay by when, on the artist's clock", () => {
+    expect(planPayBy(held, NOW, "Australia/Perth")).toBe(
+      "Pay by Sat 19 Dec, 9:00 am"
+    );
+    const b = gatherBookings(
+      { sittings: [], plans: [held], zones: { mia: "Australia/Perth" } },
+      NOW
+    )[0];
+    expect(b.stage).toBe("quote");
+    expect(b.timeZone).toBe("Australia/Perth");
+    expect(headline(b, NOW).sentence).toMatch(/by Sat 19 Dec, 9:00 am\.$/);
+  });
+
+  it("lapses once its hold runs out, before the server closes it", () => {
+    const later = Date.parse("2026-12-19T01:00:00Z");
+    expect(planPayBy(held, later, "Australia/Perth")).toBeNull();
+    expect(planLapsed(held, later)).toBe(true);
+    const b = gatherBookings(
+      { sittings: [], plans: [held], zones: { mia: "Australia/Perth" } },
+      later
+    )[0];
+    expect(b.stage).toBe("lapsed");
+    expect(b.key).toBe("plan:330");
+    const h = headline(b, later);
+    expect(h.figure).toBe("Lapsed");
+    expect(h.caption).toBe("the quote's dates were let go Sat 19 Dec, 9:00 am");
+    expect(h.sentence).toMatch(/Ask Mia for new dates\.$/);
+    expect(statusWords(b)).toBe("Quote lapsed");
+    expect(bookingSteps(b).current).toBe(1);
+  });
+
+  it("is lapsed when the server says so", () => {
+    const closed = {
+      ...held,
+      status: "lapsed",
+      requiresDeposit: false,
+      lapsed: true,
+      lapsedAt: "2026-12-17T23:00:00Z",
+    };
+    const b = gatherBookings({ sittings: [], plans: [closed] }, NOW)[0];
+    expect(b.stage).toBe("lapsed");
+  });
+
+  it("is never lapsed while its payment is on its way, or once its deposit is recorded", () => {
+    const later = Date.parse("2026-12-20T00:00:00Z");
+    const paying = {
+      ...held,
+      paymentState: "processing",
+      requiresDeposit: false,
+    };
+    expect(planLapsed(paying, later)).toBe(false);
+    expect(
+      gatherBookings({ sittings: [], plans: [paying] }, later)[0].stage
+    ).toBe("confirming");
+    expect(
+      planLapsed(
+        { ...held, depositRecorded: true, requiresDeposit: false },
+        later
+      )
+    ).toBe(false);
+    expect(planLapsed({ ...held, expiresAt: null }, later)).toBe(false);
+  });
+
+  it("gives way to a newer quote or a live booking in the same conversation", () => {
+    const closed = { ...held, status: "lapsed", requiresDeposit: false };
+    const newer = plan({ id: 331, conversationId: held.conversationId });
+    expect(
+      gatherBookings({ sittings: [], plans: [closed, newer] }, NOW).map(
+        b => b.key
+      )
+    ).toEqual(["plan:331"]);
+    const booked = sitting({ id: 9, conversationId: held.conversationId! });
+    expect(
+      gatherBookings({ sittings: [booked], plans: [closed] }, NOW).map(
+        b => b.key
+      )
+    ).toEqual(["session:9"]);
+  });
+
+  it("gives way to a newer quote that is waiting, paid or lapsed, not one withdrawn or declined", () => {
+    const closed = {
+      ...held,
+      status: "lapsed",
+      requiresDeposit: false,
+      lapsedAt: "2026-12-17T23:00:00Z",
+    };
+    const keys = (plans: ClientPlan[]) =>
+      gatherBookings({ sittings: [], plans }, NOW).map(b => b.key);
+    for (const status of ["withdrawn", "declined", "refunded"])
+      expect(
+        keys([
+          closed,
+          plan({
+            id: 331,
+            conversationId: held.conversationId,
+            status,
+            requiresDeposit: false,
+          }),
+        ])
+      ).toEqual(["plan:330"]);
+    expect(
+      keys([
+        closed,
+        plan({
+          id: 331,
+          conversationId: held.conversationId,
+          status: "lapsed",
+          requiresDeposit: false,
+          lapsedAt: "2026-12-17T23:30:00Z",
+        }),
+      ])
+    ).toEqual(["plan:331"]);
+  });
+
+  it("is shown for two weeks after it lapsed, as on the artist's board", () => {
+    const closed = {
+      ...held,
+      status: "lapsed",
+      requiresDeposit: false,
+      lapsedAt: "2026-12-17T23:00:00Z",
+    };
+    const at = Date.parse("2026-12-17T23:00:00Z");
+    const shown = (now: number) =>
+      gatherBookings({ sittings: [], plans: [closed] }, now).length;
+    expect(shown(at + LAPSED_SHOWN_DAYS * 864e5)).toBe(1);
+    expect(shown(at + LAPSED_SHOWN_DAYS * 864e5 + 1)).toBe(0);
+    // with no lapsedAt yet, the end of its hold is when it lapsed
+    const ranOut = { ...closed, lapsedAt: null };
+    const end = Date.parse(held.expiresAt!);
+    expect(
+      gatherBookings(
+        { sittings: [], plans: [ranOut] },
+        end + LAPSED_SHOWN_DAYS * 864e5 + 1
+      )
+    ).toEqual([]);
+  });
+
+  it("does not come back once a sitting booked after it is done", () => {
+    // lapsed in March; booked directly (no quote) in April; finished in May
+    const closed = {
+      ...held,
+      status: "lapsed",
+      requiresDeposit: false,
+      lapsedAt: "2026-12-10T00:00:00Z",
+    };
+    const direct = sitting({
+      id: 12,
+      conversationId: held.conversationId!,
+      startsAt: day(-2),
+      endsAt: day(-2, 4),
+      status: "completed",
+      completedAt: day(-2, 4),
+      balanceDueCents: 0,
+    });
+    const list = gatherBookings({ sittings: [direct], plans: [closed] }, NOW);
+    expect(list.map(b => b.stage)).toEqual(["healing"]);
+    // nor once a later quote's sitting is there, whenever it starts
+    const ofLater = sitting({
+      id: 13,
+      conversationId: held.conversationId!,
+      sessionPlanId: 340,
+      startsAt: day(-9),
+      endsAt: day(-9, 4),
+      status: "completed",
+      completedAt: day(-9, 4),
+      balanceDueCents: 0,
+    });
+    expect(
+      gatherBookings({ sittings: [ofLater], plans: [closed] }, NOW).map(
+        b => b.key
+      )
+    ).toEqual(["plan:340"]);
+    // a cancelled sitting changes nothing
+    expect(
+      gatherBookings(
+        {
+          sittings: [{ ...direct, status: "cancelled", completedAt: null }],
+          plans: [closed],
+        },
+        NOW
+      ).some(b => b.stage === "lapsed")
+    ).toBe(true);
+  });
+
+  it("stands for the request it answered, but not a request sent after it", () => {
+    const closed = {
+      ...held,
+      status: "lapsed",
+      requiresDeposit: false,
+      lapsedAt: "2026-12-17T23:00:00Z",
+      createdAt: "2026-12-10T00:00:00Z",
+    };
+    const request = {
+      id: 71,
+      artistId: "mia",
+      artistName: "Mia Rossi",
+      description: "Peonies",
+      status: "proposal_sent",
+      conversationId: held.conversationId,
+      createdAt: "2026-12-09T00:00:00Z",
+    };
+    expect(
+      gatherBookings(
+        { sittings: [], plans: [closed], requests: [request] },
+        NOW
+      ).map(b => b.key)
+    ).toEqual(["plan:330"]);
+    const fresh = { ...request, id: 72, createdAt: "2026-12-17T23:30:00Z" };
+    expect(
+      gatherBookings({ sittings: [], plans: [closed], requests: [fresh] }, NOW)
+        .map(b => b.key)
+        .sort()
+    ).toEqual(["plan:330", "request:72"]);
+    // once the lapsed quote is no longer shown, the request is shown again
+    expect(
+      gatherBookings(
+        { sittings: [], plans: [closed], requests: [request] },
+        Date.parse("2027-01-10T00:00:00Z")
+      ).map(b => b.key)
+    ).toEqual(["request:71"]);
+  });
+
+  it("ranks below what is to pay or to come", () => {
+    const closed = { ...held, status: "lapsed", requiresDeposit: false };
+    const next = sitting({ id: 10, balanceDueCents: 0 });
+    const { focus, others } = pickFocus(
+      gatherBookings({ sittings: [next], plans: [closed] }, NOW),
+      NOW
+    );
+    expect(focus?.key).toBe("session:10");
+    expect(others.map(b => b.stage)).toEqual(["lapsed"]);
   });
 });

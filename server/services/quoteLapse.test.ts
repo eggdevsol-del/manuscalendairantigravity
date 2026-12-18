@@ -346,6 +346,34 @@ describe("lapseQuotes", () => {
     expect(w.rows.plans[0].status).toBe("lapsed");
   });
 
+  it("leaves a checkout waiting on the client's card check open for a short grace past the hold", async () => {
+    // accept tells this client to finish the check, so it is not cancelled under them
+    const w = world([
+      plan(1, { stripeSessionId: "pi_1", expiresAt: hoursFromNow(-0.25) }),
+    ]);
+    m.stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_1",
+      status: "requires_action",
+    });
+    expect(await lapseQuotes(NOW)).toMatchObject({ lapsed: 0, paying: 1 });
+    expect(w.rows.plans[0].status).toBe("pending");
+    expect(m.stripe.paymentIntents.cancel).not.toHaveBeenCalled();
+    expect(m.message).not.toHaveBeenCalled();
+  });
+
+  it("cancels a card check left open past the grace, then lapses", async () => {
+    const w = world([
+      plan(1, { stripeSessionId: "pi_1", expiresAt: hoursFromNow(-1) }),
+    ]);
+    m.stripe.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_1",
+      status: "requires_action",
+    });
+    expect(await lapseQuotes(NOW)).toMatchObject({ lapsed: 1 });
+    expect(m.stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_1");
+    expect(w.rows.plans[0].status).toBe("lapsed");
+  });
+
   it("does not cancel an already cancelled checkout", async () => {
     world([plan(1, { stripeSessionId: "pi_1" })]);
     m.stripe.paymentIntents.retrieve.mockResolvedValue({

@@ -38,6 +38,8 @@ export default function PublicArtist({ hub = false }: { hub?: boolean }) {
       />
     );
 
+  // An unknown, renamed-away or closed link says the page is unavailable (the server answers the same
+  // for each, so nothing is given away); any other failure keeps the retry.
   const missing =
     !profile.isLoading &&
     (!profile.error || profile.error.data?.code === "NOT_FOUND");
@@ -67,7 +69,7 @@ export default function PublicArtist({ hub = false }: { hub?: boolean }) {
         </Card>
       ) : missing ? (
         <Card className="pa-state">
-          <h1 className="tf-h">This page is unavailable</h1>
+          <h1 className="tf-h">This booking page is unavailable</h1>
           <p className="tf-sub">
             This artist’s booking page is unavailable. Check the link with your
             artist.

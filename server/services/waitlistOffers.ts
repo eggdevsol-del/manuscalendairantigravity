@@ -21,6 +21,7 @@ import * as s from "../../drizzle/schema";
 import { requireHoursConfirmed } from "./businessHoursGuard";
 import { conflictMessage, firstBusyConflict, WRITER_KINDS } from "./busyTime";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { effectivePaymentTier } from "./paymentEntitlements";
 import { requireTierDeposit } from "../domain/fees";
 import { SLOT_TAKEN_TEXT, SLOT_WITHDRAWN_TEXT } from "../domain/waitlist";
@@ -260,6 +261,9 @@ export async function sendOffer(
         entryId: entry.id,
         offerGroupId,
         startsAt: start.toISOString(),
+        endsAt: end.toISOString(),
+        // the zone the words above are written in
+        timeZone: getBusinessTimezone(zone),
         durationMinutes: input.durationMinutes,
         estimateCents: input.estimateCents,
         depositCents: input.depositCents,

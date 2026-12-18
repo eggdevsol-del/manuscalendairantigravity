@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   message: vi.fn(),
   create: vi.fn(),
@@ -100,6 +100,110 @@ it("stops a client attaching payment metadata to a text message", async () => {
     })
   ).rejects.toMatchObject({ code: "FORBIDDEN" });
   expect(m.create).not.toHaveBeenCalled();
+});
+
+describe("a caption on a client's photo", () => {
+  const photo = "https://media.example.test/messages/fern.jpg";
+
+  it("is kept on an image, trimmed, as words only", async () => {
+    await as("client").send({
+      conversationId: 9,
+      content: photo,
+      messageType: "image",
+      metadata: JSON.stringify({
+        type: "photo",
+        caption: "  The fern I mean  ",
+      }),
+    });
+    expect(JSON.parse(m.create.mock.calls[0][0].metadata)).toEqual({
+      type: "photo",
+      caption: "The fern I mean",
+    });
+  });
+
+  it("is dropped when it is empty, and the photo still sends", async () => {
+    await as("client").send({
+      conversationId: 9,
+      content: photo,
+      messageType: "image",
+      metadata: JSON.stringify({ type: "photo", caption: "   " }),
+    });
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(m.create.mock.calls[0][0].metadata).toBeUndefined();
+  });
+
+  it("is refused on a text message", async () => {
+    await expect(
+      as("client").send({
+        conversationId: 9,
+        content: "Hello",
+        messageType: "text",
+        metadata: JSON.stringify({ type: "photo", caption: "Hi" }),
+      })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses anything else carried with it", async () => {
+    for (const metadata of [
+      { type: "photo", caption: "Hi", price: 1 },
+      { type: "photo", caption: 12 },
+      { type: "photo" },
+    ])
+      await expect(
+        as("client").send({
+          conversationId: 9,
+          content: photo,
+          messageType: "image",
+          metadata: JSON.stringify(metadata),
+        })
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses other metadata on an image", async () => {
+    await expect(
+      as("client").send({
+        conversationId: 9,
+        content: photo,
+        messageType: "image",
+        metadata: JSON.stringify({ type: "booking_request", size: "Palm" }),
+      })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("says a caption over 300 characters is too long", async () => {
+    await expect(
+      as("client").send({
+        conversationId: 9,
+        content: photo,
+        messageType: "image",
+        metadata: JSON.stringify({ type: "photo", caption: "a".repeat(301) }),
+      })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Keep a caption to 300 characters.",
+    });
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("cannot be written over a client's own confirmation", async () => {
+    m.message.mockResolvedValue({
+      id: 8,
+      conversationId: 9,
+      senderId: "client",
+      messageType: "image",
+      metadata: JSON.stringify({ type: "project_client_confirmation" }),
+    });
+    await expect(
+      as("client").updateMetadata({
+        messageId: 8,
+        metadata: JSON.stringify({ type: "photo", caption: "" }),
+      })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(m.update).not.toHaveBeenCalled();
+  });
 });
 
 it("takes the price of a client's date confirmation from the artist's proposal", async () => {

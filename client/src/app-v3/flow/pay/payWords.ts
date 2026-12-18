@@ -198,6 +198,16 @@ export interface PlanInput {
   platformFeeCents: number | null;
 }
 
+/**
+ * The deposit before an offer, as the server read it from the plan when the offer was applied
+ * (sessionPlans.getById offerSummary): the whole deposit, and each sitting's by item id. Null where
+ * the server does not know it.
+ */
+export interface DepositsBefore {
+  originalDepositTotalCents?: number | null;
+  items?: readonly { id: number; originalDepositCents: number | null }[] | null;
+}
+
 /** One sitting's share of a voucher, as the server's quote has it (sessionPlans.offerOptions applied.items). */
 export interface ItemCredit {
   id: number;
@@ -229,6 +239,13 @@ export interface PlanMoney {
   each: number[] | null;
   /** Each sitting's share of the voucher, in sitting order, when known. */
   credits: number[] | null;
+  /**
+   * The part of the voucher taken off the deposit, when the server sent the deposit before the
+   * voucher; else null. Less than the voucher when some of it is kept for the sitting days.
+   */
+  onDepositCents: number | null;
+  /** Each sitting's deposit before the voucher, in sitting order, when the server sent it. */
+  depositsBefore: (number | null)[] | null;
   items: PlanItem[];
 }
 
@@ -270,7 +287,8 @@ function shareCredit(
 export function planMoney(
   plan: PlanInput,
   creditCents = 0,
-  itemCredits?: readonly ItemCredit[] | null
+  itemCredits?: readonly ItemCredit[] | null,
+  before?: DepositsBefore | null
 ): PlanMoney {
   const items = [...plan.items].sort((a, b) => a.sessionIndex - b.sessionIndex);
   const credit = Math.max(0, creditCents);
@@ -283,7 +301,29 @@ export function planMoney(
   const whole = credits
     ? items.every((i, k) => !credits[k] || i.depositCents > 0)
     : !credit || cash > 0;
-  const deposit = whole ? cash + credit : null;
+  // The server's deposit before the voucher, when it sent one that the voucher could have made into
+  // today's: then the deposit is known even when part of the voucher is kept for the days.
+  const original = before?.originalDepositTotalCents;
+  const known =
+    credit > 0 &&
+    typeof original === "number" &&
+    original >= cash &&
+    original - cash <= credit
+      ? original
+      : null;
+  const deposit = known ?? (whole ? cash + credit : null);
+  const byId = new Map(
+    (before?.items ?? []).map(i => [Number(i.id), i.originalDepositCents])
+  );
+  const depositsBefore =
+    known != null && byId.size
+      ? items.map(i => {
+          const cents = byId.get(i.id);
+          return typeof cents === "number" && cents >= i.depositCents
+            ? cents
+            : null;
+        })
+      : null;
   const each =
     credits && items.length
       ? items.map((i, k) =>
@@ -306,6 +346,8 @@ export function planMoney(
     laterFeeCents: each ? each.reduce((t, c) => t + bookingFee(c), 0) : null,
     each,
     credits,
+    onDepositCents: known != null ? known - cash : null,
+    depositsBefore,
     items,
   };
 }
@@ -359,7 +401,25 @@ export function planDueLines(m: PlanMoney): PayLinesModel {
         : "Deposit",
       cents: m.depositCents,
     });
-    if (m.creditCents)
+    if (m.onDepositCents != null) {
+      // the deposit before and after the voucher, as the server had them
+      rows.push(
+        {
+          key: "credit",
+          label:
+            m.onDepositCents < m.creditCents
+              ? "Voucher credit on the deposit"
+              : "Voucher credit",
+          cents: m.onDepositCents,
+          minus: true,
+        },
+        {
+          key: "after",
+          label: "Deposit after your voucher",
+          cents: m.cashCents,
+        }
+      );
+    } else if (m.creditCents)
       rows.push({
         key: "credit",
         label: "Voucher credit",
@@ -407,7 +467,8 @@ export function planPaidLines(m: PlanMoney): PayLinesModel {
     rows.push({
       key: "credit",
       label:
-        m.depositCents == null
+        m.depositCents == null ||
+        (m.onDepositCents != null && m.onDepositCents < m.creditCents)
           ? SPREAD_CREDIT
           : "Voucher credit on the deposit",
       cents: m.creditCents,
@@ -439,6 +500,7 @@ export function planDots(m: PlanMoney, paid: boolean): PayDot[] {
   return m.items.map((item, i) => {
     const balance = m.each ? m.each[i] : null;
     const share = m.credits ? m.credits[i] : 0;
+    const before = m.depositsBefore?.[i] ?? null;
     const day = balance
       ? `${withFee(balance)} on the day`
       : "nothing on the day";
@@ -451,9 +513,13 @@ export function planDots(m: PlanMoney, paid: boolean): PayDot[] {
             : "Paid in full"
           : !share
             ? `Deposit ${formatAud(item.depositCents)}, then ${day}`
-            : item.depositCents
-              ? `Deposit ${formatAud(item.depositCents)} after your voucher, then ${day}`
-              : `Your voucher covers the deposit, then ${day}`;
+            : before != null && before > item.depositCents
+              ? item.depositCents
+                ? `Deposit ${formatAud(before)}, ${formatAud(item.depositCents)} after your voucher, then ${day}`
+                : `Deposit ${formatAud(before)}, covered by your voucher, then ${day}`
+              : item.depositCents
+                ? `Deposit ${formatAud(item.depositCents)} after your voucher, then ${day}`
+                : `Your voucher covers the deposit, then ${day}`;
     return {
       key: String(item.id),
       when: rangeText(item.startsAt, item.durationMinutes),
@@ -655,8 +721,31 @@ export function serverSaid(error: unknown): string | null {
   return message || SERVER_WORDS[code].text;
 }
 
-/** A server refusal in calm words, read in order: "replaced ... do not pay again" is gone, not busy. The server's message is kept: it is written for the client. */
-export function refusalOf(error: unknown): Refusal {
+/**
+ * The server's refusal of a quote whose hold ran out (sessionPlans.accept): "This quote has lapsed.
+ * Ask your artist to send it again." Never a /pay/ link's own lapse, which has its own words.
+ */
+const QUOTE_LAPSED = /\bquote (has )?lapsed\b/i;
+
+/** "This quote has lapsed. Nothing was charged. Ask Kai for new dates." */
+export function lapsedRefusal(artist?: string | null): Refusal {
+  return {
+    kind: "gone",
+    text: `This quote has lapsed. Nothing was charged. Ask ${artist?.trim() || "your artist"} for new dates.`,
+  };
+}
+
+/** True when a refusal is a quote's hold having run out. */
+export function isLapsedRefusal(refusal: Refusal | null | undefined): boolean {
+  return !!refusal && QUOTE_LAPSED.test(refusal.text);
+}
+
+/**
+ * A server refusal in calm words, read in order: "replaced ... do not pay again" is gone, not busy. The
+ * server's message is kept: it is written for the client. A quote that lapsed is told with the
+ * artist's name when it is given.
+ */
+export function refusalOf(error: unknown, artist?: string | null): Refusal {
   const code = errorCode(error);
   if (code === "INTERNAL_SERVER_ERROR") return NOT_THROUGH;
   const message =
@@ -670,6 +759,8 @@ export function refusalOf(error: unknown): Refusal {
     message.trim() ||
     calm?.text ||
     "That did not go through. Nothing was charged.";
+  if (code === "CONFLICT" && QUOTE_LAPSED.test(text))
+    return lapsedRefusal(artist);
   const hit = SAID.find(s => s.test.test(text));
   return { kind: hit?.kind ?? calm?.kind ?? "other", text };
 }

@@ -1,4 +1,13 @@
-import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import {
   users,
   InsertUser,
@@ -106,7 +115,10 @@ export async function getArtists() {
 
   // Join users with their artistSettings for enriched discovery data.
   // Every signed-in user can read this list: public fields only, never contact details.
-  const result = await db
+  // The studio address goes out only when the artist turned on "Show my studio name and address";
+  // otherwise the map point is rounded to about a kilometre, so it still sorts by distance and
+  // places the artist in their suburb without pointing at the studio door.
+  const rows = await db
     .select({
       id: users.id,
       name: users.name,
@@ -123,12 +135,29 @@ export async function getArtists() {
       publicSlug: artistSettings.publicSlug,
       lat: artistSettings.lat,
       lng: artistSettings.lng,
+      showStudioAddress: artistSettings.showStudioAddress,
     })
     .from(users)
     .leftJoin(artistSettings, eq(artistSettings.userId, users.id))
     .where(eq(users.role, "artist"));
 
-  return result;
+  return rows.map(({ showStudioAddress, ...artist }) =>
+    showStudioAddress === 1
+      ? artist
+      : {
+          ...artist,
+          businessAddress: null,
+          lat: roughCoordinate(artist.lat),
+          lng: roughCoordinate(artist.lng),
+        }
+  );
+}
+
+/** A coordinate to two decimal places (about a kilometre), as the decimal text the column holds. */
+function roughCoordinate(value: string | number | null): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(2) : null;
 }
 
 // Ids given to client records an artist adds by hand or imports. Sign-up
@@ -275,6 +304,51 @@ export async function hasClientRelationship(
     clientId,
   ]);
   return related.has(clientId);
+}
+
+/**
+ * True when the artist has dealt with this client themselves: the artist booked them a sitting
+ * (appointments are only made by the artist, or from a proposal the artist sent), or the artist wrote
+ * to them in their thread (a text, a photo, a quote; not a system line, since some of those are
+ * written under the artist's id for a request the client sent). A thread alone does not count, nor a
+ * thread where only the client wrote, nor a request: any signed-in client can make those.
+ */
+export async function hasBookingRelationship(
+  database: any,
+  artistId: string,
+  clientId: string
+): Promise<boolean> {
+  if (!artistId || !clientId || artistId === clientId) return false;
+  const [booked, wrote]: [{ id: number }[], { id: number }[]] =
+    await Promise.all([
+      database
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.artistId, artistId),
+            eq(appointments.clientId, clientId)
+          )
+        )
+        .limit(1),
+      database
+        .select({ id: messages.id })
+        .from(messages)
+        .innerJoin(
+          conversations,
+          eq(conversations.id, messages.conversationId)
+        )
+        .where(
+          and(
+            eq(conversations.artistId, artistId),
+            eq(conversations.clientId, clientId),
+            eq(messages.senderId, artistId),
+            ne(messages.messageType, "system")
+          )
+        )
+        .limit(1),
+    ]);
+  return booked.length > 0 || wrote.length > 0;
 }
 
 /**

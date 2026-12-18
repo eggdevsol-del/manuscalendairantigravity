@@ -327,6 +327,33 @@ describe("a quote that holds its dates", () => {
     expect(screen.queryByRole("button", { name: /Decline/ })).toBeNull();
   });
 
+  it("reads as lapsed when the server says so, even while this clock has time left", () => {
+    m.plan = { ...pending(), expiresAt: soon(20), lapsed: true };
+    show();
+    expect(
+      screen.getByText("Lapsed, the dates are free again")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "The deposit was not paid in time. Nothing was charged. Ask Kai for new dates."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^Pay by/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Review and/ })).toBeNull();
+  });
+
+  it("never reads a quote whose deposit is recorded as lapsed", () => {
+    m.plan = {
+      ...pending(),
+      expiresAt: soon(-1),
+      requiresDeposit: false,
+      depositRecorded: true,
+    };
+    show();
+    expect(screen.queryByText(/Lapsed/)).toBeNull();
+    expect(screen.getByText("Deposit recorded")).toBeInTheDocument();
+  });
+
   it("keeps saying confirming when a payment is on its way, even past the hold", () => {
     m.plan = {
       ...pending(),

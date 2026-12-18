@@ -7,6 +7,8 @@ import {
   balanceLines,
   bookingFee,
   depositPercent,
+  isLapsedRefusal,
+  lapsedRefusal,
   planDots,
   planDueLines,
   planMoney,
@@ -434,5 +436,153 @@ describe("first deposit wins", () => {
     expect(planClosedWhy(plan("pending", { status: "taken" }))).toBeNull();
     expect(planClosedWhy({ status: "refunded", message: { metadata: "{not json" } })).toBeNull();
     expect(planClosedWhy({ status: "withdrawn" })).toBeNull();
+  });
+});
+
+describe("a quote whose hold ran out", () => {
+  const lapsed = {
+    data: { code: "CONFLICT" },
+    message: "This quote has lapsed. Ask your artist to send it again.",
+  };
+  it("says so calmly, naming the artist, with nothing charged", () => {
+    expect(refusalOf(lapsed, "Kai")).toEqual({
+      kind: "gone",
+      text: "This quote has lapsed. Nothing was charged. Ask Kai for new dates.",
+    });
+    expect(refusalOf(lapsed).text).toBe(
+      "This quote has lapsed. Nothing was charged. Ask your artist for new dates."
+    );
+    expect(lapsedRefusal("  ")).toEqual(lapsedRefusal(null));
+    expect(isLapsedRefusal(refusalOf(lapsed, "Kai"))).toBe(true);
+  });
+  it("is not a /pay/ link's lapse, a busy payment or a server fault", () => {
+    expect(isLapsedRefusal(requestCheckoutRefusal("expired"))).toBe(false);
+    expect(
+      refusalOf(
+        {
+          data: { code: "CONFLICT" },
+          message:
+            "This payment is already processing. Check Bookings for confirmation; do not pay again.",
+        },
+        "Kai"
+      ).kind
+    ).toBe("busy");
+    expect(
+      isLapsedRefusal(
+        refusalOf(
+          { data: { code: "INTERNAL_SERVER_ERROR" }, message: lapsed.message },
+          "Kai"
+        )
+      )
+    ).toBe(false);
+    expect(isLapsedRefusal(null)).toBe(false);
+  });
+  it("keeps a card check still open past the hold as busy, never lapsed", () => {
+    const cardCheck = refusalOf(
+      {
+        data: { code: "CONFLICT" },
+        message:
+          "Your bank is still checking this payment. Finish the card check if it is open, then check Bookings for confirmation; do not pay again.",
+      },
+      "Kai"
+    );
+    expect(cardCheck.kind).toBe("busy");
+    expect(isLapsedRefusal(cardCheck)).toBe(false);
+    expect(refusalWords(cardCheck)).not.toMatch(/nothing was charged/i);
+  });
+});
+
+describe("the deposit before a voucher", () => {
+  const one = {
+    id: 7,
+    sessionIndex: 1,
+    startsAt: "2026-12-30 00:00:00",
+    durationMinutes: 240,
+    estimateCents: 150000,
+    depositCents: 37500,
+  };
+  const stored = (deposit: number, fee: number) => ({
+    items: [{ ...one, depositCents: deposit }],
+    totalEstimateCents: 150000,
+    depositTotalCents: deposit,
+    platformFeeCents: fee,
+  });
+  const before = {
+    originalDepositTotalCents: 37500,
+    items: [{ id: 7, originalDepositCents: 37500 }],
+  };
+
+  it("shows A$375 before and what is left after a smaller voucher", () => {
+    const m = planMoney(
+      stored(27500, bookingFee(27500)),
+      10000,
+      [{ id: 7, creditCents: 10000 }],
+      before
+    );
+    expect(m.depositCents).toBe(37500);
+    expect(m.onDepositCents).toBe(10000);
+    expect(
+      planDueLines(m).rows.map(r => [r.label, r.cents, !!r.minus])
+    ).toEqual([
+      ["Deposit, 25% of A$1,500", 37500, false],
+      ["Voucher credit", 10000, true],
+      ["Deposit after your voucher", 27500, false],
+      ["Booking fee, 3.4% (min A$5)", bookingFee(27500), false],
+      ["Total today", 27500 + bookingFee(27500), false],
+    ]);
+    expect(planDots(m, false)[0].note).toBe(
+      "Deposit A$375.00, A$275.00 after your voucher, then A$1,125.00 + A$38.25 booking fee on the day"
+    );
+  });
+
+  it("knows the deposit even when the voucher is bigger and part of it waits for the day", () => {
+    const m = planMoney(stored(0, 0), 50000, null, before);
+    expect(m.depositCents).toBe(37500);
+    expect(m.onDepositCents).toBe(37500);
+    expect(m.todayCents).toBe(0);
+    expect(
+      planDueLines(m).rows.map(r => [r.label, r.cents, !!r.minus])
+    ).toEqual([
+      ["Deposit, 25% of A$1,500", 37500, false],
+      ["Voucher credit on the deposit", 37500, true],
+      ["Deposit after your voucher", 0, false],
+      ["Booking fee, 3.4% (min A$5)", 0, false],
+      ["Total today", 0, false],
+    ]);
+    expect(planDots(m, false)[0].note).toBe(
+      "Deposit A$375.00, covered by your voucher, then A$1,000.00 + A$34.00 booking fee on the day"
+    );
+    // once paid, the voucher is not all on the deposit
+    expect(planPaidLines(m).rows[0]).toMatchObject({
+      label: "Voucher credit, on your deposit and sitting days",
+      cents: 50000,
+    });
+  });
+
+  it("ignores a missing or impossible snapshot, as before", () => {
+    for (const odd of [
+      null,
+      { originalDepositTotalCents: null },
+      // more than the voucher could have taken off
+      { originalDepositTotalCents: 99999 },
+    ]) {
+      const m = planMoney(stored(0, 0), 50000, null, odd);
+      expect(m.depositCents).toBeNull();
+      expect(m.onDepositCents).toBeNull();
+    }
+    // less than what is left to pay: cannot be the deposit before the voucher, so the old reading
+    const under = planMoney(stored(27500, bookingFee(27500)), 10000, null, {
+      originalDepositTotalCents: 100,
+    });
+    expect(under.depositCents).toBe(37500);
+    expect(under.onDepositCents).toBeNull();
+    // and no voucher, no split
+    const plain = planMoney(stored(37500, 1275), 0, null, before);
+    expect(plain.onDepositCents).toBeNull();
+    expect(planDueLines(plain).rows.map(r => r.key)).toEqual([
+      "amount",
+      "fee",
+      "total",
+    ]);
   });
 });

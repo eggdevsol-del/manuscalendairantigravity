@@ -160,11 +160,13 @@ export function PlanCard({
       s.sessionPlanId === id || plan.items.some(i => i.appointmentId === s.id)
   );
   const now = new Date();
-  // a hold that has run out reads as lapsed at once, unless a payment is already on its way
+  // a hold that has run out reads as lapsed at once, unless a payment is already on its way; the
+  // server's own reading (lapsed) counts too, when this device's clock is behind
   const ranOut =
     plan.status === "pending" &&
     !plan.paymentState &&
-    quoteLapsed(plan.expiresAt, now);
+    !plan.depositRecorded &&
+    (!!plan.lapsed || quoteLapsed(plan.expiresAt, now));
   const closedWhy = planClosedWhy(plan);
   const status =
     closing ||
@@ -434,7 +436,7 @@ export function PlanCard({
         {status === "lapsed" ? (
           <p className="tf-thr-fine">
             {side === "client"
-              ? `The deposit was not paid in time. Nothing was charged. Message ${other} to send it again.`
+              ? `The deposit was not paid in time. Nothing was charged. Ask ${other} for new dates.`
               : `${other} did not pay the deposit in time. Send a new quote if they still want a date.`}
           </p>
         ) : null}

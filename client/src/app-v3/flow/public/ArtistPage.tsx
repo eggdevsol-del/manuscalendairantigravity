@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { MIN_PLATFORM_FEE_CENTS, PAYMENT_TIERS } from "@shared/fees";
+import type { PublicService } from "@shared/publicServices";
 import { trpc } from "@/lib/trpc";
 import { ReportDialog } from "../../components/ReportDialog";
 import { landingFor } from "../../design/primitives";
@@ -22,7 +23,11 @@ import {
 import { WorkViewer, isVideo, workAlt, type WorkItem } from "./WorkViewer";
 import "./public.css";
 
-/** What feed.getPublicArtistProfile sends: nothing private (no prices, openings or address). */
+/**
+ * What feed.getPublicArtistProfile sends: nothing private. Prices, lengths and sittings come only for
+ * a service whose artist shows its price, the deposit percentage only beside a shown price, and the
+ * studio only when the artist shows it. Openings come from their own query, also opt-in.
+ */
 export interface PublicArtistProfile {
   id: string;
   displayName: string;
@@ -32,7 +37,14 @@ export interface PublicArtistProfile {
   bio: string | null;
   showCity: boolean;
   bookingEnabled: boolean;
-  services: { name: string; description: string }[];
+  services: PublicService[];
+  /** The deposit checkout charges, sent only when a service shows its price. */
+  depositPercent?: number | null;
+  /** True when the artist's plan fixes that percentage; otherwise it is their usual deposit, since a
+   *  quote may set another. Missing reads as usual. */
+  depositFixed?: boolean | null;
+  /** The studio name and address, sent only when the artist shows them. */
+  studio?: { name: string | null; address: string | null } | null;
   keywords: string[];
   portfolio: WorkItem[];
   /** Set when the page was opened by a link name the artist moved away from: their link now. */
@@ -60,6 +72,95 @@ export function bookingFeeText(): string {
   return `Booking fee ${pct}% (min ${formatAudShort(MIN_PLATFORM_FEE_CENTS)}) on each payment`;
 }
 
+/** "45 min", "3 h", "2 h 30 min". */
+export function lengthWords(minutes: number): string {
+  const h = Math.floor(minutes / 60),
+    m = minutes % 60;
+  if (!h) return `${m} min`;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+const sittingsWords = (n: number) => `${n} sitting${n === 1 ? "" : "s"}`;
+
+/** How long a sitting is, in the words a client sizes a tattoo by. */
+function sizeWords(minutes: number): string {
+  if (minutes <= 75) return "about an hour";
+  if (minutes <= 150) return "a couple of hours";
+  if (minutes <= 300) return "a half day";
+  return "a full day";
+}
+
+/**
+ * "Usually a half day, from A$400": the smallest piece the artist shows a price and length for, or ""
+ * when none shows both.
+ */
+export function sizeHint(services: readonly PublicService[]): string {
+  let best: PublicService | null = null;
+  for (const s of services)
+    if (
+      s.priceCents &&
+      s.durationMinutes &&
+      (!best || s.priceCents < best.priceCents!)
+    )
+      best = s;
+  return best
+    ? `Usually ${sizeWords(best.durationMinutes!)}, from ${formatAudShort(best.priceCents!)}`
+    : "";
+}
+
+/**
+ * What a service row says: its price (or By quote), and its length and sittings when sent. The price is
+ * of one sitting: with more than one it says so, and gives the whole, one sitting's price times the
+ * sittings, as the quote works it out (servicesEdit serviceQuote, shared/fees).
+ */
+export function serviceWords(service: PublicService): {
+  trail: string;
+  facts: string;
+  label: string;
+} {
+  const many = (service.sittings ?? 1) > 1;
+  const each = many ? " a sitting" : "";
+  const price = service.priceCents
+    ? `${formatAudShort(service.priceCents)}${each}`
+    : "";
+  const facts = [
+    service.durationMinutes
+      ? `${lengthWords(service.durationMinutes)}${many ? " each" : ""}`
+      : "",
+    service.sittings ? sittingsWords(service.sittings) : "",
+    many && service.priceCents
+      ? `from ${formatAudShort(service.priceCents * service.sittings!)} in all`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return {
+    trail: price ? `From ${price}` : "By quote",
+    facts,
+    label: [
+      price ? `from ${price}` : "priced by quote",
+      facts.split(" · ").join(", "),
+    ]
+      .filter(Boolean)
+      .join(", "),
+  };
+}
+
+/**
+ * The deposit fact's title. The percentage is stated as what holds the date only where the plan fixes
+ * it; elsewhere it is the artist's usual one, since a quote may set another.
+ */
+export function depositWords(
+  percent: number | null | undefined,
+  fixed: boolean | null | undefined
+): string {
+  if (typeof percent !== "number" || !(percent > 0))
+    return "A deposit holds your date";
+  return fixed === true
+    ? `A ${percent}% deposit holds your date`
+    : `Usually a ${percent}% deposit holds your date`;
+}
+
 function Fact({
   icon,
   title,
@@ -85,9 +186,13 @@ function Fact({
 /**
  * An artist's public page in Flow: their work melting into the wallpaper, who they are, the few facts
  * worth knowing before asking, their work and services, and one way to ask. Prices are private to the
- * artist, so services say "By quote". Free times are private too unless the artist turns on "Show my
- * next openings" (booking.publicOpenings answers null otherwise): then each service says when it is
- * next open, on the artist's clock, and nothing here holds or promises that time.
+ * artist unless they show a service's price: then its row says "From A$x" (a sitting, when it takes
+ * more than one) with its length and sittings, the deposit fact names the percentage (as the usual one
+ * unless the plan fixes it), and "Good to know" gives a size
+ * hint; every other service says "By quote". The studio line shows only when the artist shows it.
+ * Free times are private too unless the artist turns on "Show my next openings"
+ * (booking.publicOpenings answers null otherwise): then each service says when it is next open, on
+ * the artist's clock, and nothing here holds or promises that time.
  */
 export function ArtistPage({
   artist,
@@ -156,6 +261,10 @@ export function ArtistPage({
     }
   })();
   const anyOpening = artist.services.some(s => nextOpening(s.name));
+  // each shows only when the server sent it: the artist turned it on
+  const anyPrice = artist.services.some(s => !!s.priceCents);
+  const hint = sizeHint(artist.services);
+  const studioLine = !!(artist.studio?.name || artist.studio?.address);
 
   const work = artist.portfolio;
   const hero = work.find(item => !isVideo(item) && item.imageUrl) ?? work[0];
@@ -274,14 +383,29 @@ export function ArtistPage({
           Good to know
         </h2>
         <ul className="pa-facts">
+          {studioLine ? (
+            <Fact
+              icon="pin"
+              title={artist.studio?.name || artist.studio?.address || ""}
+              sub={
+                artist.studio?.name && artist.studio.address
+                  ? artist.studio.address
+                  : "Studio"
+              }
+            />
+          ) : null}
           <Fact
             icon="money"
             title="Quoted to your idea"
-            sub={`${first} sends a price before you pay anything`}
+            sub={
+              hint
+                ? `${hint}. ${first} sends a price before you pay anything`
+                : `${first} sends a price before you pay anything`
+            }
           />
           <Fact
             icon="lock"
-            title="A deposit holds your date"
+            title={depositWords(artist.depositPercent, artist.depositFixed)}
             sub="The rest is paid later, by your sitting"
           />
           <Fact
@@ -350,24 +474,31 @@ export function ArtistPage({
           <Card className="pa-services">
             {artist.services.map(service => {
               const next = open ? nextOpening(service.name) : "";
+              const words = serviceWords(service);
+              const lines = [
+                service.description,
+                words.facts,
+                next ? `Next opening ${next}` : "",
+              ].filter(Boolean);
               return (
                 <Row
                   key={service.name}
                   title={service.name}
                   sub={
-                    service.description || next ? (
-                      <>
-                        {service.description}
-                        {service.description && next ? <br /> : null}
-                        {next ? `Next opening ${next}` : null}
-                      </>
-                    ) : undefined
+                    lines.length
+                      ? lines.map((line, i) => (
+                          <span key={i}>
+                            {i ? <br /> : null}
+                            {line}
+                          </span>
+                        ))
+                      : undefined
                   }
-                  trail="By quote"
+                  trail={words.trail}
                   chevron={canAsk}
                   label={
                     canAsk
-                      ? `Request ${service.name}, priced by quote${next ? `, next opening ${next}` : ""}`
+                      ? `Request ${service.name}, ${words.label}${next ? `, next opening ${next}` : ""}`
                       : undefined
                   }
                   onClick={
@@ -378,8 +509,9 @@ export function ArtistPage({
             })}
           </Card>
           <p className="pa-note">
-            {first} prices each tattoo to the idea, so the price comes in your
-            quote.
+            {anyPrice
+              ? `${first} prices each tattoo to the idea. A price shown is where it starts, and your quote has yours.`
+              : `${first} prices each tattoo to the idea, so the price comes in your quote.`}
             {anyOpening
               ? ` Openings are a guide and are not held until your deposit is paid${openingZone && viewerZone && viewerZone !== openingZone ? `. Times are in ${zoneWords(openingZone)}` : ""}.`
               : ""}

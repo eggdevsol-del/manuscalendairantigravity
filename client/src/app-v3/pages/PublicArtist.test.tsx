@@ -322,14 +322,36 @@ describe("the artist's page", () => {
     m.user = { id: "sam", name: "Sam Carter", role: "client" };
     mount("/book/nobody");
     expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: "This booking page is unavailable",
+      })
+    ).toBeInTheDocument();
+    expect(
       screen.getByText(
         "This artist’s booking page is unavailable. Check the link with your artist."
       )
     ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByText("This page didn’t load")).toBeNull();
     expect(screen.getByRole("link", { name: /My booking/ })).toHaveAttribute(
       "href",
       "/home"
     );
+  });
+
+  it("offers a retry, not the unavailable page, for a network error", () => {
+    m.profile = undefined;
+    // a fetch that never reached the server has no tRPC code
+    m.error = { data: undefined, message: "Failed to fetch" };
+    mount("/mia-rossi");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This page didn’t load"
+    );
+    expect(
+      screen.getByRole("button", { name: "Try again" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("This booking page is unavailable")).toBeNull();
   });
 
   it("offers a retry when the page did not load", () => {
@@ -339,5 +361,114 @@ describe("the artist's page", () => {
     expect(
       screen.getByRole("button", { name: "Try again" })
     ).toBeInTheDocument();
+  });
+});
+
+describe("the artist's page: prices and studio the artist chose to show", () => {
+  const priced = {
+    name: "Flash",
+    description: "From the sheet",
+    priceCents: 40000,
+    durationMinutes: 180,
+    sittings: 1,
+  };
+
+  it("shows exactly today's page when nothing is shown", () => {
+    m.profile = profile({ depositPercent: null, studio: null });
+    mount("/mia-rossi");
+    expect(screen.getByText("By quote")).toBeInTheDocument();
+    expect(screen.queryByText(/A\$4/)).toBeNull();
+    expect(screen.queryByText(/% deposit/)).toBeNull();
+    expect(screen.getByText("A deposit holds your date")).toBeInTheDocument();
+    expect(
+      screen.getByText("Mia sends a price before you pay anything")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Studio")).toBeNull();
+  });
+
+  it("shows the price, length, sittings, deposit and size hint the server sent", () => {
+    m.profile = profile({
+      services: [
+        priced,
+        {
+          name: "Sleeve",
+          description: "",
+          priceCents: 120000,
+          durationMinutes: 360,
+          sittings: 4,
+        },
+        { name: "Fine-line piece", description: "One sitting." },
+      ],
+      depositPercent: 25,
+      depositFixed: true,
+    });
+    mount("/mia-rossi");
+    expect(screen.getByText("From A$400")).toBeInTheDocument();
+    expect(screen.getByText("3 h · 1 sitting")).toBeInTheDocument();
+    // a sleeve's price is of one sitting, and the whole is that times the sittings, as the quote is
+    expect(screen.getByText("From A$1,200 a sitting")).toBeInTheDocument();
+    expect(
+      screen.getByText("6 h each · 4 sittings · from A$4,800 in all")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Request Sleeve, from A$1,200 a sitting, 6 h each, 4 sittings, from A$4,800 in all",
+      })
+    ).toBeInTheDocument();
+    expect(screen.getByText("By quote")).toBeInTheDocument();
+    expect(
+      screen.getByText("A 25% deposit holds your date")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Usually a half day, from A$400. Mia sends a price before you pay anything"
+      )
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Request Flash, from A$400, 3 h, 1 sitting",
+      })
+    );
+    expect(within(dialog()!).getByText("Flash")).toBeInTheDocument();
+  });
+
+  it("calls the deposit the usual one where the plan lets a quote set another", () => {
+    m.profile = profile({
+      services: [priced],
+      depositPercent: 30,
+      depositFixed: false,
+    });
+    mount("/mia-rossi");
+    expect(
+      screen.getByText("Usually a 30% deposit holds your date")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("A 30% deposit holds your date")).toBeNull();
+  });
+
+  it("does not state a percentage firmly when the server did not say the plan fixes it", () => {
+    m.profile = profile({ services: [priced], depositPercent: 30 });
+    mount("/mia-rossi");
+    expect(
+      screen.getByText("Usually a 30% deposit holds your date")
+    ).toBeInTheDocument();
+  });
+
+  it("shows a price without a length, and no size hint", () => {
+    m.profile = profile({
+      services: [{ name: "Flash", description: "", priceCents: 15000 }],
+      depositPercent: 30,
+    });
+    mount("/mia-rossi");
+    expect(screen.getByText("From A$150")).toBeInTheDocument();
+    expect(screen.queryByText(/^Usually .*, from A\$/)).toBeNull();
+  });
+
+  it("shows the studio line only when the server sent it", () => {
+    m.profile = profile({
+      studio: { name: "Ink Room", address: "12 Smith St, Fitzroy" },
+    });
+    mount("/mia-rossi");
+    expect(screen.getByText("Ink Room")).toBeInTheDocument();
+    expect(screen.getByText("12 Smith St, Fitzroy")).toBeInTheDocument();
   });
 });

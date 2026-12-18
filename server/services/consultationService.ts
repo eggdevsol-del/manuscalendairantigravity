@@ -76,7 +76,60 @@ export type NewConsultation = InsertConsultation & {
   referenceUrls?: string[];
   /** Photos of where it goes, sent as the client's placement grid. */
   placementUrls?: string[];
+  /** The tattoo details as typed. Read from the description's own lines when not given. */
+  details?: RequestDetails;
 };
+
+/** The facts of a request the thread's postcard shows, kept on the request message's metadata. */
+export type RequestDetails = {
+  size?: string | null;
+  timeframe?: string | null;
+  styles?: string[] | null;
+  placement?: string | null;
+};
+
+/**
+ * The detail lines consultations.create puts before the client's own words ("Style: …", "Placement: …",
+ * "Size: …", "Timeframe: …", then "Description:"). Only those leading lines are read, never the
+ * client's own text, so nothing they typed can pose as a detail.
+ */
+export function detailsFromDescription(description: string): RequestDetails {
+  const marker = description.indexOf("\nDescription:\n");
+  if (marker < 0) return {};
+  const found: Record<string, string> = {};
+  for (const line of description.slice(0, marker).split("\n")) {
+    const match = /^(Style|Placement|Size|Timeframe): (.+)$/.exec(line.trim());
+    if (match) found[match[1]] = match[2].trim();
+  }
+  return {
+    styles: found.Style
+      ? found.Style.split(",")
+          .map(style => style.trim())
+          .filter(Boolean)
+      : null,
+    placement: found.Placement ?? null,
+    size: found.Size ?? null,
+    timeframe: found.Timeframe ?? null,
+  };
+}
+
+/** The request message's metadata: what the postcard reads, and the replay key when there is one. */
+function requestMetadata(
+  consultationId: number,
+  requestId: string | undefined,
+  details: RequestDetails
+): string {
+  return JSON.stringify({
+    type: "booking_request",
+    consultationId,
+    // The replay lookup above reads this key.
+    ...(requestId ? { bookingRequestId: requestId } : {}),
+    size: details.size || null,
+    timeframe: details.timeframe || null,
+    styles: details.styles?.length ? details.styles : null,
+    placement: details.placement || null,
+  });
+}
 
 /** The photos a request carries, as their own messages from the client, as the public form sends them. */
 const PHOTO_GRIDS = [
@@ -90,6 +143,7 @@ export async function createConsultation(input: NewConsultation) {
     birthdate,
     referenceUrls = [],
     placementUrls = [],
+    details,
     ...consultation
   } = input;
   return withDatabaseTransaction(async db => {
@@ -211,9 +265,11 @@ export async function createConsultation(input: NewConsultation) {
       conversationId,
       senderId: consultation.clientId,
       messageType: "text",
-      metadata: requestId
-        ? JSON.stringify({ bookingRequestId: requestId, consultationId: id })
-        : null,
+      metadata: requestMetadata(
+        id,
+        requestId,
+        details ?? detailsFromDescription(consultation.description)
+      ),
       content: `${consultation.subject}\n\n${consultation.description}`,
     });
     for (const [type, key, label] of PHOTO_GRIDS) {

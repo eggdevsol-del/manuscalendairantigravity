@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getTableColumns } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import * as schema from "../../drizzle/schema";
 const forms = vi.hoisted(() => vi.fn());
@@ -7,6 +8,8 @@ vi.mock("./appointmentService", () => ({ generateRequiredForms: forms }));
 import {
   checkoutSittingKey,
   decideDepositConfirmation,
+  confirmArtistDeposit,
+  depositConfirmationSet,
   depositLeadUpdate,
   depositLedgerMetadata,
   formatCheckoutSittingIds,
@@ -709,5 +712,294 @@ describe("settleDepositPayment", () => {
       "pending",
     ]);
     expect(forms.mock.calls.map(call => call[0])).toEqual([1, 3]);
+  });
+});
+
+/* The deposit's money columns are one UPDATE. MySQL assigns a single-table UPDATE from left to right
+   and each later expression reads the values already assigned, so the update is run here the same
+   way, in the order drizzle writes the columns. */
+describe("depositConfirmationSet", () => {
+  const dialect = new MySqlDialect();
+  const MONEY = [
+    "totalPaidAmountCents",
+    "remainingBalanceCents",
+    "paymentStatus",
+  ] as const;
+  type Money = {
+    totalExpectedAmountCents: number | null;
+    totalPaidAmountCents: number | null;
+    depositAmount: number | null;
+    remainingBalanceCents: number | null;
+    paymentStatus: string | null;
+  };
+  /** The SQL of one assignment as plain JavaScript over the row (only what these expressions use). */
+  const toJs = (expression: string) =>
+    expression
+      .replace(
+        /CASE WHEN (.+) THEN '(\w+)' ELSE '(\w+)' END/,
+        "(($1) ? '$2' : '$3')"
+      )
+      .replace(/ IS NOT NULL/g, " != null")
+      .replace(/ AND /g, " && ")
+      .replace(/ = /g, " === ")
+      .replace(/COALESCE\(/g, "co(")
+      .replace(/GREATEST\(/g, "Math.max(")
+      .replace(
+        /\b(totalExpectedAmountCents|totalPaidAmountCents|depositAmount|remainingBalanceCents)\b/g,
+        "r.$1"
+      );
+  /** Runs the confirmation's money assignments on a row, left to right in drizzle's order. */
+  function confirm(row: Money): Money {
+    const set = depositConfirmationSet() as Record<string, any>;
+    const r: Money = { ...row };
+    const order = Object.keys(getTableColumns(schema.appointments)).filter(
+      key => set[key] !== undefined
+    );
+    for (const key of order.filter(k =>
+      (MONEY as readonly string[]).includes(k)
+    )) {
+      const js = toJs(dialect.sqlToQuery(set[key]).sql);
+      const co = (a: unknown, b: unknown) => a ?? b;
+      (r as any)[key] = new Function("r", "co", `return ${js};`)(r, co);
+    }
+    return r;
+  }
+  const before = (o: Partial<Money> = {}): Money => ({
+    totalExpectedAmountCents: 60000,
+    totalPaidAmountCents: null,
+    depositAmount: 150,
+    remainingBalanceCents: 60000,
+    paymentStatus: "pending_deposit",
+    ...o,
+  });
+
+  it("is written in the order the expressions rely on", () => {
+    const rendered = dialect.sqlToQuery(
+      dialect.buildUpdateSet(
+        schema.appointments,
+        depositConfirmationSet() as any
+      )
+    ).sql;
+    const at = (column: string) => rendered.indexOf(`\`${column}\` =`);
+    expect(at("totalPaidAmountCents")).toBeGreaterThan(-1);
+    expect(at("totalPaidAmountCents")).toBeLessThan(
+      at("remainingBalanceCents")
+    );
+    expect(at("remainingBalanceCents")).toBeLessThan(at("payment_status"));
+  });
+
+  it("marks a deposit that leaves a balance deposit_paid, and takes it off once", () => {
+    expect(confirm(before())).toMatchObject({
+      totalPaidAmountCents: 15000,
+      remainingBalanceCents: 45000,
+      paymentStatus: "deposit_paid",
+    });
+  });
+
+  it("marks a deposit that covers the price fully_paid", () => {
+    expect(confirm(before({ totalExpectedAmountCents: 15000 }))).toMatchObject({
+      totalPaidAmountCents: 15000,
+      remainingBalanceCents: 0,
+      paymentStatus: "fully_paid",
+    });
+  });
+
+  it("adds to what was already paid", () => {
+    expect(
+      confirm(
+        before({ totalPaidAmountCents: 5000, totalExpectedAmountCents: 20000 })
+      )
+    ).toMatchObject({
+      totalPaidAmountCents: 20000,
+      remainingBalanceCents: 0,
+      paymentStatus: "fully_paid",
+    });
+  });
+
+  it("never calls a sitting with no price in cents fully paid", () => {
+    expect(confirm(before({ totalExpectedAmountCents: null }))).toMatchObject({
+      totalPaidAmountCents: 15000,
+      paymentStatus: "deposit_paid",
+    });
+  });
+
+  it("is what settleDepositPayment writes", async () => {
+    const writes: any[] = [];
+    const db = {
+      query: {
+        conversations: { findFirst: async () => conversation },
+        messages: {
+          findFirst: async () =>
+            proposal({ status: "pending", appointmentIds: [1] }),
+        },
+      },
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: async () => [
+              {
+                id: 1,
+                conversationId: 9,
+                artistId: "artist",
+                clientId: "client",
+                status: "pending",
+                depositAmount: 100,
+                sessionPlanId: null,
+                createdAtUnix: 1_767_225_600,
+              },
+            ],
+          }),
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (values: any) => ({
+          where: async () => void writes.push({ table, values }),
+        }),
+      }),
+    };
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await settleDepositPayment(db as any, {
+      lead: { id: 5, artistId: "artist", conversationId: 9 },
+      messageId: 43,
+      paidCents: 10000,
+    });
+    const set = writes.find(w => w.table === schema.appointments)!.values;
+    const expected = depositConfirmationSet() as Record<string, any>;
+    for (const key of MONEY)
+      expect(dialect.sqlToQuery(set[key]).sql).toBe(
+        dialect.sqlToQuery(expected[key]).sql
+      );
+  });
+
+  it("is what the artist's bank-transfer confirm writes, so $200 of $400 leaves $200 to pay", async () => {
+    const { db, writes } = artistDepositDb({
+      appointments: [{ id: 1, artistId: "artist" }],
+    });
+    await confirmArtistDeposit(db as any, {
+      conversationId: 9,
+      artistId: "artist",
+      paymentProof: "receipt.png",
+    });
+    const set = writes[0].values;
+    const expected = depositConfirmationSet() as Record<string, any>;
+    for (const key of MONEY)
+      expect(dialect.sqlToQuery(set[key]).sql).toBe(
+        dialect.sqlToQuery(expected[key]).sql
+      );
+    expect(set.paymentProof).toBe("receipt.png");
+    expect(
+      confirm(
+        before({
+          totalExpectedAmountCents: 40000,
+          depositAmount: 200,
+          remainingBalanceCents: 40000,
+        })
+      )
+    ).toMatchObject({
+      totalPaidAmountCents: 20000,
+      remainingBalanceCents: 20000,
+      paymentStatus: "deposit_paid",
+    });
+  });
+});
+
+/** A database for confirmArtistDeposit: the rows each locked read returns, and what was written. */
+function artistDepositDb(rows: {
+  users?: unknown[];
+  appointments:
+    | { id: number; artistId: string }[][]
+    | { id: number; artistId: string }[];
+}) {
+  const locks: unknown[] = [];
+  const writes: { table: unknown; values: any; where: any }[] = [];
+  const reads = Array.isArray(rows.appointments[0])
+    ? [...(rows.appointments as { id: number; artistId: string }[][])]
+    : [rows.appointments as { id: number; artistId: string }[]];
+  const db = {
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () => ({
+          for: async (mode: string) => {
+            locks.push({ table, mode });
+            if (table === schema.users) return rows.users ?? [{ id: "artist" }];
+            return reads.length > 1 ? reads.shift()! : reads[0];
+          },
+        }),
+      }),
+    }),
+    update: (table: unknown) => ({
+      set: (values: any) => ({
+        where: async (where: unknown) => {
+          writes.push({
+            table,
+            values,
+            where: new MySqlDialect().sqlToQuery(where as any),
+          });
+          return [{ affectedRows: 1 }];
+        },
+      }),
+    }),
+  };
+  return { db, locks, writes };
+}
+
+describe("confirmArtistDeposit", () => {
+  beforeEach(() => forms.mockReset());
+
+  it("locks the artist, then the sittings, confirms every pending one and creates their forms", async () => {
+    const { db, locks, writes } = artistDepositDb({
+      appointments: [
+        { id: 1, artistId: "artist" },
+        { id: 2, artistId: "artist" },
+      ],
+    });
+    await expect(
+      confirmArtistDeposit(db as any, { conversationId: 9, artistId: "artist" })
+    ).resolves.toEqual({ outcome: "confirmed", appointmentIds: [1, 2] });
+    expect(locks).toEqual([
+      { table: schema.users, mode: "update" },
+      { table: schema.appointments, mode: "update" },
+    ]);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].table).toBe(schema.appointments);
+    expect(writes[0].values).toMatchObject({
+      status: "confirmed",
+      depositPaid: 1,
+    });
+    expect(writes[0].values.paymentProof).toBeUndefined();
+    // only the locked ids, still in this conversation, still the artist's and still pending
+    expect(writes[0].where.params).toEqual([1, 2, 9, "artist", "pending"]);
+    expect(forms.mock.calls.map(call => call[0])).toEqual([1, 2]);
+    expect(forms.mock.calls[0][1]).toBe(db);
+  });
+
+  it("writes nothing when a pending sitting in the conversation is another artist's", async () => {
+    const { db, writes } = artistDepositDb({
+      appointments: [
+        { id: 1, artistId: "artist" },
+        { id: 2, artistId: "other" },
+      ],
+    });
+    await expect(
+      confirmArtistDeposit(db as any, { conversationId: 9, artistId: "artist" })
+    ).resolves.toEqual({ outcome: "not_yours" });
+    expect(writes).toEqual([]);
+    expect(forms).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when nothing is pending, so a retry never adds the deposit twice", async () => {
+    // the first call confirms; the retry, or a second tap that waited for the lock, finds nothing pending
+    const { db, writes } = artistDepositDb({
+      appointments: [[{ id: 1, artistId: "artist" }], []],
+    });
+    await confirmArtistDeposit(db as any, {
+      conversationId: 9,
+      artistId: "artist",
+    });
+    await expect(
+      confirmArtistDeposit(db as any, { conversationId: 9, artistId: "artist" })
+    ).resolves.toEqual({ outcome: "nothing_pending" });
+    expect(writes).toHaveLength(1);
+    expect(forms).toHaveBeenCalledTimes(1);
   });
 });

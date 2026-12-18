@@ -74,6 +74,7 @@ export function useChatController(conversationId: number) {
   const {
     sendMessageMutation,
     uploadImageMutation,
+    photoCaption,
     bookProjectMutation,
     updateMetadataMutation,
     pinConsultationMutation,
@@ -108,12 +109,9 @@ export function useChatController(conversationId: number) {
     setScrollIntent,
   ]);
 
-  const handleImageUpload = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      if (!file) return;
-      // Allow selecting the same photo again after a failed upload.
-      event.target.value = "";
+  // A photo to send, with the words to send under it (empty for none).
+  const sendPhoto = useCallback(
+    (file: File, caption: string) => {
       if (!file.type.startsWith("image/")) {
         toast.error("Please select an image file");
         return;
@@ -131,6 +129,7 @@ export function useChatController(conversationId: number) {
       const reader = new FileReader();
       reader.onload = async e => {
         const base64Data = e.target?.result as string;
+        photoCaption.current = caption;
         uploadImageMutation.mutate({
           fileName: file.name,
           fileData: base64Data,
@@ -145,10 +144,28 @@ export function useChatController(conversationId: number) {
     },
     [
       uploadImageMutation.mutate,
+      photoCaption,
       setUploadingImage,
       scrollToBottom,
       setScrollIntent,
     ]
+  );
+
+  const handleImageUpload = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      // Allow selecting the same photo again after a failed upload.
+      event.target.value = "";
+      sendPhoto(file, "");
+    },
+    [sendPhoto]
+  );
+
+  /** Sends a photo with a caption (Composer's onSendPhoto). */
+  const handleSendPhoto = useCallback(
+    (file: File, caption: string) => sendPhoto(file, caption),
+    [sendPhoto]
   );
 
   const handleQuickAction = useCallback(
@@ -391,6 +408,7 @@ export function useChatController(conversationId: number) {
       // Handlers
       handleSendMessage,
       handleImageUpload,
+      handleSendPhoto,
       handleQuickAction,
       handleClientConfirmDates,
       handleClientAcceptProposal,
@@ -434,6 +452,7 @@ export function useChatController(conversationId: number) {
       // Handlers
       handleSendMessage,
       handleImageUpload,
+      handleSendPhoto,
       handleQuickAction,
       handleClientConfirmDates,
       handleClientAcceptProposal,

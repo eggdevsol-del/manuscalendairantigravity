@@ -45,6 +45,10 @@ export interface ClientSitting {
   rescheduled?: boolean;
   /** When the client was checked in (Arrived), on the server's clock; null before. */
   arrivedAt?: string | null;
+  /** Checked in now (the artist's Undo clears it). */
+  arrived?: boolean;
+  /** When the sitting started, as an instant; null before. */
+  startedAt?: string | null;
 }
 export interface ClientPlan {
   id: number;
@@ -56,8 +60,14 @@ export interface ClientPlan {
   platformFeeCents: number | null;
   paymentState?: string | null;
   requiresDeposit?: boolean;
+  /** The deposit is recorded on a sitting (sessionPlans.getByClient). */
+  depositRecorded?: boolean;
   /** When a quote that holds its dates lets them go; null when it holds nothing and never lapses. */
   expiresAt?: string | null;
+  /** The quote's hold ran out before its deposit was paid (status 'lapsed', or due to be). */
+  lapsed?: boolean;
+  /** When it lapsed; null while it has not. */
+  lapsedAt?: string | null;
   items: {
     id: number;
     sessionIndex: number;
@@ -71,10 +81,13 @@ export interface ClientPlan {
 }
 export interface ClientRequest {
   id: number;
+  artistId?: string | null;
   artistName: string;
   description: string | null;
   status: string;
   conversationId: number | null;
+  /** When the client sent it, as an instant. */
+  createdAt?: string | null;
 }
 export interface ClientConsult {
   id: number;
@@ -121,10 +134,12 @@ export type Stage =
   | "confirming"
   | "unconfirmed"
   | "owing"
+  | "chair"
   | "today"
   | "booked"
   | "healing"
   | "done"
+  | "lapsed"
   | "cancelled";
 
 export interface Booking {
@@ -134,6 +149,8 @@ export interface Booking {
   artistId: string | null;
   conversationId: number | null;
   title: string;
+  /** The artist's working zone, for times shown before a sitting exists; null when not known. */
+  timeZone: string | null;
   /** Every sitting of the booking, earliest first. */
   sittings: ClientSitting[];
   plan: ClientPlan | null;
@@ -157,14 +174,49 @@ const isOwing = (s: ClientSitting) =>
 const isAhead = (s: ClientSitting, now: number) =>
   !GONE.includes(s.status) && s.status !== "completed" && ms(s.endsAt) > now;
 /**
+ * Whether the sitting's deposit is recorded, from its payment state (deposit_paid or fully_paid). The
+ * recorded deposit amount still counts for a row written before every confirm path set the state.
+ */
+export const depositHeld = (s: ClientSitting) =>
+  s.paymentStatus === "deposit_paid" ||
+  s.paymentStatus === "fully_paid" ||
+  !!s.depositPaidCents;
+
+/**
  * A sitting the server has not confirmed: still "pending" (appointments.create and bookProject make
  * them so, with paymentStatus pending_deposit, until the deposit is received or the artist confirms).
- * paymentStatus alone is not the test: some confirm paths record the deposit without touching it.
  */
 export const isUnconfirmed = (s: ClientSitting) =>
-  s.status === "pending" &&
-  !s.depositPaidCents &&
-  (s.paymentStatus == null || s.paymentStatus === "pending_deposit");
+  s.status === "pending" && !depositHeld(s);
+
+/**
+ * The client is checked in. The server's `arrived` decides when it is sent: the artist's Undo clears it
+ * but keeps the start time once the sitting has run a while, so a start time alone is not a check-in.
+ * Rows from before `arrived` was sent fall back to the start time.
+ */
+export const checkedIn = (s: ClientSitting): boolean =>
+  s.arrived ?? !!(s.startedAt || s.arrivedAt);
+
+/**
+ * Everything for the sitting is paid: its state says so, or what was paid covers a price in cents. A
+ * sitting with no price yet is never called paid, however little is left on it.
+ */
+export const paidInFull = (s: ClientSitting): boolean =>
+  s.paymentStatus === "fully_paid" ||
+  (s.estimateCents > 0 && s.amountPaidCents >= s.estimateCents);
+
+/**
+ * The sitting is under way: booked, the client checked in and not finished. Only on its own day or
+ * before its end, so a sitting nobody marked done does not stay in the chair.
+ */
+export function inChair(s: ClientSitting, now: number): boolean {
+  if (s.status !== "confirmed" || s.completedAt) return false;
+  if (!checkedIn(s)) return false;
+  return (
+    ms(s.endsAt) > now ||
+    dayKey(now, s.timeZone) === dayKey(ms(s.startsAt), s.timeZone)
+  );
+}
 
 /** The day a time falls on, where the sitting is: "2026-12-18". */
 export function dayKey(t: number, timeZone?: string): string {
@@ -191,9 +243,13 @@ function stageOf(
   const done = live.filter(s => s.status === "completed");
   const lastDone = done[done.length - 1] ?? null;
   const owing = live.find(isOwing) ?? null;
+  const chair = live.find(s => inChair(s, now)) ?? null;
   if (b.request) return { stage: "request", sitting: null, next, lastDone };
   if (b.consult) return { stage: "consult", sitting: null, next, lastDone };
   if (owing) return { stage: "owing", sitting: owing, next, lastDone };
+  if (chair) return { stage: "chair", sitting: chair, next, lastDone };
+  if (b.plan && !b.sittings.length && planLapsed(b.plan, now))
+    return { stage: "lapsed", sitting: null, next, lastDone };
   if (b.plan?.paymentState)
     return { stage: "confirming", sitting: next, next, lastDone };
   if (b.plan?.requiresDeposit)
@@ -225,13 +281,20 @@ function stageOf(
   };
 }
 
-/** Lead statuses that mean the artist has sent a quote for the request. */
-const QUOTED = [
-  "proposal_sent",
-  "proposal_accepted",
-  "deposit_requested",
-  "deposit_pending",
-];
+/** How long a lapsed quote stays on My booking after it lapsed: as long as on the artist's board. */
+export const LAPSED_SHOWN_DAYS = 14;
+/** Quote states that replace an older lapsed quote in its conversation: waiting, paid or lapsed too. */
+const ANSWERING_PLAN_STATUSES = ["pending", "accepted", "lapsed"];
+
+/** When a lapsed quote let its dates go: its lapsedAt, else the end of its hold; null when unknown. */
+export function lapsedSince(
+  plan: Pick<ClientPlan, "lapsedAt" | "expiresAt">
+): number | null {
+  const at = plan.lapsedAt || plan.expiresAt;
+  if (!at) return null;
+  const t = ms(at);
+  return Number.isFinite(t) ? t : null;
+}
 
 /** A held quote's hold has run out: it can no longer be paid, even before the server closes it. */
 export function planRanOut(
@@ -241,6 +304,22 @@ export function planRanOut(
   if (plan.paymentState || !plan.expiresAt) return false;
   const at = ms(plan.expiresAt);
   return Number.isFinite(at) && at <= now;
+}
+
+/**
+ * The quote lapsed: the server closed it ('lapsed'), or its hold ran out and the server has not closed
+ * it yet. A payment already on its way is never called lapsed (the server honours it).
+ */
+export function planLapsed(
+  plan: Pick<
+    ClientPlan,
+    "status" | "lapsed" | "expiresAt" | "paymentState" | "depositRecorded"
+  >,
+  now: number
+): boolean {
+  if (plan.paymentState || plan.depositRecorded) return false;
+  if (plan.lapsed || plan.status === "lapsed") return true;
+  return plan.status === "pending" && planRanOut(plan, now);
 }
 
 /** "Pay by Sat 26 Dec, 10:00 am", while a held quote is still open; null otherwise. */
@@ -261,9 +340,13 @@ export function gatherBookings(
     plans: ClientPlan[];
     requests?: ClientRequest[];
     consults?: ClientConsult[];
+    /** Each artist's working zone (appointments.getClientBookings artistTimeZones). */
+    zones?: Record<string, string> | null;
   },
   now: number
 ): Booking[] {
+  const zoneOf = (artistId: string | null | undefined) =>
+    (artistId && input.zones?.[artistId]) || null;
   // a quote whose hold ran out is closed here at once: nothing in it asks for a deposit
   input = {
     ...input,
@@ -294,6 +377,7 @@ export function gatherBookings(
       artistName: first.artist.name,
       artistId: first.artist.id,
       conversationId: first.conversationId,
+      timeZone: zoneOf(first.artist.id) ?? first.timeZone ?? null,
       title:
         projectTitle(
           ...sittings.map(s => s.projectName),
@@ -309,14 +393,13 @@ export function gatherBookings(
     });
   }
   // a quote with no sittings yet (or a deposit still being confirmed) is a booking of its own
-  for (const plan of input.plans) {
-    if (byKey.has(`plan:${plan.id}`)) continue;
-    if (!plan.paymentState && !plan.requiresDeposit) continue;
+  const quoteBooking = (plan: ClientPlan) =>
     add({
       key: `plan:${plan.id}`,
-      artistName: plan.artist.name || "Your artist",
+      artistName: plan.artist.name || NO_ARTIST,
       artistId: plan.artist.id,
       conversationId: plan.conversationId,
+      timeZone: zoneOf(plan.artist.id),
       title: projectTitle(plan.projectName) ?? "Your quote",
       sittings: [],
       plan,
@@ -324,30 +407,62 @@ export function gatherBookings(
       consult: null,
       imageUrl: null,
     });
+  for (const plan of input.plans) {
+    if (byKey.has(`plan:${plan.id}`)) continue;
+    if (!plan.paymentState && !plan.requiresDeposit) continue;
+    quoteBooking(plan);
   }
-  // A request the artist has answered with a quote is that quote's booking, not another one. One
-  // conversation is kept per artist and client, so a finished or healing booking there says nothing
-  // about a returning client's new request: only a quote still open, or a quoted request whose
-  // sittings are still to come, counts as its answer.
-  const quoted = new Set(
-    out
-      .filter(b => b.plan && (b.plan.requiresDeposit || b.plan.paymentState))
-      .map(b => b.conversationId)
-  );
-  const live = new Set(
+  // A quote that lapsed stays as its conversation's booking for two weeks (as on the artist's board),
+  // saying its dates were let go, until something newer happens there: another quote (waiting, paid or
+  // lapsed itself), a sitting of a later quote or one that starts after it lapsed, or anything else
+  // still going on in the conversation.
+  const busy = new Set(
     out
       .filter(b => !["healing", "done", "cancelled"].includes(b.stage))
       .map(b => b.conversationId)
   );
+  const lapsedShown: ClientPlan[] = [];
+  for (const plan of input.plans) {
+    if (byKey.has(`plan:${plan.id}`) || !planLapsed(plan, now)) continue;
+    const since = lapsedSince(plan);
+    if (since === null || now - since > LAPSED_SHOWN_DAYS * DAY) continue;
+    const c = plan.conversationId;
+    if (c != null) {
+      if (busy.has(c)) continue;
+      const newer = input.plans.some(
+        p =>
+          p.id > plan.id &&
+          p.conversationId === c &&
+          (ANSWERING_PLAN_STATUSES.includes(p.status) || planLapsed(p, now))
+      );
+      const later = input.sittings.some(
+        s =>
+          s.conversationId === c &&
+          s.status !== "cancelled" &&
+          ((s.sessionPlanId ?? 0) > plan.id || ms(s.startsAt) > since)
+      );
+      if (newer || later) continue;
+    }
+    lapsedShown.push(plan);
+    quoteBooking(plan);
+  }
+  // The server sends only requests the artist has not answered with a quote still open or a sitting
+  // made since. A request the lapsed quote above answered is that quote's booking, not another one; a
+  // request sent after the quote is new and shows.
   for (const r of input.requests ?? []) {
-    const c = r.conversationId;
-    if (c && (quoted.has(c) || (QUOTED.includes(r.status) && live.has(c))))
-      continue;
+    const answeredByLapse = lapsedShown.some(
+      p =>
+        r.conversationId != null &&
+        p.conversationId === r.conversationId &&
+        !(r.createdAt && p.createdAt && ms(r.createdAt) > ms(p.createdAt))
+    );
+    if (answeredByLapse) continue;
     add({
       key: `request:${r.id}`,
       artistName: r.artistName,
-      artistId: null,
+      artistId: r.artistId ?? null,
       conversationId: r.conversationId,
+      timeZone: zoneOf(r.artistId),
       title: "Your request",
       sittings: [],
       plan: null,
@@ -362,6 +477,7 @@ export function gatherBookings(
       artistName: c.artistName,
       artistId: null,
       conversationId: c.conversationId,
+      timeZone: null,
       title: "Consultation",
       sittings: [],
       plan: null,
@@ -379,6 +495,7 @@ export function firstDate(b: Booking): string | null {
 
 const RANK: Record<Stage, number> = {
   owing: 0,
+  chair: 0,
   quote: 1,
   confirming: 1,
   unconfirmed: 1,
@@ -386,6 +503,7 @@ const RANK: Record<Stage, number> = {
   booked: 2,
   healing: 3,
   request: 4,
+  lapsed: 4,
   consult: 5,
   done: 6,
   cancelled: 7,
@@ -397,7 +515,8 @@ const RANK: Record<Stage, number> = {
  */
 export function orderBookings(list: Booking[], now: number): Booking[] {
   const when = (b: Booking) => {
-    if (b.stage === "owing" && b.sitting) return ms(b.sitting.startsAt);
+    if ((b.stage === "owing" || b.stage === "chair") && b.sitting)
+      return ms(b.sitting.startsAt);
     if (
       b.stage === "today" ||
       b.stage === "booked" ||
@@ -555,14 +674,16 @@ export function headline(
     case "quote": {
       const date = firstDate(b);
       const d = depositDue(b.plan!);
+      // before a sitting exists, times are on the artist's clock
+      const zone = b.next?.timeZone ?? b.timeZone ?? undefined;
       return {
         figure: { cents: d.totalCents },
         caption: date
-          ? `to hold ${fmtWhen(date, b.next?.timeZone)}`
+          ? `to hold ${fmtWhen(date, zone)}`
           : "deposit and booking fee",
         sentence: `${First} has quoted. Pay the deposit to hold your ${b.plan!.items.length > 1 ? "dates" : "date"}${
           b.plan!.expiresAt && !planRanOut(b.plan!, now)
-            ? ` by ${fmtWhen(b.plan!.expiresAt, b.next?.timeZone)}`
+            ? ` by ${fmtWhen(b.plan!.expiresAt, zone)}`
             : ""
         }.`,
       };
@@ -598,6 +719,31 @@ export function headline(
         sentence: after
           ? "Sitting done. Pay the balance and you are finished for this one."
           : `${First} has asked for the balance of ${sittingOf(s) || "your sitting"}.`,
+      };
+    }
+    case "chair": {
+      const since = s!.startedAt || s!.arrivedAt;
+      return {
+        figure: "In the chair",
+        caption: since
+          ? `since ${fmtClock(since, tz)}${sittingOf(s) ? `, ${sittingOf(s)}` : ""}`
+          : sittingOf(s, true) || `With ${first}`,
+        sentence: s!.balanceDueCents
+          ? "Your sitting is under way. The balance is paid when it is done."
+          : paidInFull(s!)
+            ? "Your sitting is under way and everything is paid."
+            : "Your sitting is under way.",
+      };
+    }
+    case "lapsed": {
+      const zone = b.timeZone ?? undefined;
+      const at = b.plan?.lapsedAt || b.plan?.expiresAt || null;
+      return {
+        figure: "Lapsed",
+        caption: at
+          ? `the quote's dates were let go ${fmtWhen(at, zone)}`
+          : "the quote's dates were let go",
+        sentence: `The deposit was not paid in time, so ${first} let these dates go. Ask ${first} for new dates.`,
       };
     }
     case "today": {
@@ -669,13 +815,16 @@ export function bookingSteps(b: Booking): {
     "Date held",
   ];
   const current =
-    b.stage === "request" || b.stage === "consult"
+    b.stage === "request" || b.stage === "consult" || b.stage === "lapsed"
       ? 1
       : b.stage === "quote" ||
           b.stage === "confirming" ||
           b.stage === "unconfirmed"
         ? 2
-        : b.stage === "booked" || b.stage === "today" || b.stage === "owing"
+        : b.stage === "booked" ||
+            b.stage === "today" ||
+            b.stage === "chair" ||
+            b.stage === "owing"
           ? 3
           : 4;
   return { labels, current };
@@ -716,6 +865,10 @@ export function statusWords(b: Booking): string {
       return "Quote waiting for its deposit";
     case "confirming":
       return "Payment being confirmed";
+    case "lapsed":
+      return "Quote lapsed";
+    case "chair":
+      return "In the chair";
     case "unconfirmed":
       return `Not confirmed yet, ${fmtDay(b.sitting!.startsAt, b.sitting!.timeZone)}`;
     case "today":
@@ -1012,12 +1165,14 @@ export function moveSummary(
  * clock, while it is booked and before they have. The server checks the same and has the last word.
  */
 export function canCheckIn(s: ClientSitting, now: number): boolean {
-  if (s.status !== "confirmed" || s.arrivedAt) return false;
+  if (s.status !== "confirmed" || checkedIn(s)) return false;
   return dayKey(now, s.timeZone) === dayKey(ms(s.startsAt), s.timeZone);
 }
 
 /** "In the chair since 10:04 am", from the server's arrival time; null before they arrive. */
 export function arrivalWords(s: ClientSitting): string | null {
-  if (!s.arrivedAt || !Number.isFinite(ms(s.arrivedAt))) return null;
-  return `In the chair since ${fmtClock(s.arrivedAt, s.timeZone)}`;
+  if (!checkedIn(s)) return null;
+  const at = s.startedAt || s.arrivedAt;
+  if (!at || !Number.isFinite(ms(at))) return null;
+  return `In the chair since ${fmtClock(at, s.timeZone)}`;
 }

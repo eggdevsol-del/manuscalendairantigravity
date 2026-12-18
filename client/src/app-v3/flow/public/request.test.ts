@@ -22,6 +22,7 @@ import {
   sendHint,
   splitName,
   validEmail,
+  phoneOk,
   validPhone,
   type RequestDraft,
   type RequestPhoto,
@@ -92,9 +93,22 @@ describe("the person's details", () => {
 describe("what is left before sending", () => {
   it("lists every missing thing in order, signed out", () => {
     const left = missing(blankDraft(), false, today);
-    expect(left).toEqual(["idea", "name", "email", "phone", "dob", "terms"]);
+    // the phone is optional: an empty one is not missing
+    expect(left).toEqual(["idea", "name", "email", "dob", "terms"]);
     expect(sendHint(blankDraft(), left, today)).toBe(
-      "6 things left: your idea, name, email, mobile, date of birth, terms"
+      "5 things left: your idea, name, email, date of birth, terms"
+    );
+  });
+  it("leaves the phone out of what is missing unless one was typed wrong", () => {
+    expect(missing(ready({ phone: "" }), false, today)).toEqual([]);
+    expect(missing(ready({ phone: "   " }), false, today)).toEqual([]);
+    expect(phoneOk("")).toBe(true);
+    expect(phoneOk("0412 345 678")).toBe(true);
+    expect(phoneOk("1234")).toBe(false);
+    const short = ready({ phone: "1234" });
+    expect(missing(short, false, today)).toEqual(["phone"]);
+    expect(sendHint(short, ["phone"], today)).toBe(
+      "That phone number looks too short"
     );
   });
   it("only needs the idea when signed in", () => {
@@ -136,6 +150,13 @@ describe("a signed-in account with no birthday", () => {
 });
 
 describe("what is sent", () => {
+  it("sends no phone when none was typed", () => {
+    const input = publicInput(ready({ phone: "" }), {
+      slug: "mia-rossi",
+      referenceUrls: [],
+    });
+    expect(input).not.toHaveProperty("phone");
+  });
   it("builds exactly the input funnel.submitPublicBooking accepts", () => {
     const d = ready({ service: "Fine-line piece", placement: "Forearm" });
     expect(

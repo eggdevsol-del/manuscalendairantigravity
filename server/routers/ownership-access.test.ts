@@ -6,6 +6,8 @@ const m = vi.hoisted(() => ({
   tagInsert: vi.fn(),
   getPending: vi.fn(),
   confirm: vi.fn(),
+  confirmArtistDeposit: vi.fn(),
+  tx: { lockedTx: true },
   getMessageById: vi.fn(),
   getAppointment: vi.fn(),
   updateAppointment: vi.fn(),
@@ -55,6 +57,18 @@ vi.mock("../db", () => ({
   updateQuickActionButton: m.updateButton,
   deleteQuickActionButton: m.deleteButton,
 }));
+// confirmDeposit decides under its own locks (confirmArtistDeposit, tested in
+// proposalConfirmation.test.ts); here only the router's checks and answers are looked at
+vi.mock("../services/core", async importOriginal => ({
+  ...(await importOriginal<typeof import("../services/core")>()),
+  withDatabaseTransaction: async (fn: (tx: unknown) => unknown) => fn(m.tx),
+}));
+vi.mock("../services/proposalConfirmation", async importOriginal => ({
+  ...(await importOriginal<
+    typeof import("../services/proposalConfirmation")
+  >()),
+  confirmArtistDeposit: m.confirmArtistDeposit,
+}));
 vi.mock("../services/pushService", () => ({
   sendTestPush: m.sendTestPush,
   subscribeToPush: vi.fn(),
@@ -92,15 +106,41 @@ describe("appointments ownership", () => {
       caller().confirmDeposit({ conversationId: 3 })
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(m.confirm).not.toHaveBeenCalled();
+    expect(m.confirmArtistDeposit).not.toHaveBeenCalled();
   });
 
   it("confirms a deposit in the caller's own conversation", async () => {
     m.conversation = mine;
     m.getPending.mockResolvedValue([{ id: 12, artistId: "artist" }]);
+    m.confirmArtistDeposit.mockResolvedValue({
+      outcome: "confirmed",
+      appointmentIds: [12],
+    });
     await expect(
       caller().confirmDeposit({ conversationId: 4 })
     ).resolves.toEqual({ success: true, count: 1 });
-    expect(m.confirm).toHaveBeenCalledWith(4, undefined);
+    expect(m.confirmArtistDeposit).toHaveBeenCalledWith(m.tx, {
+      conversationId: 4,
+      artistId: "artist",
+      paymentProof: undefined,
+    });
+    // the old path, which took the deposit off twice, is not used
+    expect(m.confirm).not.toHaveBeenCalled();
+  });
+
+  it("answers from the locked rows: another artist's sitting is FORBIDDEN, nothing left is NOT_FOUND", async () => {
+    m.conversation = mine;
+    m.getPending.mockResolvedValue([{ id: 12, artistId: "artist" }]);
+    m.confirmArtistDeposit.mockResolvedValueOnce({ outcome: "not_yours" });
+    await expect(
+      caller().confirmDeposit({ conversationId: 4 })
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    m.confirmArtistDeposit.mockResolvedValueOnce({
+      outcome: "nothing_pending",
+    });
+    await expect(
+      caller().confirmDeposit({ conversationId: 4 })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("refuses to confirm when a pending row in the caller's conversation is another artist's", async () => {
@@ -113,6 +153,7 @@ describe("appointments ownership", () => {
       caller().confirmDeposit({ conversationId: 4 })
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(m.confirm).not.toHaveBeenCalled();
+    expect(m.confirmArtistDeposit).not.toHaveBeenCalled();
   });
 
   it("refuses availability for another artist's conversation", async () => {

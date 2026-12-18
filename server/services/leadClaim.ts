@@ -10,7 +10,7 @@
  * works once (auth.claimLeadByEmailLink marks it used under a row lock) and only for seven days.
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lt, lte, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../../drizzle/schema";
@@ -254,8 +254,10 @@ export async function linkLeadToUser(
   db: Pick<Database, "update">,
   lead: {
     id: number;
+    artistId?: string | null;
     conversationId?: number | null;
     consultationId?: number | null;
+    createdAt?: string | null;
   },
   userId: string
 ): Promise<void> {
@@ -273,6 +275,53 @@ export async function linkLeadToUser(
       .update(schema.consultations)
       .set({ clientId: userId })
       .where(eq(schema.consultations.id, lead.consultationId));
-  // Extension point (batch 7, b7-thread-metadata): reassign the request's own messages to the
-  // client here, so every claim path moves them the same way.
+  if (lead.conversationId && lead.artistId && lead.createdAt)
+    await moveRequestMessagesToClient(
+      db,
+      {
+        artistId: lead.artistId,
+        conversationId: lead.conversationId,
+        createdAt: lead.createdAt,
+      },
+      userId
+    );
+}
+
+/**
+ * The request summary and its photo grids are written with the artist's id, because the client has
+ * no account when the form is sent. Once the request is claimed they become the client's own, so
+ * they show on the client's side of the thread and a report on those photos names the client.
+ *
+ * Only the system rows of this one conversation that the artist's id wrote at submission are
+ * touched: the summary carrying booking_request metadata, and the reference and placement grids.
+ * submitPublicBooking writes the lead and these rows with one timestamp, so a row written after the
+ * lead (anything the artist sends later, whatever its type or metadata) stays the artist's, and a
+ * second claim moves nothing new. A summary from before the metadata existed has none, so it stays
+ * with the artist (its grids still move). A lead without a creation time moves nothing.
+ *
+ * The artist was never added to these rows' readers (nobody reads their own rows), so the same
+ * update marks them read for the artist, the way markMessagesAsRead does: old request rows do not
+ * come back as unread the day the client follows the link.
+ */
+async function moveRequestMessagesToClient(
+  db: Pick<Database, "update">,
+  lead: { artistId: string; conversationId: number; createdAt: string },
+  userId: string
+): Promise<void> {
+  const readers = sql`IF(JSON_VALID(${schema.messages.readBy}), ${schema.messages.readBy}, JSON_ARRAY())`;
+  await db
+    .update(schema.messages)
+    .set({
+      senderId: userId,
+      readBy: sql`IF(JSON_CONTAINS(${readers}, JSON_QUOTE(${lead.artistId})), ${schema.messages.readBy}, JSON_ARRAY_APPEND(${readers}, '$', ${lead.artistId}))`,
+    })
+    .where(
+      and(
+        eq(schema.messages.conversationId, lead.conversationId),
+        eq(schema.messages.senderId, lead.artistId),
+        eq(schema.messages.messageType, "system"),
+        lte(schema.messages.createdAt, lead.createdAt),
+        sql`((JSON_VALID(${schema.messages.metadata}) AND JSON_UNQUOTE(JSON_EXTRACT(${schema.messages.metadata}, '$.type')) = 'booking_request') OR (JSON_VALID(${schema.messages.content}) AND JSON_UNQUOTE(JSON_EXTRACT(${schema.messages.content}, '$.type')) IN ('reference_grid', 'placement_grid')))`
+      )
+    );
 }

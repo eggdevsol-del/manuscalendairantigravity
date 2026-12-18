@@ -1,4 +1,4 @@
-import { useMemo, type Dispatch, type SetStateAction } from "react";
+import { useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 
@@ -113,16 +113,24 @@ export function useChatMutations(
     },
   });
 
+  // The words to send with the photo being uploaded (empty for none); one upload runs at a time.
+  const photoCaption = useRef("");
   const uploadImageMutation = trpc.upload.uploadImage.useMutation({
     onSuccess: data => {
+      const caption = photoCaption.current.trim();
+      photoCaption.current = "";
       sendMessageMutation.mutate({
         conversationId,
         content: data.url,
         messageType: "image",
+        ...(caption
+          ? { metadata: JSON.stringify({ type: "photo", caption }) }
+          : {}),
       });
       state.setUploadingImage(false);
     },
     onError: (error: any) => {
+      photoCaption.current = "";
       toast.error("Failed to upload image: " + error.message);
       state.setUploadingImage(false);
     },
@@ -148,6 +156,7 @@ export function useChatMutations(
       sendMessageMutation,
       bookProjectMutation,
       uploadImageMutation,
+      photoCaption,
       deleteProposalMutation,
     }),
     [

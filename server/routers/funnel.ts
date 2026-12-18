@@ -1637,6 +1637,7 @@ export const funnelRouter = router({
         // Personal info
         firstName: z.string().trim().min(1).max(100),
         lastName: z.string().trim().min(1).max(100),
+        // Optional: a request without a number is still a request. An empty field reads as none.
         phone: z
           .string()
           .trim()
@@ -1644,9 +1645,10 @@ export const funnelRouter = router({
           .pipe(
             z
               .string()
-              .min(1)
               .max(20, "Enter a phone number of at most 20 characters.")
-          ),
+              .transform(value => value || null)
+          )
+          .optional(),
         email: z.string().trim().email().max(320),
         // Both are enforced in the handler so every caller gets the plain message.
         birthdate: z.string().optional(),
@@ -1799,7 +1801,7 @@ export const funnelRouter = router({
         const flatData = {
           name: fullName,
           email: input.email.toLowerCase(),
-          phone: input.phone,
+          ...(input.phone ? { phone: input.phone } : {}),
           projectType: "Tattoo Consultation",
           projectDescription: input.description,
           stylePreferences: input.styles,
@@ -1830,7 +1832,7 @@ export const funnelRouter = router({
           clientFirstName: input.firstName,
           clientLastName: input.lastName,
           clientEmail: input.email.toLowerCase(),
-          clientPhone: input.phone,
+          clientPhone: input.phone ?? null,
           clientBirthdate: birthdate || null,
           clientGender: input.gender || null,
           projectType: "Tattoo Consultation",
@@ -1905,11 +1907,25 @@ export const funnelRouter = router({
             )} (not held)`
           : "";
         const summaryText = `New booking request from ${fullName}\n\n${input.description}${preferredLine}\nStyle: ${input.styles.join(", ")}\nPlacement: ${input.placement || "To discuss"}\nSize: ${input.size || "To discuss"}\nTimeframe: ${input.timeframe || "Flexible"}`;
+        // The prose stays for older apps; the metadata is what the thread reads now. Written with the
+        // artist's id (no client user exists yet); a claim moves it to the client (linkLeadToUser).
         await db.insert(schema.messages).values({
           conversationId,
           senderId: artistId,
           messageType: "system",
           content: summaryText,
+          metadata: JSON.stringify({
+            type: "booking_request",
+            leadId,
+            consultationId: consultation.insertId,
+            size: input.size || null,
+            timeframe: input.timeframe || null,
+            styles: input.styles,
+            placement: input.placement || null,
+            photoCount:
+              photos.referenceUrls.length + photos.placementUrls.length,
+            from: "client",
+          }),
           createdAt: nowFormatted,
         });
         for (const [type, images, label] of [
@@ -2036,6 +2052,7 @@ export const funnelRouter = router({
         artistImage: artist?.avatar || undefined,
         clientName: client?.name || "Client",
         sessionDate: isoInstant(appointment.startTime),
+        sessionStartsAt: isoInstant(appointment.startTime),
         sessionTimeZone: appointment.timeZone,
         serviceName: appointment.serviceName || appointment.title || "Session",
         totalPriceCents:

@@ -20,6 +20,7 @@ export {
   LegacyBookingCard,
   MovedLine,
   PaymentRequestCard,
+  PhotoMessage,
   PhotoSet,
   Pill,
   RequestCard,

@@ -42,6 +42,7 @@ import {
   readDraft,
   sendHint,
   validEmail,
+  phoneOk,
   validPhone,
   zoneWords,
   type Missing,
@@ -730,7 +731,7 @@ function RequestForm({
 
   const badName = seen.name && left.includes("name");
   const badEmail = seen.email && !validEmail(draft.email);
-  const badPhone = seen.phone && !validPhone(draft.phone);
+  const badPhone = seen.phone && !phoneOk(draft.phone);
 
   return (
     <div ref={root} className="pa-form">
@@ -996,7 +997,7 @@ function RequestForm({
               onBlur={() => setSeen(s => ({ ...s, email: true }))}
             />
             <TextField
-              label="Mobile"
+              label="Phone (optional)"
               data-field="phone"
               type="tel"
               inputMode="tel"
@@ -1009,10 +1010,8 @@ function RequestForm({
               }
               hint={
                 badPhone
-                  ? draft.phone.trim()
-                    ? "That mobile number looks too short"
-                    : "Add a mobile number"
-                  : `So ${first} can reach you about this request`
+                  ? "That phone number looks too short"
+                  : `In case ${first} needs to reach you. You can leave it empty.`
               }
               onChange={phone =>
                 set({ phone: phone.replace(/[^\d+ ()-]/g, "") })

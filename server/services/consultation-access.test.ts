@@ -511,4 +511,95 @@ describe("a signed-in booking request", () => {
     expect(tx.inserts).toEqual([]);
     expect(tx.updates).toEqual([]);
   });
+
+  describe("the request message's metadata", () => {
+    const requestMetadata = () =>
+      JSON.parse(
+        tx.inserts.find(
+          i => i.table === "messages" && i.value.messageType === "text"
+        )!.value.metadata
+      );
+
+    it("is written every time, with the details read from the request's own lines", async () => {
+      await createConsultation({
+        ...request,
+        description:
+          "Style: Fine line, Blackwork\nPlacement: Forearm\nSize: Palm\nTimeframe: Next month\n\nDescription:\nA small fern",
+      });
+      expect(requestMetadata()).toEqual({
+        type: "booking_request",
+        consultationId: 2,
+        size: "Palm",
+        timeframe: "Next month",
+        styles: ["Fine line", "Blackwork"],
+        placement: "Forearm",
+      });
+    });
+
+    it("keeps the replay key, and takes details given directly over the text", async () => {
+      const requestId = "0c9a3d11-1f7a-4e57-8d2a-0f2b6f6d3a41";
+      await createConsultation({
+        ...request,
+        requestId,
+        details: { size: "Large", styles: ["Realism"] },
+      });
+      expect(requestMetadata()).toEqual({
+        type: "booking_request",
+        consultationId: 2,
+        bookingRequestId: requestId,
+        size: "Large",
+        timeframe: null,
+        styles: ["Realism"],
+        placement: null,
+      });
+    });
+
+    it("never reads a detail out of the client's own words", async () => {
+      await createConsultation({
+        ...request,
+        description: "Size: Full sleeve\nPlacement: Back",
+      });
+      expect(requestMetadata()).toEqual({
+        type: "booking_request",
+        consultationId: 2,
+        size: null,
+        timeframe: null,
+        styles: null,
+        placement: null,
+      });
+      tx.inserts = [];
+      await createConsultation({
+        ...request,
+        description: "Size: Small\n\nDescription:\nTimeframe: tomorrow, please",
+      });
+      expect(requestMetadata()).toMatchObject({
+        size: "Small",
+        timeframe: null,
+      });
+    });
+
+    it("still answers a replay found by the key it writes", async () => {
+      const requestId = "0c9a3d11-1f7a-4e57-8d2a-0f2b6f6d3a41";
+      await createConsultation({ ...request, requestId });
+      const written = requestMetadata();
+      // the next attempt finds that message by its bookingRequestId and returns its consultation
+      tx.inserts = [];
+      tx.conversation = { id: 1, artistId: "artist", clientId: "client" };
+      tx.history = {
+        artistMessage: { id: 3, metadata: JSON.stringify(written) },
+        consultation: {
+          id: written.consultationId,
+          artistId: "artist",
+          clientId: "client",
+          conversationId: 1,
+        },
+      };
+      const saved = await createConsultation({ ...request, requestId });
+      expect(saved).toMatchObject({
+        id: written.consultationId,
+        conversationId: 1,
+      });
+      expect(tx.inserts).toEqual([]);
+    });
+  });
 });

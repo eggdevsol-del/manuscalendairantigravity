@@ -194,6 +194,10 @@ export function validPhone(phone: string): boolean {
   const v = cleanPhone(phone);
   return v.length <= 20 && /^\+?\d{8,}$/.test(v);
 }
+/** The phone is optional: it is wrong only when something was typed and it is not a number. */
+export function phoneOk(phone: string): boolean {
+  return !cleanPhone(phone) || validPhone(phone);
+}
 
 /** The three boxes as YYYY-MM-DD, or "" while any is unfinished. */
 export function dobText(
@@ -250,7 +254,7 @@ const WORDS: Record<Missing, string> = {
   idea: "your idea",
   name: "name",
   email: "email",
-  phone: "mobile",
+  phone: "phone number",
   dob: "date of birth",
   terms: "terms",
 };
@@ -258,7 +262,7 @@ const ONE: Record<Missing, string> = {
   idea: "Describe your idea in a sentence",
   name: "Add your first and last name",
   email: "Add an email for your artist to reply to",
-  phone: "Add a mobile number",
+  phone: "That phone number looks too short",
   dob: "Add your date of birth",
   terms: "Tick the terms to send",
 };
@@ -281,7 +285,8 @@ export function missing(
   }
   if (!splitName(d.name)) left.push("name");
   if (!validEmail(d.email)) left.push("email");
-  if (!validPhone(d.phone)) left.push("phone");
+  // optional: only a number typed wrong holds the request back
+  if (!phoneOk(d.phone)) left.push("phone");
   if (!dobState(d, today).ok) left.push("dob");
   if (!d.terms) left.push("terms");
   return left;
@@ -306,8 +311,6 @@ export function sendHint(
   }
   if (only === "email" && d.email.trim())
     return "That email does not look right";
-  if (only === "phone" && d.phone.trim())
-    return "That mobile number looks too short";
   if (only === "dob") {
     const s = dobState(d, today);
     if (s.tone === "bad") return s.text;
@@ -335,7 +338,8 @@ export function publicInput(
     firstName: name.firstName,
     lastName: name.lastName,
     email: d.email.trim().toLowerCase(),
-    phone: cleanPhone(d.phone),
+    // left out unless a whole number was typed: the server stores none
+    ...(validPhone(d.phone) ? { phone: cleanPhone(d.phone) } : {}),
     birthdate: dobText(d),
     acceptedTerms: d.terms,
     description: ideaWithService(d),

@@ -17,7 +17,7 @@ import { formatAudShort } from "../money";
 /**
  * The Services card's edits on the stored list (artistSettings.services, JSON text). Each service is
  * { name, duration (minutes), price (dollars, as the public page and the Quote sheet read it),
- * description, sittings, showInFunnel, bookNow, ...anything else }. The list is saved whole, so an edit
+ * description, sittings, showInFunnel, showPrice, bookNow, ...anything else }. The list is saved whole, so an edit
  * changes only the fields touched and every other field of every service goes back as it came.
  */
 export type StoredService = {
@@ -27,6 +27,8 @@ export type StoredService = {
   description?: unknown;
   sittings?: unknown;
   showInFunnel?: unknown;
+  /** The public page shows its price, length and sittings. Only true counts; absent means hidden. */
+  showPrice?: unknown;
   /** Clients may book it without a quote. Absent means off; stored only until booking without a
    *  quote opens to clients. */
   bookNow?: unknown;
@@ -65,6 +67,8 @@ export function serviceView(s: StoredService) {
     description: typeof s.description === "string" ? s.description : "",
     sittings: Math.max(1, Math.round(num(s.sittings, 1)) || 1),
     shown: s.showInFunnel !== false,
+    /** Read as the server reads it (shared/publicServices): only true shows the price. */
+    priceShown: s.showPrice === true,
     bookNow: serviceBookNow(s),
   };
 }

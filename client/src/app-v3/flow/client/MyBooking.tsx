@@ -57,6 +57,8 @@ import {
   waitServices,
   canCheckIn,
   arrivalWords,
+  checkedIn,
+  paidInFull,
   moveRequestFor,
   moveStage,
   moveSummary,
@@ -262,6 +264,7 @@ export function MyBooking() {
           plans: (plans.data ?? []) as unknown as ClientPlan[],
           requests: upcoming.data?.pendingRequests ?? [],
           consults: upcoming.data?.pendingConsults ?? [],
+          zones: upcoming.data?.artistTimeZones ?? null,
         },
         now
       ),
@@ -494,6 +497,9 @@ export function MyBooking() {
     ...((upcoming.data?.appointments ?? []) as ClientSitting[]),
   ];
   const pendingPlan = !!(b.plan?.requiresDeposit || b.plan?.paymentState);
+  const lapsed = b.stage === "lapsed";
+  // a quote with no sittings lists its proposed dates, on the artist's clock
+  const quoteDates = (pendingPlan || lapsed) && !b.sittings.length;
   const acceptedOffer = entries.find(
     e =>
       e.conversationId === b.conversationId &&
@@ -551,7 +557,7 @@ export function MyBooking() {
       const d = depositDue(b.plan);
       const whole = d.depositCents >= b.plan.totalEstimateCents;
       // a quote that holds its dates says until when; past it the dates are let go
-      const payBy = planPayBy(b.plan, Date.now(), b.next?.timeZone);
+      const payBy = planPayBy(b.plan, now, b.next?.timeZone ?? b.timeZone);
       const by = payBy ? ` ${payBy} to keep these dates.` : "";
       return {
         title: whole ? "Pay for your booking" : "Pay the deposit",
@@ -567,6 +573,15 @@ export function MyBooking() {
           }),
       };
     }
+    if (b.stage === "lapsed" && b.plan) {
+      const at = b.plan.lapsedAt || b.plan.expiresAt;
+      return {
+        title: "Ask for new dates",
+        text: `The deposit was not paid${at ? ` by ${fmtWhen(at, b.timeZone ?? undefined)}` : " in time"}, so ${artist} let these dates go. If a payment went through after that, it is refunded. Message ${artist} to ask for new dates.`,
+        label: `Message ${artist}`,
+        href: chat,
+      };
+    }
     if (formsSitting && formsDue > 0)
       return {
         title: "Sign your forms",
@@ -574,7 +589,11 @@ export function MyBooking() {
         label: "Sign forms",
         go: () => setSheet({ kind: "forms", sitting: formsSitting }),
       };
-    if (b.stage === "today" && b.sitting && b.sitting.balanceDueCents > 0) {
+    if (
+      (b.stage === "today" || b.stage === "chair") &&
+      b.sitting &&
+      b.sitting.balanceDueCents > 0
+    ) {
       const d = balanceDue(b.sitting);
       return {
         title: "Pay the balance",
@@ -596,6 +615,14 @@ export function MyBooking() {
         text: phase?.instruction || `Follow ${artist}'s aftercare plan.`,
         label: "Today's aftercare",
         go: () => setSheet({ kind: "care", sitting: careSitting }),
+      };
+    if (b.stage === "chair" && b.sitting)
+      return {
+        title: "Enjoy your sitting",
+        text: `You are checked in with ${artist}.${paidInFull(b.sitting) ? " Everything for this sitting is paid." : ""}`,
+        label: `Message ${artist}`,
+        href: chat,
+        quiet: true,
       };
     if (b.stage === "unconfirmed" && b.sitting)
       return {
@@ -666,9 +693,9 @@ export function MyBooking() {
             <div className="tf-grow">
               <div className="tf-mb-strong">{b.title}</div>
               <div className="tf-sub">
-                {(pendingPlan ? b.plan!.items.length : live.length) === 1
+                {(quoteDates ? b.plan!.items.length : live.length) === 1
                   ? "1 sitting"
-                  : `${pendingPlan ? b.plan!.items.length : live.length} sittings`}
+                  : `${quoteDates ? b.plan!.items.length : live.length} sittings`}
               </div>
             </div>
             <div className="tf-mb-total">
@@ -678,67 +705,81 @@ export function MyBooking() {
               <div className="tf-sub">in total</div>
             </div>
           </div>
-          <SplitBar
-            height={10}
-            label="Your money"
-            parts={
-              dep && dep.depositCents >= paid.totalCents
-                ? [
-                    {
-                      value: dep.depositCents,
-                      tone: "accent",
-                      label: "All now",
-                      amount: `${amount(dep.depositCents)} + ${formatAud(dep.feeCents)} fee`,
-                      always: true,
-                    },
-                  ]
-                : dep
-                  ? [
-                      {
-                        value: dep.depositCents,
-                        tone: "accent",
-                        label: "Deposit now",
-                        amount: `${amount(dep.depositCents)} + ${formatAud(dep.feeCents)} fee`,
-                      },
-                      {
-                        value: Math.max(0, paid.totalCents - dep.depositCents),
-                        tone: "hatch",
-                        label: "On the days",
-                        amount: `${amount(Math.max(0, paid.totalCents - dep.depositCents))} + ${formatAud(feesLeft)} fees`,
-                      },
-                    ]
-                  : [
-                      {
-                        value: paid.paidCents,
-                        tone: "paid",
-                        label: "Paid",
-                        amount: amount(paid.paidCents),
-                        always: true,
-                      },
-                      {
-                        value: stillCents,
-                        tone: "hatch",
-                        label: "Still to pay",
-                        amount: stillCents
-                          ? `${amount(stillCents)} + ${formatAud(feesLeft)} fees`
-                          : amount(0),
-                        always: true,
-                      },
-                    ]
-            }
-          />
-          <p className="tf-cap">
-            The booking fee is 3.4% of each payment, at least A$5, and is paid
-            by you.
-          </p>
+          {lapsed ? (
+            <p className="tf-cap">
+              This quote lapsed, so these dates are not held. If a payment went
+              through after that, it is refunded.
+            </p>
+          ) : (
+            <>
+              <SplitBar
+                height={10}
+                label="Your money"
+                parts={
+                  dep && dep.depositCents >= paid.totalCents
+                    ? [
+                        {
+                          value: dep.depositCents,
+                          tone: "accent",
+                          label: "All now",
+                          amount: `${amount(dep.depositCents)} + ${formatAud(dep.feeCents)} fee`,
+                          always: true,
+                        },
+                      ]
+                    : dep
+                      ? [
+                          {
+                            value: dep.depositCents,
+                            tone: "accent",
+                            label: "Deposit now",
+                            amount: `${amount(dep.depositCents)} + ${formatAud(dep.feeCents)} fee`,
+                          },
+                          {
+                            value: Math.max(
+                              0,
+                              paid.totalCents - dep.depositCents
+                            ),
+                            tone: "hatch",
+                            label: "On the days",
+                            amount: `${amount(Math.max(0, paid.totalCents - dep.depositCents))} + ${formatAud(feesLeft)} fees`,
+                          },
+                        ]
+                      : [
+                          {
+                            value: paid.paidCents,
+                            tone: "paid",
+                            label: "Paid",
+                            amount: amount(paid.paidCents),
+                            always: true,
+                          },
+                          {
+                            value: stillCents,
+                            tone: "hatch",
+                            label: "Still to pay",
+                            amount: stillCents
+                              ? `${amount(stillCents)} + ${formatAud(feesLeft)} fees`
+                              : amount(0),
+                            always: true,
+                          },
+                        ]
+                }
+              />
+              <p className="tf-cap">
+                The booking fee is 3.4% of each payment, at least A$5, and is
+                paid by you.
+              </p>
+            </>
+          )}
           <ol className="tf-mb-sits" aria-label="Sittings">
-            {(pendingPlan && !b.sittings.length
+            {(quoteDates
               ? b.plan!.items.map(it => ({
                   key: it.id,
-                  when: fmtWhen(it.startsAt),
-                  sub: `${amount(it.estimateCents)}, deposit to hold it`,
-                  cls: "",
-                  tag: "Not held yet",
+                  when: fmtWhen(it.startsAt, b.timeZone ?? undefined),
+                  sub: lapsed
+                    ? `${amount(it.estimateCents)}, date let go`
+                    : `${amount(it.estimateCents)}, deposit to hold it`,
+                  cls: lapsed ? "is-gone" : "",
+                  tag: lapsed ? "Let go" : "Not held yet",
                 }))
               : b.sittings.map(s => {
                   const gone = GONE.includes(s.status);
@@ -759,13 +800,15 @@ export function MyBooking() {
                       : isNext
                         ? s.status === "completed"
                           ? "Done"
-                          : b.stage === "today"
-                            ? "Today"
-                            : pendingPlan
-                              ? "Not held yet"
-                              : isUnconfirmed(s)
-                                ? "Not confirmed"
-                                : "Next"
+                          : b.stage === "chair"
+                            ? "In the chair"
+                            : b.stage === "today"
+                              ? "Today"
+                              : pendingPlan
+                                ? "Not held yet"
+                                : isUnconfirmed(s)
+                                  ? "Not confirmed"
+                                  : "Next"
                         : null,
                   };
                 })
@@ -943,7 +986,8 @@ export function MyBooking() {
         </Button>
       </section>
 
-      {b.sitting && (b.stage === "today" || b.sitting.arrivedAt) ? (
+      {b.sitting &&
+      (b.stage === "today" || b.stage === "chair" || checkedIn(b.sitting)) ? (
         <ArriveLine sitting={b.sitting} now={now} onArrived={refresh} />
       ) : null}
 

@@ -1,4 +1,10 @@
-import { publicServices } from "../../shared/publicServices";
+import {
+  depositIsFixed,
+  publicDepositPercent,
+  publicServices,
+  showsAnyPrice,
+} from "../../shared/publicServices";
+import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { router, publicProcedure, protectedProcedure } from "../_core/trpc";
 import { z } from "zod";
 import * as schema from "../../drizzle/schema";
@@ -411,6 +417,24 @@ export const feedRouter = router({
             .filter(Boolean)
         : [];
 
+      // The deposit figure is the one checkout charges on the artist's plan now, and only shown beside
+      // a price the artist chose to show. depositFixed says whether the plan fixes it (Free); on other
+      // plans it is the artist's usual deposit, since a quote may set another. The studio line is the
+      // artist's choice too.
+      const tier = showsAnyPrice(settings.services)
+        ? await effectivePaymentTier(settings)
+        : null;
+      const depositPercent = tier ? publicDepositPercent(settings, tier) : null;
+      const depositFixed =
+        tier && depositPercent != null ? depositIsFixed(tier) : null;
+      const studio =
+        settings.showStudioAddress === 1
+          ? {
+              name: settings.businessName || null,
+              address: settings.businessAddress || null,
+            }
+          : null;
+
       return {
         id: user.id,
         displayName: settings.displayName || user.name || "Artist",
@@ -422,6 +446,9 @@ export const feedRouter = router({
         showCity: !!settings.showCity,
         bookingEnabled: !!settings.funnelEnabled,
         services: publicServices(settings.services),
+        depositPercent,
+        depositFixed,
+        studio,
         keywords: keywordsArray,
         portfolio: portfolioItems.map(p => ({
           id: p.id,

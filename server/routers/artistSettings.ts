@@ -12,6 +12,15 @@ import { eq, and, or, like, inArray } from "drizzle-orm";
 import { geocodeAddress } from "../services/geocode";
 import { claimSlug, retryOnDeadlock } from "../services/publicSlug";
 import {
+  hasBookingRelationship,
+  shareStudio,
+} from "../services/userService";
+import {
+  publicDepositPercent,
+  publicServicesJson,
+  showsAnyPrice,
+} from "../../shared/publicServices";
+import {
   SettingsIssuesError,
   newSettingsIssues,
   servicesIssues,
@@ -46,6 +55,7 @@ export const artistSettingsRouter = router({
           showPhone: 1,
           showCity: 1,
           showWebsite: 0,
+          showStudioAddress: 0,
           websiteUrl: null,
           businessAddress: null,
           businessEmail: null,
@@ -98,14 +108,23 @@ export const artistSettingsRouter = router({
           updatedAt: new Date(),
         };
   }),
-  // Public-safe subset for clients viewing an artist's chat
+  /**
+   * An artist's settings as someone else may see them. What is sent depends on who asks:
+   * - the artist, or an active member of the same studio: the full booking shape (artist tools such as
+   *   QuickBookingSheet and EditBookingModal read raw services);
+   * - a client the artist has dealt with (booked a sitting for, or written to: see
+   *   hasBookingRelationship; a thread the client opened is not enough): the same, except services are
+   *   only the listed ones, with price, length and sittings only where the artist shows the price;
+   * - anyone else: the names, the public services, the studio address only if the artist shows it,
+   *   and the deposit percentage only beside a shown price. No travel dates or deposit amount.
+   * Bank details are never sent.
+   */
   getPublicByArtistId: protectedProcedure
     .input(z.object({ artistId: z.string() }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       const settings = await db.getArtistSettings(input.artistId);
       if (!settings) return null;
-      // Any signed-in user can call this: no bank details here.
-      return {
+      const full = {
         businessName: settings.businessName,
         displayName: settings.displayName,
         businessAddress: settings.businessAddress,
@@ -117,6 +136,44 @@ export const artistSettingsRouter = router({
         autoSendDepositInfo: settings.autoSendDepositInfo,
         travelDates: settings.travelDates,
       };
+      const viewer = ctx.user.id;
+      if (viewer === input.artistId) return full;
+
+      // Unknown means a stranger: a failed lookup never widens what is sent.
+      const database = await getDb();
+      const [colleague, client] = database
+        ? await Promise.all([
+            shareStudio(database, viewer, input.artistId),
+            hasBookingRelationship(database, input.artistId, viewer),
+          ])
+        : [false, false];
+      if (colleague) return full;
+      if (client)
+        return { ...full, services: publicServicesJson(settings.services) };
+
+      const depositPercentage = showsAnyPrice(settings.services)
+        ? publicDepositPercent(settings, await effectivePaymentTier(settings))
+        : null;
+      // The other keys are absent (typed so callers read them as maybe missing).
+      type Shown =
+        | "businessName"
+        | "displayName"
+        | "businessAddress"
+        | "depositPercentage"
+        | "services";
+      const stranger: {
+        [K in Exclude<keyof typeof full, Shown>]?: undefined;
+      } & Pick<typeof full, Exclude<Shown, "depositPercentage">> & {
+          depositPercentage: number | null;
+        } = {
+        businessName: settings.businessName,
+        displayName: settings.displayName,
+        businessAddress:
+          settings.showStudioAddress === 1 ? settings.businessAddress : null,
+        depositPercentage,
+        services: publicServicesJson(settings.services),
+      };
+      return stranger;
     }),
   testExternalCalendarUrl: artistProcedure
     .input(z.object({ url: z.string().url() }))
@@ -169,6 +226,8 @@ export const artistSettingsRouter = router({
         showPhone: z.number().optional(),
         showCity: z.number().optional(),
         showWebsite: z.number().optional(),
+        /** 1 shows the studio name and address on the public page (off by default). */
+        showStudioAddress: z.number().int().min(0).max(1).optional(),
         websiteUrl: z.string().optional(),
         rescheduleNoticePeriodHours: z.number().optional(),
         notificationMode: z.enum(["manual", "automatic"]).optional(),

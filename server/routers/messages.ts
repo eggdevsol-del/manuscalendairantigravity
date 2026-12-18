@@ -31,14 +31,18 @@ function parseMetadata(raw: string | null | undefined): Record<string, any> {
   }
 }
 
+/** The longest caption a client may put on a photo. */
+export const PHOTO_CAPTION_MAX = 300;
+
 // The only metadata a client may attach to a message of their own: a
-// confirmation of dates the artist proposed. The service name and price are
-// copied from the artist's proposal, never from the client, because the artist
-// books from this message.
+// confirmation of dates the artist proposed, or a caption on a photo. The
+// service name and price are copied from the artist's proposal, never from the
+// client, because the artist books from this message.
 async function clientMessageMetadata(
   raw: string | undefined,
   conversationId: number,
-  artistId: string
+  artistId: string,
+  messageType: string
 ) {
   if (raw === undefined) return undefined;
   const meta = parseMetadata(raw);
@@ -46,6 +50,22 @@ async function clientMessageMetadata(
     code: "FORBIDDEN",
     message: "This message cannot carry that information.",
   });
+  // A caption is words only, on an image only: nothing else is kept from it.
+  if (meta.type === "photo") {
+    if (
+      messageType !== "image" ||
+      Object.keys(meta).some(key => key !== "type" && key !== "caption") ||
+      typeof meta.caption !== "string"
+    )
+      throw forbidden;
+    const caption = meta.caption.trim();
+    if (caption.length > PHOTO_CAPTION_MAX)
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Keep a caption to ${PHOTO_CAPTION_MAX} characters.`,
+      });
+    return caption ? JSON.stringify({ type: "photo", caption }) : undefined;
+  }
   if (
     meta.type !== "project_client_confirmation" ||
     !Number.isInteger(meta.originalMessageId) ||
@@ -230,7 +250,8 @@ export const messagesRouter = router({
           input.metadata = await clientMessageMetadata(
             input.metadata,
             input.conversationId,
-            conversation.artistId
+            conversation.artistId,
+            input.messageType
           );
         }
 
@@ -539,9 +560,16 @@ export const messagesRouter = router({
         const own = await clientMessageMetadata(
           input.metadata,
           message.conversationId,
-          conversation.artistId
+          conversation.artistId,
+          message.messageType
         );
-        await db.updateMessageMetadata(input.messageId, own!);
+        // a caption is set when the photo is sent, never written over a confirmation
+        if (!own)
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Not authorized to update this message",
+          });
+        await db.updateMessageMetadata(input.messageId, own);
         return { success: true };
       }
 

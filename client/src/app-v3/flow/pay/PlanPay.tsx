@@ -10,6 +10,7 @@ import { formatAud } from "../money";
 import { SheetFoot } from "../Sheet";
 import type { SheetCloseReason } from "../sheetStack";
 import { SlideBar } from "../SlideBar";
+import { FormsSheet } from "../client/FormsSheet";
 import { PlanOffers } from "./OfferPick";
 import {
   PayCard,
@@ -25,11 +26,13 @@ import {
   PayRefusal,
   PaySittings,
   PayTerms,
+  type PayNext,
 } from "./PayParts";
 import {
   amountChanged,
   dotsSummary,
   durationText,
+  isLapsedRefusal,
   planDots,
   payByText,
   planDueLines,
@@ -38,6 +41,7 @@ import {
   useQuoteDeadline,
   planPaidLines,
   planClosedWhy,
+  rangeText,
   refusalOf,
   refusalWords,
   whenText,
@@ -79,6 +83,7 @@ export function PlanPay({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [declining, setDeclining] = useState(false);
   const [paidHere, setPaidHere] = useState(false);
+  const [formsOpen, setFormsOpen] = useState(false);
   const prepared = useRef<{ secret: string; total: number } | null>(null);
   const slowRef = useRef(false);
 
@@ -176,10 +181,12 @@ export function PlanPay({
     | null
     | undefined;
   const credit = plan.offerSummary?.creditCents ?? applied?.creditCents ?? 0;
+  // the deposit before the voucher, as the server read it when the voucher was applied
   const m = planMoney(
     plan,
     Number(credit) || 0,
-    Array.isArray(applied?.items) ? applied.items : null
+    Array.isArray(applied?.items) ? applied.items : null,
+    plan.offerSummary ?? null
   );
   const many = m.items.length > 1;
   const sub = `${plan.projectName || "Your tattoo"}, ${
@@ -210,6 +217,28 @@ export function PlanPay({
 
   if (paid) {
     const firstSitting = m.items[0];
+    // forms are made when the deposit books the sittings: the first thing left to do, when any
+    const formsLeft = plan.unsignedFormCount ?? 0;
+    const formsSitting = plan.unsignedFormAppointmentId ?? null;
+    const formsItem = plan.items.find(i => i.appointmentId === formsSitting);
+    const next: PayNext[] = [];
+    if (formsLeft > 0 && formsSitting)
+      next.push({
+        title: "Sign your forms",
+        sub:
+          formsLeft === 1
+            ? `One form for ${first}, before your sitting`
+            : `${formsLeft} forms for ${first}, before your sitting`,
+        icon: "sign",
+        onClick: () => setFormsOpen(true),
+      });
+    if (conversationId > 0)
+      next.push({
+        title: "Your booking",
+        sub: "Dates, forms and payments in one place",
+        icon: "calendar",
+        href: `/projects/${conversationId}`,
+      });
     return (
       <PayColumn state="paid" fresh={paidHere}>
         {head}
@@ -220,21 +249,27 @@ export function PlanPay({
               ? `${many ? "First sitting " : ""}${whenText(firstSitting.startsAt)}`
               : undefined
           }
-          next={
-            conversationId > 0
-              ? {
-                  title: "Your booking",
-                  sub: "Dates, forms and payments in one place",
-                  icon: "calendar",
-                  href: `/projects/${conversationId}`,
-                }
-              : null
-          }
+          next={next}
           onDone={onClose}
         >
           <PayLines model={planPaidLines(m)} label="The price" />
           <PaySittings dots={planDots(m, true)} summary={dotsSummary(m)} />
         </PayDone>
+        {/* mounted only while a sitting has forms to sign, so a paid quote without any reads nothing */}
+        {formsSitting ? (
+          <FormsSheet
+            open={formsOpen}
+            onClose={() => setFormsOpen(false)}
+            appointmentId={formsSitting}
+            artistName={artist}
+            sittingLine={
+              formsItem
+                ? rangeText(formsItem.startsAt, formsItem.durationMinutes)
+                : null
+            }
+            onSigned={() => void query.refetch()}
+          />
+        ) : null}
       </PayColumn>
     );
   }
@@ -296,17 +331,20 @@ export function PlanPay({
         </PayGone>
       </PayColumn>
     );
-  // a held quote whose time ran out: closed at once here, before the server's lapse run
+  // a held quote whose time ran out: closed at once here, before the server's lapse run, and also
+  // when the server refused it as lapsed while this device's clock still had time left
   if (
     plan.status === "lapsed" ||
-    (plan.status === "pending" && !waiting && quoteRanOut(plan.expiresAt))
+    (plan.status === "pending" &&
+      !waiting &&
+      (plan.lapsed || quoteRanOut(plan.expiresAt) || isLapsedRefusal(refusal)))
   )
     return (
       <PayColumn state="gone">
         {head}
         <PayGone
           title="This quote has lapsed"
-          text={`The deposit was not paid in time, so its dates are free again. Nothing was charged. Message ${first} to send it again.`}
+          text={`The deposit was not paid in time, so its dates are free again. Nothing was charged. Ask ${first} for new dates.`}
         >
           {message}
           {close}
@@ -447,7 +485,7 @@ export function PlanPay({
                 return { ok: true };
               } catch (e) {
                 setDeclining(false);
-                setRefusal(refusalOf(e));
+                setRefusal(refusalOf(e, first));
                 void query.refetch();
                 return { ok: false, quiet: true };
               }
@@ -505,7 +543,7 @@ export function PlanPay({
                 }
                 return { ok: true };
               } catch (e) {
-                setRefusal(refusalOf(e));
+                setRefusal(refusalOf(e, first));
                 void query.refetch();
                 void offerQuote.refetch();
                 return { ok: false, quiet: true };

@@ -185,12 +185,14 @@ function given(p: {
   plans?: unknown[];
   waitlist?: unknown[];
   requests?: unknown[];
+  zones?: Record<string, string>;
 }) {
   m.data = {
     "bookings:upcoming": {
       appointments: p.upcoming ?? [],
       pendingRequests: p.requests ?? [],
       pendingConsults: [],
+      artistTimeZones: p.zones ?? {},
     },
     "bookings:past": { appointments: p.past ?? [] },
     plans: p.plans ?? [],
@@ -1055,5 +1057,159 @@ describe("arriving", () => {
       /In the chair since 11:04 am/
     );
     expect(screen.queryByRole("button", { name: "I have arrived" })).toBeNull();
+  });
+});
+
+describe("in the chair", () => {
+  const chair = (p: Record<string, unknown> = {}) =>
+    sitting({
+      startsAt: day(0, -1),
+      endsAt: day(0, 3),
+      arrived: true,
+      startedAt: "2026-12-17T23:04:00Z",
+      arrivedAt: "2026-12-17T23:04:00Z",
+      ...p,
+    });
+
+  it("says the sitting is under way, since when, with nothing to do", () => {
+    given({
+      upcoming: [chair({ balanceDueCents: 0, amountPaidCents: 75000 })],
+    });
+    render(<MyBooking />);
+    expect(screen.getAllByText("In the chair").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/since 10:04 am/).length).toBeGreaterThan(0);
+    expect(nextCard().textContent).toMatch(/Enjoy your sitting/);
+    expect(nextCard().textContent).toMatch(
+      /Everything for this sitting is paid\./
+    );
+    expect(screen.getByRole("region", { name: "Arrived" }).textContent).toMatch(
+      /In the chair since 10:04 am/
+    );
+    expect(screen.queryByRole("button", { name: "I have arrived" })).toBeNull();
+  });
+
+  it("does not say everything is paid for a sitting with no price yet", () => {
+    given({
+      upcoming: [
+        chair({ balanceDueCents: 0, estimateCents: 0, amountPaidCents: 15000 }),
+      ],
+    });
+    render(<MyBooking />);
+    expect(nextCard().textContent).toMatch(/You are checked in with Kai\./);
+    expect(nextCard().textContent).not.toMatch(/paid/);
+    expect(document.body.textContent).not.toMatch(/everything is paid/);
+  });
+
+  it("lets the client check in again after the artist's late Undo", () => {
+    // the start time stays after an Undo past the first minutes; the check-in does not
+    given({ upcoming: [chair({ arrived: false })] });
+    render(<MyBooking />);
+    expect(screen.queryByText("In the chair")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Arrived" })).toBeNull();
+    expect(screen.getByRole("button", { name: "I have arrived" })).toBeTruthy();
+  });
+
+  it("offers the balance, to pay now or after", () => {
+    given({ upcoming: [chair()] });
+    render(<MyBooking />);
+    expect(nextCard().textContent).toMatch(/Pay now or after your sitting/);
+    fireEvent.click(
+      within(nextCard()).getByRole("button", { name: "Pay balance A$620.40" })
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Balance sheet 501" })
+    ).toBeTruthy();
+  });
+
+  it("is not claimed for a sitting nobody checked in", () => {
+    given({
+      upcoming: [chair({ arrived: false, startedAt: null, arrivedAt: null })],
+    });
+    render(<MyBooking />);
+    expect(screen.queryByText("In the chair")).toBeNull();
+    expect(screen.getByRole("button", { name: "I have arrived" })).toBeTruthy();
+  });
+});
+
+describe("a quote that holds its dates", () => {
+  // Sat 19 Dec, 9:00 am in Perth
+  const held = { ...quote, expiresAt: "2026-12-19T01:00:00Z" };
+
+  it("says pay by when, on the artist's clock", () => {
+    given({ plans: [held], zones: { mia: "Australia/Perth" } });
+    render(<MyBooking />);
+    expect(nextCard().textContent).toMatch(
+      /Pay by Sat 19 Dec, 9:00 am to keep these dates\./
+    );
+    expect(
+      within(nextCard()).getByRole("button", { name: /^Pay deposit A\$/ })
+    ).toBeTruthy();
+  });
+
+  it("says it lapsed, offers no payment and asks the artist for new dates", () => {
+    given({
+      plans: [
+        {
+          ...held,
+          status: "lapsed",
+          requiresDeposit: false,
+          lapsed: true,
+          lapsedAt: "2026-12-17T23:00:00Z",
+        },
+      ],
+      zones: { mia: "Australia/Perth" },
+    });
+    render(<MyBooking />);
+    expect(screen.getByText("Lapsed")).toBeTruthy();
+    expect(nextCard().textContent).toMatch(/Ask for new dates/);
+    expect(nextCard().textContent).toMatch(/by Fri 18 Dec, 7:00 am/);
+    const ask = within(nextCard()).getByRole("link", {
+      name: "Message Mia",
+    });
+    expect(ask.getAttribute("href")).toBe("/chat/101");
+    expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /My tattoo/ }));
+    expect(screen.getByText("Let go")).toBeTruthy();
+    // a payment that landed after the quote closed is refunded: nothing claims no charge was made
+    expect(document.body.textContent).not.toMatch(/nothing was charged/i);
+    expect(nextCard().textContent).toMatch(
+      /If a payment went through after that, it is refunded\./
+    );
+    expect(screen.getByText(/these dates are not held/)).toBeTruthy();
+  });
+
+  it("lapses on the screen once the hold runs out", () => {
+    vi.setSystemTime(new Date("2026-12-19T02:00:00Z"));
+    given({ plans: [held], zones: { mia: "Australia/Perth" } });
+    render(<MyBooking />);
+    expect(screen.getByText("Lapsed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
+  });
+});
+
+describe("requests", () => {
+  it("shows each request the server sends, named as it names the artist", () => {
+    given({
+      upcoming: [
+        sitting({ conversationId: 104, artist: { id: "noor", name: "Noor" } }),
+      ],
+      requests: [
+        {
+          id: 71,
+          artistId: "noor",
+          artistName: "Noor Ink",
+          description: "A moth",
+          status: "proposal_sent",
+          conversationId: 104,
+        },
+      ],
+      waitlist: [],
+    });
+    render(<MyBooking />);
+    expect(
+      screen.getByRole("button", {
+        name: "Your request with Noor Ink, Request sent. Show this booking",
+      })
+    ).toBeTruthy();
   });
 });

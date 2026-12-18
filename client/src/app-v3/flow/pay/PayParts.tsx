@@ -357,7 +357,7 @@ export function PayConfirming({
   );
 }
 
-/** What comes next after paying: one card that leads somewhere real. */
+/** What comes next after paying: a card that leads somewhere real. */
 export interface PayNext {
   title: string;
   sub: string;
@@ -366,7 +366,40 @@ export interface PayNext {
   onClick?: () => void;
 }
 
-/** Paid: the server has it. A closed ring with a tick, the result, the bar filled. */
+/** One Next card: where it leads, and what is there. */
+function PayNextCard({ next }: { next: PayNext }) {
+  return (
+    <Card
+      className="tf-pay-next"
+      {...(next.href
+        ? {
+            href: next.href,
+            "aria-label": `Next: ${next.title}. ${next.sub}`,
+          }
+        : {
+            onClick: next.onClick,
+            "aria-label": `Next: ${next.title}. ${next.sub}`,
+          })}
+    >
+      <span className="tf-pay-next-icon" aria-hidden="true">
+        <Icon name={next.icon} size={22} />
+      </span>
+      <span className="tf-pay-next-text">
+        <span className="tf-over">Next</span>
+        <span className="tf-pay-next-title">{next.title}</span>
+        <span className="tf-pay-next-sub">{next.sub}</span>
+      </span>
+      <span className="tf-pay-next-chev" aria-hidden="true">
+        <Icon name="forward" size={20} />
+      </span>
+    </Card>
+  );
+}
+
+/**
+ * Paid: the server has it. A closed ring with a tick, the result, the bar filled. `next` is one card,
+ * or a short list read in order (what needs doing first comes first).
+ */
 export function PayDone({
   title,
   caption,
@@ -378,13 +411,18 @@ export function PayDone({
 }: {
   title: string;
   caption?: ReactNode;
-  next?: PayNext | null;
+  next?: PayNext | readonly PayNext[] | null;
   doneLabel?: string;
   onDone?: () => void;
   receipt?: string | null;
   /** The lines and dots, drawn between the result and the actions. */
   children?: ReactNode;
 }) {
+  const nexts: readonly PayNext[] = Array.isArray(next)
+    ? next
+    : next
+      ? [next as PayNext]
+      : [];
   return (
     <>
       <div className="tf-pay-done" role="status">
@@ -400,35 +438,17 @@ export function PayDone({
       </div>
       {children}
       <div className="tf-pay-actions">
-        {next ? (
-          <Card
-            className="tf-pay-next"
-            {...(next.href
-              ? {
-                  href: next.href,
-                  "aria-label": `Next: ${next.title}. ${next.sub}`,
-                }
-              : {
-                  onClick: next.onClick,
-                  "aria-label": `Next: ${next.title}. ${next.sub}`,
-                })}
-          >
-            <span className="tf-pay-next-icon" aria-hidden="true">
-              <Icon name={next.icon} size={22} />
-            </span>
-            <span className="tf-pay-next-text">
-              <span className="tf-over">Next</span>
-              <span className="tf-pay-next-title">{next.title}</span>
-              <span className="tf-pay-next-sub">{next.sub}</span>
-            </span>
-            <span className="tf-pay-next-chev" aria-hidden="true">
-              <Icon name="forward" size={20} />
-            </span>
-          </Card>
-        ) : null}
+        {nexts.map(item => (
+          <PayNextCard key={item.title} next={item} />
+        ))}
         {onDone ? (
-          <Button kind={next ? "quiet" : "white"} big block onClick={onDone}>
-            {doneLabel ?? (next ? "Later" : "Done")}
+          <Button
+            kind={nexts.length ? "quiet" : "white"}
+            big
+            block
+            onClick={onDone}
+          >
+            {doneLabel ?? (nexts.length ? "Later" : "Done")}
           </Button>
         ) : null}
         {receipt ? <p className="tf-pay-small">{receipt}</p> : null}

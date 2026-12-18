@@ -259,6 +259,22 @@ describe("a /pay/ link", () => {
     ).resolves.toEqual({ error: "expired" });
     expect(mocks.appointment).not.toHaveBeenCalled();
   });
+  it("gives the sitting's start as an ISO instant, and keeps sessionDate for older pages", async () => {
+    mocks.request.mockResolvedValue(request({}));
+    mocks.appointment.mockResolvedValue({
+      id: 3,
+      startTime: "2099-03-04 23:30:00",
+      timeZone: "Australia/Brisbane",
+      serviceName: "Fine line",
+    });
+    const info: any = await caller.getPaymentRequestInfo({ token: link });
+    expect(info.sessionStartsAt).toBe("2099-03-04T23:30:00Z");
+    expect(new Date(info.sessionStartsAt).toISOString()).toBe(
+      "2099-03-04T23:30:00.000Z"
+    );
+    expect(info.sessionDate).toBe(info.sessionStartsAt);
+    expect(info.sessionTimeZone).toBe("Australia/Brisbane");
+  });
 });
 
 describe("payment refusals reach the client in words", () => {
@@ -1210,6 +1226,104 @@ describe("a public request's answer and emailed claim link", () => {
     });
     await caller.submitPublicBooking(request);
     expect(mocks.inserts).toEqual([]);
+  });
+
+  describe("the request in the thread", () => {
+    const messages = () =>
+      mocks.inserts.filter(i => i.table === schema.messages).map(i => i.value);
+
+    it("keeps the summary's words and adds booking_request metadata, written with the artist's id", async () => {
+      vi.stubEnv("R2_PUBLIC_URL", "https://media.example.test");
+      try {
+        const result = await caller.submitPublicBooking({
+          ...request,
+          placement: "Forearm",
+          size: "Palm",
+          timeframe: "Next month",
+          styles: ["fine line", "botanical"],
+          referenceUrls: ["https://media.example.test/requests/1.jpg"],
+          placementUrls: ["https://media.example.test/requests/2.jpg"],
+        });
+        const [summary, ...grids] = messages();
+        expect(summary).toMatchObject({
+          conversationId: result.conversationId,
+          senderId: "artist-a",
+          messageType: "system",
+        });
+        expect(summary.content).toContain("New booking request from Sam Lee");
+        expect(summary.content).toContain("Size: Palm");
+        const consultationId =
+          mocks.inserts.findIndex(i => i.table === schema.consultations) + 1;
+        expect(JSON.parse(summary.metadata)).toEqual({
+          type: "booking_request",
+          leadId: result.leadId,
+          consultationId,
+          size: "Palm",
+          timeframe: "Next month",
+          styles: ["fine line", "botanical"],
+          placement: "Forearm",
+          photoCount: 2,
+          from: "client",
+        });
+        // the grids keep their content JSON and carry no metadata
+        expect(grids.map(g => JSON.parse(g.content).type)).toEqual([
+          "reference_grid",
+          "placement_grid",
+        ]);
+        expect(grids.every(g => g.metadata === undefined)).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("leaves unsent details as null in the metadata", async () => {
+      await caller.submitPublicBooking(request);
+      expect(JSON.parse(messages()[0].metadata)).toMatchObject({
+        size: null,
+        timeframe: null,
+        placement: null,
+        photoCount: 0,
+      });
+    });
+  });
+
+  describe("an optional phone number", () => {
+    const lead = () => mocks.inserts.find(i => i.table === schema.leads)?.value;
+
+    it("takes a request with no phone, storing none", async () => {
+      const { phone: _phone, ...noPhone } = request;
+      const result = await caller.submitPublicBooking(noPhone);
+      expect(result.success).toBe(true);
+      expect(lead().clientPhone).toBeNull();
+    });
+
+    it("reads an empty or blank phone as none", async () => {
+      for (const phone of ["", "   ", " ( ) - "]) {
+        mocks.inserts = [];
+        await caller.submitPublicBooking({ ...request, phone });
+        expect(lead().clientPhone).toBeNull();
+      }
+    });
+
+    it("stores a typed phone without its spacing, as before", async () => {
+      await caller.submitPublicBooking({
+        ...request,
+        phone: "(04) 00 000-000",
+      });
+      expect(lead().clientPhone).toBe("0400000000");
+    });
+
+    it("still refuses a number over 20 characters with the same words", async () => {
+      await expect(
+        caller.submitPublicBooking({ ...request, phone: "1".repeat(21) })
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining(
+          "Enter a phone number of at most 20 characters."
+        ),
+      });
+      expect(mocks.inserts).toEqual([]);
+    });
   });
 
   describe("photos", () => {

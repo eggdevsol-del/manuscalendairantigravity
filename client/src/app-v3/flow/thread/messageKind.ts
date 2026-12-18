@@ -1,6 +1,7 @@
 import { mediaUrls, objectFromJson } from "../../data/messagePresentation";
 import {
   readRequestSummary,
+  requestSummaryFromMetadata,
   type RequestSummary,
   type Side,
 } from "./threadData";
@@ -24,7 +25,8 @@ export type MessageKind =
        * but the photos are the client's. */
       fromRequest: boolean;
     }
-  | { kind: "photo"; url: string }
+  /** A photo someone sent; `caption` is the words they sent with it, when there are any. */
+  | { kind: "photo"; url: string; caption?: string }
   | { kind: "pill" }
   | { kind: "request"; summary: RequestSummary }
   | { kind: "text" };
@@ -33,13 +35,26 @@ export interface KindInput {
   messageType: string;
   content: string;
   metadata: string | null;
+  senderId?: string | null;
 }
+
+export interface KindOptions {
+  /**
+   * The conversation's client. A signed-in request is the client's own text message carrying
+   * booking_request metadata; it is read as the request card only when the client sent it, because
+   * the artist's messages may carry metadata of their own. Left out, such a message stays words.
+   */
+  clientId?: string | null;
+}
+
+/** The longest caption shown under a photo, as the server keeps it. */
+export const PHOTO_CAPTION_MAX = 300;
 
 /**
  * What a message is, in the order the thread has always read them: cards first (by metadata, which
  * only the server writes for these), then photos, then system lines, then words.
  */
-export function kindOf(m: KindInput): MessageKind {
+export function kindOf(m: KindInput, options: KindOptions = {}): MessageKind {
   const meta = objectFromJson(m.metadata);
   if (meta.type === "reschedule_request")
     return meta.initiator === "client"
@@ -79,16 +94,35 @@ export function kindOf(m: KindInput): MessageKind {
               : "Photos",
       fromRequest: m.messageType === "system",
     };
-  if (m.messageType === "image" && /^https?:\/\//i.test(m.content))
-    return { kind: "photo", url: m.content };
+  if (m.messageType === "image" && /^https?:\/\//i.test(m.content)) {
+    const caption =
+      meta.type === "photo" && typeof meta.caption === "string"
+        ? meta.caption.trim().slice(0, PHOTO_CAPTION_MAX)
+        : "";
+    return caption
+      ? { kind: "photo", url: m.content, caption }
+      : { kind: "photo", url: m.content };
+  }
   if (
     m.messageType === "balance_paid" ||
     m.messageType === "session_plan_accepted"
   )
     return { kind: "pill" };
   if (m.messageType === "system") {
-    const summary = readRequestSummary(m.content);
+    // the server's metadata first; a request from before it was written is read from its words
+    const summary =
+      requestSummaryFromMetadata(meta, m.content) ??
+      readRequestSummary(m.content);
     return summary ? { kind: "request", summary } : { kind: "pill" };
+  }
+  if (
+    m.messageType === "text" &&
+    meta.type === "booking_request" &&
+    !!options.clientId &&
+    m.senderId === options.clientId
+  ) {
+    const summary = requestSummaryFromMetadata(meta, m.content);
+    if (summary) return { kind: "request", summary };
   }
   return { kind: "text" };
 }

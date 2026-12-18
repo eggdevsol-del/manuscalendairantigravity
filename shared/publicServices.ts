@@ -1,23 +1,154 @@
-/** Only intentionally visible, valid service descriptions cross the public boundary. */
-export function publicServices(
-  raw: unknown
-): { name: string; description: string }[] {
+import {
+  PAYMENT_TIERS,
+  resolveDepositPercentage,
+  type PaymentTier,
+} from "./fees";
+
+/**
+ * A service as it may be shown to people who are not the artist. Price, length and sittings are
+ * private to the artist unless they turned on "Show the price on my page" for that service
+ * (showPrice === true); even then a value is only sent when it is valid.
+ */
+export interface PublicService {
+  name: string;
+  description: string;
+  /** The price of one sitting, in cents. Only when the artist shows the price. */
+  priceCents?: number;
+  /** The length of one sitting, in minutes. Only when the artist shows the price. */
+  durationMinutes?: number;
+  /** How many sittings it takes (1 when the saved service predates sittings). Only when the artist
+   *  shows the price. */
+  sittings?: number;
+  /** Clients may book it without a quote: only a single sitting with its price and length shown. */
+  bookNow?: true;
+}
+
+const DURATION_MIN = 15;
+const DURATION_MAX = 1440;
+const SITTINGS_MIN = 1;
+const SITTINGS_MAX = 52;
+
+/** Prices and lengths saved as text by older screens ("150") read as numbers; nothing else does. */
+const readNumber = (value: unknown): number | null => {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && value.trim() !== "") return Number(value);
+  return null;
+};
+
+const priceCentsOf = (value: unknown): number | undefined => {
+  const dollars = readNumber(value);
+  if (dollars === null || !Number.isFinite(dollars) || dollars <= 0)
+    return undefined;
+  const cents = Math.round(dollars * 100);
+  return cents > 0 ? cents : undefined;
+};
+
+const integerIn = (
+  value: unknown,
+  min: number,
+  max: number
+): number | undefined => {
+  const n = readNumber(value);
+  return n !== null && Number.isInteger(n) && n >= min && n <= max
+    ? n
+    : undefined;
+};
+
+/** The rows the artist lists on their page, read from the stored JSON (text or parsed). */
+function visibleRows(raw: unknown): Record<string, unknown>[] {
   try {
     const rows = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!Array.isArray(rows)) return [];
-    return rows
-      .filter(
-        row =>
-          row &&
-          row.showInFunnel !== false &&
-          typeof row.name === "string" &&
-          row.name.trim()
-      )
-      .map(row => ({
-        name: row.name.trim(),
-        description: typeof row.description === "string" ? row.description : "",
-      }));
+    return rows.filter(
+      row =>
+        row &&
+        typeof row === "object" &&
+        !Array.isArray(row) &&
+        row.showInFunnel !== false &&
+        typeof row.name === "string" &&
+        row.name.trim()
+    );
   } catch {
     return [];
   }
+}
+
+/** Only intentionally visible, valid service details cross the public boundary. */
+export function publicServices(raw: unknown): PublicService[] {
+  return visibleRows(raw).map(row => {
+    const service: PublicService = {
+      name: (row.name as string).trim(),
+      description: typeof row.description === "string" ? row.description : "",
+    };
+    // strictly true: "yes", 1 or "true" leave the price private
+    if (row.showPrice !== true) return service;
+    const priceCents = priceCentsOf(row.price);
+    const durationMinutes = integerIn(row.duration, DURATION_MIN, DURATION_MAX);
+    // a service saved before sittings existed is one sitting, as the Services card and quotes read it;
+    // a value that is there but not valid still leaves the sittings out
+    const sittings =
+      row.sittings == null
+        ? 1
+        : integerIn(row.sittings, SITTINGS_MIN, SITTINGS_MAX);
+    if (priceCents !== undefined) service.priceCents = priceCents;
+    if (durationMinutes !== undefined)
+      service.durationMinutes = durationMinutes;
+    if (sittings !== undefined) service.sittings = sittings;
+    // booking without a quote needs the whole offer on show: one sitting, its price and its length
+    if (
+      row.bookNow === true &&
+      sittings === 1 &&
+      priceCents !== undefined &&
+      durationMinutes !== undefined
+    )
+      service.bookNow = true;
+    return service;
+  });
+}
+
+/**
+ * The public services in the stored key names (price in dollars, duration in minutes), as JSON text,
+ * for callers that read artistSettings.services with JSON.parse. Price, duration and sittings appear
+ * only where the artist shows the price and the value is valid.
+ */
+export function publicServicesJson(raw: unknown): string {
+  return JSON.stringify(
+    publicServices(raw).map(s => ({
+      name: s.name,
+      description: s.description,
+      ...(s.durationMinutes !== undefined
+        ? { duration: s.durationMinutes }
+        : {}),
+      ...(s.priceCents !== undefined ? { price: s.priceCents / 100 } : {}),
+      ...(s.sittings !== undefined ? { sittings: s.sittings } : {}),
+    }))
+  );
+}
+
+/** Whether any listed service shows its price, so a plan lookup is only made when it matters. */
+export function showsAnyPrice(raw: unknown): boolean {
+  return publicServices(raw).some(s => s.priceCents !== undefined);
+}
+
+/**
+ * The deposit percentage the public page may show: the one checkout charges on the artist's plan (Free
+ * is fixed at its default), and only when at least one listed service shows its price. Otherwise null,
+ * so a page without prices says nothing about money beyond today's facts.
+ */
+export function publicDepositPercent(
+  settings: { services?: unknown; depositPercentage?: number | null } | null,
+  tier: PaymentTier
+): number | null {
+  if (!settings) return null;
+  if (!showsAnyPrice(settings.services)) return null;
+  return resolveDepositPercentage(tier, settings.depositPercentage ?? null);
+}
+
+/**
+ * Whether the artist's plan fixes the deposit percentage (Free), so the page may state it as the figure
+ * checkout charges. On a plan where the artist can pick another percentage on a quote, the saved one
+ * is only their usual deposit and must be worded so.
+ */
+export function depositIsFixed(tier: PaymentTier): boolean {
+  return !PAYMENT_TIERS[tier].depositCustomisable;
 }

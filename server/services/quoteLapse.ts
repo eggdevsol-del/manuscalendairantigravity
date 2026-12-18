@@ -104,6 +104,13 @@ export function halfWay(createdAt: Date, expiresAt: Date): Date {
 /** Payment states that mean the client is paying: the quote is left for the webhook to settle. */
 const PAYING = new Set(["processing", "succeeded", "requires_capture"]);
 
+/**
+ * How long past the hold a checkout waiting on the client's card check (3D Secure, `requires_action`)
+ * is left open. sessionPlans.accept tells a client in that state to finish the check, so it is not
+ * cancelled under them; once this has passed it is treated as abandoned and the quote lapses.
+ */
+export const CARD_CHECK_GRACE_MS = 30 * 60 * 1000;
+
 type Tx = Parameters<Parameters<typeof withDatabaseTransaction>[0]>[0];
 type Plan = typeof s.sessionPlans.$inferSelect;
 
@@ -191,6 +198,13 @@ export async function lapseQuote(
   if (plan.stripeSessionId) {
     const payment = await stripe.paymentIntents.retrieve(plan.stripeSessionId);
     if (PAYING.has(payment.status)) return "paying";
+    const expiry = readStamp(plan.expiresAt);
+    if (
+      payment.status === "requires_action" &&
+      expiry &&
+      +now < +expiry + CARD_CHECK_GRACE_MS
+    )
+      return "paying";
     if (payment.status !== "canceled")
       await stripe.paymentIntents.cancel(payment.id);
   }

@@ -1,4 +1,55 @@
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// the thread's cards and composer, as the client sees them
+const ui = vi.hoisted(() => ({
+  rows: [] as unknown[],
+  appointments: [] as unknown[],
+  accepted: [] as unknown[],
+  moved: [] as unknown[],
+  bookingsAsked: 0,
+}));
+vi.mock("@/lib/trpc", () => ({
+  trpc: {
+    waitlist: {
+      list: {
+        useQuery: (_: unknown, opts?: { enabled?: boolean }) => ({
+          data: opts?.enabled === false ? undefined : ui.rows,
+        }),
+      },
+      accept: {
+        useMutation: () => ({
+          isPending: false,
+          error: null,
+          mutate: (input: unknown) => ui.accepted.push(input),
+        }),
+      },
+      takeAsMove: {
+        useMutation: (opts?: { onSuccess?: () => void }) => ({
+          isPending: false,
+          error: null,
+          mutate: (input: unknown) => {
+            ui.moved.push(input);
+            opts?.onSuccess?.();
+          },
+        }),
+      },
+    },
+    appointments: {
+      getClientBookings: {
+        useQuery: () => {
+          ui.bookingsAsked++;
+          return { data: { appointments: ui.appointments } };
+        },
+      },
+    },
+  },
+}));
+vi.mock("../../pages/Checkout", () => ({ BalanceCheckoutSheet: () => null }));
+
+import { PhotoMessage, WaitlistOfferCard } from "./Cards";
+import { Composer } from "./Composer";
 import { isOwnMessage, isWritten, kindOf } from "./messageKind";
 import { savedPlanMoney } from "./planMoney";
 import {
@@ -260,6 +311,146 @@ describe("what a message is", () => {
       ],
     });
     expect(readRequestSummary("Session plan withdrawn")).toBeNull();
+  });
+  it("reads the request card from the server's booking_request metadata", () => {
+    const k = kindOf({
+      messageType: "system",
+      senderId: "artist-kai",
+      content:
+        "New booking request from Sam Carter\n\nPeonies on the forearm.\nStyle: Old words\nPlacement: Old place\nSize: To discuss\nTimeframe: Flexible",
+      metadata: JSON.stringify({
+        type: "booking_request",
+        leadId: 4,
+        consultationId: 9,
+        size: "Palm",
+        timeframe: "Next month",
+        styles: ["Fine line", "Botanical"],
+        placement: "Left forearm",
+        photoCount: 2,
+        from: "client",
+      }),
+    });
+    expect(k).toEqual({
+      kind: "request",
+      summary: {
+        idea: "Peonies on the forearm.",
+        facts: [
+          { label: "Style", value: "Fine line, Botanical" },
+          { label: "Placement", value: "Left forearm" },
+          { label: "Size", value: "Palm" },
+          { label: "Timeframe", value: "Next month" },
+        ],
+      },
+    });
+    // the request is the client's, whoever the row names as sender (the artist before a claim)
+    expect(isOwnMessage(k, "artist-kai", "client-sam", "client")).toBe(true);
+    expect(isOwnMessage(k, "client-sam", "artist-kai", "artist")).toBe(false);
+    expect(isWritten(k)).toBe(false);
+  });
+  it("leaves out details the metadata does not give", () => {
+    const k = kindOf({
+      messageType: "system",
+      content: "New booking request from Sam Carter\n\nA fern",
+      metadata: JSON.stringify({
+        type: "booking_request",
+        size: null,
+        timeframe: "Flexible",
+        styles: [],
+        placement: "",
+      }),
+    });
+    expect(k).toEqual({
+      kind: "request",
+      summary: { idea: "A fern", facts: [] },
+    });
+  });
+  it("still reads an older request with no metadata from its words", () => {
+    const k = kindOf({
+      messageType: "system",
+      content:
+        "New booking request from Sam Carter\n\nPeonies.\nStyle: Fine line\nSize: Palm",
+      metadata: null,
+    });
+    expect(k).toEqual({
+      kind: "request",
+      summary: {
+        idea: "Peonies.",
+        facts: [
+          { label: "Style", value: "Fine line" },
+          { label: "Size", value: "Palm" },
+        ],
+      },
+    });
+  });
+  it("reads a signed-in request as the card only when the client sent it", () => {
+    const request = {
+      messageType: "text",
+      content:
+        "Booking request from Sam\n\nStyle: Fine line\nSize: Palm\n\nDescription:\nA small fern\nRequested service: Flash",
+      metadata: JSON.stringify({
+        type: "booking_request",
+        consultationId: 9,
+        bookingRequestId: "abc",
+        size: "Palm",
+        timeframe: null,
+        styles: ["Fine line"],
+        placement: null,
+      }),
+    };
+    expect(
+      kindOf({ ...request, senderId: "client-sam" }, { clientId: "client-sam" })
+    ).toEqual({
+      kind: "request",
+      summary: {
+        idea: "A small fern\nRequested service: Flash",
+        facts: [
+          { label: "Style", value: "Fine line" },
+          { label: "Size", value: "Palm" },
+        ],
+      },
+    });
+    // the artist's own message can carry metadata: it never poses as the client's request
+    expect(
+      kindOf({ ...request, senderId: "artist-kai" }, { clientId: "client-sam" })
+        .kind
+    ).toBe("text");
+    // without knowing the client, it stays words, as before
+    expect(kindOf({ ...request, senderId: "client-sam" }).kind).toBe("text");
+  });
+  it("shows the words a photo was sent with, and nothing else from its metadata", () => {
+    expect(
+      kindOf({
+        messageType: "image",
+        content: "https://x.test/b.jpg",
+        metadata: JSON.stringify({ type: "photo", caption: "  The spot  " }),
+      })
+    ).toEqual({
+      kind: "photo",
+      url: "https://x.test/b.jpg",
+      caption: "The spot",
+    });
+    expect(
+      kindOf({
+        messageType: "image",
+        content: "https://x.test/b.jpg",
+        metadata: JSON.stringify({ type: "photo", caption: "   " }),
+      })
+    ).toEqual({ kind: "photo", url: "https://x.test/b.jpg" });
+    expect(
+      kindOf({
+        messageType: "image",
+        content: "https://x.test/b.jpg",
+        metadata: JSON.stringify({ type: "other", caption: "Hidden" }),
+      })
+    ).toEqual({ kind: "photo", url: "https://x.test/b.jpg" });
+    // a caption on words is not a photo
+    expect(
+      kindOf({
+        messageType: "text",
+        content: "Hello",
+        metadata: JSON.stringify({ type: "photo", caption: "x" }),
+      })
+    ).toEqual({ kind: "text" });
   });
   it("colours a system line only when its words name a state", () => {
     expect(pillTone("Deposit paid · 2 sittings booked")).toBe("paid");
@@ -529,5 +720,200 @@ describe("move requests", () => {
         isClient: true,
       }).actions
     ).toEqual(["withdraw"]);
+  });
+});
+
+describe("a photo with its caption", () => {
+  it("shows the caption under the photo as plain words", () => {
+    render(
+      createElement(PhotoMessage, {
+        url: "https://x.test/b.jpg",
+        caption: "<b>The spot</b>",
+        label: "Photo from Sam, open full size",
+      })
+    );
+    const link = screen.getByRole("link", {
+      name: "Photo from Sam, open full size",
+    });
+    expect(link.getAttribute("href")).toBe("https://x.test/b.jpg");
+    expect(screen.getByText("<b>The spot</b>").tagName).toBe("FIGCAPTION");
+  });
+  it("is the photo alone without one", () => {
+    const { container } = render(
+      createElement(PhotoMessage, {
+        url: "https://x.test/b.jpg",
+        label: "Your photo, open full size",
+      })
+    );
+    expect(container.querySelector("figcaption")).toBeNull();
+  });
+});
+
+describe("sending a photo with a caption", () => {
+  const props = (over: Record<string, unknown> = {}) => ({
+    id: 3,
+    name: "Sam",
+    value: "",
+    onChange: () => {},
+    onSend: () => {},
+    sending: false,
+    onPhoto: vi.fn(),
+    uploading: false,
+    replies: [],
+    messagingBlocked: false,
+    blockedByMe: false,
+    ...over,
+  });
+  const choose = (container: HTMLElement, file: File) =>
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [file] },
+    });
+  const photo = () => new File(["x"], "fern.jpg", { type: "image/jpeg" });
+
+  it("holds a chosen photo for a caption, then sends both", () => {
+    const onSendPhoto = vi.fn();
+    const p = props({ onSendPhoto });
+    const { container } = render(createElement(Composer, p));
+    const file = photo();
+    choose(container, file);
+    expect(onSendPhoto).not.toHaveBeenCalled();
+    expect(p.onPhoto).not.toHaveBeenCalled();
+    const box = screen.getByLabelText("Caption (optional)");
+    expect(box.getAttribute("maxlength")).toBe("300");
+    fireEvent.change(box, { target: { value: "  The spot  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Send photo" }));
+    expect(onSendPhoto).toHaveBeenCalledWith(file, "The spot");
+    expect(screen.queryByLabelText("Caption (optional)")).toBeNull();
+  });
+
+  it("sends with Enter, sends no caption when none is typed, and can be removed", () => {
+    const onSendPhoto = vi.fn();
+    const { container } = render(
+      createElement(Composer, props({ onSendPhoto }))
+    );
+    choose(container, photo());
+    fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+    expect(onSendPhoto).not.toHaveBeenCalled();
+    expect(screen.queryByRole("group", { name: "Photo to send" })).toBeNull();
+    choose(container, photo());
+    fireEvent.keyDown(screen.getByLabelText("Caption (optional)"), {
+      key: "Enter",
+    });
+    expect(onSendPhoto).toHaveBeenCalledWith(expect.any(File), "");
+  });
+
+  it("sends a photo at once, as before, where no caption can be sent", () => {
+    const p = props();
+    const { container } = render(createElement(Composer, p));
+    choose(container, photo());
+    expect(p.onPhoto).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("Caption (optional)")).toBeNull();
+  });
+});
+
+describe("taking an earlier time as a move", () => {
+  const meta = {
+    type: "waitlist_offer",
+    entryId: 45,
+    startsAt: "2099-09-10T00:00:00.000Z",
+    durationMinutes: 120,
+    estimateCents: 30000,
+    depositCents: 7500,
+    expiresAt: "2099-09-09T12:00:00.000Z",
+  };
+  const sitting = (over: Record<string, unknown> = {}) => ({
+    id: 50,
+    conversationId: 3,
+    status: "confirmed",
+    startsAt: "2099-10-01T00:00:00.000Z",
+    endsAt: "2099-10-01T02:00:00.000Z",
+    timeZone: "Australia/Brisbane",
+    ...over,
+  });
+  beforeEach(() => {
+    ui.rows = [
+      { id: 45, status: "offered", expired: false, conversationId: 3 },
+    ];
+    ui.appointments = [];
+    ui.accepted = [];
+    ui.moved = [];
+    ui.bookingsAsked = 0;
+  });
+
+  it("offers the move when a booked sitting with this artist could take the time", () => {
+    ui.appointments = [sitting()];
+    const onChange = vi.fn();
+    render(
+      createElement(WaitlistOfferCard, {
+        metadata: meta,
+        side: "client",
+        onChange,
+      })
+    );
+    const move = screen.getByRole("button", {
+      name: "Take it, move my sitting",
+    });
+    expect(move.getAttribute("aria-describedby")).toBe("offer-45-move");
+    expect(
+      screen.getByText(/Moving keeps what you paid for your Thu 1 Oct sitting/)
+    ).toBeTruthy();
+    // booking it as well is still there
+    expect(
+      screen.getByRole("button", { name: "Take it, review the deposit" })
+    ).toBeTruthy();
+    fireEvent.click(move);
+    expect(ui.moved).toEqual([{ id: 45, appointmentId: 50 }]);
+    expect(ui.accepted).toEqual([]);
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it("offers no move without a confirmed, later sitting of the same length in this thread", () => {
+    for (const other of [
+      sitting({ status: "pending" }),
+      sitting({ conversationId: 4 }),
+      sitting({ endsAt: "2099-10-01T03:00:00.000Z" }),
+      sitting({
+        startsAt: "2099-09-01T00:00:00.000Z",
+        endsAt: "2099-09-01T02:00:00.000Z",
+      }),
+    ]) {
+      ui.appointments = [other];
+      const { unmount } = render(
+        createElement(WaitlistOfferCard, {
+          metadata: meta,
+          side: "client",
+          onChange: () => {},
+        })
+      );
+      expect(
+        screen.queryByRole("button", { name: "Take it, move my sitting" })
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Take it, review the deposit" })
+      ).toBeTruthy();
+      unmount();
+    }
+  });
+
+  it("never reads the client's bookings for the artist, or once the offer has closed", () => {
+    render(
+      createElement(WaitlistOfferCard, {
+        metadata: meta,
+        side: "artist",
+        onChange: () => {},
+      })
+    );
+    ui.rows = [{ id: 45, status: "cancelled", conversationId: 3 }];
+    render(
+      createElement(WaitlistOfferCard, {
+        metadata: meta,
+        side: "client",
+        onChange: () => {},
+      })
+    );
+    expect(ui.bookingsAsked).toBe(0);
+    expect(
+      screen.queryByRole("button", { name: "Take it, move my sitting" })
+    ).toBeNull();
   });
 });

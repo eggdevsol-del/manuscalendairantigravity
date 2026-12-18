@@ -93,3 +93,31 @@ it("uses the canonical project name ahead of stale proposal metadata", () => {
     )[0].projectName
   ).toBe("Native flower sleeve");
 });
+
+describe("a quote whose hold ran out", () => {
+  it("needs no deposit once lapsed, exactly like a withdrawn one", () => {
+    const shown = presentSessionPlans(
+      [
+        { ...plan, status: "lapsed" },
+        { ...plan, id: 2, status: "withdrawn" },
+      ],
+      []
+    );
+    expect(
+      shown.map(p => [p.id, p.requiresDeposit, p.depositRecorded])
+    ).toEqual([
+      [2, false, false],
+      [1, false, false],
+    ]);
+  });
+  it("does not hide the newer quote that replaced it with the same dates", () =>
+    expect(
+      presentSessionPlans(
+        [
+          { ...plan, status: "lapsed" },
+          { ...plan, id: 2 },
+        ],
+        []
+      ).find(p => p.id === 2)?.requiresDeposit
+    ).toBe(true));
+});

@@ -48,6 +48,7 @@ import {
   InviteCard,
   LegacyBookingCard,
   PaymentRequestCard,
+  PhotoMessage,
   PhotoSet,
   Pill,
   PlanCard,
@@ -380,19 +381,15 @@ export function Thread({
         return <PhotoSet urls={k.urls} label={k.label} />;
       case "photo":
         return (
-          <a
-            className="tf-thr-shot tf-thr-shot--one"
-            href={k.url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={
+          <PhotoMessage
+            url={k.url}
+            caption={k.caption}
+            label={
               own
                 ? "Your photo, open full size"
                 : `Photo from ${first}, open full size`
             }
-          >
-            <img src={k.url} alt="" loading="lazy" />
-          </a>
+          />
         );
       case "pill":
         return <Pill text={text} />;
@@ -738,6 +735,7 @@ export function Thread({
           }}
           sending={c.sendMessageMutation.isPending}
           onPhoto={c.handleImageUpload}
+          onSendPhoto={c.handleSendPhoto}
           uploading={c.uploadingImage}
           replies={replies}
           messagingBlocked={messagingBlocked}

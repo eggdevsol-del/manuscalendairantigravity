@@ -197,6 +197,8 @@ describe("waitlist.offerMany", () => {
         entryId: 1 + i,
         offerGroupId,
         startsAt: START,
+        endsAt: new Date(+new Date(START) + 60 * 60_000).toISOString(),
+        timeZone: "Australia/Brisbane",
         durationMinutes: 60,
         estimateCents: 20000,
         depositCents: 5000,

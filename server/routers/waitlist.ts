@@ -803,6 +803,9 @@ export const waitlistRouter = router({
             entryId: created.insertId,
             offerGroupId,
             startsAt: start.toISOString(),
+            endsAt: end.toISOString(),
+            // the zone the words above are written in
+            timeZone: getBusinessTimezone(zone ?? undefined),
             durationMinutes: input.durationMinutes,
             estimateCents: input.estimateCents,
             listEstimateCents: input.listEstimateCents,

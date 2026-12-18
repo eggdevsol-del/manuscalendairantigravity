@@ -5,6 +5,8 @@ import { useChatMutations } from "./useChatMutations";
 
 const mocks = vi.hoisted(() => ({
   sendOptions: null as any,
+  uploadOptions: null as any,
+  sendMutate: vi.fn(),
   cachedMessages: undefined as any[] | undefined,
   invalidate: vi.fn(),
 }));
@@ -40,11 +42,18 @@ vi.mock("@/lib/trpc", () => {
         send: {
           useMutation: (options: any) => {
             mocks.sendOptions = options;
+            return { mutate: mocks.sendMutate, isPending: false };
+          },
+        },
+      },
+      upload: {
+        uploadImage: {
+          useMutation: (options: any) => {
+            mocks.uploadOptions = options;
             return mutation();
           },
         },
       },
-      upload: { uploadImage: { useMutation: mutation } },
       appointments: {
         bookProject: { useMutation: mutation },
         deleteProposal: { useMutation: mutation },
@@ -55,7 +64,7 @@ vi.mock("@/lib/trpc", () => {
 
 function useTestComposer(initial: string) {
   const [text, setText] = useState(initial);
-  useChatMutations(
+  const mutations = useChatMutations(
     12,
     { id: "artist", name: "Artist" },
     {
@@ -64,7 +73,7 @@ function useTestComposer(initial: string) {
       setUploadingImage: vi.fn(),
     }
   );
-  return { text, setText };
+  return { text, setText, mutations };
 }
 
 beforeEach(() => {
@@ -173,5 +182,40 @@ describe("chat send recovery", () => {
       mocks.sendOptions.onError(new Error("Offline"), outgoing, context)
     );
     expect(mocks.cachedMessages).toEqual([original, incoming]);
+  });
+});
+
+describe("a photo's caption", () => {
+  it("sends the caption with the uploaded photo, as the server keeps it", () => {
+    const hook = renderHook(() => useTestComposer(""));
+    hook.result.current.mutations.photoCaption.current =
+      "  Day 9, settling in  ";
+    act(() => mocks.uploadOptions.onSuccess({ url: "https://x/p.png" }));
+    expect(mocks.sendMutate).toHaveBeenCalledWith({
+      conversationId: 12,
+      content: "https://x/p.png",
+      messageType: "image",
+      metadata: JSON.stringify({
+        type: "photo",
+        caption: "Day 9, settling in",
+      }),
+    });
+    // the caption goes with that photo only
+    act(() => mocks.uploadOptions.onSuccess({ url: "https://x/q.png" }));
+    expect(mocks.sendMutate).toHaveBeenLastCalledWith({
+      conversationId: 12,
+      content: "https://x/q.png",
+      messageType: "image",
+    });
+  });
+
+  it("sends no metadata for a photo without words, and forgets a caption when the upload fails", () => {
+    const hook = renderHook(() => useTestComposer(""));
+    hook.result.current.mutations.photoCaption.current = "   ";
+    act(() => mocks.uploadOptions.onSuccess({ url: "https://x/p.png" }));
+    expect(mocks.sendMutate.mock.calls[0][0]).not.toHaveProperty("metadata");
+    hook.result.current.mutations.photoCaption.current = "Lost";
+    act(() => mocks.uploadOptions.onError(new Error("Offline")));
+    expect(hook.result.current.mutations.photoCaption.current).toBe("");
   });
 });

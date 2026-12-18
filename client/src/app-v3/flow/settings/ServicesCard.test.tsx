@@ -253,6 +253,120 @@ describe("ServicesCard: removing and adding", () => {
   });
 });
 
+describe("ServicesCard: showing the price on the page", () => {
+  const priceSwitch = () =>
+    screen.getByRole("switch", { name: "Show the price on my page" });
+
+  it("is off for every saved service, and the preview says By quote", () => {
+    const { container } = mount();
+    expect(priceSwitch()).not.toBeChecked();
+    expect(screen.getByText(/^Off: your page says By quote/)).toBeVisible();
+    const client = container.querySelector(".tf-set-svc-client")!;
+    expect(client).toHaveTextContent("By quote");
+    expect(client).not.toHaveTextContent("A$");
+  });
+
+  it("saves only the switch for the chosen service when turned on", async () => {
+    const { container } = mount();
+    await act(async () => {
+      fireEvent.click(priceSwitch());
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+    });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0][0]).toEqual({
+      ...JSON.parse(stored())[0],
+      showPrice: true,
+    });
+    expect(sent()[0][1]).toEqual(JSON.parse(stored())[1]);
+    expect(priceSwitch()).toBeChecked();
+    expect(container.querySelector(".tf-set-svc-client")).toHaveTextContent(
+      "From A$400 · 2 h · 1 sitting"
+    );
+    expect(screen.getByText(/^On: your page shows the price/)).toBeVisible();
+  });
+
+  it("reads a saved choice strictly, and turns it off the same way", async () => {
+    const list = JSON.parse(stored());
+    list[0].showPrice = true;
+    list[1].showPrice = "yes";
+    mocks.queries["artistSettings.get"] = {
+      data: { subscriptionTier: "pro", services: JSON.stringify(list) },
+    };
+    mount();
+    expect(priceSwitch()).toBeChecked();
+    await act(async () => {
+      fireEvent.click(priceSwitch());
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+    });
+    expect(sent()[0][0]).toEqual({ ...list[0], showPrice: false });
+    fireEvent.click(screen.getByRole("button", { name: "Sleeve" }));
+    expect(priceSwitch()).not.toBeChecked();
+  });
+
+  it("previews a multi-sitting price as a sitting's, with the whole the quote comes to", () => {
+    const list = JSON.parse(stored());
+    list[1].showInFunnel = true;
+    list[1].showPrice = true;
+    mocks.queries["artistSettings.get"] = {
+      data: { subscriptionTier: "pro", services: JSON.stringify(list) },
+    };
+    const { container } = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Sleeve" }));
+    expect(container.querySelector(".tf-set-svc-client")).toHaveTextContent(
+      "From A$1,500 a sitting · 6 h each · 4 sittings · from A$6,000 in all"
+    );
+    expect(
+      screen.getByText(
+        "On: your page shows the price a sitting starts from, the length, the sittings and your deposit. The quote you send is still the price."
+      )
+    ).toBeVisible();
+  });
+
+  it("previews only what the page will show for an older service with no length or sittings", () => {
+    mocks.queries["artistSettings.get"] = {
+      data: {
+        subscriptionTier: "pro",
+        services: JSON.stringify([
+          { name: "Flash", price: 150, showPrice: true },
+          { name: "Quick", price: 90, duration: 10, showPrice: true },
+        ]),
+      },
+    };
+    const { container } = mount();
+    const client = () => container.querySelector(".tf-set-svc-client")!;
+    // no length is sent for it, and a missing sittings count is one, as the server reads it
+    expect(client()).toHaveTextContent("From A$150 · 1 sitting");
+    expect(client()).not.toHaveTextContent("min");
+    expect(
+      screen.getByText(
+        "On: your page shows the price it starts from, the sittings and your deposit. The length shows once it is from 15 minutes to 24 hours. The quote you send is still the price."
+      )
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Quick" }));
+    expect(client()).toHaveTextContent("From A$90 · 1 sitting");
+    expect(client()).not.toHaveTextContent("10 min");
+  });
+
+  it("says a hidden service's price waits until it is listed", () => {
+    const list = JSON.parse(stored());
+    list[1].showPrice = true;
+    mocks.queries["artistSettings.get"] = {
+      data: { subscriptionTier: "pro", services: JSON.stringify(list) },
+    };
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Sleeve" }));
+    expect(
+      screen.getByText(
+        "On, and shown once this service is listed on your booking page."
+      )
+    ).toBeVisible();
+  });
+});
+
 describe("ServicesCard: booking without a quote", () => {
   it("is off for every saved service, and saves only the switch when turned on", async () => {
     mount();

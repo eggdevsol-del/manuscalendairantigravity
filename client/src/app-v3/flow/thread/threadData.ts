@@ -329,6 +329,52 @@ export function readRequestSummary(text: string): RequestSummary | null {
   return { idea: lines.join("\n").trim(), facts };
 }
 
+/**
+ * The request card from the booking_request metadata the server writes on a request (the public form
+ * and a signed-in request alike): the facts come from the metadata, the client's words from the
+ * message itself. Null when the metadata is not a request's.
+ */
+export function requestSummaryFromMetadata(
+  meta: Record<string, unknown>,
+  content: string
+): RequestSummary | null {
+  if (meta.type !== "booking_request") return null;
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim() && !NOT_GIVEN.test(value.trim())
+      ? value.trim()
+      : null;
+  const styles = Array.isArray(meta.styles)
+    ? meta.styles
+        .map(text)
+        .filter((style): style is string => !!style)
+        .join(", ")
+    : null;
+  const facts: RequestSummary["facts"] = [];
+  for (const [label, value] of [
+    ["Style", styles || null],
+    ["Placement", text(meta.placement)],
+    ["Size", text(meta.size)],
+    ["Timeframe", text(meta.timeframe)],
+  ] as const)
+    if (value) facts.push({ label, value });
+  return { idea: requestIdea(content), facts };
+}
+
+/**
+ * The client's own words in a request message. The public form's summary is read as before; a
+ * signed-in request is its subject, a blank line, any detail lines, then "Description:" and the words.
+ */
+function requestIdea(content: string): string {
+  const prose = readRequestSummary(content);
+  if (prose) return prose.idea;
+  const value = String(content || "");
+  const marker = value.indexOf("\nDescription:\n");
+  if (marker >= 0)
+    return value.slice(marker + "\nDescription:\n".length).trim();
+  const gap = value.indexOf("\n\n");
+  return (gap >= 0 ? value.slice(gap + 2) : value).trim();
+}
+
 /* ---------------------------------------------------------------- the pinned line */
 
 export interface PinSession {

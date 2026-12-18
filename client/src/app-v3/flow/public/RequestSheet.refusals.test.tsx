@@ -88,7 +88,7 @@ function fillSignedOut() {
   });
   fireEvent.change(field("Name"), { target: { value: "Jo Bloggs" } });
   fireEvent.change(field("Email"), { target: { value: "jo@example.com" } });
-  fireEvent.change(field("Mobile"), { target: { value: "0412 345 678" } });
+  fireEvent.change(field("Phone (optional)"), { target: { value: "0412 345 678" } });
   fireEvent.change(field("Day of birth"), { target: { value: "04" } });
   fireEvent.change(field("Month of birth"), { target: { value: "07" } });
   fireEvent.change(field("Year of birth"), { target: { value: "1995" } });

@@ -86,6 +86,39 @@ describe("servicesEdit: the server's checks", () => {
     expect(serviceView({ name: "Flash", bookNow: "true" }).bookNow).toBe(false);
   });
 
+  it("reads the price as hidden unless it was turned on, as the server does", () => {
+    expect(serviceView({ name: "Flash" }).priceShown).toBe(false);
+    expect(serviceView({ name: "Flash", showPrice: true }).priceShown).toBe(
+      true
+    );
+    for (const flag of ["true", "yes", 1, false, null])
+      expect(serviceView({ name: "Flash", showPrice: flag }).priceShown).toBe(
+        false
+      );
+  });
+
+  it("turns the price on for one service and leaves every other field as it came", () => {
+    const list = readStoredServices(
+      JSON.stringify([
+        { name: "Flash", duration: 60, price: 150, bookNow: true, note: "x" },
+        { name: "Sleeve", duration: 360, price: 1200 },
+      ])
+    )!;
+    const next = patchService(list, 0, { showPrice: true });
+    expect(next).toEqual([
+      {
+        name: "Flash",
+        duration: 60,
+        price: 150,
+        bookNow: true,
+        note: "x",
+        showPrice: true,
+      },
+      { name: "Sleeve", duration: 360, price: 1200 },
+    ]);
+    expect(listProblem(JSON.stringify(list), next)).toBe(null);
+  });
+
   it("allows as many sittings as the server", () => {
     expect(SITTINGS_MAX).toBe(52);
   });

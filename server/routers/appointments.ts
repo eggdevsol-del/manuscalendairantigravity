@@ -20,6 +20,7 @@ import { rescheduledSittingIds } from "../services/rescheduledSittings";
 import { sittingFinancials } from "../services/sittingFinancials";
 import { revisedBookingPrice } from "../domain/paymentState";
 import { withDatabaseTransaction as priceTransaction } from "../services/core";
+import { confirmArtistDeposit } from "../services/proposalConfirmation";
 import { selectBookingProjects } from "../../shared/clientBookingGroups";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { requireArtist, requireConversationAccess } from "../services/access";
@@ -68,6 +69,61 @@ async function clashMessage(
     db.getArtistSettings(artistId),
   ]);
   return conflictMessage(range, settings?.timeZone);
+}
+
+/**
+ * Quote states that answer a client's request: waiting for its deposit, or paid. A lapsed quote does
+ * not: the request stays on every list, and My booking shows the lapsed quote in its place for as long
+ * as it shows that quote (client/src/app-v3/flow/client/bookingView.ts gatherBookings).
+ */
+export const ANSWERING_PLAN_STATUSES = ["pending", "accepted"] as const;
+
+/**
+ * The client's requests that the artist has already answered in the same conversation, so My booking
+ * shows the quote or the sitting and not the request beside it. One conversation is kept per artist and
+ * client, so only an answer made at or after the request counts: a returning client's new request is
+ * not hidden by an earlier, finished booking. Timestamps are compared as the database writes them
+ * ("YYYY-MM-DD HH:MM:SS", one clock for every table), which orders them.
+ */
+export function answeredRequestIds(
+  leads: readonly {
+    id: number;
+    conversationId: number | null;
+    createdAt?: string | null;
+  }[],
+  plans: readonly {
+    conversationId: number | null;
+    status: string;
+    createdAt?: string | null;
+  }[],
+  sittings: readonly {
+    conversationId: number | null;
+    status: string | null;
+    createdAt?: string | null;
+  }[]
+): Set<number> {
+  const answered = new Set<number>();
+  const after = (at: string | null | undefined, since: string) =>
+    !since || (!!at && at >= since);
+  for (const lead of leads) {
+    const c = lead.conversationId;
+    if (!c) continue;
+    const since = lead.createdAt || "";
+    const byPlan = plans.some(
+      p =>
+        p.conversationId === c &&
+        (ANSWERING_PLAN_STATUSES as readonly string[]).includes(p.status) &&
+        after(p.createdAt, since)
+    );
+    const bySitting = sittings.some(
+      s =>
+        s.conversationId === c &&
+        s.status !== "cancelled" &&
+        after(s.createdAt, since)
+    );
+    if (byPlan || bySitting) answered.add(lead.id);
+  }
+  return answered;
 }
 
 /** A busy range as the artist's own screens receive it. */
@@ -1171,7 +1227,8 @@ export const appointmentsRouter = router({
         input.conversationId
       );
 
-      // confirmAppointments confirms the whole conversation, so every pending row must be the caller's.
+      // The whole conversation is confirmed, so every pending row must be the caller's (asked here at
+      // once, and again under the lock).
       if (pendingAppointments?.some(a => a.artistId !== ctx.user.id))
         throw new TRPCError({
           code: "FORBIDDEN",
@@ -1185,10 +1242,28 @@ export const appointmentsRouter = router({
         });
       }
 
-      // Confirm all pending appointments
-      await db.confirmAppointments(input.conversationId, input.paymentProof);
+      // Confirm all pending appointments, decided again on the locked rows. The money columns are a card
+      // deposit's (depositConfirmationSet): the deposit comes off the balance once and the payment
+      // state follows it.
+      const confirmed = await priceTransaction(tx =>
+        confirmArtistDeposit(tx, {
+          conversationId: input.conversationId,
+          artistId: ctx.user.id,
+          paymentProof: input.paymentProof,
+        })
+      );
+      if (confirmed.outcome === "not_yours")
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Not your appointments",
+        });
+      if (confirmed.outcome === "nothing_pending")
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "No pending appointments found",
+        });
 
-      return { success: true, count: pendingAppointments.length };
+      return { success: true, count: confirmed.appointmentIds.length };
     }),
 
   findProjectAvailability: artistProcedure
@@ -1970,7 +2045,7 @@ export const appointmentsRouter = router({
       const artistIds = [...new Set(rows.map(a => a.artistId))];
       const ids = selected.map(a => a.id);
       const rescheduled = await rescheduledSittingIds(dbRef, ids);
-      const [artists, settings, requests, forms, leads, consults] =
+      const [artists, settings, requests, forms, leads, consults, livePlans] =
         await Promise.all([
           artistIds.length
             ? dbRef.query.users.findMany({
@@ -2024,15 +2099,52 @@ export const appointmentsRouter = router({
                 ),
               })
             : [],
+          // the client's quotes that answer a request (and say which artists quoted): one query
+          input.tab === "upcoming"
+            ? dbRef
+                .select({
+                  artistId: schema.sessionPlans.artistId,
+                  conversationId: schema.sessionPlans.conversationId,
+                  status: schema.sessionPlans.status,
+                  createdAt: schema.sessionPlans.createdAt,
+                })
+                .from(schema.sessionPlans)
+                .where(
+                  and(
+                    eq(schema.sessionPlans.clientId, ctx.user.id),
+                    inArray(schema.sessionPlans.status, [
+                      ...ANSWERING_PLAN_STATUSES,
+                    ])
+                  )
+                )
+            : [],
         ]);
+      const answered = answeredRequestIds(leads, livePlans, rows);
+      const openLeads = leads.filter(l => !answered.has(l.id));
       const requestArtistIds = [
-        ...new Set([...leads, ...consults].map(l => l.artistId)),
+        ...new Set(
+          [...openLeads, ...consults, ...livePlans]
+            .map(l => l.artistId)
+            .filter(id => !artistIds.includes(id))
+        ),
       ];
-      const requestArtists = requestArtistIds.length
-        ? await dbRef.query.users.findMany({
-            where: inArray(schema.users.id, requestArtistIds),
-          })
-        : [];
+      const [requestArtists, requestSettings] = requestArtistIds.length
+        ? await Promise.all([
+            dbRef.query.users.findMany({
+              where: inArray(schema.users.id, requestArtistIds),
+            }),
+            dbRef.query.artistSettings.findMany({
+              where: inArray(schema.artistSettings.userId, requestArtistIds),
+            }),
+          ])
+        : [[], []];
+      const everyArtist = [...artists, ...requestArtists];
+      const everySetting = [...settings, ...requestSettings];
+      /** The name a client knows the artist by: their display name, else their account name. */
+      const artistName = (id: string) =>
+        everySetting.find(s => s.userId === id)?.displayName ||
+        everyArtist.find(u => u.id === id)?.name ||
+        "Your artist";
       const timestamp = (value: string) => value.replace(" ", "T") + "Z";
       return {
         appointments: await withProjectImages(
@@ -2092,30 +2204,44 @@ export const appointmentsRouter = router({
               arrivedAt: a.actualStartTime
                 ? timestamp(a.actualStartTime)
                 : null,
+              /** Checked in now (the artist's Undo clears it). */
+              arrived: Number(a.clientArrived ?? 0) === 1,
+              /** When the sitting started (the arrival time), as an instant; null before. */
+              startedAt: a.actualStartTime
+                ? timestamp(a.actualStartTime)
+                : null,
               aftercareTemplateId: a.aftercareTemplateId,
               conversationId: a.conversationId,
             };
           })
         ),
-        pendingRequests: leads.map(l => ({
+        pendingRequests: openLeads.map(l => ({
           id: l.id,
-          artistName:
-            requestArtists.find(a => a.id === l.artistId)?.name ||
-            "Your artist",
+          artistId: l.artistId,
+          artistName: artistName(l.artistId),
           description: l.projectDescription,
           status: l.status,
           conversationId: l.conversationId,
+          /** When the client sent it, as an instant: a quote made before it does not answer it. */
+          createdAt: l.createdAt ? timestamp(l.createdAt) : null,
         })),
         pendingConsults: consults.map(c => ({
           id: c.id,
           artistId: c.artistId,
-          artistName:
-            requestArtists.find(a => a.id === c.artistId)?.name ||
-            "Your artist",
+          artistName: artistName(c.artistId),
           subject: c.subject,
           createdAt: c.createdAt,
           conversationId: c.conversationId,
         })),
+        /** Each artist's working time zone, for times shown before a sitting exists (a quote's Pay by). */
+        artistTimeZones: Object.fromEntries(
+          [...new Set([...artistIds, ...requestArtistIds])].map(id => [
+            id,
+            getBusinessTimezone(
+              everySetting.find(s => s.userId === id)?.timeZone
+            ),
+          ])
+        ) as Record<string, string>,
       };
     }),
 

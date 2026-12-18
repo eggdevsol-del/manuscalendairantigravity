@@ -437,6 +437,17 @@ try {
   for (const [table, index] of batchSixIndexes)
     if (!(await indexExists(table, index)))
       throw new Error(`${table}.${index} is missing after the batch 6 migration.`);
+  // Server batch 7: server/migrations/20261221-public-studio-address.sql (the artist's opt-in to show
+  // their studio name and address publicly; off for everyone). Additive: one defaulted column, added
+  // only when missing. No records are changed. The batch's other file,
+  // 20261221-deposit-payment-status.sql, corrects old booking rows after the code is live, so it is
+  // not run here (this step never changes booking records).
+  if (!(await columnExists("artistSettings", "showStudioAddress")))
+    await db.query(
+      "ALTER TABLE `artistSettings` ADD COLUMN `showStudioAddress` TINYINT NOT NULL DEFAULT 0"
+    );
+  if (!(await columnExists("artistSettings", "showStudioAddress")))
+    throw new Error("artistSettings.showStudioAddress is missing after the batch 7 migration.");
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

@@ -347,3 +347,83 @@ describe("BookingCard: the preview", () => {
     );
   });
 });
+
+describe("BookingCard: Show my studio name and address", () => {
+  const studioSwitch = () =>
+    screen.getByRole("switch", { name: "Show my studio name and address" });
+  const studioSaves = () =>
+    mocks.mutate.mock.calls.filter(
+      ([name, input]) =>
+        name === "artistSettings.upsert" &&
+        "showStudioAddress" in (input as object)
+    );
+
+  it("is off by default and says the page shows no address", () => {
+    mount();
+    expect(studioSwitch()).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(/^Off: your page shows no address/)
+    ).toBeInTheDocument();
+    expect(studioSaves()).toEqual([]);
+  });
+
+  it("saves 1 at once and says what the page will show", async () => {
+    mocks.queries["artistSettings.get"] = {
+      data: {
+        businessName: "Mika Ink",
+        businessAddress: "4 Elizabeth St, Hobart",
+      },
+    };
+    mount();
+    await act(async () => {
+      fireEvent.click(studioSwitch());
+    });
+    expect(studioSaves()).toEqual([
+      ["artistSettings.upsert", { showStudioAddress: 1 }],
+    ]);
+    expect(mocks.invalidate).toHaveBeenCalledWith("feed");
+  });
+
+  it("shows the saved choice with the studio, and turns it off with 0", async () => {
+    mocks.queries["artistSettings.get"] = {
+      data: {
+        businessName: "Mika Ink",
+        businessAddress: "4 Elizabeth St, Hobart",
+        showStudioAddress: 1,
+      },
+    };
+    mount();
+    expect(studioSwitch()).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText("Your page shows Mika Ink, 4 Elizabeth St, Hobart.")
+    ).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(studioSwitch());
+    });
+    expect(studioSaves()).toEqual([
+      ["artistSettings.upsert", { showStudioAddress: 0 }],
+    ]);
+  });
+
+  it("says where to add the studio when none is saved", () => {
+    mocks.queries["artistSettings.get"] = { data: { showStudioAddress: 1 } };
+    mount();
+    expect(
+      screen.getByText(
+        "On, but you have no studio name or address yet. Add them in Business details."
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("puts the switch back and says so when saving fails", async () => {
+    mocks.mutate.mockRejectedValue(new Error("offline"));
+    mount();
+    await act(async () => {
+      fireEvent.click(studioSwitch());
+    });
+    expect(studioSwitch()).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText("Showing your studio did not save. Try again.")
+    ).toBeInTheDocument();
+  });
+});

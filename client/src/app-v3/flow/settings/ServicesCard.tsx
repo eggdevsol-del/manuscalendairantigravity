@@ -4,6 +4,7 @@ import {
   resolvePaymentTier,
   type PaymentTier,
 } from "@shared/fees";
+import { publicServices } from "@shared/publicServices";
 import { useArtistSetup } from "@/features/onboarding/ArtistSetupContext";
 import { trpc } from "@/lib/trpc";
 import { Button, Chips, KV, Stepper, TextField, Toggle } from "../controls";
@@ -11,6 +12,7 @@ import { cx } from "../cx";
 import { FillBar } from "../FillBar";
 import { Money } from "../Figure";
 import { formatAud, formatAudShort } from "../money";
+import { serviceWords } from "../public/ArtistPage";
 import { priceRange } from "../quote/quotePlan";
 import { FlowSheet } from "../Sheet";
 import { toast } from "../Toast";
@@ -257,6 +259,27 @@ export function ServicesCard({
   const money = (cents: number) => (
     <Money cents={cents} format={formatAud} roll={!dragging} />
   );
+  // What the public page will say, read by the same rules the server sends it by (with the bars'
+  // live values): only the length and sittings that will really show are promised here.
+  const onPage = publicServices([
+    {
+      ...stored,
+      ...(live.minutes != null ? { duration: live.minutes } : {}),
+      ...(live.priceCents != null ? { price: live.priceCents / 100 } : {}),
+      name: "service",
+      showInFunnel: true,
+    },
+  ])[0];
+  const pageWords = serviceWords(onPage);
+  const pageShows = [
+    onPage.priceCents
+      ? (onPage.sittings ?? 1) > 1
+        ? "the price a sitting starts from"
+        : "the price it starts from"
+      : "",
+    onPage.durationMinutes ? "the length" : "",
+    onPage.sittings ? "the sittings" : "",
+  ].filter(Boolean);
   const prices = priceRange(view.priceCents, priceCents);
   const priceMax = Math.max(prices.max, Math.ceil(view.priceCents / 100));
   const nameNow = nameDraft ?? view.name;
@@ -304,6 +327,11 @@ export function ServicesCard({
               <span className="tf-cap">
                 {view.description.trim() ||
                   "No description. Clients see the name only."}
+              </span>
+              <span className="tf-cap">
+                {pageWords.facts
+                  ? `${pageWords.trail} · ${pageWords.facts}`
+                  : pageWords.trail}
               </span>
             </>
           ) : (
@@ -461,6 +489,27 @@ export function ServicesCard({
           checked={view.shown}
           labelledBy={`${titleId}-list`}
           onChange={on => patch({ showInFunnel: on })}
+        />
+      </div>
+      <div className="tf-line tf-line--between tf-set-ctl">
+        <span className="tf-grow">
+          <span className="tf-set-lab" id={`${titleId}-price`}>
+            Show the price on my page
+          </span>
+          <span className="tf-cap tf-set-block">
+            {!view.priceShown
+              ? "Off: your page says By quote, and the price stays between you and your client."
+              : !view.shown
+                ? "On, and shown once this service is listed on your booking page."
+                : onPage.priceCents
+                  ? `On: your page shows ${pageShows.join(", ")} and your deposit.${onPage.durationMinutes ? "" : " The length shows once it is from 15 minutes to 24 hours."} The quote you send is still the price.`
+                  : "On, but a price of A$0 is not shown. Set a price to show it."}
+          </span>
+        </span>
+        <Toggle
+          checked={view.priceShown}
+          labelledBy={`${titleId}-price`}
+          onChange={on => patch({ showPrice: on })}
         />
       </div>
       <div className="tf-line tf-line--between tf-set-ctl">

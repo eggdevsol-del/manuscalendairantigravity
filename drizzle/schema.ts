@@ -208,6 +208,11 @@ export const artistSettings = mysqlTable(
     showPhone: tinyint().default(1),
     showCity: tinyint().default(1),
     showWebsite: tinyint().default(0),
+    // lane b7-public-prices (server/migrations/20261221-public-studio-address.sql): 1 shows the studio
+    // name and address on the artist's public page and to signed-in strangers; 0 (the default) keeps
+    // them for the artist and their clients only
+    showStudioAddress: tinyint().notNull().default(0),
+    // end lane b7-public-prices
     websiteUrl: text(),
     // ── Notification & Automation Settings ──
     notificationMode: mysqlEnum("notification_mode", [

@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   list: { fields: null as any, where: null as unknown, last: null as unknown },
   /** The thread's recent system lines, for a client's list. */
   newsRows: [] as any[],
+  /** Set by a test that runs on the in-memory database instead of the fake above. */
+  memory: null as null | { db: any },
 }));
 vi.mock("../services/artistPaymentReadiness", () => ({
   artistCanAcceptPayments: vi.fn(async () => true),
@@ -89,8 +91,21 @@ vi.mock("../services/core", () => {
     }),
   };
   return {
-    getDb: async () => db,
-    withDatabaseTransaction: async (work: any) => work(db),
+    getDb: async () => mocks.memory?.db ?? db,
+    withDatabaseTransaction: async (work: any) =>
+      mocks.memory ? mocks.memory.db.transaction(work) : work(db),
+  };
+});
+// busy time's raw SQL runs as its JavaScript twin on the in-memory database only
+vi.mock("../services/busyTime", async original => {
+  const real = await original<typeof import("../services/busyTime")>();
+  const fake = await import("../services/testing/busyFake");
+  return {
+    ...real,
+    firstBusyConflict: (...args: Parameters<typeof real.firstBusyConflict>) =>
+      mocks.memory
+        ? fake.firstBusyConflict(...(args as [any, any, any, any]))
+        : real.firstBusyConflict(...args),
   };
 });
 import { MySqlDialect } from "drizzle-orm/mysql-core";
@@ -105,6 +120,7 @@ const caller = (id = "client-a", role = "client") =>
   } as TrpcContext);
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.memory = null;
   mocks.entry = {
     id: 1,
     artistId: "artist-a",
@@ -281,6 +297,111 @@ describe("waitlist offer deposit and busy time", () => {
     expect(error).toMatchObject({ code: "CONFLICT" });
     expect(error.message).toBe("This time is already booked.");
     expect(mocks.insert).not.toHaveBeenCalled();
+  });
+});
+
+describe("the offer message in the thread", () => {
+  // Thursday 2099-09-10, 10:00 am in Brisbane
+  const offer = {
+    id: 1,
+    startsAt: "2099-09-10T00:00:00.000Z",
+    durationMinutes: 30,
+    estimateCents: 20000,
+    depositCents: 5000,
+    expiresInHours: 24,
+  };
+  beforeEach(() => {
+    mocks.entry.status = "waiting";
+    Object.assign(mocks.settings, {
+      timeZone: "Australia/Brisbane",
+      workSchedule: JSON.stringify({
+        thursday: { enabled: true, start: "09:00", end: "17:00" },
+      }),
+    });
+  });
+  const offerMessage = () =>
+    mocks.insert.mock.calls
+      .map(([value]) => value)
+      .find(
+        value =>
+          value?.messageType === "system" &&
+          typeof value.metadata === "string" &&
+          JSON.parse(value.metadata).type === "waitlist_offer"
+      );
+
+  it("reads the time on the artist's clock, never as a raw instant", async () => {
+    await caller("artist-a", "artist").offer(offer);
+    const message = offerMessage();
+    expect(message).toMatchObject({ conversationId: 3, senderId: "artist-a" });
+    // 10:00 am in Brisbane is midnight UTC: the UTC hour must not leak into the words
+    expect(message.content).toContain("Thu 10 Sep, 10:00 am");
+    expect(message.content).not.toMatch(/\d{4}-\d\d-\d\dT\d\d:\d\d/);
+    expect(message.content).not.toMatch(/\dZ\b/);
+    expect(message.content).not.toContain("12:00 am");
+  });
+
+  it("carries the offer's terms as ISO instants the card can read", async () => {
+    await caller("artist-a", "artist").offer(offer);
+    const metadata = JSON.parse(offerMessage().metadata);
+    expect(metadata).toMatchObject({
+      type: "waitlist_offer",
+      entryId: 1,
+      startsAt: "2099-09-10T00:00:00.000Z",
+      endsAt: "2099-09-10T00:30:00.000Z",
+      timeZone: "Australia/Brisbane",
+      durationMinutes: 30,
+      estimateCents: 20000,
+      depositCents: 5000,
+    });
+    expect(typeof metadata.offerGroupId).toBe("string");
+    expect(new Date(metadata.expiresAt).toISOString()).toBe(metadata.expiresAt);
+  });
+});
+
+describe("the last-minute slot offer message in the thread", () => {
+  it("carries the end and the zone its words are written in, as ISO instants", async () => {
+    const { memoryDb } = await import("../services/testing/memoryDb");
+    mocks.memory = memoryDb({
+      users: [
+        { id: "artist", name: "Kai" },
+        { id: "ana", name: "Ana" },
+      ],
+      artistSettings: [
+        {
+          id: 1,
+          userId: "artist",
+          subscriptionTier: "basic",
+          stripeConnectAccountId: "acct_artist",
+          timeZone: "Australia/Brisbane",
+          workSchedule: JSON.stringify({
+            thursday: { enabled: true, start: "08:00", end: "20:00" },
+          }),
+        },
+      ],
+      conversations: [{ id: 100, artistId: "artist", clientId: "ana" }],
+    }) as any;
+    // Thursday 2099-09-10, 10:00 am in Brisbane, for two hours
+    await caller("artist", "artist").offerSlot({
+      startsAt: "2099-09-10T00:00:00.000Z",
+      durationMinutes: 120,
+      serviceName: "Flash",
+      listEstimateCents: 40000,
+      estimateCents: 30000,
+      depositCents: 7500,
+      expiresInHours: 12,
+      audience: { hasUpcoming: false },
+    });
+    const [line] = ((mocks.memory as any).tables.messages ?? []).filter(
+      (m: any) => m.messageType === "system"
+    );
+    expect(line.content).toContain("Thu 10 Sep, 10:00 am");
+    expect(JSON.parse(line.metadata)).toMatchObject({
+      type: "waitlist_offer",
+      source: "slot_offer",
+      startsAt: "2099-09-10T00:00:00.000Z",
+      endsAt: "2099-09-10T02:00:00.000Z",
+      timeZone: "Australia/Brisbane",
+    });
   });
 });
 

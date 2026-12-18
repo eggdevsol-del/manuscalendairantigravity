@@ -13,6 +13,7 @@ import {
   conversations,
   leads,
   messages,
+  users,
 } from "../../drizzle/schema";
 import type { getDb } from "./core";
 
@@ -362,6 +363,84 @@ function unixSeconds(value: unknown): number | null {
   return Number.isFinite(seconds) ? seconds : null;
 }
 
+/**
+ * The money columns a confirmed deposit writes, as one UPDATE. MySQL assigns a single-table UPDATE from
+ * left to right, and each later expression reads the values already assigned; drizzle writes the
+ * columns in the table's order: totalPaidAmountCents, then remainingBalanceCents, then paymentStatus.
+ * So the balance and the payment state read the new total paid and add nothing again. A sitting with
+ * no price in cents (totalExpectedAmountCents NULL) is never called fully paid, so its balance can
+ * still be asked for. Same rule as paymentState.ts: nothing left to pay is 'fully_paid', else
+ * 'deposit_paid'.
+ */
+export function depositConfirmationSet() {
+  return {
+    status: "confirmed" as const,
+    depositPaid: 1,
+    confirmationSent: 0, // Will be set to 1 after notification is sent
+    updatedAt: sql`now()`,
+    totalPaidAmountCents: sql`COALESCE(totalPaidAmountCents, 0) + (COALESCE(depositAmount, 0) * 100)`,
+    remainingBalanceCents: sql`GREATEST(0, COALESCE(totalExpectedAmountCents, 0) - COALESCE(totalPaidAmountCents, 0))`,
+    paymentStatus: sql`CASE WHEN totalExpectedAmountCents IS NOT NULL AND GREATEST(0, totalExpectedAmountCents - COALESCE(totalPaidAmountCents, 0)) = 0 THEN 'fully_paid' ELSE 'deposit_paid' END`,
+  };
+}
+
+export type ArtistDepositConfirmation =
+  | { outcome: "confirmed"; appointmentIds: number[] }
+  /** A pending sitting in the conversation is another artist's: nothing was written. */
+  | { outcome: "not_yours" }
+  /** Nothing in the conversation is waiting for its deposit (already confirmed, or never booked). */
+  | { outcome: "nothing_pending" };
+
+/**
+ * The artist confirms a deposit paid outside the app (a bank transfer, appointments.confirmDeposit):
+ * every pending sitting in the conversation, with the same money columns as a card deposit
+ * (depositConfirmationSet), so the balance takes the deposit off once and the payment state follows.
+ * Run inside withDatabaseTransaction: the artist's row is locked first, then the sittings, the order
+ * other booking writers lock in, and the decision is made on the locked rows. A second call finds
+ * nothing pending and writes nothing, so a retry never adds the deposit twice.
+ */
+export async function confirmArtistDeposit(
+  db: Database,
+  opts: { conversationId: number; artistId: string; paymentProof?: string }
+): Promise<ArtistDepositConfirmation> {
+  await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, opts.artistId))
+    .for("update");
+  const pending = await db
+    .select({ id: appointments.id, artistId: appointments.artistId })
+    .from(appointments)
+    .where(
+      and(
+        eq(appointments.conversationId, opts.conversationId),
+        eq(appointments.status, "pending")
+      )
+    )
+    .for("update");
+  if (pending.some(row => row.artistId !== opts.artistId))
+    return { outcome: "not_yours" };
+  if (!pending.length) return { outcome: "nothing_pending" };
+  const appointmentIds = pending.map(row => row.id);
+  await db
+    .update(appointments)
+    .set({
+      ...depositConfirmationSet(),
+      ...(opts.paymentProof ? { paymentProof: opts.paymentProof } : {}),
+    } as any)
+    .where(
+      and(
+        inArray(appointments.id, appointmentIds),
+        eq(appointments.conversationId, opts.conversationId),
+        eq(appointments.artistId, opts.artistId),
+        eq(appointments.status, "pending")
+      )
+    );
+  const { generateRequiredForms } = await import("./appointmentService");
+  for (const id of appointmentIds) await generateRequiredForms(id, db);
+  return { outcome: "confirmed", appointmentIds };
+}
+
 export type DepositSettlement = DepositDecision & {
   conversationId: number | null;
   messageId: number | null;
@@ -462,17 +541,10 @@ export async function settleDepositPayment(
 
   if (conversation && decision.appointmentIds.length) {
     // Same effect as appointmentService.confirmAppointments, limited to the
-    // sittings that were paid for.
+    // sittings that were paid for, and the payment state follows the money.
     await db
       .update(appointments)
-      .set({
-        status: "confirmed",
-        depositPaid: 1,
-        confirmationSent: 0, // Will be set to 1 after notification is sent
-        updatedAt: sql`now()`,
-        totalPaidAmountCents: sql`COALESCE(totalPaidAmountCents, 0) + (COALESCE(depositAmount, 0) * 100)`,
-        remainingBalanceCents: sql`GREATEST(0, COALESCE(totalExpectedAmountCents, 0) - (COALESCE(totalPaidAmountCents, 0) + (COALESCE(depositAmount, 0) * 100)))`,
-      } as any)
+      .set(depositConfirmationSet() as any)
       .where(
         and(
           inArray(appointments.id, decision.appointmentIds),

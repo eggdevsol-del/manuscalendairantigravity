@@ -1,7 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, type ChangeEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
 import { MESSAGING_BLOCKED } from "@shared/safety";
 import { Button, Chip } from "../controls";
 import { Icon } from "../icons";
+import { PHOTO_CAPTION_MAX } from "./messageKind";
 
 export interface ComposerProps {
   id: number;
@@ -11,6 +18,11 @@ export interface ComposerProps {
   onSend: () => void;
   sending: boolean;
   onPhoto: (event: ChangeEvent<HTMLInputElement>) => void;
+  /**
+   * Sends a chosen photo with the words typed under it (empty for none). When given, a chosen photo
+   * waits in the composer for a caption and a tap on Send; without it, a photo is sent at once.
+   */
+  onSendPhoto?: (file: File, caption: string) => void;
   uploading: boolean;
   /** A few words that go into the box (never sent on their own). */
   replies: string[];
@@ -34,6 +46,7 @@ export function Composer({
   onSend,
   sending,
   onPhoto,
+  onSendPhoto,
   uploading,
   replies,
   messagingBlocked,
@@ -44,6 +57,23 @@ export function Composer({
   const input = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const foot = useRef<HTMLElement | null>(null);
+  const captionBox = useRef<HTMLTextAreaElement>(null);
+  // a photo chosen to send with a caption, and its preview
+  const [staged, setStaged] = useState<{
+    file: File;
+    preview: string | null;
+  } | null>(null);
+  const [caption, setCaption] = useState("");
+  useEffect(
+    () => () => {
+      if (staged?.preview && typeof URL.revokeObjectURL === "function")
+        URL.revokeObjectURL(staged.preview);
+    },
+    [staged]
+  );
+  useEffect(() => {
+    if (staged) captionBox.current?.focus();
+  }, [staged]);
   // toasts and undo pills sit above the foot while the thread is open, never over the box
   useEffect(() => {
     const el = foot.current;
@@ -101,6 +131,32 @@ export function Composer({
     );
 
   const canSend = !!value.trim() && !sending;
+  const choosePhoto = (event: ChangeEvent<HTMLInputElement>) => {
+    if (!onSendPhoto) return onPhoto(event);
+    const chosen = event.target.files?.[0];
+    // the same photo can be chosen again after it is removed
+    event.target.value = "";
+    if (!chosen) return;
+    // anything that is not an image goes the usual way, which says why it cannot be sent
+    if (!chosen.type.startsWith("image/")) return onPhoto(event);
+    setCaption("");
+    setStaged({
+      file: chosen,
+      preview:
+        typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(chosen)
+          : null,
+    });
+  };
+  const dropPhoto = () => {
+    setStaged(null);
+    setCaption("");
+  };
+  const sendPhoto = () => {
+    if (!staged || !onSendPhoto || uploading) return;
+    onSendPhoto(staged.file, caption.trim());
+    dropPhoto();
+  };
   const insert = (words: string) => {
     const next = value.trim() ? `${value.replace(/\s+$/, "")} ${words}` : words;
     onChange(next);
@@ -145,13 +201,61 @@ export function Composer({
           Sending your photo…
         </p>
       ) : null}
+      {staged ? (
+        <div
+          className="tf-card tf-card--tight tf-thr-photoset tf-thr-stage"
+          role="group"
+          aria-label="Photo to send"
+        >
+          {staged.preview ? (
+            <span className="tf-thr-shot tf-thr-shot--one">
+              <img src={staged.preview} alt="The photo you chose" />
+            </span>
+          ) : (
+            <p className="tf-thr-fine">{staged.file.name}</p>
+          )}
+          <label className="tf-sr" htmlFor={`photo-caption-${id}`}>
+            Caption (optional)
+          </label>
+          <textarea
+            id={`photo-caption-${id}`}
+            ref={captionBox}
+            className="tf-textarea tf-thr-caption"
+            rows={1}
+            maxLength={PHOTO_CAPTION_MAX}
+            value={caption}
+            placeholder="Add a caption (optional)"
+            autoComplete="off"
+            onChange={e => setCaption(e.target.value)}
+            onKeyDown={e => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                sendPhoto();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                dropPhoto();
+              }
+            }}
+          />
+          <div className="tf-thr-card-actions tf-thr-card-actions--fill">
+            <Button onClick={dropPhoto}>Remove photo</Button>
+            <Button kind="primary" disabled={uploading} onClick={sendPhoto}>
+              Send photo
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <div className="tf-thr-compose">
         <input
           hidden
           ref={file}
           type="file"
           accept="image/*"
-          onChange={onPhoto}
+          onChange={choosePhoto}
           aria-hidden="true"
           tabIndex={-1}
         />
@@ -159,7 +263,7 @@ export function Composer({
           type="button"
           className="tf-thr-attach"
           aria-label="Send a photo"
-          disabled={uploading}
+          disabled={uploading || !!staged}
           onClick={() => file.current?.click()}
         >
           <Icon name="image" size={22} />

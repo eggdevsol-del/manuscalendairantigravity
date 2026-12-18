@@ -621,6 +621,23 @@
 .tf-root .tf-thr-msg.is-mine .tf-thr-photoset .tf-over {
   align-self: flex-end;
 }
+/* a photo with its caption (PhotoMessage): the caption is a bubble of its own, under the photo */
+.tf-root figure.tf-thr-photoset {
+  margin: 0;
+  width: auto;
+  max-width: min(100%, 280px);
+  align-items: flex-start;
+}
+.tf-root .tf-thr-msg.is-mine figure.tf-thr-photoset {
+  align-items: flex-end;
+}
+/* a photo chosen in the composer, waiting for its caption and Send */
+.tf-root .tf-thr-stage {
+  width: min(100%, 340px);
+}
+.tf-root .tf-textarea.tf-textarea.tf-thr-caption {
+  min-height: 48px;
+}
 .tf-root .tf-thr-photos {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -156,6 +156,9 @@ export function BookingCard({
         showCity?: number | boolean | null;
         keywords?: string | null;
         publicOpenings?: number | boolean | null;
+        businessName?: string | null;
+        businessAddress?: string | null;
+        showStudioAddress?: number | boolean | null;
       }
     | undefined;
   // the same choices getPublicArtistProfile makes for the live page
@@ -298,6 +301,15 @@ export function BookingCard({
         stored={!!Number(row?.publicOpenings ?? 0)}
         ready={!!settings.data}
         taking={enabled && !!savedSlug}
+        onSaved={() => tick.show()}
+      />
+      <StudioRow
+        stored={Number(row?.showStudioAddress ?? 0) === 1}
+        ready={!!settings.data}
+        studio={[row?.businessName, row?.businessAddress]
+          .map(part => (part ?? "").trim())
+          .filter(Boolean)
+          .join(", ")}
         onSaved={() => tick.show()}
       />
       <div className="tf-set-book">
@@ -569,6 +581,77 @@ function OpeningsRow({
                 ? "Your page shows when each service is next open, and new clients can pick a preferred time. Only start times inside your hours show, at least a day ahead and up to 2 weeks out, never what is booked. A picked time holds nothing: you confirm it in the quote."
                 : "On, and shown again once you are taking bookings."
               : "Off: your page shows no dates or times. Clients ask and you reply with a quote."}
+          </span>
+        </span>
+        <Toggle
+          checked={on}
+          labelledBy={labelId}
+          disabled={!ready || save.isPending}
+          onChange={next => void change(next)}
+        />
+      </div>
+      {error ? (
+        <p className="tf-set-warn" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * "Show my studio name and address": off by default, so the studio stays between the artist and their
+ * clients. On, the public page shows the studio name and address (Business details). It saves at once,
+ * as the openings switch does; a failure puts it back and says so.
+ */
+function StudioRow({
+  stored,
+  ready,
+  studio,
+  onSaved,
+}: {
+  stored: boolean;
+  ready: boolean;
+  /** The studio name and address as saved in Business details, or "" when neither is. */
+  studio: string;
+  onSaved: () => void;
+}) {
+  const utils = trpc.useUtils();
+  const save = trpc.artistSettings.upsert.useMutation();
+  const labelId = useId();
+  const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  const [error, setError] = useState("");
+  const on = asked ?? stored;
+  const change = async (next: boolean) => {
+    setError("");
+    setAsked(next);
+    try {
+      await save.mutateAsync({ showStudioAddress: next ? 1 : 0 });
+      utils.artistSettings.get.setData(undefined, (old: any) =>
+        old ? { ...old, showStudioAddress: next ? 1 : 0 } : old
+      );
+      onSaved();
+      void utils.artistSettings.get.invalidate();
+      void utils.feed.invalidate();
+    } catch {
+      setError("Showing your studio did not save. Try again.");
+    } finally {
+      setAsked(undefined);
+    }
+  };
+  return (
+    <>
+      <div className="tf-set-rem-row">
+        <span className="tf-grow">
+          <span className="tf-set-lab" id={labelId}>
+            Show my studio name and address
+          </span>
+          <span className="tf-cap tf-set-block">
+            {!on
+              ? "Off: your page shows no address. Your clients still see it on their booking."
+              : studio
+                ? `Your page shows ${studio}.`
+                : "On, but you have no studio name or address yet. Add them in Business details."}
           </span>
         </span>
         <Toggle

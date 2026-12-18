@@ -8,6 +8,7 @@ import { cx } from "../cx";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import { Postcard } from "../Photo";
+import { movableSitting, type ClientSitting } from "../client/bookingView";
 import { trackRequest } from "./requestTracker";
 import { LinkTracker, SendAgain } from "./SendAgain";
 import {
@@ -113,6 +114,40 @@ export function PhotoSet({ urls, label }: { urls: string[]; label: string }) {
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * A photo someone sent in the thread, opening full size, with the words they sent with it under it.
+ * The caption is plain text: never a link or markup.
+ */
+export function PhotoMessage({
+  url,
+  caption,
+  label,
+}: {
+  url: string;
+  caption?: string;
+  /** What the link says to a screen reader, e.g. "Your photo, open full size". */
+  label: string;
+}) {
+  const shot = (
+    <a
+      className="tf-thr-shot tf-thr-shot--one"
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={label}
+    >
+      <img src={url} alt={caption || ""} loading="lazy" />
+    </a>
+  );
+  if (!caption) return shot;
+  return (
+    <figure className="tf-thr-photoset">
+      {shot}
+      <figcaption className="tf-thr-bubble">{caption}</figcaption>
+    </figure>
   );
 }
 
@@ -831,16 +866,136 @@ interface OfferRow {
   id: number;
   status: string;
   expired?: boolean;
+  conversationId?: number | null;
   sessionPlanId?: number | null;
   movedAppointmentId?: number | null;
+}
+
+/** Whether this build has the move call and the client's bookings (some tests and twins do not). */
+const CAN_MOVE =
+  typeof (
+    trpc as {
+      waitlist?: { takeAsMove?: { useMutation?: unknown } };
+      appointments?: { getClientBookings?: { useQuery?: unknown } };
+    }
+  ).waitlist?.takeAsMove?.useMutation === "function" &&
+  typeof (
+    trpc as {
+      appointments?: { getClientBookings?: { useQuery?: unknown } };
+    }
+  ).appointments?.getClientBookings?.useQuery === "function";
+
+interface OfferTakeProps {
+  entryId: number;
+  startsAt: string | null;
+  minutes: number;
+  conversationId: number | null;
+  accept: { isPending: boolean; mutate: (input: { id: number }) => void };
+  onChange: () => void;
+}
+
+/** The ways to take an open offer: as a new booking, and as a move when a sitting qualifies. */
+function OfferTake(props: OfferTakeProps) {
+  return CAN_MOVE && props.conversationId ? (
+    <OfferTakeWithMove {...props} conversationId={props.conversationId} />
+  ) : (
+    <OfferTakeButtons {...props} from={null} move={null} />
+  );
+}
+
+/**
+ * Reads the client's booked sittings only while an offer is open, to find one this time could
+ * replace (movableSitting: this artist's conversation, booked, later and the same length).
+ */
+function OfferTakeWithMove(props: OfferTakeProps & { conversationId: number }) {
+  const bookings = trpc.appointments.getClientBookings.useQuery({
+    tab: "upcoming",
+  });
+  const move = trpc.waitlist.takeAsMove.useMutation({
+    onSuccess: props.onChange,
+  });
+  const from =
+    props.startsAt && props.minutes
+      ? movableSitting(
+          {
+            startsAt: props.startsAt,
+            durationMinutes: props.minutes,
+            conversationId: props.conversationId,
+          },
+          ((bookings.data?.appointments ?? []) as ClientSitting[]).filter(
+            s => !!s.startsAt && !!s.endsAt
+          )
+        )
+      : null;
+  return <OfferTakeButtons {...props} from={from} move={move} />;
+}
+
+function OfferTakeButtons({
+  entryId,
+  accept,
+  from,
+  move,
+}: OfferTakeProps & {
+  from: ClientSitting | null;
+  move: {
+    isPending: boolean;
+    error: { message: string } | null;
+    mutate: (input: { id: number; appointmentId: number }) => void;
+  } | null;
+}) {
+  const busy = accept.isPending || !!move?.isPending;
+  const canMove = !!from && !!move;
+  return (
+    <>
+      <div className="tf-thr-card-actions tf-thr-card-actions--fill">
+        {canMove ? (
+          <Button
+            kind="primary"
+            disabled={busy}
+            aria-describedby={`offer-${entryId}-move`}
+            onClick={() => {
+              if (!busy) move!.mutate({ id: entryId, appointmentId: from!.id });
+            }}
+          >
+            {move!.isPending
+              ? "Moving your sitting…"
+              : "Take it, move my sitting"}
+          </Button>
+        ) : null}
+        <Button
+          kind={canMove ? undefined : "primary"}
+          disabled={busy}
+          onClick={() => {
+            if (!busy) accept.mutate({ id: entryId });
+          }}
+        >
+          {accept.isPending
+            ? "Checking the time…"
+            : "Take it, review the deposit"}
+        </Button>
+      </div>
+      {canMove ? (
+        <p className="tf-thr-fine" id={`offer-${entryId}-move`}>
+          {`Moving keeps what you paid for your ${sittingDay(from!.startsAt, from!.timeZone)} sitting, with no new deposit. Or book it as well, and that sitting stays.`}
+        </p>
+      ) : null}
+      {move?.error ? (
+        <p className="tf-thr-fine" role="alert">
+          {move.error.message}
+        </p>
+      ) : null}
+    </>
+  );
 }
 
 /**
  * A time offered to the client, from the waitlist or as a last-minute slot (metadata written by the
  * server: entryId, startsAt, durationMinutes, estimateCents, listEstimateCents, depositCents, expiresAt).
  * Times are drawn on the reader's own clock. The client can take it here as a new booking: the quote
- * then appears below in the thread with its deposit. Taking it instead of a booking is on My booking,
- * where their sittings are. The artist sees what was sent.
+ * then appears below in the thread with its deposit. When they already have a booked sitting with this
+ * artist that the time could replace (later, the same length), they can instead take it as a move of
+ * that sitting (waitlist.takeAsMove): it keeps its payments and no new deposit is asked. The artist
+ * sees what was sent.
  */
 export function WaitlistOfferCard({
   metadata,
@@ -931,19 +1086,16 @@ export function WaitlistOfferCard({
       </div>
       {state ? <StatusLine tone={state.tone}>{state.text}</StatusLine> : null}
       {open ? (
-        <div className="tf-thr-card-actions tf-thr-card-actions--fill">
-          <Button
-            kind="primary"
-            disabled={accept.isPending}
-            onClick={() => {
-              if (!accept.isPending) accept.mutate({ id: entryId });
-            }}
-          >
-            {accept.isPending
-              ? "Checking the time…"
-              : "Take it, review the deposit"}
-          </Button>
-        </div>
+        <OfferTake
+          entryId={entryId}
+          startsAt={
+            typeof metadata.startsAt === "string" ? metadata.startsAt : null
+          }
+          minutes={minutes}
+          conversationId={row?.conversationId ?? null}
+          accept={accept}
+          onChange={onChange}
+        />
       ) : null}
       {open ? (
         <p className="tf-thr-fine">
