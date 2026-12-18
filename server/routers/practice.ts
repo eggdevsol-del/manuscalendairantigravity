@@ -91,7 +91,8 @@ export const practiceRouter = router({
           );
         } catch (e) {
           throw new TRPCError({
-            code: "BAD_REQUEST",
+            // A practice refusal keeps the live code, so the screen branches as it would on a live one.
+            code: e instanceof TRPCError ? e.code : "BAD_REQUEST",
             message: e instanceof Error ? e.message : "Invalid practice action",
             // Keeps the per-sitting detail so practice asks for the same confirmation.
             cause: e instanceof OutsideHoursError ? e : undefined,

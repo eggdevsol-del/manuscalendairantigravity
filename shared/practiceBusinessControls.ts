@@ -5,7 +5,21 @@ import { quoteOffer, offerEligibility } from "./offerRules";
 import { z } from "zod";
 import type { PracticeState } from "./practice";
 import { PRACTICE_REFERENCE } from "./practiceMedia";
-import { practiceArtistBoard, practiceFreeSlots } from "./practiceFreeTime";
+import {
+  PracticeRefusal,
+  WORDS,
+  artistBoard,
+  changeArtistPlan,
+  conversationStatus,
+  freeSlots,
+  joinWaitlist,
+  liveMoves,
+  planStatus,
+  publicOpenings,
+  recordManualPayment,
+  takeAsMove,
+  waitlistList,
+} from "./practiceTwins";
 import { normalisePublicSlug, slugProblem } from "./publicSlug";
 export const BUSINESS_QUERIES = [
   "dashboard.getArtistOverview",
@@ -19,6 +33,9 @@ export const BUSINESS_QUERIES = [
   "appointments.getStudioCalendar",
   "appointments.freeSlots",
   "sessionPlans.artistBoard",
+  "booking.publicOpenings",
+  "payouts.ledgerHistory",
+  "safety.conversationStatus",
   "appointments.getByConversation",
   "appointments.getProposalForAppointment",
   "funnel.getLeads",
@@ -134,6 +151,10 @@ export const BUSINESS_MUTATIONS = [
   "waitlist.withdrawOffer",
   "waitlist.leave",
   "waitlist.accept",
+  "waitlist.join",
+  "waitlist.takeAsMove",
+  "billing.changeArtistPlan",
+  "dashboard.recordManualPayment",
   "instagram.startImport",
   "instagram.stopImport",
   "dataImport.preview",
@@ -352,6 +373,147 @@ export const notesOf = (s: PracticeState, clientId: string) =>
       String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""))
     );
 
+/**
+ * The practice ledger as payouts.ledgerHistory and payoutHistory send it: the card deposit, with the
+ * booking fee the client paid on top, the plan fee for the artist's plan and what reached the artist,
+ * then whatever the artist recorded or refunded since. A plan deposit names every sitting it paid for.
+ */
+export function practiceLedger(s: PracticeState, c: Context): any[] {
+  const b = s.sandbox ?? {};
+  if (b.ledger) return b.ledger;
+  const paid = s.booking.paid;
+  const tier = resolvePaymentTier(c.settings.subscriptionTier);
+  const fees = calculateTransactionFees(paid, tier);
+  const sittings = c.sessions.map(a => a.id);
+  return [
+    {
+      id: 1,
+      type: "deposit",
+      amountCents: paid,
+      currency: "aud",
+      clientName: s.client.name,
+      clientId: PRACTICE_CLIENT,
+      appointmentId: 1,
+      sessionIndex: 1,
+      bookingId: sittings.length === 1 ? sittings[0] : null,
+      bookingIds: sittings,
+      projectName: b.projectName ?? "Botanical forearm",
+      stripePaymentId: "practice_payment",
+      platformFeeCents: paid ? fees.platformFeeCents : 0,
+      artistFeeCents: paid ? fees.artistFeeCents : 0,
+      netCents: paid - (paid ? fees.artistFeeCents : 0),
+      payoutStatus: "pending",
+      paymentMethod: "card",
+      tier,
+      metadata: null,
+      originalLedgerId: null,
+      stripePayoutId: null,
+      payoutArrivalDate: null,
+      payoutPaidAt: null,
+      isSupplyPurchase: false,
+      createdAt: new Date().toISOString(),
+      refundedCents: 0,
+      refundedFeeCents: 0,
+      refundable: true,
+    },
+  ];
+}
+
+/** One page of the practice ledger, newest first, with the cursor the next page starts after. */
+function ledgerPage(
+  ledger: any[],
+  input: { from?: unknown; to?: unknown; cursor?: unknown; limit?: unknown }
+) {
+  const at = (e: any) => Date.parse(e.createdAt ?? "");
+  const from = input?.from ? Date.parse(String(input.from)) : -Infinity;
+  const to = input?.to ? Date.parse(String(input.to)) : Infinity;
+  const sorted = ledger
+    .filter(e => Number.isFinite(at(e)) && at(e) >= from && at(e) < to)
+    .sort((x, y) => at(y) - at(x) || y.id - x.id);
+  let start = 0;
+  if (input?.cursor !== undefined && input.cursor !== null) {
+    const id = Number(/^practice-(\d+)$/.exec(String(input.cursor))?.[1]);
+    const index = sorted.findIndex(e => e.id === id);
+    if (index < 0)
+      throw new PracticeRefusal("BAD_REQUEST", "Refresh payment history");
+    start = index + 1;
+  }
+  const limit = Math.min(100, Math.max(1, Number(input?.limit) || 50));
+  const entries = sorted.slice(start, start + limit);
+  return {
+    entries,
+    nextCursor:
+      start + limit < sorted.length
+        ? `practice-${entries[entries.length - 1].id}`
+        : null,
+  };
+}
+
+/**
+ * What payouts.refundPreview offers for a ledger row: what is left of the charge, the booking fee the
+ * client paid included (amountCents). Asked about one sitting (appointmentId), also that sitting's
+ * share, worked out as server/domain/refunds.ts sittingRefundShare does: its deposit not yet given
+ * back plus its part of the booking fee, capped at what is left; everything left when the charge paid
+ * for that sitting alone. Cancel and refund sends exactly the share.
+ */
+function refundPreviewOf(entry: any, c: Context, appointmentId?: number) {
+  const D = Math.max(0, entry.amountCents);
+  const C = D + Math.max(0, entry.platformFeeCents ?? 0);
+  const recorded = Math.max(0, entry.refundedCents ?? 0);
+  const refunded = recorded + Math.max(0, entry.refundedFeeCents ?? 0);
+  const remaining = recorded >= D ? 0 : Math.max(0, C - refunded);
+  const ids: number[] = entry.bookingIds ?? [];
+  const at = appointmentId === undefined ? -1 : ids.indexOf(appointmentId);
+  if (at < 0) return { amountCents: remaining, share: null };
+  // each sitting's part of the deposit, as the plan items weigh it
+  const deposits = ids.map(
+    id => c.sessions.find(a => a.id === id)?.depositCents ?? 0
+  );
+  const total = deposits.reduce((sum, cents) => sum + cents, 0);
+  const deposit =
+    total > 0 ? Math.round((D * deposits[at]) / total) : D / ids.length;
+  const already = Math.max(0, entry.refundedBySitting?.[ids[at]] ?? 0);
+  const toFull = Math.max(0, D - recorded);
+  let shareCents: number;
+  let baseCents: number;
+  if (ids.length === 1) {
+    shareCents = remaining;
+    baseCents = remaining > 0 ? Math.min(toFull, Math.max(0, D - already)) : 0;
+  } else {
+    const owed = Math.max(0, Math.min(deposit, D) - already);
+    if (owed <= 0 || D <= 0) {
+      shareCents = 0;
+      baseCents = 0;
+    } else if (recorded + owed >= D) {
+      shareCents = remaining;
+      baseCents = Math.min(owed, toFull);
+    } else {
+      const needed = Math.max(
+        0,
+        Math.round(((recorded + owed) * C) / D) - refunded
+      );
+      shareCents = Math.min(needed, remaining);
+      baseCents = shareCents < needed ? Math.min(owed, toFull) : owed;
+    }
+  }
+  baseCents = Math.max(0, Math.min(baseCents, shareCents));
+  const artistFee = Math.max(0, entry.artistFeeCents ?? 0);
+  const artistFeeReversalCents =
+    D > 0 ? Math.min(artistFee, Math.round((artistFee * baseCents) / D)) : 0;
+  return {
+    amountCents: remaining,
+    share: {
+      appointmentId: ids[at],
+      shareCents,
+      baseCents,
+      feeCents: shareCents - baseCents,
+      artistFeeReversalCents,
+      payoutReductionCents: baseCents - artistFeeReversalCents,
+      wholeCharge: ids.length === 1,
+    },
+  };
+}
+
 export function queryBusinessControl(
   s: PracticeState,
   path: string,
@@ -361,33 +523,7 @@ export function queryBusinessControl(
   const b = s.sandbox ?? {},
     sessions = c.sessions,
     paid = s.booking.paid;
-  // Money sample data: the card deposit as the server's ledger holds it, with the booking fee the
-  // client paid on top, the plan fee for the artist's plan and what reached the artist
-  const fees = calculateTransactionFees(
-    paid,
-    resolvePaymentTier(c.settings.subscriptionTier)
-  );
-  const ledger = b.ledger ?? [
-    {
-      id: 1,
-      type: "deposit",
-      amountCents: paid,
-      currency: "aud",
-      clientName: s.client.name,
-      appointmentId: 1,
-      sessionIndex: 1,
-      projectName: b.projectName ?? "Botanical forearm",
-      stripePaymentId: "practice_payment",
-      platformFeeCents: paid ? fees.platformFeeCents : 0,
-      artistFeeCents: paid ? fees.artistFeeCents : 0,
-      netCents: paid - (paid ? fees.artistFeeCents : 0),
-      payoutStatus: "pending",
-      paymentMethod: "card",
-      createdAt: new Date().toISOString(),
-      refundedCents: 0,
-      refundable: true,
-    },
-  ];
+  const ledger = practiceLedger(s, c);
   switch (path) {
     case "appointments.getClientCalendar":
       return c.sessions;
@@ -503,8 +639,35 @@ export function queryBusinessControl(
       };
     case "appointments.getArtistCalendar":
     case "appointments.getStudioCalendar":
-    case "appointments.getByConversation":
+    case "appointments.getByConversation": {
+      // as the server: a quote's dates are not sittings until its deposit, cancelled sittings only
+      // when asked for since a time, and only what starts inside the window asked for
+      const since = input?.includeCancelledSince
+        ? +new Date(input.includeCancelledSince)
+        : null;
+      const start = input?.startDate ? +new Date(input.startDate) : -Infinity;
+      const end = input?.endDate ? +new Date(input.endDate) : Infinity;
+      const calendar = path !== "appointments.getByConversation";
+      const moves = liveMoves(s, c);
+      const shown = (a: any) => {
+        if (
+          calendar &&
+          ["proposal sent", "declined", "draft", "withdrawn"].includes(
+            s.booking.status
+          )
+        )
+          return false;
+        const at = Date.parse(a.startsAt ?? a.startTime);
+        if (calendar && !(at >= start && at <= end)) return false;
+        if (a.status !== "cancelled" || !calendar) return true;
+        return (
+          since !== null &&
+          Number.isFinite(since) &&
+          Date.parse(b.cancelledAt ?? "") >= since
+        );
+      };
       return sessions
+        .filter(shown)
         .map(a => ({
           ...a,
           clientName: s.client.name,
@@ -521,8 +684,33 @@ export function queryBusinessControl(
             ? { updatedAt: b.cancelledAt }
             : {}),
           client: c.clients[0],
+          // a balance checkout the client started: practice has none open
+          hasOpenBalance: false,
+          // the newest move request still waiting on the sitting, as the server's calendar sends it
+          pendingMove: (() => {
+            const m = moves
+              .filter(x => x.appointmentId === a.id)
+              .sort((x, y) => y.id - x.id)[0];
+            return m
+              ? {
+                  id: m.id,
+                  initiator: m.initiator,
+                  startsAt: m.startsAt,
+                  endsAt: m.endsAt,
+                  expiresAt: m.expiresAt,
+                }
+              : null;
+          })(),
         }))
-        .concat(b.personalAppointments ?? []);
+        .concat(
+          (b.personalAppointments ?? []).filter((p: any) => {
+            const at = Date.parse(p.startTime ?? p.startsAt ?? "");
+            return (
+              !calendar || !Number.isFinite(at) || (at >= start && at <= end)
+            );
+          })
+        );
+    }
     case "appointments.getProposalForAppointment":
       return null;
     case "funnel.getLeads":
@@ -633,7 +821,8 @@ export function queryBusinessControl(
           ? 0
           : ledger.reduce(
               (sum: number, e: any) =>
-                ["deposit", "balance", "store_order"].includes(e.type)
+                ["deposit", "balance", "store_order"].includes(e.type) &&
+                !String(e.stripePaymentId ?? "").startsWith("manual_")
                   ? sum +
                     e.amountCents -
                     (e.artistFeeCents ?? 0) -
@@ -645,26 +834,49 @@ export function queryBusinessControl(
         nextPayoutArrivalDate: null,
         currency: "aud",
       };
-    case "payouts.payoutHistory":
+    case "payouts.payoutHistory": {
+      // with no bank connected the server sends the ledger alone; practice never has Stripe payouts
+      const page = ledgerPage(ledger, {
+        from: input?.from,
+        to: input?.to,
+        cursor: input?.entriesCursor,
+        limit: input?.limit ?? 20,
+      });
       return {
-        entries: ledger,
+        connected: !!b.bankConnected,
         payouts: [],
-        hasMore: false,
+        entries: page.entries,
+        hasMore: page.nextCursor !== null,
+        entriesNextCursor: page.nextCursor,
         total: ledger.length,
       };
+    }
+    case "payouts.ledgerHistory":
+      return ledgerPage(ledger, input ?? {});
     case "payouts.refundPreview": {
       const entry = ledger.find((r: any) => r.id === input.ledgerId);
-      if (!entry) throw new Error("Practice transaction not found.");
-      // as the server: what is left of the charge, the booking fee the client paid included
-      const amount =
-        (entry.refundedCents ?? 0) >= entry.amountCents
-          ? 0
-          : entry.amountCents + (entry.platformFeeCents ?? 0);
+      if (!entry) throw new PracticeRefusal("NOT_FOUND", "Payment not found.");
+      // as the server: what is left of the charge, the booking fee the client paid included; a
+      // refund row, cash and bank transfers have nothing to give back here
+      const refundable =
+        ["deposit", "balance", "store_order", "voucher_sale"].includes(
+          entry.type
+        ) && !String(entry.stripePaymentId ?? "").startsWith("manual_");
+      const preview = refundable
+        ? refundPreviewOf(entry, c, input?.appointmentId)
+        : { amountCents: 0, share: null };
+      const ids: number[] = entry.bookingIds ?? [];
       return {
-        eligible: amount > 0,
-        canRefund: amount > 0,
-        amountCents: amount,
+        eligible: preview.amountCents > 0,
+        canRefund: preview.amountCents > 0,
+        amountCents: preview.amountCents,
+        shareCents: preview.share?.shareCents ?? null,
+        share: preview.share,
         currency: "aud",
+        alreadyRefundedCents:
+          (entry.refundedCents ?? 0) + (entry.refundedFeeCents ?? 0),
+        sessionCount: ids.length,
+        appointmentIds: ids,
         ledgerId: entry.id,
         clientName: s.client.name,
       };
@@ -781,8 +993,9 @@ export function queryBusinessControl(
         tierLabel: b.subscription === "pro" ? "Pro" : "Free",
         status: b.subscription ? "active" : null,
         hasSubscription: !!b.subscription,
-        renewalDate: null,
-        cancelAtPeriodEnd: false,
+        // set once billing.changeArtistPlan has read the practice period
+        renewalDate: b.subscriptionPeriodEnd ?? null,
+        cancelAtPeriodEnd: !!b.subscriptionCancelling,
       };
     case "billing.artistOffer":
     case "billing.studioOffer":
@@ -805,11 +1018,15 @@ export function queryBusinessControl(
         followersCount: 100,
       };
     case "appointments.freeSlots":
-      return practiceFreeSlots(c.settings, c.sessions, input);
+      return freeSlots(s, c, input);
     case "sessionPlans.artistBoard":
-      return practiceArtistBoard();
+      return artistBoard(s, input);
+    case "booking.publicOpenings":
+      return publicOpenings(s, c, input);
+    case "safety.conversationStatus":
+      return conversationStatus(s);
     case "waitlist.list":
-      return (
+      return waitlistList(
         b.waitlist ?? [
           {
             name: s.client.name,
@@ -821,6 +1038,10 @@ export function queryBusinessControl(
             status: "waiting",
             preferredDays: JSON.stringify(["monday", "tuesday"]),
             notes: "Client available for a full day",
+            note: "Client available for a full day",
+            serviceName: "Full-day tattoo",
+            durationHint: 480,
+            source: "waitlist",
             createdAt: new Date().toISOString(),
           },
         ]
@@ -858,6 +1079,107 @@ export function queryBusinessControl(
       throw new Error(`Unregistered practice query: ${path}`);
   }
 }
+/**
+ * Gives back what is left of a ledger row (payouts.refundTransaction), or one sitting's share of its
+ * deposit (appointmentId, as Cancel and refund sends it). Refused when the amount the
+ * artist saw is no longer what is left. Writes the refund row the server's webhook writes, beside the
+ * payment it gave back, and takes it off what the booking has paid.
+ */
+export function refundLedgerRow(
+  s: PracticeState,
+  c: Context,
+  raw: { ledgerId: number; expectedAmountCents: number; appointmentId?: number }
+) {
+  const b = (s.sandbox ??= {});
+  const ledger = practiceLedger(s, c);
+  const entry = ledger.find((e: any) => e.id === raw.ledgerId);
+  if (!entry) throw new PracticeRefusal("NOT_FOUND", "Payment not found.");
+  const preview = refundPreviewOf(entry, c, raw.appointmentId);
+  const ids: number[] = entry.bookingIds ?? [];
+  // the whole of what is left, or the sitting's share; the base given back per sitting, by weight
+  const whole = raw.appointmentId === undefined;
+  if (!whole && !preview.share)
+    throw new PracticeRefusal("BAD_REQUEST", WORDS.noCardDeposit);
+  const amountCents = whole ? preview.amountCents : preview.share!.shareCents;
+  const baseCents = whole
+    ? Math.max(0, entry.amountCents - (entry.refundedCents ?? 0))
+    : preview.share!.baseCents;
+  const share = {
+    amountCents,
+    baseCents: preview.amountCents > 0 ? baseCents : 0,
+    feeCents: amountCents - (preview.amountCents > 0 ? baseCents : 0),
+  };
+  if (share.amountCents <= 0 || share.amountCents !== raw.expectedAmountCents)
+    throw new PracticeRefusal("CONFLICT", WORDS.refundChanged);
+  const artistFee = whole
+    ? Math.max(
+        0,
+        (entry.artistFeeCents ?? 0) -
+          Math.round(
+            ((entry.artistFeeCents ?? 0) * (entry.refundedCents ?? 0)) /
+              Math.max(1, entry.amountCents)
+          )
+      )
+    : preview.share!.artistFeeReversalCents;
+  const bySitting: Record<number, number> = {
+    ...(entry.refundedBySitting ?? {}),
+  };
+  if (whole)
+    for (const id of ids)
+      bySitting[id] = c.sessions.find(a => a.id === id)?.depositCents ?? 0;
+  else
+    bySitting[raw.appointmentId!] =
+      (bySitting[raw.appointmentId!] ?? 0) + share.baseCents;
+  const id = Math.max(0, ...ledger.map((e: any) => Number(e.id) || 0)) + 1;
+  const sittings = raw.appointmentId
+    ? [raw.appointmentId]
+    : (entry.bookingIds ?? []);
+  b.ledger = [
+    ...ledger.map((e: any) =>
+      e.id === entry.id
+        ? {
+            ...e,
+            refundedCents: (e.refundedCents ?? 0) + share.baseCents,
+            refundedFeeCents: (e.refundedFeeCents ?? 0) + share.feeCents,
+            refundedBySitting: bySitting,
+          }
+        : e
+    ),
+    {
+      ...entry,
+      id,
+      type: "refund",
+      amountCents: -share.baseCents,
+      platformFeeCents: -share.feeCents,
+      artistFeeCents: -artistFee,
+      netCents: -(share.baseCents - artistFee),
+      bookingId: sittings.length === 1 ? sittings[0] : null,
+      bookingIds: sittings,
+      originalLedgerId: entry.id,
+      payoutStatus: "pending",
+      createdAt: new Date().toISOString(),
+      refundedCents: 0,
+      refundedFeeCents: 0,
+      refundedBySitting: {},
+      refundable: false,
+    },
+  ];
+  s.booking.paid = Math.max(0, s.booking.paid - share.baseCents);
+  if (raw.appointmentId)
+    b.sittingMoney = {
+      ...b.sittingMoney,
+      [raw.appointmentId]:
+        (b.sittingMoney?.[raw.appointmentId] ?? 0) - share.baseCents,
+    };
+  b.refunds = (b.refunds ?? 0) + share.baseCents;
+  return {
+    success: true,
+    status: "succeeded",
+    amountCents: share.amountCents,
+    currency: "aud",
+  };
+}
+
 export function mutateBusinessControl(
   s: PracticeState,
   path: string,
@@ -899,6 +1221,9 @@ export function mutateBusinessControl(
       if (outcome === "deposit") {
         if (s.booking.status !== "proposal sent")
           throw new Error("Send a proposal first.");
+        // as accepting a quote does: a quote whose hold ran out cannot be paid
+        if (planStatus(s) === "lapsed")
+          throw new PracticeRefusal("CONFLICT", WORDS.lapsed);
         s.booking.paid = s.booking.deposit;
         s.booking.status = "confirmed";
         if (b.plans?.[0]) {
@@ -1666,29 +1991,33 @@ export function mutateBusinessControl(
         skipped: rows.filter(r => r.status === "duplicate").length,
       };
     }
-    case "payouts.refundTransaction": {
-      const preview = queryBusinessControl(s, "payouts.refundPreview", raw, c);
-      if (!preview.eligible || preview.amountCents !== raw.expectedAmountCents)
-        throw new Error("Practice refund changed. Review again.");
-      b.ledger = queryBusinessControl(
+    case "payouts.refundTransaction":
+      return refundLedgerRow(s, c, raw);
+    case "waitlist.join": {
+      const { result, rows } = joinWaitlist(
         s,
-        "payouts.payoutHistory",
-        {},
-        c
-      ).entries.map((e: any) =>
-        e.id === raw.ledgerId ? { ...e, refundedCents: e.amountCents } : e
+        c,
+        queryBusinessControl(s, "waitlist.list", {}, c),
+        raw
       );
-      const base =
-        b.ledger.find((e: any) => e.id === raw.ledgerId)?.amountCents ?? 0;
-      s.booking.paid = Math.max(0, s.booking.paid - base);
-      b.refunds = (b.refunds ?? 0) + base;
-      return {
-        success: true,
-        status: "succeeded",
-        amountCents: preview.amountCents,
-        currency: "aud",
-      };
+      b.waitlist = rows;
+      return result;
     }
+    case "waitlist.takeAsMove": {
+      const { result, rows } = takeAsMove(
+        s,
+        c,
+        queryBusinessControl(s, "waitlist.list", {}, c),
+        raw
+      );
+      b.waitlist = rows;
+      return result;
+    }
+    case "billing.changeArtistPlan":
+      // no Stripe: the practice plan only records the choice
+      return changeArtistPlan(s, raw);
+    case "dashboard.recordManualPayment":
+      return recordManualPayment(s, c, raw, practiceLedger(s, c));
     case "artistSettings.testExternalCalendarUrl":
       return {
         success: true,

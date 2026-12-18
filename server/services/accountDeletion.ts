@@ -43,6 +43,9 @@
  * |                            | contact details; other side (client): SCRUB the contact columns        |
  * | client_notes               | own (artist): DELETE; other side: KEEP, the artist's working record,   |
  * |                            | now attached to a de-identified person                                 |
+ * | client_tags                | own (artist): DELETE; other side: KEEP, like client_notes: the artist's |
+ * |                            | working record (a latex allergy), now on a de-identified person; never |
+ * |                            | shown to anyone but the artist who wrote it                            |
  * | waitlist_entries           | as client: DELETE; as artist: KEEP, the client's request history       |
  * | active_tasks               | DELETE, own and other side: a regenerated to-do cache that copies the  |
  * |                            | client's name, phone and email into another artist's list              |
@@ -118,6 +121,9 @@ export const DELETED_TABLES: MySqlTable[] = [
   schema.leads,
   schema.leadActivityLog,
   schema.clientNotes,
+  // lane b5-people: the artist's own tags on their clients go with the artist. Tags other artists
+  // keep about a client who deletes their account stay, as their notes do (see the table above).
+  schema.clientTags,
   schema.waitlistEntries,
   schema.activeTasks,
   schema.taskCompletions,
@@ -537,6 +543,7 @@ async function erase(db: Database, user: { id: string; role: string }) {
     .set({ performedBy: null })
     .where(eq(s.leadActivityLog.performedBy, id));
   await db.delete(s.clientNotes).where(eq(s.clientNotes.artistId, id));
+  await db.delete(s.clientTags).where(eq(s.clientTags.artistId, id));
   await db.delete(s.messageTags).where(eq(s.messageTags.artistId, id));
   await db
     .delete(s.activeTasks)

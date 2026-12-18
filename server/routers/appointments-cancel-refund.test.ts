@@ -80,6 +80,20 @@ import {
   REFUND_ON_ITS_WAY,
 } from "../services/artistRefund";
 import { REFUND_AMOUNT_CHANGED } from "../services/sittingCancellation";
+import { REFUND_STILL_RECORDING } from "../services/artistRefund";
+import { reconcileChargeRefund } from "../services/refundReconciliation";
+
+/** charge.refunded as the webhook runs it, reading the charge's refunds from the Stripe stand-in. */
+const webhook = (applicationFeeRefunded = 0) =>
+  m.fake.transaction(tx =>
+    reconcileChargeRefund(
+      tx,
+      { ...m.charge } as any,
+      applicationFeeRefunded,
+      async charge =>
+        (await m.stripe.listRefunds({ charge })).data as any[]
+    )
+  );
 
 const caller = (id = "artist") =>
   appointmentsRouter.createCaller({
@@ -238,7 +252,7 @@ describe("cancelSession with refund", () => {
           cancelAppointmentId: "5",
         },
       },
-      { idempotencyKey: "cancel-refund:5:ch_1:0:none" }
+      { idempotencyKey: "cancel-refund:5:ch_1:0:10200:none" }
     );
     // the payment links were closed in the same step, before the refund
     expect(m.close).toHaveBeenCalledWith(expect.anything(), 5);
@@ -367,49 +381,229 @@ describe("cancelSession with refund", () => {
     expect(statusOf()).toBe("confirmed");
   });
 
-  it("refuses a deposit that paid for other sittings still going ahead, then allows it once they are cancelled", async () => {
-    const plan = {
-      appointments: [
-        sitting({ sessionPlanId: 9 }),
-        sitting({
-          id: 6,
-          sessionPlanId: 9,
-          startTime: "2027-01-19 14:30:00",
-          endTime: "2027-01-19 17:30:00",
+  const planWorld = (
+    appointments = [
+      sitting({ sessionPlanId: 9, totalPaidAmountCents: 4000 }),
+      sitting({
+        id: 6,
+        sessionPlanId: 9,
+        startTime: "2027-01-19 14:30:00",
+        endTime: "2027-01-19 17:30:00",
+        totalPaidAmountCents: 6000,
+      }),
+    ]
+  ) => {
+    m.charge.payment_intent = "pi_plan";
+    return world(appointments, {
+      payment_ledger: [
+        deposit({
+          bookingId: null,
+          stripePaymentId: "pi_plan",
+          artistFeeCents: 100,
         }),
       ],
-      extra: {
-        payment_ledger: [
-          deposit({ bookingId: null, stripePaymentId: "pi_plan" }),
-        ],
-        sessionPlans: [
-          { id: 9, artistId: "artist", stripeSessionId: "pi_plan" },
-        ],
-        sessionPlanItems: [
-          { id: 1, sessionPlanId: 9, appointmentId: 5, depositCents: 5000 },
-          { id: 2, sessionPlanId: 9, appointmentId: 6, depositCents: 5000 },
-        ],
-      },
-    };
-    m.charge.payment_intent = "pi_plan";
-    world(plan.appointments, plan.extra);
-    const error = await refusal(cancelAndRefund());
-    expect(error).toMatchObject({
+      sessionPlans: [{ id: 9, artistId: "artist", stripeSessionId: "pi_plan" }],
+      sessionPlanItems: [
+        { id: 1, sessionPlanId: 9, appointmentId: 5, depositCents: 4000 },
+        { id: 2, sessionPlanId: 9, appointmentId: 6, depositCents: 6000 },
+      ],
+      refund_targets: [],
+    });
+  };
+
+  it("refunds only the cancelled sitting's share of a deposit paid for several sittings", async () => {
+    planWorld();
+    // the whole charge is no longer the amount: the share is
+    expect(await refusal(cancelAndRefund(10200))).toMatchObject({
       code: "CONFLICT",
-      message:
-        "This deposit covers 2 sittings. Cancel the rest too, or refund in Payments.",
+      message: REFUND_AMOUNT_CHANGED,
+    });
+    expect(m.stripe.createRefund).not.toHaveBeenCalled();
+
+    // sitting 5: A$40 and its A$0.80 of the booking fee
+    const result = await cancelAndRefund(4080);
+    expect(result.refund).toMatchObject({
+      status: "succeeded",
+      amountCents: 4080,
+    });
+    expect(statusOf(5)).toBe("cancelled");
+    expect(statusOf(6)).toBe("confirmed");
+    expect(m.stripe.createRefund).toHaveBeenCalledTimes(1);
+    expect(m.stripe.createRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ charge: "ch_1", amount: 4080 }),
+      { idempotencyKey: "cancel-refund:5:ch_1:0:4080:none" }
+    );
+    // the target was written with a plain read (no gap lock held across the Stripe call)
+    expect(m.fake.locks).not.toContain("refund_targets:update");
+    // the target was written with the refund's key, and Stripe's refund id after it
+    expect(m.fake.tables.refund_targets).toEqual([
+      expect.objectContaining({
+        chargeId: "ch_1",
+        idempotencyKey: "cancel-refund:5:ch_1:0:4080:none",
+        appointmentId: 5,
+        amountCents: 4000,
+        appliedCents: 0,
+        stripeRefundId: "re_1",
+      }),
+    ]);
+    expect(m.fake.tables.messages[0].content).toBe(
+      "Half sleeve on Tue 22 Dec, 10:30 pm has been cancelled and refunded A$40.80."
+    );
+
+    // charge.refunded lands it on sitting 5 only
+    await webhook(120);
+    const paid = (id: number) =>
+      m.fake.tables.appointments.find(a => a.id === id)?.totalPaidAmountCents;
+    expect([paid(5), paid(6)]).toEqual([0, 6000]);
+    expect(m.fake.tables.refund_targets[0].appliedCents).toBe(4000);
+
+    // the other sitting later: its own share, keyed on the new state
+    const second = await cancelAndRefund(6120, 6);
+    expect(second.refund).toMatchObject({ amountCents: 6120 });
+    expect(m.stripe.createRefund).toHaveBeenLastCalledWith(
+      expect.objectContaining({ amount: 6120 }),
+      { idempotencyKey: "cancel-refund:6:ch_1:4080:6120:none" }
+    );
+    await webhook(300);
+    expect([paid(5), paid(6)]).toEqual([0, 0]);
+    expect(m.charge.amount_refunded).toBe(10200);
+  });
+
+  it("two sittings of one deposit cancelled at once: the second waits for the first's refund to be recorded", async () => {
+    planWorld();
+    const [a, b] = await Promise.allSettled([
+      cancelAndRefund(4080, 5),
+      cancelAndRefund(6120, 6),
+    ]);
+    // the second waited for the first (the artist's lock); the first refund is at Stripe but not on the
+    // ledger yet, so the second's share cannot be worked out: it refuses and sends nothing
+    expect([a.status, b.status]).toEqual(["fulfilled", "rejected"]);
+    expect((b as PromiseRejectedResult).reason).toMatchObject({
+      code: "CONFLICT",
+      message: REFUND_STILL_RECORDING,
+    });
+    expect(statusOf(6)).toBe("confirmed");
+    await webhook();
+    await cancelAndRefund(6120, 6);
+    expect(m.stripe.createRefund.mock.calls.map(c => c[0].amount)).toEqual([
+      4080, 6120,
+    ]);
+    // its key names the new state and amount
+    expect(
+      m.stripe.createRefund.mock.calls.map(c => c[1].idempotencyKey)
+    ).toEqual([
+      "cancel-refund:5:ch_1:0:4080:none",
+      "cancel-refund:6:ch_1:4080:6120:none",
+    ]);
+    expect(
+      m.fake.tables.refund_targets.map(t => [t.appointmentId, t.amountCents])
+    ).toEqual([
+      [5, 4000],
+      [6, 6000],
+    ]);
+  });
+
+  it("a bundled share whose cancel did not save is not refunded again, and its target goes with the cancel", async () => {
+    planWorld();
+    m.failCommit = true;
+    await expect(cancelAndRefund(4080)).rejects.toThrow(/commit/);
+    expect(statusOf(5)).toBe("confirmed");
+    expect(m.fake.tables.refund_targets).toEqual([]);
+    expect(m.stripe.createRefund).toHaveBeenCalledTimes(1);
+    // the share is still refundable on the charge, but Stripe has a refund naming this sitting
+    const result = await cancelAndRefund(4080);
+    expect(m.stripe.createRefund).toHaveBeenCalledTimes(1);
+    expect(statusOf(5)).toBe("cancelled");
+    expect(result.refund).toMatchObject({ amountCents: 4080 });
+    // its target is written again from Stripe's record, so the webhook still lands it on sitting 5
+    expect(m.fake.tables.refund_targets).toEqual([
+      expect.objectContaining({
+        idempotencyKey: "refund:re_1",
+        stripeRefundId: "re_1",
+        appointmentId: 5,
+        amountCents: 4000,
+        appliedCents: 0,
+      }),
+    ]);
+    await webhook();
+    const paid = (id: number) =>
+      m.fake.tables.appointments.find(a => a.id === id)?.totalPaidAmountCents;
+    expect([paid(5), paid(6)]).toEqual([0, 6000]);
+    expect(m.fake.tables.refund_targets).toHaveLength(1);
+  });
+
+  it("a cancel that rolled back after Stripe refunded: the webhook before the retry lands it on that sitting", async () => {
+    planWorld();
+    m.failCommit = true;
+    // sitting 6, the later one: spread in session order, the refund would land on sitting 5
+    await expect(cancelAndRefund(6120, 6)).rejects.toThrow(/commit/);
+    expect(m.fake.tables.refund_targets).toEqual([]);
+    await webhook();
+    const row = (id: number) => m.fake.tables.appointments.find(a => a.id === id)!;
+    expect(row(5)).toMatchObject({ totalPaidAmountCents: 4000 });
+    expect(row(5).paymentStatus).toBeUndefined();
+    expect(row(6)).toMatchObject({ totalPaidAmountCents: 0, paymentStatus: "refunded" });
+    // the retry finds the refund at Stripe, cancels without a second one and adds no second target
+    const result = await cancelAndRefund(6120, 6);
+    expect(result.refund).toMatchObject({ amountCents: 6120 });
+    expect(m.stripe.createRefund).toHaveBeenCalledTimes(1);
+    expect(statusOf(6)).toBe("cancelled");
+    expect(statusOf(5)).toBe("confirmed");
+    expect(
+      m.fake.tables.refund_targets.map(t => [t.appointmentId, t.stripeRefundId, t.appliedCents])
+    ).toEqual([[6, "re_1", 6000]]);
+    // sitting 5 can still be cancelled and refunded for its own share
+    await cancelAndRefund(4080, 5);
+    expect(m.stripe.createRefund).toHaveBeenLastCalledWith(
+      expect.objectContaining({ amount: 4080 }),
+      expect.anything()
+    );
+  });
+
+  it("refuses a bundled sitting while a dashboard refund is not on the ledger yet, and sends nothing", async () => {
+    planWorld();
+    m.refunds = [
+      { id: "re_d", amount: 5100, status: "succeeded", metadata: {} },
+    ];
+    m.charge.amount_refunded = 5100;
+    expect(await refusal(cancelAndRefund(4080))).toMatchObject({
+      code: "CONFLICT",
+      message: REFUND_STILL_RECORDING,
     });
     expect(m.close).not.toHaveBeenCalled();
     expect(m.stripe.createRefund).not.toHaveBeenCalled();
-    expect(statusOf()).toBe("confirmed");
-
-    world(
-      [plan.appointments[0], { ...plan.appointments[1], status: "cancelled" }],
-      plan.extra
+    expect(statusOf(5)).toBe("confirmed");
+    // once recorded, sitting 5 (all of its deposit given back by that refund) has nothing left
+    await webhook();
+    expect((await refusal(cancelAndRefund(4080))).message).toMatch(
+      /already been refunded/
     );
-    await cancelAndRefund();
-    expect(statusOf()).toBe("cancelled");
-    expect(m.stripe.createRefund).toHaveBeenCalledTimes(1);
+  });
+
+  it("a bundled share Stripe does not take leaves the sitting booked and writes no target", async () => {
+    planWorld();
+    m.stripe.createRefund.mockRejectedValueOnce(
+      Object.assign(new Error("Network"), { type: "StripeConnectionError" })
+    );
+    expect(await refusal(cancelAndRefund(4080))).toMatchObject({
+      code: "CONFLICT",
+      message: CANCEL_REFUND_NOT_SENT,
+    });
+    expect(statusOf(5)).toBe("confirmed");
+    expect(m.fake.tables.refund_targets).toEqual([]);
+  });
+
+  it("refuses a bundled sitting whose share was already given back some other way", async () => {
+    planWorld();
+    // the whole deposit was refunded in Payments
+    m.refunds = [
+      { id: "re_pay", amount: 10200, status: "succeeded", metadata: {} },
+    ];
+    m.charge.amount_refunded = 10200;
+    const error = await refusal(cancelAndRefund(4080));
+    expect(error.message).toMatch(/already been refunded/);
+    expect(statusOf(5)).toBe("confirmed");
+    expect(m.stripe.createRefund).not.toHaveBeenCalled();
   });
 
   it("after a commit that failed once Stripe had refunded, a retry cancels without refunding again", async () => {

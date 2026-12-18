@@ -34,6 +34,39 @@ import {
 import { type PracticeState } from "./practice";
 import { PRACTICE_REFERENCE } from "./practiceMedia";
 export { PRACTICE_REFERENCE } from "./practiceMedia";
+import {
+  PracticeRefusal,
+  WORDS,
+  arrivalRefusal,
+  askToMove,
+  block,
+  cancelProject,
+  cancelRefusal,
+  cancelSittings,
+  cleanReason,
+  closeMoves,
+  conversationIdOf,
+  createClient,
+  formatWhen,
+  freeStarts,
+  getMove,
+  isBooked,
+  listMoves,
+  markNoShow,
+  planSignature,
+  planStatus,
+  practiceBusy,
+  refundMoney,
+  remindQuote,
+  removeClient,
+  resolveMove,
+  setClientTag,
+  tagsOf,
+  threadLine,
+  withdrawQuote,
+} from "./practiceTwins";
+import { refundLedgerRow, practiceLedger } from "./practiceBusinessControls";
+export { PracticeRefusal } from "./practiceTwins";
 const confirmedKeys = (raw: any): string[] =>
   Array.isArray(raw?.confirmedOutsideHours)
     ? raw.confirmedOutsideHours.filter((k: unknown) => typeof k === "string")
@@ -73,6 +106,7 @@ export const CONTROL_QUERIES = [
   "reschedules.get",
   "reschedules.list",
   "reschedules.freeStarts",
+  "clientProfile.getConsentForms",
 ] as const;
 export const CONTROL_MUTATIONS = [
   ...BUSINESS_MUTATIONS,
@@ -88,6 +122,15 @@ export const CONTROL_MUTATIONS = [
   "sessionPlans.create",
   "sessionPlans.decline",
   "sessionPlans.remind",
+  "sessionPlans.withdraw",
+  "reschedules.ask",
+  "reschedules.resolve",
+  "safety.block",
+  "safety.unblock",
+  "safety.report",
+  "clientProfile.setClientTag",
+  "conversations.removeClient",
+  "artistSettings.refreshStripeConnectStatus",
   "artistSettings.connectStripe",
   "artistSettings.submitStripeOnboarding",
   "artistSettings.updatePayoutSchedule",
@@ -160,9 +203,18 @@ export function practiceSessions(s: PracticeState) {
     items.length === count &&
     items.reduce((sum: number, item: any) => sum + item.depositCents, 0) ===
       s.booking.deposit;
+  // what was recorded or refunded on one sitting stays on that sitting; the rest is shared out
+  const own = (s.sandbox?.sittingMoney ?? {}) as Record<string, number>;
+  const shared =
+    s.booking.paid -
+    Object.values(own).reduce((sum, cents) => sum + (Number(cents) || 0), 0);
+  const paidOf = (i: number) =>
+    Math.max(0, splitCents(shared, count, i) + (Number(own[i + 1]) || 0));
   return s.booking.dates.map((date, i) => {
     // a sitting whose times appointments.update changed (Add an hour) keeps them
     const changed = s.sandbox?.sittingTimes?.[i + 1];
+    // a sitting cancelled or marked a no-show on its own
+    const override = s.sandbox?.sittingStatus?.[i + 1] as string | undefined;
     const startsAt =
       changed?.startsAt ??
       s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ??
@@ -177,7 +229,7 @@ export function practiceSessions(s: PracticeState) {
       artistId: PRACTICE_ARTIST,
       clientId: PRACTICE_CLIENT,
       conversationId: 1,
-      sessionPlanId: 1,
+      sessionPlanId: s.sandbox?.plans?.[0]?.id ?? 1,
       sessionIndex: i + 1,
       sessionTotal: count,
       projectName: s.sandbox?.projectName ?? "Botanical forearm",
@@ -187,7 +239,9 @@ export function practiceSessions(s: PracticeState) {
       startTime: startsAt,
       endTime: endsAt,
       timeZone: s.sandbox?.timeZone ?? "Australia/Brisbane",
-      status: arrival.done
+      status: override
+        ? override
+        : arrival.done
         ? "completed"
         : [
               ...ARRIVED_STATES,
@@ -207,12 +261,11 @@ export function practiceSessions(s: PracticeState) {
       expectedCents: preservePrices
         ? items[i].estimateCents
         : splitCents(s.booking.price, count, i),
-      paidCents: splitCents(s.booking.paid, count, i),
+      paidCents: paidOf(i),
       remainingCents:
         (preservePrices
           ? items[i].estimateCents
-          : splitCents(s.booking.price, count, i)) -
-        splitCents(s.booking.paid, count, i),
+          : splitCents(s.booking.price, count, i)) - paidOf(i),
       depositCents: preserveDeposits
         ? items[i].depositCents
         : splitCents(s.booking.deposit, count, i),
@@ -220,8 +273,10 @@ export function practiceSessions(s: PracticeState) {
         ? Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60000)
         : (s.sandbox?.plans?.[0]?.items?.[i]?.durationMinutes ?? 480),
       formsStatus: s.booking.forms,
+      // the link is on the sitting it was sent for
       pendingRequest:
-        s.booking.status === "awaiting final payment"
+        s.booking.status === "awaiting final payment" &&
+        (s.sandbox?.request?.appointmentId ?? 1) === i + 1
           ? {
               id: 1,
               amountCents: s.booking.price - s.booking.paid,
@@ -332,20 +387,23 @@ const peopleList = (s: PracticeState) => {
       // conversations.getClients' People fields; practice has no unconfirmed booking, quote or
       // waitlist place of its own to report here
       hasPendingBooking: false,
-      addedAt: null,
+      addedAt: p.addedAt ?? null,
       project: null,
       quoteSent: false,
       onWaitlist: false,
       hasLead: p.id === PRACTICE_CLIENT,
       hasPushSubscription: false,
       profileAvailable,
+      // the artist's own private tags (clientProfile.setClientTag); never sent to a client
+      tags: tagsOf(s, p.id),
     };
   });
 };
 /** A refusal shaped as the server sends it, so the app reads its code as it would a live one. */
-const refusal = (code: string, message: string) => ({
-  error: { code: -32603, message, data: { code } },
-});
+const refusal = (
+  code: ConstructorParameters<typeof PracticeRefusal>[0],
+  message: string
+) => new PracticeRefusal(code, message);
 const clientWorkspace = (s: PracticeState, input: any) => {
   const id = input?.clientId ?? PRACTICE_CLIENT;
   const found = peopleList(s).find((p: any) => p.id === id);
@@ -365,9 +423,10 @@ const clientWorkspace = (s: PracticeState, input: any) => {
           birthday: found.birthday,
         },
     profileAvailable: found?.profileAvailable ?? own,
-    conversationId: own
-      ? 1
-      : 100 + people(s).findIndex((p: any) => p.id === id),
+    tags: tagsOf(s, id),
+    keptEmail: found?.email ?? null,
+    // stays put when someone else is removed (practiceTwins.conversationIdOf)
+    conversationId: conversationIdOf({ clients: people(s) }, id),
     sessions: own ? withoutArrival(practiceSessions(s)) : [],
     notes: notesOf(s, id),
     forms: [],
@@ -386,6 +445,26 @@ const audience = (s: PracticeState, raw: unknown) => {
       (!f.birthdayMonth || c.birthdayMonth === f.birthdayMonth)
   );
 };
+/** What every twin reads: the practice artist, people, sittings, thread and settings. */
+const contextOf = (s: PracticeState) => {
+  const box = s.sandbox ?? {};
+  return {
+    artist: { ...artist, ...box.artist },
+    clients: people(s),
+    sessions: practiceSessions(s),
+    messages: messages(s),
+    settings: { ...defaultSettings, ...box.settings },
+  };
+};
+/** A quote as the server reads it back: the current one, or one it replaced. */
+const planView = (s: PracticeState, plan: any) => ({
+  ...plan,
+  totalEstimateCents:
+    plan === s.sandbox?.plans?.[0] ? s.booking.price : plan.totalEstimateCents,
+  depositTotalCents:
+    plan === s.sandbox?.plans?.[0] ? s.booking.deposit : plan.depositTotalCents,
+  status: planStatus(s, plan),
+});
 export function queryPracticeControl(
   s: PracticeState,
   path: string,
@@ -397,13 +476,7 @@ export function queryPracticeControl(
     );
   const box = s.sandbox ?? {};
   if (BUSINESS_QUERIES.includes(path as any))
-    return queryBusinessControl(s, path, input, {
-      artist: { ...artist, ...box.artist },
-      clients: people(s),
-      sessions: practiceSessions(s),
-      messages: messages(s),
-      settings: { ...defaultSettings, ...box.settings },
-    });
+    return queryBusinessControl(s, path, input, contextOf(s));
   switch (path) {
     case "artistSettings.getStripeConnectStatus":
       return {
@@ -481,9 +554,12 @@ export function queryPracticeControl(
         artist,
         client: { ...PRACTICE_CLIENTS[0], name: s.client.name },
         location: "Taylor Studio",
-        sessions: ["proposal sent", "declined", "draft"].includes(
-          s.booking.status
-        )
+        sessions: [
+          "proposal sent",
+          "declined",
+          "draft",
+          "withdrawn",
+        ].includes(s.booking.status)
           ? []
           : withoutArrival(practiceSessions(s)),
         plans: box.plans ?? [],
@@ -580,31 +656,19 @@ export function queryPracticeControl(
             },
           ];
     case "sessionPlans.getByConversation":
-      return (box.plans ?? []).map((plan: any) => ({
-        ...plan,
-        totalEstimateCents: s.booking.price,
-        depositTotalCents: s.booking.deposit,
-        status:
-          s.booking.status === "proposal sent"
-            ? "pending"
-            : s.booking.status === "cancelled"
-              ? "cancelled"
-              : "accepted",
-      }));
-    case "sessionPlans.getById":
-      return box.plans?.[0]
-        ? {
-            ...box.plans[0],
-            totalEstimateCents: s.booking.price,
-            depositTotalCents: s.booking.deposit,
-            status:
-              s.booking.status === "proposal sent"
-                ? "pending"
-                : s.booking.status === "cancelled"
-                  ? "cancelled"
-                  : "accepted",
-          }
-        : null;
+      // newest first, as the server orders them: the current quote, then the ones it replaced
+      return [
+        ...(box.plans ?? []),
+        ...[...(box.pastPlans ?? [])].reverse(),
+      ].map((plan: any) => planView(s, plan));
+    case "sessionPlans.getById": {
+      const id = Number(input?.sessionPlanId);
+      const plan =
+        [...(box.plans ?? []), ...(box.pastPlans ?? [])].find(
+          (p: any) => p.id === id
+        ) ?? (Number.isFinite(id) && id > 0 ? null : box.plans?.[0]);
+      return plan ? planView(s, plan) : null;
+    }
     case "designBrief.get":
     case "designBrief.generate":
       return {
@@ -612,8 +676,14 @@ export function queryPracticeControl(
         references: [],
       };
     case "reschedules.get": {
+      // a client's ask: the artist agrees or declines
+      if (Number(input?.id) !== 1) {
+        const asked = getMove(s, Number(input?.id));
+        if (!asked) throw refusal("FORBIDDEN", "Not yours to read.");
+        return asked;
+      }
       // the artist's own proposal, as the server sends it: the client answers, so the artist sees it
-      // waiting. Practice has no withdraw, so none is offered.
+      // waiting, and may withdraw it while it waits.
       const zone = box.settings?.timeZone ?? "Australia/Brisbane";
       const estimate = s.booking.proposedPrice ?? s.booking.price;
       return {
@@ -623,7 +693,7 @@ export function queryPracticeControl(
         isClient: false,
         initiator: "artist",
         canAnswer: false,
-        canWithdraw: false,
+        canWithdraw: !!s.booking.proposedDate,
         terms: {
           kind: "reschedule",
           oldStart: s.booking.dates[0],
@@ -639,16 +709,11 @@ export function queryPracticeControl(
       };
     }
     case "reschedules.list":
-      // no client asks to move a practice sitting
-      return [];
+      return listMoves(s, contextOf(s));
     case "reschedules.freeStarts":
-      return {
-        timeZone: box.settings?.timeZone ?? "Australia/Brisbane",
-        canAsk: false,
-        reason: "Practice bookings move through your artist.",
-        noticeHours: 72,
-        starts: [],
-      };
+      return freeStarts(s, contextOf(s), input);
+    case "clientProfile.getConsentForms":
+      return queryPracticeControl(s, "forms.getByAppointment", {});
     case "booking.checkAvailability": {
       const v = z
         .object({
@@ -710,13 +775,40 @@ export function mutatePracticeControl(
   let data: any = { success: true };
   switch (path) {
     default:
-      data = mutateBusinessControl(s, path, raw, {
-        artist: { ...artist, ...b.artist },
-        clients: people(s),
-        sessions: practiceSessions(s),
-        messages: messages(s),
-        settings: { ...defaultSettings, ...b.settings },
-      });
+      data = mutateBusinessControl(s, path, raw, contextOf(s));
+      break;
+    case "artistSettings.refreshStripeConnectStatus":
+      data = queryPracticeControl(
+        s,
+        "artistSettings.getStripeConnectStatus",
+        {}
+      );
+      break;
+    case "sessionPlans.withdraw":
+      data = withdrawQuote(s, raw);
+      break;
+    case "reschedules.ask":
+      data = askToMove(s, contextOf(s), raw);
+      break;
+    case "reschedules.resolve":
+      data = resolveMove(s, contextOf(s), raw);
+      break;
+    case "safety.block":
+      data = block(s, raw, true);
+      break;
+    case "safety.unblock":
+      data = block(s, raw, false);
+      break;
+    case "safety.report":
+      // nothing is stored or sent from practice: the answer is the one a real report gets
+      s.notifications.push("Report preview · Nothing was sent.");
+      data = { received: true };
+      break;
+    case "clientProfile.setClientTag":
+      data = setClientTag(s, contextOf(s), raw);
+      break;
+    case "conversations.removeClient":
+      data = removeClient(s, contextOf(s), raw);
       break;
     case "artistSettings.connectStripe":
       b.bankConnected = true;
@@ -739,38 +831,36 @@ export function mutatePracticeControl(
         .parse(raw);
       break;
     case "artistSettings.upsert":
+      // the reminder hour is a whole hour of the artist's day, as the server checks it
+      if (
+        raw?.reminderHour !== undefined &&
+        !(
+          Number.isInteger(raw.reminderHour) &&
+          raw.reminderHour >= 0 &&
+          raw.reminderHour <= 23
+        )
+      )
+        throw refusal("BAD_REQUEST", "Choose an hour from 0 to 23.");
       b.settings = { ...b.settings, ...raw };
+      // switches are kept as the server keeps them, 1 or 0, whichever way the screen sends them
+      for (const key of [
+        "publicOpenings",
+        "remindQuote",
+        "remindForms",
+        "remindAftercare",
+        "sendAutomatedReminders",
+        "funnelEnabled",
+      ])
+        if (typeof raw?.[key] === "boolean") b.settings[key] = raw[key] ? 1 : 0;
       break;
     case "conversations.getOrCreate":
       data = conversation(s);
       break;
-    case "conversations.createClient": {
-      // as the server: email and phone are optional, and the answer is the new conversation
-      const v = z
-        .object({
-          name: z.string().min(1),
-          email: z.string().email().optional().nullable(),
-          phone: z.string().optional().nullable(),
-        })
-        .parse(raw);
-      const client = {
-        id: `practice-client-${people(s).length}`,
-        name: v.name,
-        role: "client",
-        email: v.email ?? null,
-        phone: v.phone ?? null,
-        bookings: 0,
-        lifetimePaid: 0,
-        inactiveDays: 0,
-      };
-      data = {
-        id: 100 + people(s).length,
-        artistId: PRACTICE_ARTIST,
-        clientId: client.id,
-      };
-      b.clients = [...people(s), client];
+    case "conversations.createClient":
+      // as the server: email and phone are optional, and the answer is the new conversation, or with
+      // checkDuplicates the person already there
+      data = createClient(s, contextOf(s), raw);
       break;
-    }
     case "messages.send": {
       const v = z
         .object({ content: z.string().trim().min(1).max(4000) })
@@ -801,16 +891,10 @@ export function mutatePracticeControl(
     case "sessionPlans.decline":
       s.booking.status = "declined";
       break;
-    case "sessionPlans.remind": {
+    case "sessionPlans.remind":
       // as the server: the quote records when it was reminded; nothing is sent from practice
-      const nudgedAt = new Date().toISOString();
-      if (b.plans?.[0]) b.plans[0] = { ...b.plans[0], nudgedAt };
-      s.notifications.push(
-        "Push preview · Your quote is waiting. Pay the deposit to book the dates. No notification sent."
-      );
-      data = { nudgedAt };
+      data = remindQuote(s, raw, contextOf(s));
       break;
-    }
     case "sessionPlans.create": {
       const v = z
         .object({
@@ -870,6 +954,69 @@ export function mutatePracticeControl(
         )
           throw new Error("Sittings overlap.");
       }
+      // as the server: the same quote sent again is the one already sent; a quote replaces only the
+      // one the artist chose to update (replacesPlanId), and only while it waits or has lapsed
+      const current = b.plans?.[0];
+      const currentStatus = planStatus(s, current);
+      const replaces =
+        raw?.replacesPlanId === undefined || raw?.replacesPlanId === null
+          ? null
+          : z.number().int().positive().parse(raw.replacesPlanId);
+      if (
+        current &&
+        !raw.offerId &&
+        (currentStatus === "pending" || currentStatus === "accepted") &&
+        planSignature(current.items ?? []) === planSignature(v.sessions)
+      ) {
+        data = {
+          sessionPlanId: current.id,
+          messageId: current.messageId ?? null,
+        };
+        break;
+      }
+      if (
+        replaces !== null &&
+        (!current ||
+          current.id !== replaces ||
+          !["pending", "lapsed"].includes(currentStatus ?? ""))
+      )
+        throw refusal("CONFLICT", WORDS.replaced);
+      if (
+        replaces === null &&
+        current &&
+        currentStatus === "pending" &&
+        current.expiresAt &&
+        v.sessions.some(a =>
+          (current.items ?? []).some(
+            (i: any) =>
+              +new Date(i.startsAt) <
+                +new Date(a.startsAt) + a.durationMinutes * 60000 &&
+              +new Date(i.startsAt) + i.durationMinutes * 60000 >
+                +new Date(a.startsAt)
+          )
+        )
+      )
+        throw refusal("CONFLICT", WORDS.heldForOther);
+      const planId = replaces !== null ? current.id + 1 : (current?.id ?? 1);
+      if (replaces !== null)
+        b.pastPlans = [
+          ...(b.pastPlans ?? []),
+          {
+            ...current,
+            totalEstimateCents: s.booking.price,
+            depositTotalCents: s.booking.deposit,
+            status: currentStatus === "lapsed" ? "lapsed" : "withdrawn",
+            lapsedAt:
+              currentStatus === "lapsed"
+                ? (current.lapsedAt ?? current.expiresAt ?? null)
+                : null,
+          },
+        ];
+      // a new quote's sittings start afresh: nothing cancelled, moved or paid on the old dates carries
+      delete b.sittingStatus;
+      delete b.sittingTimes;
+      delete b.sittingMoney;
+      delete b.moves;
       s.booking.dates = v.sessions.map(a =>
         new Intl.DateTimeFormat("en-CA", {
           timeZone: timeZone,
@@ -904,8 +1051,11 @@ export function mutatePracticeControl(
         s.booking.deposit = q.items.reduce((sum, a) => sum + a.depositCents, 0);
         v.sessions = v.sessions.map((a, i) => ({ ...a, ...q.items[i] }));
       }
+      const messageId = s.messages.length + 1;
       const plan = {
-        id: 1,
+        id: planId,
+        messageId,
+        createdAt: new Date().toISOString(),
         artist,
         client: PRACTICE_CLIENTS[0],
         conversationId: 1,
@@ -937,20 +1087,32 @@ export function mutatePracticeControl(
       };
       if (offer) {
         offer.status = "awaiting_deposit";
-        offer.planId = 1;
+        offer.planId = planId;
       }
       b.projectName = v.serviceName;
       b.plans = [plan];
       b.messageDetails ??= {};
       b.messageDetails[s.messages.length] = {
         messageType: "session_plan",
-        metadata: { sessionPlanId: 1 },
+        metadata: {
+          type: "session_plan",
+          sessionPlanId: planId,
+          serviceName: v.serviceName,
+          replacesPlanId: replaces ?? undefined,
+          expiresAt: plan.expiresAt ?? undefined,
+        },
       };
       s.messages.push({
         from: "Artist",
         text: `Practice proposal sent: ${v.sessions.length} sittings · $${s.booking.price / 100}`,
       });
-      data = { sessionPlanId: 1, messageId: s.messages.length };
+      data = { sessionPlanId: planId, messageId };
+      if (replaces !== null)
+        threadLine(s, "Quote updated", {
+          type: "session_plan_replaced",
+          sessionPlanId: replaces,
+          replacedBy: planId,
+        });
       break;
     }
     case "offers.save": {
@@ -1011,21 +1173,72 @@ export function mutatePracticeControl(
       b.templates = { ...b.templates, ...raw };
       break;
     case "forms.remind": {
-      // as the server: one reminder a sitting within 20 hours, the second refused calmly
-      const id = String(Number(raw?.appointmentId) || 1);
+      // as the server: a confirmed sitting not yet started, with forms still to sign, reminded once
+      // in 20 hours; the second is refused calmly
+      const sitting = practiceSessions(s).find(
+        a => a.id === Number(raw?.appointmentId)
+      );
+      if (!sitting)
+        throw refusal("NOT_FOUND", "That sitting is no longer here.");
+      if (!isBooked(s) || sitting.status !== "confirmed")
+        throw refusal("BAD_REQUEST", WORDS.formsConfirmed);
+      if (Date.parse(sitting.startsAt) <= Date.now())
+        throw refusal("BAD_REQUEST", WORDS.formsStarted);
+      if (s.booking.forms !== "issued")
+        throw refusal("CONFLICT", WORDS.formsSigned);
+      const id = String(sitting.id);
       const reminded = (b.formsReminded ?? {}) as Record<string, string>;
-      if (reminded[id])
+      const last = Date.parse(reminded[id] ?? "");
+      if (Number.isFinite(last) && Date.now() - last < 20 * 3600000) {
+        const zone = contextOf(s).settings.timeZone;
         throw refusal(
           "TOO_MANY_REQUESTS",
-          "You reminded them earlier today. Practice sends one reminder a sitting."
+          `You reminded them at ${formatWhen(last, zone, "time")} on ${formatWhen(last, zone, "day")}.`
         );
+      }
       const at = new Date().toISOString();
       b.formsReminded = { ...reminded, [id]: at };
+      // the thread line the server posts, on the sitting's own clock; practice has one form to sign
+      threadLine(
+        s,
+        `Reminder sent: 1 form to sign before the sitting on ${formatWhen(sitting.startsAt, sitting.timeZone, "dayTime")}.`,
+        { type: "forms_reminder", appointmentId: sitting.id, pendingForms: 1 }
+      );
+      s.notifications.push(
+        "Push preview · Your forms are waiting. Sign them before your sitting. No notification sent."
+      );
       data = { remindedAt: at };
       break;
     }
     case "appointments.update": {
       const id = Number(raw.id) || 1;
+      const sittingNow = practiceSessions(s).find(a => a.id === id);
+      if (raw.depositPaid !== undefined)
+        throw refusal("BAD_REQUEST", WORDS.depositFlag);
+      // a no-show has its own guarded path, as on the server
+      if (raw.status === "no-show") {
+        data = markNoShow(s, contextOf(s), raw);
+        break;
+      }
+      if (sittingNow && raw.status && raw.status !== sittingNow.status) {
+        if (raw.status === "cancelled")
+          throw refusal("BAD_REQUEST", WORDS.useCancel);
+        if (sittingNow.status === "cancelled")
+          throw refusal("BAD_REQUEST", WORDS.cancelledStays);
+      }
+      if (
+        sittingNow &&
+        raw.clientArrived !== undefined &&
+        Number(raw.clientArrived) === 1
+      ) {
+        // Arrived only on the sitting's own day, for a booked sitting
+        const arriving = {
+          ...sittingNow,
+          status: raw.status ?? sittingNow.status,
+        };
+        const refused = arrivalRefusal(s, arriving);
+        if (refused) throw refusal("BAD_REQUEST", refused);
+      }
       if (raw.startTime || raw.endTime) {
         // a new start or end (Add an hour), checked as the server does: still after the start, and
         // clear of the practice's other sittings
@@ -1039,16 +1252,18 @@ export function mutatePracticeControl(
           practiceSessions(s).some(
             a =>
               a.id !== id &&
-              a.status !== "cancelled" &&
+              !["cancelled", "no-show"].includes(a.status) &&
               +new Date(a.startsAt) < +end &&
               +new Date(a.endsAt) > +start
           )
         )
-          throw new Error("This time is already booked.");
+          throw refusal("CONFLICT", "This time is already booked.");
         b.sittingTimes = {
           ...b.sittingTimes,
           [id]: { startsAt: start.toISOString(), endsAt: end.toISOString() },
         };
+        // the artist's own change answers a move request still waiting on it
+        closeMoves(s, id);
       }
       if (raw.status) s.booking.status = raw.status;
       if (raw.clientArrived) {
@@ -1073,44 +1288,69 @@ export function mutatePracticeControl(
         b.finished = { id, at: raw.actualEndTime ?? new Date().toISOString() };
       break;
     }
-    case "appointments.cancelSession":
-      // Cancel and refund is one step, as on the server: the deposit is refunded as Payments would
-      // (refused when the amount shown is no longer what is left), then the sitting is cancelled
+    case "appointments.cancelSession": {
+      // one sitting, refused as the server refuses it (not booked, or the client has checked in).
+      // Cancel and refund is one step: that sitting's share of the card deposit is refunded as
+      // Payments would (refused when the amount shown is no longer what is left), then it is cancelled
+      const ctx = contextOf(s);
+      const sitting = ctx.sessions.find(
+        a => a.id === Number(raw?.appointmentId)
+      );
+      if (!sitting) throw refusal("NOT_FOUND", "Sitting not found.");
+      const refused = isBooked(s)
+        ? cancelRefusal(sitting)
+        : "This sitting cannot be cancelled.";
+      if (refused) throw refusal("CONFLICT", refused);
+      const reason = cleanReason(raw?.reason);
+      let refund: {
+        status: string;
+        amountCents: number;
+        currency: string;
+      } | null = null;
       if (raw?.refund) {
-        const history = mutateBusinessControl(
-          s,
-          "payouts.refundTransaction",
-          {
-            ledgerId:
-              (b.ledger ?? []).find((e: any) => e.type === "deposit")?.id ?? 1,
-            expectedAmountCents: raw.refund.expectedRefundCents,
-          },
-          {
-            artist: { ...artist, ...b.artist },
-            clients: people(s),
-            sessions: practiceSessions(s),
-            messages: messages(s),
-            settings: { ...defaultSettings, ...b.settings },
-          }
+        const deposit = practiceLedger(s, ctx).find(
+          (e: any) =>
+            e.type === "deposit" &&
+            !String(e.stripePaymentId ?? "").startsWith("manual_") &&
+            (e.bookingIds ?? [e.appointmentId]).includes(sitting.id)
         );
-        s.booking.status = "cancelled";
-        b.cancelledAt = new Date().toISOString();
-        data = {
-          success: true,
-          refund: {
-            status: history.status,
-            amountCents: history.amountCents,
-            currency: history.currency,
-          },
+        if (!deposit) throw refusal("BAD_REQUEST", WORDS.noCardDeposit);
+        const sent = refundLedgerRow(s, ctx, {
+          ledgerId: deposit.id,
+          expectedAmountCents: raw.refund.expectedRefundCents,
+          // the sitting's share: everything left when the deposit paid for it alone
+          appointmentId: sitting.id,
+        });
+        refund = {
+          status: sent.status,
+          amountCents: sent.amountCents,
+          currency: sent.currency,
         };
-        break;
       }
-      s.booking.status = "cancelled";
-      b.cancelledAt = new Date().toISOString();
+      const closed = cancelSittings(s, ctx, [sitting.id], reason);
+      const when = formatWhen(sitting.startsAt, sitting.timeZone);
+      const line = refund
+        ? `${sitting.title?.trim() || "Sitting"} on ${when} has been cancelled and refunded ${refundMoney(refund.amountCents, refund.currency)}.`
+        : `${sitting.title?.trim() || "Sitting"} on ${when} has been cancelled.`;
+      threadLine(s, closed ? `${line} The move request is closed.` : line, {
+        type: "appointment_cancelled",
+        appointmentId: sitting.id,
+      });
+      s.notifications.push(
+        "Push preview · Sitting cancelled. No notification sent."
+      );
+      data = {
+        success: true,
+        cancelledCount: 1,
+        appointmentId: sitting.id,
+        linksClosed: 0,
+        notified: true,
+        refund,
+      };
       break;
+    }
     case "appointments.cancelProjectSessions":
-      s.booking.status = "cancelled";
-      b.cancelledAt = new Date().toISOString();
+      data = cancelProject(s, contextOf(s), raw);
       break;
     case "dashboard.requestPayment":
       s.booking.status = "awaiting final payment";
@@ -1122,34 +1362,39 @@ export function mutatePracticeControl(
         };
       {
         const sentAt = new Date().toISOString();
-        b.request = { firstSentAt: sentAt, sentAt, sendCount: 1 };
+        b.request = {
+          appointmentId: Number(raw.appointmentId) || 1,
+          firstSentAt: sentAt,
+          sentAt,
+          sendCount: 1,
+        };
       }
       data = { id: 1, success: true };
       break;
     case "dashboard.resendPaymentRequest": {
       // the server's limits: an hour between sends and five sends in all; nothing reaches anyone
+      if (s.booking.status === "completed" && s.booking.paid >= s.booking.price)
+        throw refusal("CONFLICT", "Already paid.");
       if (s.booking.status !== "awaiting final payment")
-        throw new Error("This link was closed. Send a new one.");
+        throw refusal("CONFLICT", "This link was closed. Send a new one.");
       const now = new Date();
       const last = b.request?.sentAt ? new Date(b.request.sentAt) : null;
       if (last && now.getTime() - last.getTime() < 60 * 60 * 1000) {
         const next = new Date(last.getTime() + 60 * 60 * 1000);
-        const at = new Intl.DateTimeFormat("en-AU", {
-          timeZone: b.timeZone ?? "Australia/Brisbane",
-          hour: "numeric",
-          minute: "2-digit",
-        }).format(next);
-        throw new Error(
-          `This link was sent less than an hour ago. You can send it again from ${at}.`
+        throw refusal(
+          "TOO_MANY_REQUESTS",
+          `This link was sent less than an hour ago. You can send it again from ${formatWhen(next, contextOf(s).settings.timeZone ?? b.timeZone, "time")}.`
         );
       }
       const sendCount = (b.request?.sendCount ?? 1) + 1;
       if (sendCount > 5)
-        throw new Error(
+        throw refusal(
+          "TOO_MANY_REQUESTS",
           "This link has been sent 5 times. Message them in the thread instead."
         );
       const sentAt = now.toISOString();
       b.request = {
+        appointmentId: b.request?.appointmentId ?? 1,
         firstSentAt: b.request?.firstSentAt ?? sentAt,
         sentAt,
         sendCount,
@@ -1181,15 +1426,14 @@ export function mutatePracticeControl(
         confirmedKeys(raw)
       );
       if (outside.length) throw new OutsideHoursError(outside);
+      // as the server's writers check it: other sittings, held moves, held quotes and live offers;
+      // never the sitting's own time or its own move request
       if (
-        sessions.some(
-          a =>
-            a.id !== selected.id &&
-            +new Date(a.startsAt) < end &&
-            +new Date(a.endsAt) > +start
-        )
+        practiceBusy(s, contextOf(s), {
+          excludeAppointmentId: selected.id,
+        }).some(r => r.start < end && r.end > +start)
       )
-        throw new Error("That slot is already booked.");
+        throw refusal("CONFLICT", "That slot is already booked.");
       b.rescheduleIndex = selected.sessionIndex - 1;
       b.rescheduleStart = start.toISOString();
       const repriced =
@@ -1239,6 +1483,8 @@ export function mutatePracticeControl(
         }
         delete s.booking.proposedDate;
         s.booking.status = "confirmed";
+        // the artist's own move answers a move request still waiting on the sitting
+        closeMoves(s, selected.id);
         s.notifications.push("Reschedule confirmation · Push/SMS preview only");
         data = { requiresApproval: false, success: true };
       }

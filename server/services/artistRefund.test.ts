@@ -9,13 +9,23 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   refunds: [] as any[],
   supplierOrder: null as any,
+  /** Refund rows already on the ledger for the payment. */
+  refundRows: [] as any[],
 }));
 vi.mock("./core", () => ({
   getDb: async () => ({
     query: {
       paymentLedger: {
         findFirst: async () => mocks.entry,
-        findMany: async () => mocks.originals,
+        // the refund rows when asked for refunds, else the original payment rows
+        findMany: async (options: any) =>
+          JSON.stringify(options?.where?.queryChunks ?? "", (_k, v) =>
+            typeof v === "object" && v && "table" in v && "name" in v
+              ? undefined
+              : v
+          ).includes('"refund"')
+            ? mocks.refundRows
+            : mocks.originals,
       },
       sessionPlans: { findFirst: async () => ({ id: 1 }) },
       supplierOrders: { findFirst: async () => mocks.supplierOrder },
@@ -37,9 +47,11 @@ import {
   cancelRefundIdempotencyKey,
   cancelRefundSent,
   previewArtistRefund,
+  REFUND_STILL_RECORDING,
   requestArtistRefund,
   sendCancelRefund,
 } from "./artistRefund";
+import { baseOfRefund } from "../domain/refunds";
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.entry = {
@@ -69,6 +81,7 @@ beforeEach(() => {
   };
   mocks.refunds = [];
   mocks.supplierOrder = null;
+  mocks.refundRows = [];
   // Stripe lists a charge's refunds newest first, 20 to a page here
   mocks.list.mockImplementation(async (params: any) => {
     const from = params.starting_after
@@ -311,7 +324,7 @@ describe("cancel and refund", () => {
           cancelAppointmentId: "7",
         },
       },
-      { idempotencyKey: "cancel-refund:7:ch_fixture:0:none" }
+      { idempotencyKey: "cancel-refund:7:ch_fixture:0:10200:none" }
     );
     expect(result).toEqual({
       refundId: "re_fixture",
@@ -322,8 +335,18 @@ describe("cancel and refund", () => {
   });
 
   it("moves the key on after Stripe turned a refund down", () => {
-    expect(cancelRefundIdempotencyKey(7, "ch_1", 0, "re_failed")).toBe(
-      "cancel-refund:7:ch_1:0:re_failed"
+    expect(cancelRefundIdempotencyKey(7, "ch_1", 0, 4080, "re_failed")).toBe(
+      "cancel-refund:7:ch_1:0:4080:re_failed"
+    );
+  });
+
+  it("keys the amount too, so a share worked out again on a changed ledger is a new request", () => {
+    // same Stripe state, a different share: Stripe would refuse a reused key with another amount
+    expect(cancelRefundIdempotencyKey(7, "ch_1", 4080, 6120, null)).not.toBe(
+      cancelRefundIdempotencyKey(7, "ch_1", 4080, 6119, null)
+    );
+    expect(cancelRefundIdempotencyKey(7, "ch_1", 4080, 6120, null)).toBe(
+      "cancel-refund:7:ch_1:4080:6120:none"
     );
   });
 
@@ -386,5 +409,224 @@ describe("cancel and refund", () => {
       },
     ];
     expect(await cancelRefundSent("ch_fixture", 7)).toBeNull();
+  });
+});
+
+describe("one sitting's share of a deposit paid for several sittings", () => {
+  beforeEach(() => {
+    mocks.entry = { ...mocks.entry, artistFeeCents: 100 };
+    mocks.originals = [mocks.entry];
+  });
+
+  it("is its deposit plus its part of the booking fee, and what it takes off the payout", async () => {
+    const preview = await previewArtistRefund("artist", 1, {
+      appointmentId: 2,
+    });
+    // A$60 of A$100, so A$1.20 of the A$2 booking fee; A$0.60 of the A$1 plan fee comes back
+    expect(preview).toMatchObject({
+      amountCents: 10200,
+      shareCents: 6120,
+      share: {
+        appointmentId: 2,
+        shareCents: 6120,
+        baseCents: 6000,
+        feeCents: 120,
+        artistFeeReversalCents: 60,
+        payoutReductionCents: 5940,
+        wholeCharge: false,
+      },
+    });
+    expect(
+      (await previewArtistRefund("artist", 1, { appointmentId: 1 })).share
+    ).toMatchObject({ shareCents: 4080, baseCents: 4000, feeCents: 80 });
+  });
+
+  it("rounds the fee part to the cent", async () => {
+    mocks.items = [
+      { appointmentId: 1, depositCents: 3333 },
+      { appointmentId: 2, depositCents: 6667 },
+    ];
+    expect(
+      (await previewArtistRefund("artist", 1, { appointmentId: 1 })).shareCents
+    ).toBe(3333 + 67);
+  });
+
+  it("is capped at what is left on the charge", async () => {
+    mocks.charge = { ...mocks.charge, amount_refunded: 5000 };
+    // a dashboard refund of A$50, recorded: 4902 base (sitting 1 all, sitting 2 902) and 98 fee
+    mocks.refundRows = [
+      {
+        transactionType: "refund",
+        amountCents: -4902,
+        platformFeeCents: -98,
+        metadata: JSON.stringify({
+          allocations: [
+            { appointmentId: 1, cents: 4000 },
+            { appointmentId: 2, cents: 902 },
+          ],
+        }),
+      },
+    ];
+    const preview = await previewArtistRefund("artist", 1, {
+      appointmentId: 2,
+    });
+    expect(preview.amountCents).toBe(5200);
+    expect(preview.share).toMatchObject({
+      shareCents: 5200,
+      baseCents: 5098,
+      feeCents: 102,
+    });
+  });
+
+  it("leaves out what earlier refunds already gave back for the sitting", async () => {
+    mocks.charge = { ...mocks.charge, amount_refunded: 3060 };
+    mocks.refundRows = [
+      {
+        transactionType: "refund",
+        amountCents: -3000,
+        platformFeeCents: -60,
+        metadata: JSON.stringify({
+          allocations: [{ appointmentId: 2, cents: 3000 }],
+        }),
+      },
+    ];
+    expect(
+      (await previewArtistRefund("artist", 1, { appointmentId: 2 })).share
+    ).toMatchObject({ shareCents: 3060, baseCents: 3000 });
+    // an older refund row, spread in session order: sitting 1 had all of its A$40
+    mocks.charge = { ...mocks.charge, amount_refunded: 4000 };
+    mocks.refundRows = [
+      { transactionType: "refund", amountCents: -4000, platformFeeCents: 0, metadata: null },
+    ];
+    expect(
+      (await previewArtistRefund("artist", 1, { appointmentId: 1 })).shareCents
+    ).toBe(0);
+  });
+
+  it("refuses while a refund at Stripe is not on the ledger yet, unless asked to flag it", async () => {
+    // A$51 refunded in the Stripe dashboard; charge.refunded has not been processed
+    mocks.charge = { ...mocks.charge, amount_refunded: 5100 };
+    mocks.refundRows = [];
+    await expect(
+      previewArtistRefund("artist", 1, { appointmentId: 1 })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: REFUND_STILL_RECORDING,
+    });
+    const flagged = await previewArtistRefund("artist", 1, {
+      appointmentId: 1,
+      whenLedgerBehind: "flag",
+    });
+    expect(flagged).toMatchObject({ ledgerBehind: true, ledgerRefundedCents: 0 });
+    // once recorded, the sitting's earlier refund is left out of its share
+    mocks.refundRows = [
+      {
+        transactionType: "refund",
+        amountCents: -5000,
+        platformFeeCents: -100,
+        metadata: JSON.stringify({
+          allocations: [
+            { appointmentId: 1, cents: 4000 },
+            { appointmentId: 2, cents: 1000 },
+          ],
+        }),
+      },
+    ];
+    expect(
+      await previewArtistRefund("artist", 1, { appointmentId: 1 })
+    ).toMatchObject({ ledgerBehind: false, shareCents: 0 });
+    expect(
+      (await previewArtistRefund("artist", 1, { appointmentId: 2 })).share
+    ).toMatchObject({ shareCents: 5100, baseCents: 5000 });
+    // the whole-charge preview (Payments) never needs the ledger
+    mocks.refundRows = [];
+    expect(await previewArtistRefund("artist", 1)).toMatchObject({
+      amountCents: 5100,
+    });
+  });
+
+  it("picks a share whose cumulative split gives exactly the sitting's deposit as base", async () => {
+    mocks.entry = { ...mocks.entry, amountCents: 83669, platformFeeCents: 578, artistFeeCents: 0 };
+    mocks.originals = [mocks.entry];
+    mocks.items = [
+      { appointmentId: 1, depositCents: 19346 },
+      { appointmentId: 2, depositCents: 28469 },
+      { appointmentId: 3, depositCents: 35854 },
+    ];
+    mocks.charge = { ...mocks.charge, amount: 84247, amount_refunded: 19480 };
+    mocks.refundRows = [
+      {
+        transactionType: "refund",
+        amountCents: -19346,
+        platformFeeCents: -134,
+        metadata: JSON.stringify({ allocations: [{ appointmentId: 1, cents: 19346 }] }),
+      },
+    ];
+    const { share } = await previewArtistRefund("artist", 1, { appointmentId: 2 });
+    expect(share).toMatchObject({ shareCents: 28665, baseCents: 28469, feeCents: 196 });
+    expect(baseOfRefund(19480 + 28665, 83669, 84247) - 19346).toBe(28469);
+  });
+
+  it("is everything left when the charge paid for this sitting alone", async () => {
+    mocks.entry = { ...mocks.entry, bookingId: 7 };
+    mocks.originals = [mocks.entry];
+    mocks.charge = { ...mocks.charge, amount_refunded: 1000 };
+    expect(
+      (await previewArtistRefund("artist", 1, { appointmentId: 7 })).share
+    ).toMatchObject({ shareCents: 9200, wholeCharge: true });
+  });
+
+  it("is null for a sitting the charge did not pay for, and absent unless asked", async () => {
+    expect(
+      await previewArtistRefund("artist", 1, { appointmentId: 99 })
+    ).toMatchObject({ share: null, shareCents: null, amountCents: 10200 });
+    expect(await previewArtistRefund("artist", 1)).toMatchObject({
+      share: null,
+    });
+  });
+
+  it("writes the refund's target with its key before Stripe is asked; a throw sends nothing", async () => {
+    const order: string[] = [];
+    mocks.create.mockImplementationOnce(async () => {
+      order.push("stripe");
+      return { id: "re_s", amount: 6120, currency: "aud", status: "succeeded" };
+    });
+    await sendCancelRefund({
+      artistId: "artist",
+      ledgerId: 1,
+      appointmentId: 2,
+      preview: {
+        chargeId: "ch_fixture",
+        amountCents: 6120,
+        currency: "aud",
+        alreadyRefundedCents: 0,
+        reverseTransfer: true,
+        refundApplicationFee: true,
+      },
+      beforeSend: async key => {
+        order.push(key);
+      },
+    });
+    expect(order).toEqual(["cancel-refund:2:ch_fixture:0:6120:none", "stripe"]);
+    expect(mocks.create.mock.calls[0][0]).toMatchObject({ amount: 6120 });
+    await expect(
+      sendCancelRefund({
+        artistId: "artist",
+        ledgerId: 1,
+        appointmentId: 2,
+        preview: {
+          chargeId: "ch_fixture",
+          amountCents: 6120,
+          currency: "aud",
+          alreadyRefundedCents: 0,
+          reverseTransfer: true,
+          refundApplicationFee: true,
+        },
+        beforeSend: async () => {
+          throw new Error("write failed");
+        },
+      })
+    ).rejects.toThrow("write failed");
+    expect(mocks.create).toHaveBeenCalledTimes(1);
   });
 });

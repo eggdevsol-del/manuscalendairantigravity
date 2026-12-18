@@ -4,13 +4,19 @@ import { z } from "zod";
 import { randomBytes } from "crypto";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { getDb } from "../services/core";
+import { getDb, withDatabaseTransaction } from "../services/core";
 import * as schema from "../../drizzle/schema";
 import { eq, and, or, inArray, desc, ne } from "drizzle-orm";
 import * as pushService from "../services/pushService";
 import { getClientRelationships, shareStudio } from "../services/userService";
 import { toCounterpartIdentity } from "../services/identityService";
 import { messagingBlocked } from "../services/safety";
+import {
+  CLIENT_HOLDER_TABLES,
+  removeUnusedPlaceholderClients,
+} from "../services/appointmentService";
+import { importedEmailNoteId } from "../services/dataImport";
+import { normalPhone } from "../../shared/importData";
 
 const isArtistRole = (role: string) => role === "artist" || role === "admin";
 
@@ -82,6 +88,129 @@ export function latestProject(
     done: latest.filter(s => s.status === "completed").length,
     total: Math.max(latest.length, ...latest.map(s => s.sessionTotal ?? 0)),
   };
+}
+
+/** A name as two people would compare it: trimmed, lower case, single spaces. */
+export const normalName = (name: string) =>
+  name.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** The note text that keeps an email the client record could not carry. */
+export const keptEmailNote = (email: string) => `Email: ${email}`;
+
+/** Someone already in the artist's list who looks like the person being added. */
+export type DuplicateOf = {
+  clientId: string;
+  name: string | null;
+  conversationId: number;
+};
+type ConversationRow = typeof schema.conversations.$inferSelect;
+/** createClient's answer: the conversation with the person, as before. */
+type CreatedClient = ConversationRow & { duplicateOf?: never };
+/** createClient's answer when it found a likely twin and created nothing. */
+export type DuplicateReply = { duplicateOf: DuplicateOf } & {
+  [K in keyof ConversationRow]?: never;
+};
+
+/** Holder rows a conversation can carry that are not found by client id alone. */
+const CONVERSATION_HOLDERS = [
+  schema.messages,
+  schema.appointments,
+  schema.consultations,
+  schema.leads,
+  schema.sessionPlans,
+  schema.designBriefs,
+  schema.waitlistEntries,
+  schema.rescheduleRequests,
+] as const;
+
+const KEEPS_PEOPLE = "Tattoi keeps people with messages, bookings or payments.";
+/** How long after adding someone the artist can take it back. */
+const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+type Tx = Parameters<Parameters<typeof withDatabaseTransaction>[0]>[0];
+
+/** Serialises adding and removing people for one artist: two quick taps cannot make twins. */
+async function lockArtist(tx: Tx, artistId: string) {
+  const [artist] = await tx
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .where(eq(schema.users.id, artistId))
+    .for("update");
+  if (!artist) throw new TRPCError({ code: "FORBIDDEN" });
+}
+
+/**
+ * The first of the artist's own people who matches: the same email (already this artist's client),
+ * the same name, or the same phone. A phone only counts for people the artist really works with, so
+ * a number held by someone who is only a conversation row is never confirmed. Nobody outside the
+ * artist's own conversations is ever looked at.
+ */
+async function findDuplicate(
+  tx: Tx,
+  artistId: string,
+  wanted: { name: string; phone: string | null; sameEmail: string[] }
+): Promise<DuplicateOf | null> {
+  const threads: { id: number; clientId: string | null }[] = await tx
+    .select({
+      id: schema.conversations.id,
+      clientId: schema.conversations.clientId,
+    })
+    .from(schema.conversations)
+    .where(eq(schema.conversations.artistId, artistId));
+  const threadOf = new Map<string, number>();
+  for (const t of threads)
+    if (t.clientId && t.clientId !== artistId) {
+      const known = threadOf.get(t.clientId);
+      if (known === undefined || t.id < known) threadOf.set(t.clientId, t.id);
+    }
+  const ids = Array.from(threadOf.keys());
+  if (ids.length === 0) return null;
+  const people: {
+    id: string;
+    name: string | null;
+    phone: string | null;
+    role: string;
+  }[] = [];
+  for (let i = 0; i < ids.length; i += 500)
+    people.push(
+      ...(await tx
+        .select({
+          id: schema.users.id,
+          name: schema.users.name,
+          phone: schema.users.phone,
+          role: schema.users.role,
+        })
+        .from(schema.users)
+        .where(inArray(schema.users.id, ids.slice(i, i + 500))))
+    );
+  const clients = people.filter(p => p.role === "client");
+  const name = normalName(wanted.name);
+  const phone = wanted.phone ? normalPhone(wanted.phone) : "";
+  let match =
+    clients.find(p => wanted.sameEmail.includes(p.id)) ??
+    clients.find(p => p.name && normalName(p.name) === name);
+  if (!match && phone.replace(/\D/g, "").length >= 6) {
+    // Only people with this very number are asked about, so the artist's lock is never held
+    // through a relationship lookup over their whole list.
+    const samePhone = clients.filter(
+      p => !!p.phone && normalPhone(p.phone.trim()) === phone
+    );
+    if (samePhone.length > 0) {
+      const { related } = await getClientRelationships(
+        tx,
+        artistId,
+        samePhone.map(p => p.id)
+      );
+      match = samePhone.find(p => related.has(p.id));
+    }
+  }
+  return match
+    ? {
+        clientId: match.id,
+        name: match.name,
+        conversationId: threadOf.get(match.id)!,
+      }
+    : null;
 }
 
 export const conversationsRouter = router({
@@ -484,6 +613,31 @@ export const conversationsRouter = router({
         );
       }
 
+      // The artist's own tags on each person. They can be health facts, so
+      // they are read for this artist only and never sent to clients.
+      const tagsOf = new Map<string, string[]>();
+      try {
+        const tagRows: { clientId: string; tag: string }[] = await database
+          .select({
+            clientId: schema.clientTags.clientId,
+            tag: schema.clientTags.tag,
+          })
+          .from(schema.clientTags)
+          .where(
+            and(
+              eq(schema.clientTags.artistId, ctx.user.id),
+              inArray(schema.clientTags.clientId, clientIds)
+            )
+          );
+        for (const row of tagRows) {
+          const list = tagsOf.get(row.clientId);
+          if (list) list.push(row.tag);
+          else tagsOf.set(row.clientId, [row.tag]);
+        }
+      } catch (error) {
+        console.error("[getClients] Client tags not read:", error);
+      }
+
       // When each person first started a conversation with this artist.
       const addedAt = new Map<string, number>();
       for (const c of convos) {
@@ -598,6 +752,9 @@ export const conversationsRouter = router({
             project: latestProject(clientAppts),
             quoteSent: quoteSent.has(clientId),
             onWaitlist: onWaitlist.has(clientId),
+            tags: (tagsOf.get(clientId) ?? []).sort((a, b) =>
+              a.localeCompare(b)
+            ),
           };
         })
       );
@@ -697,67 +854,248 @@ export const conversationsRouter = router({
   createClient: protectedProcedure
     .input(
       z.object({
-        name: z.string(),
-        email: z.string().email().optional().nullable(),
-        phone: z.string().optional().nullable(),
+        name: z.string().trim().min(1, "Add a name").max(120),
+        email: z
+          .string()
+          .trim()
+          .toLowerCase()
+          .max(320)
+          .nullish()
+          .transform(value => value || null)
+          .pipe(z.string().email("Check the email address").nullable()),
+        phone: z
+          .string()
+          .trim()
+          .max(20)
+          .nullish()
+          .transform(value => value || null),
+        /** Look for this person among the artist's own people first. Off for older screens. */
+        checkDuplicates: z.boolean().default(false),
+        /** The artist saw the likely twin and wants a separate record anyway. */
+        allowDuplicate: z.boolean().default(false),
       })
     )
+    .mutation(
+      async ({ input, ctx }): Promise<CreatedClient | DuplicateReply> => {
+        if (ctx.user.role !== "artist" && ctx.user.role !== "admin") {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Only artists can create clients",
+          });
+        }
+        const artistId = ctx.user.id;
+
+        return withDatabaseTransaction(async tx => {
+          await lockArtist(tx, artistId);
+
+          // An email the artist types proves nothing about the account behind
+          // it, so an existing account is only reused when it is already this
+          // artist's client.
+          const matches: { id: string }[] = input.email
+            ? await tx
+                .select({ id: schema.users.id })
+                .from(schema.users)
+                .where(eq(schema.users.email, input.email))
+                .limit(20)
+            : [];
+          const { related } = await getClientRelationships(
+            tx,
+            artistId,
+            matches.map(m => m.id)
+          );
+          const known = matches.find(m => related.has(m.id));
+
+          // The artist's own note that keeps this address on a record that
+          // could not carry it (an earlier add or an import).
+          const noteId = input.email
+            ? importedEmailNoteId(artistId, input.email)
+            : null;
+          const [keptNote] = noteId
+            ? await tx
+                .select({ clientId: schema.clientNotes.clientId })
+                .from(schema.clientNotes)
+                .where(
+                  and(
+                    eq(schema.clientNotes.id, noteId),
+                    eq(schema.clientNotes.artistId, artistId)
+                  )
+                )
+                .limit(1)
+            : [];
+
+          if (input.checkDuplicates && !input.allowDuplicate) {
+            const duplicateOf = await findDuplicate(tx, artistId, {
+              name: input.name,
+              phone: input.phone,
+              sameEmail: [known?.id, keptNote?.clientId].filter(
+                (id): id is string => !!id
+              ),
+            });
+            if (duplicateOf) return { duplicateOf } as DuplicateReply;
+          }
+
+          let clientId: string;
+          if (known && !input.allowDuplicate) {
+            clientId = known.id;
+          } else {
+            clientId = `client_${Date.now()}_${randomBytes(6).toString("hex")}`;
+            const emailTaken = matches.length > 0;
+            await tx.insert(schema.users).values({
+              id: clientId,
+              name: input.name,
+              // Sign-in finds accounts by email, so a second record must not
+              // carry an email that already belongs to someone.
+              email: emailTaken ? null : input.email,
+              phone: input.phone,
+              role: "client",
+              hasCompletedOnboarding: 1,
+            });
+            // The address the artist typed is kept as their own note instead.
+            // Nothing in the answer says whether an account held it: the new
+            // record looks the same either way.
+            if (emailTaken && input.email && noteId)
+              await tx.insert(schema.clientNotes).values({
+                // One note per artist and address marks the record a later
+                // import finds; a deliberate twin gets its own.
+                id: keptNote
+                  ? importedEmailNoteId(artistId, `${input.email}\n${clientId}`)
+                  : noteId,
+                artistId,
+                clientId,
+                note: keptEmailNote(input.email),
+              });
+          }
+
+          const [existing] = await tx
+            .select()
+            .from(schema.conversations)
+            .where(
+              and(
+                eq(schema.conversations.artistId, artistId),
+                eq(schema.conversations.clientId, clientId)
+              )
+            )
+            .limit(1);
+          if (existing) return existing;
+          const [created] = await tx
+            .insert(schema.conversations)
+            .values({ artistId, clientId });
+          const [conversation] = await tx
+            .select()
+            .from(schema.conversations)
+            .where(eq(schema.conversations.id, Number(created.insertId)))
+            .limit(1);
+          if (!conversation)
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "We couldn't add this person. Try again.",
+            });
+          return conversation;
+        });
+      }
+    ),
+
+  /**
+   * Undo for "Add someone": removes a person the artist added by hand moments ago, before anything
+   * happened with them. Only a never-signed-in record made by this artist in the last 24 hours, with
+   * no messages, bookings, requests or payments anywhere, and no other artist's conversation, can
+   * go. Everything is checked again under the artist's lock, and the users row is removed only by
+   * removeUnusedPlaceholderClients, which checks the holders once more.
+   */
+  removeClient: protectedProcedure
+    .input(z.object({ clientId: z.string().min(1).max(64) }))
     .mutation(async ({ input, ctx }) => {
-      if (ctx.user.role !== "artist" && ctx.user.role !== "admin") {
+      if (!isArtistRole(ctx.user.role))
         throw new TRPCError({
           code: "FORBIDDEN",
-          message: "Only artists can create clients",
+          message: "Only artists can remove people from their list.",
         });
-      }
-
-      const database = await getDb();
-      if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
-
-      // An email the artist types proves nothing about the account behind
-      // it, so an existing account is only reused when it is already this
-      // artist's client.
-      const matches: { id: string }[] = input.email
-        ? await database
-            .select({ id: schema.users.id })
-            .from(schema.users)
-            .where(eq(schema.users.email, input.email))
-            .limit(20)
-        : [];
-      const { related } = await getClientRelationships(
-        database,
-        ctx.user.id,
-        matches.map(m => m.id)
-      );
-      const known = matches.find(m => related.has(m.id));
-
-      let clientId: string;
-
-      if (known) {
-        clientId = known.id;
-      } else {
-        clientId = `client_${Date.now()}_${randomBytes(6).toString("hex")}`;
-        await db.createUser({
-          id: clientId,
-          name: input.name,
-          // Sign-in finds accounts by email, so a second record must not
-          // carry an email that already belongs to someone.
-          email: matches.length > 0 ? null : input.email,
-          phone: input.phone,
-          role: "client",
-          hasCompletedOnboarding: 1 as any, // TinyInt fix?
+      const artistId = ctx.user.id;
+      const { clientId } = input;
+      const gone = () =>
+        new TRPCError({
+          code: "NOT_FOUND",
+          message: "This person can't be removed from here.",
         });
-      }
+      // Added by hand only: imported records and real accounts never go this way.
+      if (!clientId.startsWith("client_")) throw gone();
 
-      // Create/Get conversation
-      let conversation = await db.getConversation(ctx.user.id, clientId);
-      if (!conversation) {
-        conversation = await db.createConversation({
-          artistId: ctx.user.id,
-          clientId: clientId,
-        });
-      }
+      return withDatabaseTransaction(async tx => {
+        await lockArtist(tx, artistId);
+        const [person] = await tx
+          .select({
+            id: schema.users.id,
+            role: schema.users.role,
+            password: schema.users.password,
+            clerkId: schema.users.clerkId,
+            googleSub: schema.users.googleSub,
+            loginMethod: schema.users.loginMethod,
+            createdAt: schema.users.createdAt,
+          })
+          .from(schema.users)
+          .where(eq(schema.users.id, clientId))
+          .for("update");
+        const createdAt = utcMs(person?.createdAt);
+        if (
+          !person ||
+          person.role !== "client" ||
+          person.password != null ||
+          person.clerkId != null ||
+          person.googleSub != null ||
+          person.loginMethod != null ||
+          !Number.isFinite(createdAt) ||
+          Date.now() - createdAt > UNDO_WINDOW_MS
+        )
+          throw gone();
 
-      return conversation;
+        const threads: { id: number; artistId: string }[] = await tx
+          .select({
+            id: schema.conversations.id,
+            artistId: schema.conversations.artistId,
+          })
+          .from(schema.conversations)
+          .where(eq(schema.conversations.clientId, clientId));
+        if (threads.length === 0 || threads.some(t => t.artistId !== artistId))
+          throw gone();
+        const threadIds = threads.map(t => t.id);
+
+        const refuse = () =>
+          new TRPCError({ code: "CONFLICT", message: KEEPS_PEOPLE });
+        for (const table of CONVERSATION_HOLDERS) {
+          const [row] = await tx
+            .select({ id: table.id })
+            .from(table as typeof schema.messages)
+            .where(inArray(table.conversationId, threadIds))
+            .limit(1);
+          if (row) throw refuse();
+        }
+        for (const table of CLIENT_HOLDER_TABLES) {
+          const [row] = await tx
+            .select({ clientId: table.clientId })
+            .from(table as typeof schema.appointments)
+            .where(eq(table.clientId, clientId))
+            .limit(1);
+          if (row) throw refuse();
+        }
+
+        const mine = <
+          T extends typeof schema.clientNotes | typeof schema.clientTags,
+        >(
+          table: T
+        ) => and(eq(table.artistId, artistId), eq(table.clientId, clientId));
+        await tx.delete(schema.clientNotes).where(mine(schema.clientNotes));
+        await tx.delete(schema.clientTags).where(mine(schema.clientTags));
+        await tx
+          .delete(schema.conversations)
+          .where(
+            and(
+              inArray(schema.conversations.id, threadIds),
+              eq(schema.conversations.artistId, artistId)
+            )
+          );
+        await removeUnusedPlaceholderClients(tx, [clientId]);
+        return { removed: true as const };
+      });
     }),
 
   deleteAllClientsForArtist: protectedProcedure.mutation(async ({ ctx }) => {

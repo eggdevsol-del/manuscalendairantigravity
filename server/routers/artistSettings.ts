@@ -91,6 +91,9 @@ export const artistSettingsRouter = router({
           quoteHoldHours: null,
           remindQuote: 0,
           publicOpenings: 0,
+          remindForms: 0,
+          remindAftercare: 0,
+          reminderHour: 7,
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -182,6 +185,17 @@ export const artistSettingsRouter = router({
         remindQuote: z.boolean().optional(),
         /** Show the next openings and pick-a-time on the public page (off by default). */
         publicOpenings: z.boolean().optional(),
+        /** Remind clients with unsigned forms the day before their sitting (off by default). */
+        remindForms: z.boolean().optional(),
+        /** Send the client a check-in as each aftercare phase begins (off by default). */
+        remindAftercare: z.boolean().optional(),
+        /** The local hour, on each sitting's clock, the morning reminders go out from (default 7). */
+        reminderHour: z
+          .number()
+          .int("Choose a whole hour.")
+          .min(0, "Choose an hour from 0 to 23.")
+          .max(23, "Choose an hour from 0 to 23.")
+          .optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -268,6 +282,18 @@ export const artistSettingsRouter = router({
         publicOpenings:
           input.publicOpenings !== undefined
             ? input.publicOpenings
+              ? 1
+              : 0
+            : undefined,
+        remindForms:
+          input.remindForms !== undefined
+            ? input.remindForms
+              ? 1
+              : 0
+            : undefined,
+        remindAftercare:
+          input.remindAftercare !== undefined
+            ? input.remindAftercare
               ? 1
               : 0
             : undefined,

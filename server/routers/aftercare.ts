@@ -4,6 +4,7 @@ import { protectedProcedure, artistProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { eq, and } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
+import { toInstant } from "../services/notify";
 
 export const aftercareRouter = router({
   /**
@@ -178,8 +179,9 @@ export const aftercareRouter = router({
 
       if (!template) return null;
 
-      // Calculate day count
-      const completedDate = new Date(
+      // Calculate day count. Database times carry no zone and are UTC (toInstant), so the count is
+      // the same on any server, and matches the aftercare check-ins (reminderJobs.ts healingDay).
+      const completedDate = toInstant(
         appointment.completedAt ||
           appointment.actualEndTime ||
           appointment.endTime

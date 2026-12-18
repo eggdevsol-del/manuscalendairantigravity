@@ -328,6 +328,85 @@ try {
   for (const column of ["slug", "userId", "retiredAt"])
     if (!(await columnExists("artist_slug_history", column)))
       throw new Error(`artist_slug_history.${column} is missing after the batch 4 migration.`);
+  // Server batch 5, in deploy order: server/migrations/20261219-refund-targets.sql (the sitting a
+  // cancel-and-refund was for), 20261219-reminders.sql (reminder switches that default to today's
+  // behaviour, a balance link's retry wait and one row per aftercare check-in sent) and
+  // 20261219-client-tags.sql (artist-private tags on a client card). Additive: defaulted or
+  // nullable columns and three new empty tables, each table, column and index added only when
+  // missing. No records are changed.
+  await db.query(`CREATE TABLE IF NOT EXISTS refund_targets (
+ id int AUTO_INCREMENT NOT NULL,
+ chargeId varchar(255) NOT NULL,
+ idempotencyKey varchar(255) NOT NULL,
+ stripeRefundId varchar(255) NULL,
+ appointmentId int NOT NULL,
+ amountCents int NOT NULL,
+ appliedCents int NOT NULL DEFAULT 0,
+ createdAt timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (id),
+ UNIQUE KEY refund_target_key (idempotencyKey),
+ INDEX refund_target_charge (chargeId)
+ )`);
+  const batchFiveColumns = [
+    ["artistSettings", "remindForms", "TINYINT NOT NULL DEFAULT 0"],
+    ["artistSettings", "remindAftercare", "TINYINT NOT NULL DEFAULT 0"],
+    ["artistSettings", "reminderHour", "TINYINT NOT NULL DEFAULT 7"],
+    ["appointments", "balanceReminderRetryAt", "DATETIME NULL"],
+  ];
+  for (const [table, column, definition] of batchFiveColumns) {
+    if (!(await columnExists(table, column)))
+      await db.query(
+        `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`
+      );
+  }
+  await db.query(`CREATE TABLE IF NOT EXISTS aftercare_reminders (
+ id int AUTO_INCREMENT NOT NULL,
+ appointmentId int NOT NULL,
+ phaseId int NOT NULL,
+ sentAt datetime NOT NULL,
+ PRIMARY KEY (id),
+ UNIQUE KEY aftercare_reminder_once (appointmentId, phaseId)
+ )`);
+  await db.query(`CREATE TABLE IF NOT EXISTS client_tags (
+ id int AUTO_INCREMENT NOT NULL,
+ artist_id varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ client_id varchar(64) CHARACTER SET ${cs} COLLATE ${co} NOT NULL,
+ tag varchar(40) NOT NULL,
+ created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (id),
+ UNIQUE KEY client_tags_unique (artist_id, client_id, tag),
+ KEY client_tags_artist_tag (artist_id, tag),
+ CONSTRAINT client_tags_artist_fk FOREIGN KEY (artist_id) REFERENCES users (id) ON DELETE CASCADE,
+ CONSTRAINT client_tags_client_fk FOREIGN KEY (client_id) REFERENCES users (id) ON DELETE CASCADE
+ )`);
+  // A table made by hand before this step may lack a key: each is added only when absent. The
+  // unique keys are what stop a refund target, a check-in or a tag being written twice.
+  const batchFiveIndexes = [
+    ["refund_targets", "refund_target_key", "UNIQUE INDEX", "(idempotencyKey)"],
+    ["refund_targets", "refund_target_charge", "INDEX", "(chargeId)"],
+    ["aftercare_reminders", "aftercare_reminder_once", "UNIQUE INDEX", "(appointmentId, phaseId)"],
+    ["client_tags", "client_tags_unique", "UNIQUE INDEX", "(artist_id, client_id, tag)"],
+    ["client_tags", "client_tags_artist_tag", "INDEX", "(artist_id, tag)"],
+  ];
+  for (const [table, index, kind, columns] of batchFiveIndexes) {
+    if (!(await indexExists(table, index)))
+      await db.query(`ALTER TABLE \`${table}\` ADD ${kind} \`${index}\` ${columns}`);
+  }
+  const batchFiveTables = {
+    refund_targets: ["id", "chargeId", "idempotencyKey", "stripeRefundId", "appointmentId", "amountCents", "appliedCents", "createdAt"],
+    aftercare_reminders: ["id", "appointmentId", "phaseId", "sentAt"],
+    client_tags: ["id", "artist_id", "client_id", "tag", "created_at"],
+  };
+  for (const [table, column] of batchFiveColumns)
+    if (!(await columnExists(table, column)))
+      throw new Error(`${table}.${column} is missing after the batch 5 migration.`);
+  for (const [table, names] of Object.entries(batchFiveTables))
+    for (const column of names)
+      if (!(await columnExists(table, column)))
+        throw new Error(`${table}.${column} is missing after the batch 5 migration.`);
+  for (const [table, index] of batchFiveIndexes)
+    if (!(await indexExists(table, index)))
+      throw new Error(`${table}.${index} is missing after the batch 5 migration.`);
   const [reportTables] = await db.query(
     "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('user_reports','user_blocks')"
   );

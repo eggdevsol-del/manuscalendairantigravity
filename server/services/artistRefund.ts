@@ -7,6 +7,11 @@ import {
   sessionPlanItems,
   supplierOrders,
 } from "../../drizzle/schema";
+import {
+  sittingRefundShare,
+  sittingRefundsSoFar,
+  type SittingRefundShare,
+} from "../domain/refunds";
 import { getDb } from "./core";
 import type { NotifyDb } from "./notify";
 import { stripe } from "./stripe";
@@ -57,16 +62,43 @@ export function artistRefundIdempotencyKey(
   return `artist-refund:${chargeId}:${alreadyRefundedCents}:${lastUnsuccessfulRefundId || "none"}`;
 }
 
+export interface RefundPreviewOptions {
+  /** Also work out this sitting's share of the charge (Cancel and refund of one sitting). */
+  appointmentId?: number;
+  /** Read inside a transaction (a cancel with refund reads under the sitting's lock). */
+  handle?: NotifyDb;
+  /**
+   * While a refund of a deposit paid for several sittings is at Stripe but not yet on the ledger, the
+   * share cannot be worked out. "refuse" (the default) refuses (CONFLICT, REFUND_STILL_RECORDING);
+   * "flag" returns the preview with ledgerBehind set, for a cancel that first looks for its own refund.
+   */
+  whenLedgerBehind?: "refuse" | "flag";
+}
+
+export const REFUND_STILL_RECORDING =
+  "A refund on this payment is still being recorded. Try again in a minute.";
+
+/** One sitting's share of the charge, for Cancel and refund. */
+export interface SittingSharePreview extends SittingRefundShare {
+  appointmentId: number;
+}
+
 /**
- * Preview the whole original charge, including its fee and every bundled session. Pass `handle` to read
- * inside a transaction (a cancel with refund reads under the sitting's lock).
+ * Preview the whole original charge, including its fee and every bundled session. With `appointmentId`,
+ * also the share of that sitting (`share`, `shareCents`): its deposit not yet refunded plus its part of
+ * the booking fee, capped at what is left; null when the charge did not pay for that sitting. Pass
+ * `handle` (or `{ handle }`) to read inside a transaction.
  */
 export async function previewArtistRefund(
   artistId: string,
   ledgerId: number,
-  handle?: NotifyDb
+  options?: NotifyDb | RefundPreviewOptions
 ) {
-  const db = handle ?? (await getDb());
+  const opts: RefundPreviewOptions =
+    options && ("query" in options || "select" in options)
+      ? { handle: options as NotifyDb }
+      : ((options as RefundPreviewOptions | undefined) ?? {});
+  const db = opts.handle ?? (await getDb());
   if (!db) throw new Error("Database connection failed");
   const entry = await db.query.paymentLedger.findFirst({
     where: and(
@@ -184,10 +216,74 @@ export async function previewArtistRefund(
       message:
         "This deposit’s appointment records need reconciliation before a refund.",
     });
+  const sittings: { id: number; weight: number }[] = entry.bookingId
+    ? [{ id: entry.bookingId, weight: entry.amountCents }]
+    : items
+        .filter(item => typeof item.appointmentId === "number")
+        .map(item => ({ id: item.appointmentId!, weight: item.depositCents }));
+  let share: SittingSharePreview | null = null;
+  let ledgerBehind = false;
+  let ledgerRefundedCents: number | null = null;
+  const sittingAt =
+    opts.appointmentId === undefined
+      ? -1
+      : sittings.findIndex(s => s.id === opts.appointmentId);
+  if (sittingAt >= 0) {
+    // what earlier refunds already gave back for each sitting (the ledger's refund rows of this payment)
+    const refunds = (
+      await db.query.paymentLedger.findMany({
+        where: and(
+          or(
+            eq(paymentLedger.stripePaymentId, paymentId),
+            eq(paymentLedger.stripePaymentId, chargeId)
+          ),
+          eq(paymentLedger.transactionType, "refund")
+        ),
+      })
+    ).filter(row => row.transactionType === "refund");
+    const onlySitting = new Set(sittings.map(s => s.id)).size === 1;
+    // The ledger's refund rows are written by charge.refunded only. Until they hold everything Stripe
+    // has refunded, a sitting's earlier refunds may be missing from them: no share is worked out then
+    // (a charge that paid for one sitting refunds what is left at Stripe, so it needs no ledger).
+    const recordedCents = refunds.reduce(
+      (sum, row) => sum - row.amountCents - (row.platformFeeCents || 0),
+      0
+    );
+    ledgerRefundedCents = recordedCents;
+    ledgerBehind =
+      !onlySitting &&
+      charge.amount_refunded < charge.amount &&
+      recordedCents !== charge.amount_refunded;
+    if (ledgerBehind && opts.whenLedgerBehind !== "flag")
+      throw new TRPCError({ code: "CONFLICT", message: REFUND_STILL_RECORDING });
+    const soFar = sittingRefundsSoFar(refunds, sittings);
+    share = {
+      appointmentId: sittings[sittingAt].id,
+      ...sittingRefundShare({
+        depositCents: sittings[sittingAt].weight,
+        depositTotalCents: entry.amountCents,
+        chargeAmountCents: charge.amount,
+        artistFeeCents: entry.artistFeeCents || 0,
+        alreadyRefundedBaseCents: soFar[sittingAt],
+        recordedBaseCents: refunds.reduce((sum, row) => sum - row.amountCents, 0),
+        chargeRefundedCents: charge.amount_refunded,
+        onlySitting,
+      }),
+    };
+  }
   return {
     chargeId,
     paymentId,
     amountCents: charge.amount - charge.amount_refunded,
+    /** The asked sitting's share (Cancel and refund sends exactly this), or null. */
+    shareCents: share?.shareCents ?? null,
+    share,
+    /** A refund is at Stripe but not yet on the ledger (only with whenLedgerBehind "flag"). */
+    ledgerBehind,
+    /** What the ledger's refund rows have recorded of the charge (base and fee), when a share was asked. */
+    ledgerRefundedCents,
+    /** The charge's base amount (every sitting's deposit), before the booking fee. */
+    baseAmountCents: entry.amountCents,
     currency: charge.currency,
     alreadyRefundedCents: charge.amount_refunded,
     sessionCount: entry.bookingId ? 1 : items.length,
@@ -285,15 +381,18 @@ export async function cancelRefundSent(
   }
 }
 
-/** One key per sitting, charge and state: a repeated send makes one refund; a refund Stripe turned
- *  down moves the key on, so trying again really sends. */
+/** One key per sitting, charge, state and amount: a repeated send makes one refund; a refund Stripe
+ *  turned down moves the key on, so trying again really sends. */
 export function cancelRefundIdempotencyKey(
   appointmentId: number,
   chargeId: string,
   alreadyRefundedCents: number,
+  amountCents: number,
   lastUnsuccessfulRefundId: string | null
 ): string {
-  return `cancel-refund:${appointmentId}:${chargeId}:${alreadyRefundedCents}:${lastUnsuccessfulRefundId || "none"}`;
+  // the amount too: a share depends on the ledger as well as on Stripe, and a key Stripe saw with
+  // another amount would be refused for a day
+  return `cancel-refund:${appointmentId}:${chargeId}:${alreadyRefundedCents}:${amountCents}:${lastUnsuccessfulRefundId || "none"}`;
 }
 
 export const CANCEL_REFUND_NOT_SENT =
@@ -311,7 +410,7 @@ export interface CancelRefundResult {
 
 /**
  * Sends the refund of a cancel, the last step of its transaction: checks again that no refund is on its
- * way, then asks Stripe for the whole refundable amount with a key tied to this sitting. A Stripe fault
+ * way, then asks Stripe for preview.amountCents (the sitting's share) with a key tied to this sitting. A Stripe fault
  * throws (CONFLICT), so the cancel rolls back; when the fault came after Stripe made the refund, the
  * refund is found by its metadata and counted as sent instead. The charge.refunded webhook writes the
  * ledger and the paid amounts, as for every refund.
@@ -328,11 +427,22 @@ export async function sendCancelRefund(input: {
     reverseTransfer: boolean;
     refundApplicationFee: boolean;
   };
+  /** Runs with the refund's idempotency key just before Stripe is asked (the cancel writes the
+   *  refund's target sitting here, in its transaction). Throwing sends nothing. */
+  beforeSend?: (idempotencyKey: string) => Promise<void>;
 }): Promise<CancelRefundResult> {
   const { preview } = input;
   const { lastUnsuccessfulRefundId } = await assertNoRefundInFlight(
     preview.chargeId
   );
+  const idempotencyKey = cancelRefundIdempotencyKey(
+    input.appointmentId,
+    preview.chargeId,
+    preview.alreadyRefundedCents,
+    preview.amountCents,
+    lastUnsuccessfulRefundId
+  );
+  if (input.beforeSend) await input.beforeSend(idempotencyKey);
   let refund: ChargeRefund;
   try {
     refund = (await stripe.refunds.create(
@@ -349,14 +459,7 @@ export async function sendCancelRefund(input: {
           cancelAppointmentId: String(input.appointmentId),
         },
       },
-      {
-        idempotencyKey: cancelRefundIdempotencyKey(
-          input.appointmentId,
-          preview.chargeId,
-          preview.alreadyRefundedCents,
-          lastUnsuccessfulRefundId
-        ),
-      }
+      { idempotencyKey }
     )) as ChargeRefund;
   } catch (error) {
     // the answer may have been lost after Stripe made the refund: look before saying nothing was sent

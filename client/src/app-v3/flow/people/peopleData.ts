@@ -41,6 +41,8 @@ export interface PersonInput {
   quoteSent?: boolean | null;
   /** Waiting for an earlier time, or offered one. */
   onWaitlist?: boolean | null;
+  /** The artist's own tags on them (only the artist sees these). */
+  tags?: string[] | null;
 }
 
 export interface Project {
@@ -78,6 +80,8 @@ export interface PersonSummary {
   onWaitlist: boolean;
   /** When they first wrote to the artist, in ms; null when not known. */
   addedAt: number | null;
+  /** The artist's own tags on them. */
+  tags: string[];
   /** Why they are due back, when they are. */
   reason: string | null;
 }
@@ -222,6 +226,7 @@ export function summarise(
     quoteSent: !!person.quoteSent,
     onWaitlist: !!person.onWaitlist,
     addedAt: timeOf(person.addedAt),
+    tags: (person.tags ?? []).filter(t => typeof t === "string" && t.trim()),
     reason,
   };
 }
@@ -286,15 +291,57 @@ export function readPeople(
   return { groups, byId, bookedCount, groupOf };
 }
 
-/** Name search. Contact details are never searched: the server may hold them back. */
+/**
+ * Search by name or by one of the artist's own tags ("latex" finds everyone tagged Latex allergy).
+ * Contact details are never searched: the server may hold them back.
+ */
 export function searchPeople(people: People, query: string) {
   const q = normName(query);
   if (!q) return [];
   const found: { person: PersonSummary; group: GroupKey }[] = [];
   for (const { key } of GROUPS)
     for (const person of people.groups[key])
-      if (normName(person.name).includes(q)) found.push({ person, group: key });
+      if (
+        normName(person.name).includes(q) ||
+        person.tags.some(tag => normName(tag).includes(q))
+      )
+        found.push({ person, group: key });
   return found;
+}
+
+/* ---------------------------------------------------------------- tags */
+/** The tags offered on every card. Each is a quiet chip the artist turns on; only they see it. */
+export const TAG_SUGGESTIONS = [
+  "Latex allergy",
+  "Blood thinners",
+  "Faints",
+  "Sensitive skin",
+  "Prefers quiet",
+] as const;
+
+/** The longest tag the server keeps. */
+export const TAG_MAX = 40;
+
+/** A tag as it is stored: trimmed, single spaces. */
+export const cleanTag = (text: string) => text.trim().replace(/\s+/g, " ");
+
+/** The same tag in another case is the same tag. */
+export const sameTag = (a: string, b: string) => normName(a) === normName(b);
+
+/**
+ * The chips a card shows: the suggestions, then the artist's own tags in the order they came, each
+ * once and marked on when the person has it.
+ */
+export function tagChoices(
+  tags: readonly string[]
+): { tag: string; on: boolean; own: boolean }[] {
+  const out: { tag: string; on: boolean; own: boolean }[] = TAG_SUGGESTIONS.map(
+    tag => ({ tag, on: tags.some(t => sameTag(t, tag)), own: false })
+  );
+  for (const tag of tags)
+    if (!out.some(c => sameTag(c.tag, tag)))
+      out.push({ tag, on: true, own: true });
+  return out;
 }
 
 /** "Half sleeve, 1 of 4 sittings done"; one sitting: "Rose, done" or just its name. */

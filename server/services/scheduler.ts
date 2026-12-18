@@ -2,19 +2,22 @@
  * Scheduled work: one tick every five minutes runs the registered steps.
  *
  * Each step says how often it runs (everyMinutes) and does its own claiming in the database (a row
- * lock with SKIP LOCKED, or a conditional UPDATE checked by affectedRows), so two server instances or a
- * restart never do the same work twice. Each step runs in its own try/catch: one failing never stops
- * the others. A tick that is still running when the next is due is not overlapped.
+ * lock with SKIP LOCKED, a conditional UPDATE checked by affectedRows, or an INSERT IGNORE on a unique
+ * key), so two server instances or a restart never do the same work twice. Each step runs in its own
+ * try/catch: one failing never stops the others. A tick that is still running when the next is due is
+ * not overlapped.
  *
  * To add a step, export a SchedulerStep from its own file and add it to STEPS.
  *
- * The balance reminder still uses its once-a-day guard in memory (UTC hour BALANCE_REMINDER_HOUR,
- * default 21 = 7 am AEST), exactly as before, until it claims its sittings in the database.
+ * The balance reminder claims each sitting in the database (appointments.reminderSent) and goes out
+ * from each artist's reminder hour on the sitting's own clock, so it runs on every tick like the rest.
  */
 import { sendMorningBalanceReminders } from "./balanceReminder";
 import { expireLapsedPaymentRequests } from "./paymentRequestClose";
 import { lapseQuotes, nudgeQuotes } from "./quoteLapse";
 import { expireOffersStep } from "./offerExpiry";
+import { expireMoveRequestsStep } from "./moveRequestExpiry";
+import { aftercareCheckInsStep, formsDayBeforeStep } from "./reminderJobs";
 
 export type SchedulerStep = {
   /** For the log. Unique. */
@@ -27,41 +30,14 @@ export type SchedulerStep = {
 /** One tick every five minutes. */
 export const TICK_MS = 5 * 60 * 1000;
 
-/** Target UTC hour for balance reminders (default: 21 = 7am AEST) */
-const REMINDER_HOUR = parseInt(process.env.BALANCE_REMINDER_HOUR || "21", 10);
-/** After a failed balance run, wait this long before trying again (the hourly retry of before). */
-const BALANCE_RETRY_MS = 60 * 60 * 1000;
-
-/** The balance reminder's once-a-day guard, as before: kept in memory. */
-const balanceGuard = {
-  lastRunDate: null as string | null,
-  retryAt: 0,
-};
-
-/** Morning balance reminders, once a day at or after REMINDER_HOUR (UTC). */
+/**
+ * Morning balance links. Every tick: the service sends only what is due (the sitting's date has come on
+ * its own clock and the artist's hour is reached) and claims each sitting before sending it.
+ */
 export const balanceReminderStep: SchedulerStep = {
   name: "balance reminders",
   everyMinutes: 5,
-  run: async now => {
-    const today = now.toISOString().slice(0, 10); // YYYY-MM-DD
-    if (now.getUTCHours() < REMINDER_HOUR) return;
-    if (balanceGuard.lastRunDate === today || +now < balanceGuard.retryAt)
-      return;
-    balanceGuard.lastRunDate = today;
-    console.log(`[Scheduler] Triggering balance reminders for ${today}...`);
-    try {
-      const results = await sendMorningBalanceReminders();
-      console.log(
-        `[Scheduler] Balance reminders complete: ${results.length} processed, ` +
-          `${results.filter(r => r.sent).length} sent`
-      );
-    } catch (error) {
-      // try again in an hour
-      balanceGuard.lastRunDate = null;
-      balanceGuard.retryAt = +now + BALANCE_RETRY_MS;
-      throw error;
-    }
-  },
+  run: now => sendMorningBalanceReminders(now),
 };
 
 export const lapseQuotesStep: SchedulerStep = {
@@ -89,6 +65,9 @@ export const STEPS: SchedulerStep[] = [
   nudgeQuotesStep,
   paymentLinksStep,
   expireOffersStep,
+  expireMoveRequestsStep,
+  formsDayBeforeStep,
+  aftercareCheckInsStep,
 ];
 
 /** When each step last started, by name. */
@@ -139,11 +118,9 @@ export async function runTick(
   return report;
 }
 
-/** Forgets every step's last run and the balance guard. For tests. */
+/** Forgets every step's last run. For tests. */
 export function resetScheduler() {
   lastStarted.clear();
-  balanceGuard.lastRunDate = null;
-  balanceGuard.retryAt = 0;
   ticking = false;
 }
 
@@ -157,8 +134,12 @@ export function startScheduledTasks() {
 
   console.log(
     `[Scheduler] Started: ${STEPS.map(s => s.name).join(", ")} every ${TICK_MS / 60000} minutes. ` +
-      `Balance reminders at UTC hour ${REMINDER_HOUR} (override with BALANCE_REMINDER_HOUR env var)`
+      `Morning reminders go out from each artist's reminder hour, on each sitting's own clock.`
   );
+  if (process.env.BALANCE_REMINDER_HOUR)
+    console.log(
+      "[Scheduler] BALANCE_REMINDER_HOUR is set but no longer read: each artist's reminder hour is used."
+    );
 
   // Run at once (in case the server restarted after a scheduled time), then on every tick
   void runTick();

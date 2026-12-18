@@ -93,6 +93,11 @@ export const appointments = mysqlTable(
     // last reminded to sign this sitting's forms, by the artist's Remind them or the day-before job
     formsRemindedAt: datetime({ mode: "string" }),
     // end lane b1-people-forms-notify
+    // lane b5-reminders (server/migrations/20261219-reminders.sql): after a balance link reached nobody,
+    // the earliest the job may try this sitting again (UTC). Null: no wait. Kept here, not in memory, so
+    // every server instance and a restart keep the same hourly spacing.
+    balanceReminderRetryAt: datetime({ mode: "string" }),
+    // end lane b5-reminders
     createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
     updatedAt: timestamp({ mode: "string" }).default(sql`(now())`),
   },
@@ -222,6 +227,14 @@ export const artistSettings = mysqlTable(
     // and pick-a-time on their public page; 0 (the default) keeps their free time private
     publicOpenings: tinyint().notNull().default(0),
     // end lane b3-public
+    // lane b5-reminders (server/migrations/20261219-reminders.sql): remindForms 1 reminds a client the
+    // day before a sitting whose forms are unsigned; remindAftercare 1 sends a check-in as each aftercare
+    // phase begins (both off by default). reminderHour is the local hour (0-23) the morning reminders go
+    // out from, in the sitting's zone; 7 keeps today's 7 am. The balance link stays sendAutomatedReminders.
+    remindForms: tinyint().notNull().default(0),
+    remindAftercare: tinyint().notNull().default(0),
+    reminderHour: tinyint().notNull().default(7),
+    // end lane b5-reminders
   },
   table => [unique("artistSettings_publicSlug_unique").on(table.publicSlug)]
 );
@@ -291,6 +304,31 @@ export const clientNotes = mysqlTable(
     index("idx_artist_client").on(table.artistId, table.clientId),
   ]
 );
+
+// lane b5-people (server/migrations/20261219-client-tags.sql): artist-private tags on a client card.
+// They can be health facts (a latex allergy), so only the artist who wrote them reads them and no
+// client-facing response includes them. The artist's account deletion deletes their tags; a client's
+// account is only scrubbed, so tags about them stay with the artist, as client_notes do.
+export const clientTags = mysqlTable(
+  "client_tags",
+  {
+    id: int().autoincrement().notNull().primaryKey(),
+    artistId: varchar("artist_id", { length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    clientId: varchar("client_id", { length: 64 })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tag: varchar({ length: 40 }).notNull(),
+    createdAt: timestamp("created_at", { mode: "string" }).defaultNow(),
+  },
+  table => [
+    unique("client_tags_unique").on(table.artistId, table.clientId, table.tag),
+    index("client_tags_artist_tag").on(table.artistId, table.tag),
+  ]
+);
+export type SelectClientTag = InferSelectModel<typeof clientTags>;
+// end lane b5-people
 
 export const consultations = mysqlTable(
   "consultations",
@@ -2018,6 +2056,30 @@ export const paymentLedger = mysqlTable(
 export type InsertPaymentLedger = InferInsertModel<typeof paymentLedger>;
 export type SelectPaymentLedger = InferSelectModel<typeof paymentLedger>;
 
+// lane b5-per-sitting-refund (server/migrations/20261219-refund-targets.sql): the sitting a cancel's
+// refund is for. Written in the cancel's transaction before Stripe is asked (keyed like the refund), so
+// charge.refunded lands the refund on that sitting only; appliedCents is how much of amountCents (the
+// sitting's deposit share, before the booking fee) the reconciler has put on it.
+export const refundTargets = mysqlTable(
+  "refund_targets",
+  {
+    id: int().autoincrement().notNull().primaryKey(),
+    chargeId: varchar({ length: 255 }).notNull(),
+    idempotencyKey: varchar({ length: 255 }).notNull(),
+    stripeRefundId: varchar({ length: 255 }),
+    appointmentId: int().notNull(),
+    amountCents: int().notNull(),
+    appliedCents: int().notNull().default(0),
+    createdAt: timestamp({ mode: "string" }).default(sql`(now())`),
+  },
+  t => [
+    unique("refund_target_key").on(t.idempotencyKey),
+    index("refund_target_charge").on(t.chargeId),
+  ]
+);
+export type SelectRefundTarget = InferSelectModel<typeof refundTargets>;
+// end lane b5-per-sitting-refund
+
 // ─── Payment Requests ─────────────────────────────────────
 // Artist-initiated charge requests. Client pays via Stripe Checkout.
 // Status lifecycle: pending → paid | expired | cancelled
@@ -2953,6 +3015,26 @@ export type SelectAftercareTemplate = InferSelectModel<
 >;
 export type InsertAftercarePhase = InferInsertModel<typeof aftercarePhases>;
 export type SelectAftercarePhase = InferSelectModel<typeof aftercarePhases>;
+
+// lane b5-reminders (server/migrations/20261219-reminders.sql): one row per aftercare check-in sent,
+// written before the push is queued. The unique key is the claim: a phase of a sitting is sent once,
+// whatever runs the job. Plain ids, no foreign keys, as the migration creates it.
+export const aftercareReminders = mysqlTable(
+  "aftercare_reminders",
+  {
+    id: int().autoincrement().primaryKey(),
+    appointmentId: int().notNull(),
+    phaseId: int().notNull(),
+    sentAt: datetime({ mode: "string" }).notNull(),
+  },
+  table => [
+    unique("aftercare_reminder_once").on(table.appointmentId, table.phaseId),
+  ]
+);
+export type SelectAftercareReminder = InferSelectModel<
+  typeof aftercareReminders
+>;
+// end lane b5-reminders
 
 /** Durable webhook receipts; committed together with database fulfilment. */
 export const stripeWebhookEvents = mysqlTable("stripe_webhook_events", {

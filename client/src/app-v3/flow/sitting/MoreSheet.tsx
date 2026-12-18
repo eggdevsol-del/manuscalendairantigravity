@@ -104,6 +104,31 @@ export function noShowCaption(paidCents: number, depositCents?: number) {
   return `Sends “${line.replace(/\.$/, "")}” in your thread, with a notification.`;
 }
 
+/** The part of the refund preview Cancel and refund reads: this sitting's share of the deposit. */
+type SharePreview = {
+  amountCents: number;
+  shareCents?: number | null;
+  share?: {
+    shareCents: number;
+    baseCents: number;
+    payoutReductionCents: number;
+    wholeCharge: boolean;
+  } | null;
+};
+
+/**
+ * What Cancel and refund sends for this sitting: its share of the deposit when the server worked one out
+ * (a deposit paid for several sittings refunds only this sitting's part), else the whole refundable
+ * amount, as an older answer without shares had it. Null while there is no preview.
+ */
+export function cancelRefundCents(
+  pv: SharePreview | null | undefined
+): number | null {
+  if (!pv) return null;
+  if ("share" in pv) return pv.share?.shareCents ?? 0;
+  return pv.amountCents;
+}
+
 /** Cancel, no-show and refund for one sitting. */
 export function MoreSheet({
   open,
@@ -245,7 +270,8 @@ function MoreBody({
   const bar = useRef<SlideBarHandle>(null);
 
   const preview = trpc.payouts.refundPreview.useQuery(
-    { ledgerId: ledger?.id ?? 0 },
+    // the sitting too, so the preview says this sitting's share of a deposit paid for several
+    { ledgerId: ledger?.id ?? 0, appointmentId: v.id },
     {
       enabled:
         !!ledger && (mode === "refund" || mode === "cancelrefund") && !done,
@@ -371,7 +397,7 @@ function MoreBody({
   /* Cancel and refund: one step on the server, which sends the refund last and cancels nothing if
      Stripe does not take it. Sent at once, like a refund, because a refund cannot be taken back. */
   const sendCancelRefund = async () => {
-    const shown = preview.data?.amountCents ?? 0;
+    const shown = cancelRefundCents(preview.data) ?? 0;
     const amount = shown > 0 ? shown : (retryCents ?? 0);
     if (!ledger || amount <= 0 || cancel.isPending)
       return { ok: false, quiet: true };
@@ -457,17 +483,21 @@ function MoreBody({
   const pv = preview.data;
   const refundAmount = pv?.amountCents ?? 0;
   const refundCurrency = pv?.currency ?? "aud";
-  // until a deposit can be refunded per sitting, one that paid for sittings still going ahead is not
-  // refunded with this cancel (the server refuses it too)
-  const bundled = bundledCount(
-    v.id,
-    ledger,
-    data.summary?.sessions,
-    pv?.sessionCount
-  );
+  // a preview with shares refunds only this sitting's part of a deposit paid for several sittings
+  const perSitting = !!pv && "share" in pv;
+  const share = perSitting ? (pv?.share ?? null) : null;
+  const cancelAmount = cancelRefundCents(pv) ?? 0;
+  // this sitting's part of a deposit that paid for other sittings too
+  const partShare = !!share && !share.wholeCharge;
+  // an answer without shares (practice) still refuses a deposit that paid for sittings going ahead
+  const sessionCount = pv?.sessionCount;
+  const bundled =
+    !pv || perSitting
+      ? null
+      : bundledCount(v.id, ledger, data.summary?.sessions, sessionCount);
   // an earlier try may have sent the refund without saving the cancel: the slide finishes it
   const finishing =
-    retryCents != null && !!pv && refundAmount <= 0 && bundled == null;
+    retryCents != null && !!pv && cancelAmount <= 0 && bundled == null;
   const what = ids.length > 1 ? `${ids.length} sittings` : "this sitting";
   const choices: {
     id: MoreMode;
@@ -495,8 +525,8 @@ function MoreBody({
     choices.push({
       id: "cancelrefund",
       title:
-        mode === "cancelrefund" && pv && refundAmount > 0 && bundled == null
-          ? `Cancel and refund ${amountWords(refundAmount, refundCurrency)}`
+        mode === "cancelrefund" && pv && cancelAmount > 0 && bundled == null
+          ? `Cancel and refund ${amountWords(cancelAmount, refundCurrency)}${partShare ? " (this sitting’s deposit)" : ""}`
           : "Cancel and refund the deposit",
       sub:
         bundled != null
@@ -507,11 +537,17 @@ function MoreBody({
               ? "Checking what can be refunded"
               : preview.error
                 ? preview.error.message
-                : pv && refundAmount > 0
-                  ? `${first} gets ${amountWords(refundAmount, refundCurrency)} back from the original payment, booking fee included, and the sitting is cancelled. If the refund does not go through, nothing is cancelled.`
-                  : finishing
-                    ? "Stripe has the refund, but the sitting is still booked. Slide to finish cancelling. No second refund is sent."
-                    : "This payment has already been refunded. Cancel the sitting on its own.",
+                : pv && cancelAmount > 0 && partShare && share
+                  ? `${first} gets ${amountWords(cancelAmount, refundCurrency)} back: this sitting’s deposit and its part of the booking fee. Your payout goes down by ${amountWords(share.payoutReductionCents, refundCurrency)}. The other sittings on the deposit stay paid. If the refund does not go through, nothing is cancelled.`
+                  : pv && cancelAmount > 0
+                    ? `${first} gets ${amountWords(cancelAmount, refundCurrency)} back from the original payment, booking fee included, and the sitting is cancelled. If the refund does not go through, nothing is cancelled.`
+                    : finishing
+                      ? "Stripe has the refund, but the sitting is still booked. Slide to finish cancelling. No second refund is sent."
+                      : perSitting && !share
+                        ? "This payment did not pay for this sitting. Cancel the sitting on its own."
+                        : partShare
+                          ? "This sitting’s deposit has already been refunded. Cancel the sitting on its own."
+                          : "This payment has already been refunded. Cancel the sitting on its own.",
       disabled: bundled != null,
     });
   if (ledger)
@@ -549,8 +585,8 @@ function MoreBody({
             ? `Slide to refund ${amountWords(refundAmount, refundCurrency)}`
             : "Nothing to refund"
           : mode === "cancelrefund"
-            ? refundAmount > 0 && bundled == null
-              ? `Slide to cancel and refund ${amountWords(refundAmount, refundCurrency)}`
+            ? cancelAmount > 0 && bundled == null
+              ? `Slide to cancel and refund ${amountWords(cancelAmount, refundCurrency)}`
               : finishing
                 ? "Slide to finish cancelling (the refund was sent)"
                 : "Nothing to refund"
@@ -712,7 +748,7 @@ function MoreBody({
             !mode ||
             (mode === "refund" && (refundAmount <= 0 || preview.isFetching)) ||
             (mode === "cancelrefund" &&
-              ((refundAmount <= 0 && !finishing) ||
+              ((cancelAmount <= 0 && !finishing) ||
                 preview.isFetching ||
                 bundled != null))
           }

@@ -121,6 +121,37 @@ function amountWords(cents: number, currency: string) {
     : `${formatAud(cents).replace("A$", "")} ${currency.toUpperCase()}`;
 }
 
+/** A refund's base amount per sitting, when the payment history carries it (payouts.ledgerEntryView). */
+type WithSittingRefunds = PaymentView & {
+  sittingRefunds?: readonly { appointmentId: number; cents: number }[];
+};
+
+/**
+ * What refunds took off each sitting, by sitting id. For a payment: the refunds of it among the loaded
+ * payments. For a refund: itself. A refund that names its split per sitting counts as split; one that
+ * landed on a single sitting counts in full there; one spread over several sittings with no split is
+ * left out rather than guessed.
+ */
+export function refundedBySitting(
+  p: PaymentView,
+  payments: readonly PaymentView[] = []
+): Map<number, number> {
+  const out = new Map<number, number>();
+  const refunds = p.isRefund
+    ? [p]
+    : payments.filter(r => r.isRefund && r.originalLedgerId === p.id);
+  for (const r of refunds as WithSittingRefunds[]) {
+    const split = r.sittingRefunds?.length
+      ? r.sittingRefunds.map(a => [a.appointmentId, a.cents] as const)
+      : r.sittingIds.length === 1
+        ? [[r.sittingIds[0], r.baseCents] as const]
+        : [];
+    for (const [id, cents] of split)
+      if (cents > 0) out.set(id, (out.get(id) ?? 0) + cents);
+  }
+  return out;
+}
+
 /** A payment in full: where the client's money went, how they paid, and the refund for a card payment. */
 export function PaymentSheet({
   payment,
@@ -150,6 +181,7 @@ export function PaymentSheet({
         <PaymentBody
           key={payment.id}
           p={payment}
+          payments={payments}
           onClose={onClose}
           onSeeFirst={
             original && onOpenPayment
@@ -189,10 +221,13 @@ export function PayoutLine({ link }: { link: PayoutLink }) {
 
 function PaymentBody({
   p,
+  payments,
   onClose,
   onSeeFirst,
 }: {
   p: PaymentView;
+  /** The payments loaded on the screen: what was refunded per sitting is read from them. */
+  payments?: readonly PaymentView[];
   onClose: () => void;
   /** Opens the payment this refund gave back, when it is loaded. */
   onSeeFirst?: () => void;
@@ -266,6 +301,17 @@ function PaymentBody({
     }
   };
 
+  // partial refunds per sitting: a refund of one sitting of a deposit paid for several, or a payment
+  // whose sittings were refunded one at a time
+  const perSitting = refundedBySitting(p, payments);
+  const original = p.isRefund
+    ? paymentById(payments ?? [], p.originalLedgerId)
+    : null;
+  const oneOfSeveral =
+    p.isRefund &&
+    p.sittingIds.length === 1 &&
+    !!original &&
+    original.sittingIds.length > 1;
   const minus = p.isRefund ? "" : "-";
   const when = `${fmtDate(p.at)}, ${fmtTime(p.at)}`;
   const stateText = p.isRefund
@@ -497,34 +543,51 @@ function PaymentBody({
       </Card>
       {p.sittingIds.length ? (
         <Card className="tf-money-card" aria-label="What it was for">
-          {p.sittingIds.map((id, i) => (
-            <Row
-              key={id}
-              lead={
-                <span className="tf-money-ico">
-                  <Icon name="calendar" size={20} />
-                </span>
-              }
-              title={
-                p.sittingIds.length > 1
-                  ? `Sitting ${i + 1} of ${p.sittingIds.length}`
-                  : "The sitting"
-              }
-              sub={
-                i === 0
-                  ? p.sittingIds.length > 1
+          {p.sittingIds.map((id, i) => {
+            const count = p.sittingIds.length;
+            const refunded = perSitting.get(id) ?? 0;
+            const title = p.isRefund
+              ? count > 1
+                ? `Sitting ${i + 1} of ${count} refunded`
+                : "The sitting refunded"
+              : count > 1
+                ? `Sitting ${i + 1} of ${count}`
+                : "The sitting";
+            const first =
+              i === 0
+                ? p.isRefund
+                  ? oneOfSeveral
+                    ? "Only this sitting’s share of the deposit"
+                    : "What it was for"
+                  : count > 1
                     ? "What it was for: paid together"
                     : "What it was for"
-                  : undefined
-              }
-              chevron
-              label={`What it was for: open ${p.sittingIds.length > 1 ? `sitting ${i + 1} of ${p.sittingIds.length}` : "the sitting"}`}
-              onClick={() => {
-                onClose();
-                openSitting({ appointmentId: id });
-              }}
-            />
-          ))}
+                : null;
+            const money = refunded
+              ? p.isRefund
+                ? `${formatAud(refunded)} back for this sitting`
+                : `${formatAud(refunded)} refunded`
+              : null;
+            const sub = [first, money].filter(Boolean).join(" · ") || undefined;
+            return (
+              <Row
+                key={id}
+                lead={
+                  <span className="tf-money-ico">
+                    <Icon name="calendar" size={20} />
+                  </span>
+                }
+                title={title}
+                sub={sub}
+                chevron
+                label={`What it was for: open ${count > 1 ? `sitting ${i + 1} of ${count}` : "the sitting"}${money ? `, ${money}` : ""}`}
+                onClick={() => {
+                  onClose();
+                  openSitting({ appointmentId: id });
+                }}
+              />
+            );
+          })}
         </Card>
       ) : null}
       {refundArea}

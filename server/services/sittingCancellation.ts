@@ -24,12 +24,13 @@
  * at home and at Stripe, before the first one is changed. Finished, past and under-way sittings are never touched.
  *
  * cancelSittingWithRefund(tx, { appointmentId, artistId, expectedRefundCents, reason? }) is the one-step
- * "Cancel and refund": it finds the sitting's card deposit, checks the charge covers only this sitting
- * and the amount is the one the artist saw, cancels as above (the thread line names the refund), and
- * asks Stripe for the refund last, so a refund that does not go through rolls the whole cancel back.
+ * "Cancel and refund": it finds the sitting's card deposit, works out this sitting's share of it (all of
+ * it when it paid for this sitting alone) and checks it is the amount the artist saw, cancels as above
+ * (the thread line names the refund), and asks Stripe for the share last, so a refund that does not go
+ * through rolls the whole cancel back.
  */
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
 import { logAppointmentAction, updateAppointment } from "../db";
 import {
@@ -43,8 +44,14 @@ import {
   assertNoRefundInFlight,
   cancelRefundSent,
   previewArtistRefund,
+  REFUND_STILL_RECORDING,
   sendCancelRefund,
 } from "./artistRefund";
+import {
+  cancelRefundBases,
+  listChargeRefunds,
+  refundTargetKey,
+} from "./refundReconciliation";
 import { offersEnabled } from "./offerAvailability";
 import { closeOpenPaymentLinks, isStripeError } from "./paymentRequestClose";
 import {
@@ -684,7 +691,8 @@ const ALREADY_REFUNDED =
 const MORE_THAN_ONE_DEPOSIT =
   "This sitting has more than one deposit payment. Refund them in Payments, then cancel.";
 
-/** The refusal for a deposit that paid for more sittings than the one being cancelled. */
+/** The refusal for a deposit that paid for more sittings than the one being cancelled. Cancel and refund
+ *  now refunds the sitting's share instead; kept for the screens that still word it. */
 export function bundledRefusal(count: number) {
   return `This deposit covers ${count} sittings. Cancel the rest too, or refund in Payments.`;
 }
@@ -750,21 +758,106 @@ async function cardDeposit(tx: NotifyDb, row: AppointmentRow) {
   return planned[0]?.id ?? null;
 }
 
+const TARGET_TAKEN =
+  "This refund is already recorded for another sitting. Refresh and try again.";
+
+/**
+ * Records the sitting a cancel's refund is for (refund_targets), keyed like the Stripe refund. A row with
+ * the same key for this sitting is used again, never written twice. A plain read, not a locking one: a
+ * locking read of a key not written yet would hold a gap lock across the Stripe call (other artists'
+ * cancels would queue behind it, or deadlock). The caller holds the sitting's row lock, and every key
+ * names its sitting, so no one else writes this key meanwhile.
+ */
+async function writeRefundTarget(
+  tx: NotifyDb,
+  target: {
+    chargeId: string;
+    idempotencyKey: string;
+    appointmentId: number;
+    amountCents: number;
+    stripeRefundId?: string | null;
+    appliedCents?: number;
+  }
+): Promise<number> {
+  const byKey = () =>
+    tx
+      .select()
+      .from(s.refundTargets)
+      .where(eq(s.refundTargets.idempotencyKey, target.idempotencyKey));
+  let [existing] = await byKey();
+  if (!existing) {
+    await tx.insert(s.refundTargets).values({
+      chargeId: target.chargeId,
+      idempotencyKey: target.idempotencyKey,
+      stripeRefundId: target.stripeRefundId ?? null,
+      appointmentId: target.appointmentId,
+      amountCents: target.amountCents,
+      appliedCents: target.appliedCents ?? 0,
+    });
+    [existing] = await byKey();
+  }
+  if (!existing || existing.appointmentId !== target.appointmentId)
+    throw new TRPCError({ code: "CONFLICT", message: TARGET_TAKEN });
+  return existing.id;
+}
+
+/**
+ * A retry that found its earlier refund at Stripe (the earlier cancel rolled back, its target with it):
+ * writes that refund's target again, from Stripe's own record, when charge.refunded has not landed it
+ * yet and has not written it itself. Uses the key the webhook would use, so the two never both write it.
+ */
+async function restoreRefundTarget(
+  tx: NotifyDb,
+  input: {
+    chargeId: string;
+    refundId: string;
+    appointmentId: number;
+    baseAmountCents: number;
+    chargeAmountCents: number;
+    /** What the ledger has recorded of the charge's refunds. */
+    ledgerRefundedCents: number;
+  }
+) {
+  const [known] = await tx
+    .select()
+    .from(s.refundTargets)
+    .where(eq(s.refundTargets.stripeRefundId, input.refundId));
+  if (known) return;
+  const made = cancelRefundBases(
+    await listChargeRefunds(input.chargeId, stripe),
+    input.baseAmountCents,
+    input.chargeAmountCents
+  ).find(r => r.refundId === input.refundId);
+  // already landed: the reconciler put it on the sittings before this retry
+  if (!made || made.endCents <= input.ledgerRefundedCents) return;
+  await writeRefundTarget(tx, {
+    chargeId: input.chargeId,
+    idempotencyKey: refundTargetKey(input.refundId),
+    stripeRefundId: input.refundId,
+    appointmentId: input.appointmentId,
+    amountCents: made.baseCents,
+  });
+}
+
 /**
  * Cancels one sitting and refunds its card deposit, in one transaction (call inside
  * withDatabaseTransaction):
  *   1. locks the artist and the sitting and refuses what cancelSitting would (not theirs, not booked,
  *      under way) before anything else is looked at;
- *   2. finds the card deposit (the sitting's own, else its project's) and previews its refund under
- *      the lock. Until a deposit can be refunded per sitting, a deposit that paid for other sittings
- *      still going ahead (or held) refuses;
- *   3. a retry whose earlier cancel did not save after Stripe took the refund (nothing left to refund,
- *      and a refund on the charge names this sitting) cancels without a second refund. Otherwise a
- *      refund on its way, nothing left, or an amount other than the one the artist saw refuses;
+ *   2. finds the card deposit (the sitting's own, else its project's) and previews this sitting's
+ *      share under the lock: its deposit not yet refunded plus its part of the booking fee, capped at
+ *      what is left on the charge (everything left when the charge paid for this sitting alone);
+ *   3. a retry whose earlier cancel did not save after Stripe took the refund (a refund on the charge
+ *      names this sitting) cancels without a second refund, writing that refund's target again if the
+ *      webhook has not landed it yet. Otherwise a refund on its way, a refund at Stripe the ledger has
+ *      not recorded yet (for a deposit paid for several sittings), nothing left for this sitting, or an
+ *      amount other than the share the artist saw refuses;
  *   4. cancels through cancelSitting, which refuses while a card payment is going through;
- *   5. sends the refund last. If Stripe does not take it, the error rolls the whole cancel back.
- * Stripe's charge.refunded webhook writes the refund to the ledger and the sitting's paid amounts; it
- * waits on this sitting's lock.
+ *   5. writes the refund's target sitting (refund_targets, keyed like the refund) and sends the share
+ *      last, then stores Stripe's refund id. If Stripe does not take it, the error rolls the whole
+ *      cancel back, the target with it.
+ * Stripe's charge.refunded webhook writes the refund to the ledger and lands it on this sitting
+ * (refundReconciliation.ts); it waits on this sitting's lock, so it reads the committed target.
  */
 export async function cancelSittingWithRefund(
   tx: NotifyDb,
@@ -783,37 +876,32 @@ export async function cancelSittingWithRefund(
   if (!ledgerId)
     throw new TRPCError({ code: "BAD_REQUEST", message: NO_CARD_DEPOSIT });
   const preview = await asCancel(() =>
-    previewArtistRefund(input.artistId, ledgerId, tx)
+    previewArtistRefund(input.artistId, ledgerId, {
+      appointmentId: row.id,
+      handle: tx,
+      // a retry looks for its own refund first; anything else waits for the ledger (below)
+      whenLedgerBehind: "flag",
+    })
   );
-
-  const others = [...new Set(preview.appointmentIds)].filter(
-    id => id !== row.id
-  );
-  if (!preview.appointmentIds.includes(row.id))
+  if (!preview.appointmentIds.includes(row.id) || !preview.share)
     throw new TRPCError({ code: "BAD_REQUEST", message: NO_CARD_DEPOSIT });
-  if (others.length) {
-    const rest = await tx
-      .select({ id: s.appointments.id, status: s.appointments.status })
-      .from(s.appointments)
-      .where(inArray(s.appointments.id, others));
-    if (
-      rest.length !== others.length ||
-      rest.some(other => other.status !== "cancelled")
-    )
-      throw new TRPCError({
-        code: "CONFLICT",
-        message: bundledRefusal(preview.appointmentIds.length),
-      });
-  }
 
   const reason = cleanReason(input.reason);
-  if (preview.amountCents <= 0) {
-    // A retry: Stripe took the refund but the cancel did not save. Cancel now, refund nothing.
-    const sent = await asCancel(() =>
-      cancelRefundSent(preview.chargeId, row.id)
-    );
-    if (!sent)
-      throw new TRPCError({ code: "CONFLICT", message: ALREADY_REFUNDED });
+  // A retry: an earlier try's refund for this sitting reached Stripe but its cancel did not save.
+  // Cancel now, refund nothing (a refund on its way counts as sent).
+  const sent = await asCancel(() => cancelRefundSent(preview.chargeId, row.id));
+  if (sent) {
+    if (!preview.share.wholeCharge && preview.ledgerRefundedCents !== null)
+      await asCancel(() =>
+        restoreRefundTarget(tx, {
+          chargeId: preview.chargeId,
+          refundId: sent.id,
+          appointmentId: row.id,
+          baseAmountCents: preview.baseAmountCents,
+          chargeAmountCents: preview.amountCents + preview.alreadyRefundedCents,
+          ledgerRefundedCents: preview.ledgerRefundedCents!,
+        })
+      );
     const refund = {
       amountCents: sent.amount,
       currency: sent.currency || preview.currency,
@@ -829,7 +917,16 @@ export async function cancelSittingWithRefund(
       refund: { ...refund, status: sent.status || "pending", resumed: true },
     };
   }
-  if (preview.amountCents !== input.expectedRefundCents)
+  // only this sitting's share of the deposit: its deposit and its part of the booking fee
+  const shareCents = preview.share.shareCents;
+  if (preview.amountCents <= 0)
+    throw new TRPCError({ code: "CONFLICT", message: ALREADY_REFUNDED });
+  // a refund at Stripe not yet on the ledger: the sitting's earlier refunds may be missing from it
+  if (preview.ledgerBehind)
+    throw new TRPCError({ code: "CONFLICT", message: REFUND_STILL_RECORDING });
+  if (shareCents <= 0)
+    throw new TRPCError({ code: "CONFLICT", message: ALREADY_REFUNDED });
+  if (shareCents !== input.expectedRefundCents)
     throw new TRPCError({ code: "CONFLICT", message: REFUND_AMOUNT_CHANGED });
   // Asked before any link is closed at Stripe; asked again just before the refund is sent.
   await asCancel(() => assertNoRefundInFlight(preview.chargeId));
@@ -838,18 +935,34 @@ export async function cancelSittingWithRefund(
     appointmentId: row.id,
     artistId: input.artistId,
     reason,
-    refund: { amountCents: preview.amountCents, currency: preview.currency },
+    refund: { amountCents: shareCents, currency: preview.currency },
   });
   // Last of all: a refund cannot be taken back, so it goes once everything else has been written.
+  // Its target sitting is written first, in this transaction, so charge.refunded (which waits on this
+  // sitting's lock) lands the refund on this sitting only; if the cancel does not save, neither does it.
+  let targetId: number | null = null;
   const refund = await sendCancelRefund({
     artistId: input.artistId,
     ledgerId,
     appointmentId: row.id,
-    preview,
+    preview: { ...preview, amountCents: shareCents },
+    beforeSend: async idempotencyKey => {
+      targetId = await writeRefundTarget(tx, {
+        chargeId: preview.chargeId,
+        idempotencyKey,
+        appointmentId: row.id,
+        amountCents: preview.share!.baseCents,
+      });
+    },
   }).catch(error => {
     if (error instanceof TRPCError) throw error;
     throw asCancelRefusal(error);
   });
+  if (targetId !== null)
+    await tx
+      .update(s.refundTargets)
+      .set({ stripeRefundId: refund.refundId })
+      .where(eq(s.refundTargets.id, targetId));
   return {
     ...done,
     refund: {

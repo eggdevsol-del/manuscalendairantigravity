@@ -80,6 +80,27 @@ describe("updateAppointment and the reminder flag", () => {
     });
   });
 
+  it("clears a balance link's retry wait, which was for the old time", async () => {
+    world([
+      sitting({
+        reminderSent: 0,
+        balanceReminderRetryAt: "2027-01-04 22:00:00",
+      }),
+    ]);
+    await updateAppointment(
+      5,
+      {
+        startTime: "2027-01-12T00:00:00.000Z",
+        endTime: "2027-01-12T03:00:00.000Z",
+      },
+      "artist"
+    );
+    expect(stored()).toMatchObject({
+      reminderSent: 0,
+      balanceReminderRetryAt: null,
+    });
+  });
+
   it("keeps it when only the end changes, or the same start is sent again", async () => {
     await updateAppointment(
       5,

@@ -339,6 +339,14 @@ export function MyBooking() {
     acted.current = k;
     setSheet({ kind: "forms", sitting: formsSitting });
   }, [search, formsSitting?.id, b?.key]);
+  // ?action=aftercare (an aftercare check-in) opens the plan of the sitting just finished, once
+  useEffect(() => {
+    if (qs.get("action") !== "aftercare" || !careSitting) return;
+    const k = `care:${b?.key}:${careSitting.id}`;
+    if (acted.current === k) return;
+    acted.current = k;
+    setSheet({ kind: "care", sitting: careSitting });
+  }, [search, careSitting?.id, b?.key]);
 
   const loading = upcoming.isLoading || plans.isLoading;
   const failed = upcoming.error || plans.error;

@@ -7,6 +7,9 @@ const m = vi.hoisted(() => ({
   nudge: vi.fn(),
   links: vi.fn(),
   offers: vi.fn(),
+  moves: vi.fn(),
+  forms: vi.fn(),
+  aftercare: vi.fn(),
 }));
 vi.mock("./balanceReminder", () => ({
   sendMorningBalanceReminders: m.balance,
@@ -20,6 +23,26 @@ vi.mock("./offerExpiry", () => ({
     name: "close lapsed waitlist offers",
     everyMinutes: 5,
     run: (now: Date) => m.offers(now),
+  },
+}));
+
+vi.mock("./moveRequestExpiry", () => ({
+  expireMoveRequestsStep: {
+    name: "expire move requests",
+    everyMinutes: 5,
+    run: (now: Date) => m.moves(now),
+  },
+}));
+vi.mock("./reminderJobs", () => ({
+  formsDayBeforeStep: {
+    name: "forms day before",
+    everyMinutes: 5,
+    run: (now: Date) => m.forms(now),
+  },
+  aftercareCheckInsStep: {
+    name: "aftercare check-ins",
+    everyMinutes: 5,
+    run: (now: Date) => m.aftercare(now),
   },
 }));
 
@@ -43,13 +66,16 @@ beforeEach(() => {
   m.nudge.mockResolvedValue({});
   m.links.mockResolvedValue({});
   m.offers.mockResolvedValue({});
+  m.moves.mockResolvedValue({});
+  m.forms.mockResolvedValue({});
+  m.aftercare.mockResolvedValue({});
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => vi.restoreAllMocks());
 
 describe("the tick", () => {
-  it("runs every five minutes and registers the balance reminder, quote lapse and nudge, and payment links", () => {
+  it("runs every five minutes and registers every step, the move-request expiry and both reminder jobs included", () => {
     expect(TICK_MS).toBe(5 * MIN);
     expect(STEPS.map(s => [s.name, s.everyMinutes])).toEqual([
       ["balance reminders", 5],
@@ -57,7 +83,11 @@ describe("the tick", () => {
       ["nudge quotes", 5],
       ["close lapsed payment links", 60],
       ["close lapsed waitlist offers", 5],
+      ["expire move requests", 5],
+      ["forms day before", 5],
+      ["aftercare check-ins", 5],
     ]);
+    expect(new Set(STEPS.map(s => s.name)).size).toBe(STEPS.length);
   });
 
   it("a step that throws does not stop the others", async () => {
@@ -112,38 +142,25 @@ describe("the tick", () => {
     expect(m.lapse).toHaveBeenCalledWith(now);
     expect(m.nudge).toHaveBeenCalledWith(now);
     expect(m.links).toHaveBeenCalledWith(now);
-    // 3 am UTC is before the balance hour
-    expect(m.balance).not.toHaveBeenCalled();
+    expect(m.moves).toHaveBeenCalledWith(now);
+    expect(m.forms).toHaveBeenCalledWith(now);
+    expect(m.aftercare).toHaveBeenCalledWith(now);
+    // the balance service decides what is due on each sitting's clock, so it runs every tick
+    expect(m.balance).toHaveBeenCalledWith(now);
   });
 });
 
 describe("the balance reminder step", () => {
-  it("runs once a day at or after the hour, as before", async () => {
-    await balanceReminderStep.run(at("2027-01-01T20:55:00Z"));
-    expect(m.balance).not.toHaveBeenCalled();
-    await balanceReminderStep.run(at("2027-01-01T21:00:00Z"));
-    await balanceReminderStep.run(at("2027-01-01T21:05:00Z"));
-    await balanceReminderStep.run(at("2027-01-01T23:55:00Z"));
-    expect(m.balance).toHaveBeenCalledTimes(1);
-    await balanceReminderStep.run(at("2027-01-02T21:00:00Z"));
-    expect(m.balance).toHaveBeenCalledTimes(2);
+  it("hands every tick's time to the service, which claims what is due in the database", async () => {
+    await balanceReminderStep.run(at("2027-01-01T03:00:00Z"));
+    await balanceReminderStep.run(at("2027-01-01T03:05:00Z"));
+    expect(m.balance.mock.calls.map(c => c[0])).toEqual([
+      at("2027-01-01T03:00:00Z"),
+      at("2027-01-01T03:05:00Z"),
+    ]);
   });
 
-  it("after a failure tries again an hour later, not every tick", async () => {
-    m.balance.mockRejectedValueOnce(new Error("mail down"));
-    await expect(
-      balanceReminderStep.run(at("2027-01-01T21:00:00Z"))
-    ).rejects.toThrow("mail down");
-    await balanceReminderStep.run(at("2027-01-01T21:05:00Z"));
-    await balanceReminderStep.run(at("2027-01-01T21:55:00Z"));
-    expect(m.balance).toHaveBeenCalledTimes(1);
-    await balanceReminderStep.run(at("2027-01-01T22:00:00Z"));
-    expect(m.balance).toHaveBeenCalledTimes(2);
-    await balanceReminderStep.run(at("2027-01-01T22:05:00Z"));
-    expect(m.balance).toHaveBeenCalledTimes(2);
-  });
-
-  it("is one failing step among others in a tick", async () => {
+  it("is one failing step among others in a tick, and runs again on the next", async () => {
     m.balance.mockRejectedValueOnce(new Error("mail down"));
     expect(await runTick(at("2027-01-01T21:00:00Z"))).toEqual({
       "balance reminders": "failed",
@@ -151,6 +168,24 @@ describe("the balance reminder step", () => {
       "nudge quotes": "ran",
       "close lapsed payment links": "ran",
       "close lapsed waitlist offers": "ran",
+      "expire move requests": "ran",
+      "forms day before": "ran",
+      "aftercare check-ins": "ran",
     });
+    expect(
+      (await runTick(at("2027-01-01T21:05:00Z")))?.["balance reminders"]
+    ).toBe("ran");
+  });
+
+  it("a failing move-request or reminder step does not stop the steps after it", async () => {
+    m.moves.mockRejectedValueOnce(new Error("deadlock"));
+    m.forms.mockRejectedValueOnce(new Error("deadlock"));
+    const report = await runTick(at("2027-01-01T21:00:00Z"));
+    expect(report).toMatchObject({
+      "expire move requests": "failed",
+      "forms day before": "failed",
+      "aftercare check-ins": "ran",
+    });
+    expect(m.aftercare).toHaveBeenCalled();
   });
 });

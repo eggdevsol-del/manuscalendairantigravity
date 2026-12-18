@@ -41,6 +41,7 @@ import {
   sessionPlanItems,
 } from "../../drizzle/schema";
 import { stripe } from "../services/stripe";
+import { readAllocations } from "../domain/refunds";
 import {
   previewArtistRefund,
   requestArtistRefund,
@@ -175,6 +176,11 @@ function utcIso(value: unknown): string | null {
 /** One payment history row as every payments list reads it. Keep new fields here, in one place. */
 export function ledgerEntryView(e: LedgerEntryRow, links: LedgerLinks = {}) {
   const bookingId = e.bookingId ?? null;
+  // a refund of a deposit paid for several sittings: what came off each sitting (refundReconciliation)
+  const sittingRefunds =
+    e.transactionType === "refund"
+      ? (readAllocations(e.metadata) ?? []).filter(a => a.cents > 0)
+      : [];
   return {
     id: e.id,
     type: e.transactionType,
@@ -193,9 +199,15 @@ export function ledgerEntryView(e: LedgerEntryRow, links: LedgerLinks = {}) {
     bookingId,
     bookingIds: links.bookingIds?.length
       ? links.bookingIds
-      : bookingId !== null
-        ? [bookingId]
-        : [],
+      : sittingRefunds.length
+        ? [...new Set(sittingRefunds.map(a => a.appointmentId))].sort(
+            (a, b) => a - b
+          )
+        : bookingId !== null
+          ? [bookingId]
+          : [],
+    /** On a refund: the base amount it took off each sitting, when it was recorded per sitting. */
+    sittingRefunds,
     clientId: e.clientId ?? null,
     tier: e.tier ?? null,
     metadata: readMetadata(e.metadata),
@@ -449,9 +461,17 @@ export const payoutsRouter = router({
    * Refund Transaction — Reverses a Stripe payment and logs it
    */
   refundPreview: artistProcedure
-    .input(z.object({ ledgerId: z.number().int().positive() }))
+    .input(
+      z.object({
+        ledgerId: z.number().int().positive(),
+        /** Also preview this sitting's share (Cancel and refund of one sitting of a bundled deposit). */
+        appointmentId: z.number().int().positive().optional(),
+      })
+    )
     .query(({ ctx, input }) =>
-      previewArtistRefund(ctx.user.id, input.ledgerId)
+      previewArtistRefund(ctx.user.id, input.ledgerId, {
+        appointmentId: input.appointmentId,
+      })
     ),
   refundTransaction: artistProcedure
     .input(

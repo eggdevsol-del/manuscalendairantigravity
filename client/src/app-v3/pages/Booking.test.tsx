@@ -213,7 +213,16 @@ describe("Booking for the client", () => {
         appointmentId: 1,
         conversationId: 11,
         artistName: "Mara Vale",
+        openOnArrival: false,
       })
+    );
+  });
+
+  it("opens the aftercare plan from an aftercare check-in's link (?action=aftercare)", () => {
+    m.status = "completed";
+    mount("/projects/11?session=1&action=aftercare");
+    expect(m.aftercare).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appointmentId: 1, openOnArrival: true })
     );
   });
 });

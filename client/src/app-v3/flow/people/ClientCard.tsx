@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { trpc } from "@/lib/trpc";
 import { instant, statusLabel } from "@/features/workspace/bookingPresentation";
 import {
@@ -6,9 +6,10 @@ import {
   CLIENT_NOTES_PENDING,
   isForbidden,
 } from "../../design/ClientNotes";
-import { Button, Card, Row, StatusLine, TextField } from "../controls";
+import { Button, Card, Chip, Row, StatusLine, TextField } from "../controls";
 import { Money } from "../Figure";
 import { Icon } from "../icons";
+import { toast, undoPill } from "../Toast";
 import { formatAud, formatAudShort } from "../money";
 import { AvatarOrb, Ring } from "../Ring";
 import { FlowSheet, SheetFoot } from "../Sheet";
@@ -17,8 +18,13 @@ import { fmtDate, fmtDay, fmtDayTime } from "../home/homeData";
 import { openQuote } from "../quote";
 import { openSitting } from "../sitting";
 import { SavedTick, useSavedTick } from "../settings/SavedTick";
+import { onPersonRemoved } from "./AddPersonSheet";
 import {
+  TAG_MAX,
+  cleanTag,
   projectText,
+  sameTag,
+  tagChoices,
   type PersonInput,
   type PersonSummary,
 } from "./peopleData";
@@ -70,6 +76,16 @@ export function ClientCard({
     null
   );
   const loadedName = loaded && loaded.id === clientId ? loaded.name : null;
+  // taken back by Undo just after they were added: their card has nothing left to show
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(
+    () =>
+      onPersonRemoved(id => {
+        if (open && id === clientId) closeRef.current();
+      }),
+    [clientId, open]
+  );
   return (
     <FlowSheet
       open={open && !!clientId}
@@ -145,6 +161,10 @@ export function ClientCardBody({
         sessions: Session[];
         notes: Note[];
         forms: Form[];
+        /** The artist's own tags on them. Absent from an older server. */
+        tags?: string[];
+        /** An email typed when they were added that their record could not carry. */
+        keptEmail?: string | null;
       }
     | undefined;
   const ownName = data?.client?.name?.trim() || "";
@@ -191,7 +211,7 @@ export function ClientCardBody({
   const project = summary?.project ?? null;
   const spent = data.sessions.reduce((sum, s) => sum + (s.paidCents || 0), 0);
   const conversationId = data.conversationId ?? null;
-  const email = limited ? null : data.client?.email;
+  const email = limited ? null : data.client?.email || data.keptEmail || null;
   const phone = limited ? null : data.client?.phone;
   const now = Date.now();
   // the calendar is not read yet, or failed, or does not reach their date: their own record still
@@ -277,6 +297,15 @@ export function ClientCardBody({
         rowOf={rowOf}
         conversationId={conversationId}
       />
+
+      {Array.isArray(data.tags) ? (
+        <Tags
+          clientId={clientId}
+          limited={limited}
+          tags={data.tags}
+          query={query}
+        />
+      ) : null}
 
       <Notes
         clientId={clientId}
@@ -525,6 +554,185 @@ const NextIcon = () => (
     <Icon name="calendar" size={20} />
   </span>
 );
+
+/* ---------------------------------------------------------------- tags */
+/**
+ * The artist's private tags: the suggestions and their own, each a chip that turns on and off. A tag
+ * the artist typed is gone once it is off, so taking one off offers Undo.
+ */
+function Tags({
+  clientId,
+  limited,
+  tags,
+  query,
+}: {
+  clientId: string;
+  limited: boolean;
+  tags: string[];
+  query: { refetch: () => unknown };
+}) {
+  const [shown, setShown] = useState<string[]>(tags);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const addChip = useRef<HTMLDivElement>(null);
+  const inputBox = useRef<HTMLDivElement>(null);
+  const set = trpc.clientProfile.setClientTag.useMutation();
+  const utils = trpc.useUtils();
+  // a fresh read of their card wins, unless a change is still on its way
+  useEffect(() => {
+    if (busy.size === 0) setShown(tags);
+    // only a new answer from the server resets the chips
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tags]);
+  useEffect(() => {
+    if (adding) inputBox.current?.querySelector("input")?.focus();
+  }, [adding]);
+
+  const toggle = async (tag: string, on: boolean): Promise<boolean> => {
+    const before = shown;
+    setShown(on ? [...before, tag] : before.filter(t => !sameTag(t, tag)));
+    setBusy(prev => new Set(prev).add(tag));
+    try {
+      const result = await set.mutateAsync({ clientId, tag, on });
+      setShown(result.tags);
+      void utils.conversations.getClients.invalidate();
+      void query.refetch();
+      return true;
+    } catch (error) {
+      setShown(before);
+      toast(readableError(error), { tone: "attention" });
+      return false;
+    } finally {
+      setBusy(prev => {
+        const next = new Set(prev);
+        next.delete(tag);
+        return next;
+      });
+    }
+  };
+
+  const closeAdd = () => {
+    setAdding(false);
+    setTyped("");
+    setProblem(null);
+    setTimeout(() => addChip.current?.querySelector("button")?.focus(), 30);
+  };
+  const saveTyped = async () => {
+    const tag = cleanTag(typed);
+    if (!tag) {
+      setProblem("Type a tag first.");
+      return;
+    }
+    // the same tag in another case is the one that exists
+    const had = tagChoices(shown).find(c => sameTag(c.tag, tag));
+    if (had?.on) {
+      toast(`“${had.tag}” is already on`);
+      closeAdd();
+      return;
+    }
+    if (await toggle(had?.tag ?? tag, true)) closeAdd();
+  };
+
+  const choices = tagChoices(shown);
+  return (
+    <section className="tf-ppl-notes" aria-label="Tags">
+      <div className="tf-ppl-sechead">
+        <h3 className="tf-over">Tags</h3>
+        <span className="tf-cap">Only you see these</span>
+      </div>
+      {limited ? (
+        <>
+          <p className="tf-sub">
+            Tags open up once they reply to you, book or pay.
+          </p>
+          {shown.length ? (
+            <div className="tf-wrap" role="group" aria-label="Their tags">
+              {shown.map(tag => (
+                <Chip key={tag} on>
+                  {tag}
+                </Chip>
+              ))}
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <div className="tf-wrap" role="group" aria-label="Tag choices">
+            {choices.map(c => (
+              <Chip
+                key={c.tag}
+                on={c.on}
+                disabled={busy.has(c.tag)}
+                onClick={async () => {
+                  const ok = await toggle(c.tag, !c.on);
+                  if (ok && c.own && c.on)
+                    undoPill("Tag removed", () => void toggle(c.tag, true), {
+                      undone: "Tag is back",
+                    });
+                }}
+              >
+                {c.tag}
+              </Chip>
+            ))}
+            {adding ? null : (
+              <div ref={addChip}>
+                <Chip icon="plus" onClick={() => setAdding(true)}>
+                  Your own
+                </Chip>
+              </div>
+            )}
+          </div>
+          {adding ? (
+            <div
+              ref={inputBox}
+              className="tf-ppl-inline"
+              onKeyDown={e => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeAdd();
+                }
+              }}
+            >
+              <TextField
+                label="Your own tag"
+                hideLabel
+                placeholder="For example, Left-handed"
+                value={typed}
+                maxLength={TAG_MAX}
+                enterKeyHint="done"
+                onChange={v => {
+                  setTyped(v);
+                  if (problem) setProblem(null);
+                }}
+                onEnter={() => void saveTyped()}
+                tone={problem ? "bad" : undefined}
+                hint={problem ?? undefined}
+              />
+              <Button
+                aria-label="Add tag"
+                disabled={!typed.trim() || set.isPending}
+                onClick={() => void saveTyped()}
+              >
+                Add
+              </Button>
+              <button
+                type="button"
+                className="tf-iconbtn"
+                aria-label="Close without adding a tag"
+                onClick={closeAdd}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
 
 /* ---------------------------------------------------------------- notes */
 const isNotFound = (error: unknown) =>

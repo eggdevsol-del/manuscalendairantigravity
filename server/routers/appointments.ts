@@ -2122,8 +2122,10 @@ export const appointmentsRouter = router({
   /**
    * Artist cancels one sitting: the one guarded path (sittingCancellation.cancelSitting). Closes every
    * way to pay it, withdraws pending moves, logs the reason and tells the client in the thread and by push.
-   * With `refund`, the sitting's card deposit is refunded in the same step (cancelSittingWithRefund): the
-   * refund is sent last, and if Stripe does not take it nothing is cancelled.
+   * With `refund`, the sitting's card deposit is refunded in the same step (cancelSittingWithRefund): only
+   * this sitting's share when the deposit paid for several sittings (its deposit and its part of the
+   * booking fee, payouts.refundPreview with appointmentId). The refund is sent last, and if Stripe does
+   * not take it nothing is cancelled.
    */
   cancelSession: artistProcedure
     .input(
@@ -2131,7 +2133,7 @@ export const appointmentsRouter = router({
         appointmentId: z.number().int().positive(),
         /** Why, for the artist's own records; never shown to the client. */
         reason: z.string().trim().max(CANCEL_REASON_MAX).optional(),
-        /** Cancel and refund: the refundable amount the artist was shown (payouts.refundPreview). */
+        /** Cancel and refund: the sitting's share the artist was shown (payouts.refundPreview shareCents). */
         refund: z
           .object({ expectedRefundCents: z.number().int().positive() })
           .optional(),

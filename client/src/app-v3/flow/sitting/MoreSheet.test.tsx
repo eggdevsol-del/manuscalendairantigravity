@@ -18,6 +18,10 @@ const m = vi.hoisted(() => ({
     currency: "aud",
     sessionCount: 1,
   } as Record<string, unknown> | null,
+  /** What the refund preview was last asked with. */
+  previewInput: null as unknown,
+  /** The refund preview's refusal (the server's CONFLICT), when it refuses. */
+  previewError: null as { message: string } | null,
 }));
 vi.mock("@/lib/trpc", async () => {
   const { useReducer } = await import("react");
@@ -76,14 +80,16 @@ vi.mock("@/lib/trpc", async () => {
       }),
       payouts: {
         refundPreview: {
-          useQuery: (_input: unknown, options: { enabled: boolean }) => {
+          useQuery: (input: unknown, options: { enabled: boolean }) => {
+            if (options.enabled) m.previewInput = input;
             // asking again draws the sheet again, as a refetched query does
             const [, redraw] = useReducer((n: number) => n + 1, 0);
             return {
-              data: options.enabled ? m.preview : undefined,
+              data:
+                options.enabled && !m.previewError ? m.preview : undefined,
               isLoading: false,
               isFetching: false,
-              error: null,
+              error: options.enabled ? m.previewError : null,
               refetch: () => {
                 if (!m.refetched) return;
                 m.preview = m.refetched;
@@ -221,6 +227,8 @@ beforeEach(() => {
   m.projectCount = 3;
   m.refundStatus = "succeeded";
   m.preview = { amountCents: 20680, currency: "aud", sessionCount: 1 };
+  m.previewInput = null;
+  m.previewError = null;
   refresh.mockClear();
   onMove.mockClear();
 });
@@ -557,6 +565,113 @@ describe("More, cancel and refund in one step", () => {
     slide(/Slide to cancel and refund A\$206\.80/);
     await settle();
     expect(sent("appointments.cancelSession")).toHaveLength(1);
+  });
+
+  const bundledSummary = () => {
+    const s = summary();
+    s.history = [
+      { id: 41, type: "deposit", amountCents: 20000, sittingIds: [1, 7] },
+    ];
+    return s;
+  };
+  const sharePreview = (share: Record<string, unknown> | null) => ({
+    amountCents: 20680,
+    currency: "aud",
+    sessionCount: 2,
+    shareCents: share ? share.shareCents : null,
+    share,
+  });
+
+  it("refunds only this sitting's share of a deposit paid for sittings still booked", async () => {
+    m.preview = sharePreview({
+      shareCents: 10340,
+      baseCents: 10000,
+      payoutReductionCents: 9800,
+      wholeCharge: false,
+    });
+    mount(bne(2, 9), bundledSummary(), "cancelrefund");
+    expect(m.previewInput).toEqual({ ledgerId: 41, appointmentId: 1 });
+    const choice = screen.getByRole("radio", {
+      name: /Cancel and refund A\$103\.40 \(this sitting’s deposit\)/,
+    });
+    expect(choice).not.toBeDisabled();
+    expect(choice).toHaveTextContent(
+      "Hana gets A$103.40 back: this sitting’s deposit and its part of the booking fee."
+    );
+    expect(choice).toHaveTextContent("Your payout goes down by A$98.00.");
+    expect(choice).toHaveTextContent(
+      "The other sittings on the deposit stay paid."
+    );
+    slide(/Slide to cancel and refund A\$103\.40/);
+    await settle();
+    expect(sent("appointments.cancelSession")).toEqual([
+      { appointmentId: 1, refund: { expectedRefundCents: 10340 } },
+    ]);
+    expect(result()).toHaveTextContent(
+      "Sitting cancelled and A$103.40 refunded."
+    );
+  });
+
+  it("words the whole deposit as before when it paid for this sitting alone", () => {
+    m.preview = {
+      ...sharePreview({
+        shareCents: 20680,
+        baseCents: 20000,
+        payoutReductionCents: 19600,
+        wholeCharge: true,
+      }),
+      sessionCount: 1,
+    };
+    mount(bne(2, 9), summary(), "cancelrefund");
+    const choice = screen.getByRole("radio", {
+      name: /Cancel and refund A\$206\.80/,
+    });
+    expect(choice).not.toHaveTextContent("this sitting’s deposit");
+    expect(choice).toHaveTextContent("booking fee included");
+  });
+
+  it("offers nothing to send when this sitting's share was already given back", () => {
+    m.preview = sharePreview({
+      shareCents: 0,
+      baseCents: 0,
+      payoutReductionCents: 0,
+      wholeCharge: false,
+    });
+    mount(bne(2, 9), bundledSummary(), "cancelrefund");
+    expect(
+      screen.getByRole("radio", { name: /^Cancel and refund/ })
+    ).toHaveTextContent("This sitting’s deposit has already been refunded.");
+    expect(
+      screen.getByRole("button", { name: /Nothing to refund/ })
+    ).toBeDisabled();
+  });
+
+  it("says a refund still being recorded, and sends nothing until it is", () => {
+    m.previewError = {
+      message:
+        "A refund on this payment is still being recorded. Try again in a minute.",
+    };
+    mount(bne(2, 9), bundledSummary(), "cancelrefund");
+    expect(
+      screen.getByRole("radio", { name: /^Cancel and refund/ })
+    ).toHaveTextContent(
+      "A refund on this payment is still being recorded. Try again in a minute."
+    );
+    expect(
+      screen.getByRole("button", { name: /Nothing to refund/ })
+    ).toBeDisabled();
+    expect(sent("appointments.cancelSession")).toEqual([]);
+  });
+
+  it("says when the payment did not pay for this sitting", () => {
+    m.preview = sharePreview(null);
+    mount(bne(2, 9), summary(), "cancelrefund");
+    expect(
+      screen.getByRole("radio", { name: /^Cancel and refund/ })
+    ).toHaveTextContent("This payment did not pay for this sitting.");
+    expect(
+      screen.getByRole("button", { name: /Nothing to refund/ })
+    ).toBeDisabled();
   });
 
   it("is not offered once the client has arrived, nor without a deposit payment", () => {

@@ -10,20 +10,23 @@ import "./client.css";
 
 /**
  * The client's aftercare on a project page: today's place in the artist's plan, with the Aftercare
- * sheet behind it. Shows nothing until the artist has marked the sitting finished.
+ * sheet behind it. Shows nothing until the artist has marked the sitting finished. With
+ * `openOnArrival` (an aftercare check-in's link, ?action=aftercare) the sheet starts open.
  */
 export function ClientAftercare({
   appointmentId,
   conversationId,
   artistName,
   caption,
+  openOnArrival = false,
 }: {
   appointmentId: number;
   conversationId: number | null;
   artistName?: string | null;
   caption?: string | null;
+  openOnArrival?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openOnArrival);
   const [, go] = useLocation();
   const query = trpc.aftercare.getForBooking.useQuery({ appointmentId });
   if (query.error)

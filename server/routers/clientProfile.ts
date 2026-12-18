@@ -12,16 +12,21 @@ import {
   paymentRequests,
   conversations,
   artistSettings,
+  clientTags,
 } from "../../drizzle/schema";
-import { eq, desc, and, gte, gt, or, isNull, inArray } from "drizzle-orm";
+import { eq, desc, and, gte, gt, or, isNull, inArray, sql } from "drizzle-orm";
 import { calculateTransactionFees, type PaymentTier } from "../domain/fees";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { paymentRequestLapsed } from "../services/paymentRequestClose";
 import { z } from "zod";
+import { withDatabaseTransaction } from "../services/core";
 import {
   getClientRelationships,
   hasClientRelationship,
 } from "../services/userService";
+
+/** The most private tags one client can carry. */
+const MAX_CLIENT_TAGS = 20;
 
 async function requireProfileTarget(
   user: { id: string; role: string },
@@ -544,6 +549,99 @@ export const clientProfileRouter = router({
 
       await database.insert(clientNotes).values(newNote);
       return newNote;
+    }),
+
+  /**
+   * Puts one of the artist's private tags on a client, or takes it off. Tags can be health facts (a
+   * latex allergy), so they are the artist's own, like notes: only an artist writes them, only for
+   * their own clients, and no client-facing answer carries them. Repeats change nothing. Returns the
+   * client's tags after the change, in alphabetical order.
+   */
+  setClientTag: protectedProcedure
+    .input(
+      z.object({
+        clientId: z.string().min(1).max(64),
+        tag: z
+          .string()
+          .trim()
+          .transform(tag => tag.replace(/\s+/g, " "))
+          .pipe(z.string().min(1, "Add a tag").max(40, "Keep tags short")),
+        on: z.boolean(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (ctx.user.role !== "artist" && ctx.user.role !== "admin")
+        throw new TRPCError({ code: "FORBIDDEN" });
+      // Tags are about the artist's clients, never the artist themselves.
+      if (input.clientId === ctx.user.id)
+        throw new TRPCError({ code: "FORBIDDEN" });
+      await requireProfileTarget(ctx.user, input.clientId);
+      const artistId = ctx.user.id;
+      // The same comparison as the table's collation (it ignores case and accents), so a tag the
+      // unique key would treat as a repeat is a repeat here too.
+      const same = (a: string, b: string) =>
+        a.localeCompare(b, undefined, { sensitivity: "base" }) === 0;
+
+      return withDatabaseTransaction(async database => {
+        // One writer per artist at a time, so the cap holds and a repeat finds the first.
+        await database
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, artistId))
+          .for("update");
+        // Undo on another device can take a just-added person away after the check above. Look
+        // again under the lock, and hold their row so it cannot go before this write lands.
+        const [person] = await database
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, input.clientId))
+          .for("share");
+        if (
+          !person ||
+          !(await hasClientRelationship(database, artistId, input.clientId))
+        )
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "This person is no longer in your list.",
+          });
+        const mine = and(
+          eq(clientTags.artistId, artistId),
+          eq(clientTags.clientId, input.clientId)
+        );
+        const read = async (): Promise<{ id: number; tag: string }[]> =>
+          database
+            .select({ id: clientTags.id, tag: clientTags.tag })
+            .from(clientTags)
+            .where(mine);
+        const current = await read();
+        const found = current.filter(row => same(row.tag, input.tag));
+        const sorted = (rows: { tag: string }[]) => ({
+          tags: rows.map(row => row.tag).sort((a, b) => a.localeCompare(b)),
+        });
+        if (input.on && found.length === 0) {
+          if (current.length >= MAX_CLIENT_TAGS)
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: `A client can have up to ${MAX_CLIENT_TAGS} tags. Remove one first.`,
+            });
+          // A repeat the comparison above missed is still a no-op, never a duplicate-key error.
+          await database
+            .insert(clientTags)
+            .values({ artistId, clientId: input.clientId, tag: input.tag })
+            .onDuplicateKeyUpdate({ set: { id: sql`${clientTags.id}` } });
+        } else if (!input.on && found.length > 0) {
+          await database.delete(clientTags).where(
+            and(
+              mine,
+              inArray(
+                clientTags.id,
+                found.map(row => row.id)
+              )
+            )
+          );
+        } else return sorted(current);
+        return sorted(await read());
+      });
     }),
 
   deleteClientNote: protectedProcedure

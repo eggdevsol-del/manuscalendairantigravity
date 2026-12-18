@@ -2,19 +2,43 @@
  * Balance Payment Reminder Service
  *
  * On the morning of a sitting, sends the client a secure payment link for the remaining balance by
- * email, SMS and push (whichever are available for that client), then records that it was sent so a
- * restart or second run never sends it twice.
+ * email, SMS and push (whichever are available for that client), once.
  *
- * Called daily by the scheduler (see scheduler.ts).
+ * Who: only artists whose balance link is on (artistSettings.sendAutomatedReminders, 1 by default and
+ * for artists who never saved settings). An artist who turned it off sends nothing.
+ *
+ * When: on the sitting's own clock (appointments.timeZone), on the sitting's date, from the artist's
+ * reminderHour (default 7, so 7 am Brisbane is today's 21:00 UTC). A sitting that starts before that
+ * hour is not skipped: it gets the link two hours before it starts, but not before 7 am (or the
+ * artist's own hour when that is earlier). Runs on every scheduler tick.
+ *
+ * Once: each sitting is claimed in the database before anything is sent, with
+ *   UPDATE appointments SET reminderSent = 2 WHERE id = ? AND (reminderSent IS NULL OR reminderSent = 0) ...
+ * so two server instances, a restart or an overlapping run never send it twice. After sending it becomes
+ * 1. A text whose delivery is unknown (sendOfferSms throws UncertainSmsError) counts as sent, so it is
+ * never resent automatically. If nothing got through it goes back to 0 with balanceReminderRetryAt an
+ * hour on, which every instance honours. Both of those writes only change a row still at 2, so a
+ * sitting that moved while it was being reminded (updateAppointment puts reminderSent back to 0) keeps
+ * its 0 and is reminded again for its new time; one found moved after the claim is not sent at all.
  */
 import { getDb } from "./core";
-import { and, eq, gt, gte, lt, ne, or, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNull, lt, lte, or } from "drizzle-orm";
 import { appointments, artistSettings, users } from "../../drizzle/schema";
 import { createBalanceToken } from "./depositToken";
 import { sendEmail } from "./email";
-import { deliveryAvailability, sendOfferSms } from "./offerDelivery";
+import {
+  deliveryAvailability,
+  sendOfferSms,
+  UncertainSmsError,
+} from "./offerDelivery";
 import { sendPushNotification } from "./pushService";
 import { formatLocalTime } from "../../shared/utils/timezone";
+import {
+  DEFAULT_REMINDER_HOUR,
+  dueOnLocalMorning,
+  localParts,
+  reminderHourOf,
+} from "./reminderClock";
 
 export interface BalanceReminderResult {
   bookingId: number;
@@ -25,11 +49,26 @@ export interface BalanceReminderResult {
   error?: string;
 }
 
-/** How far ahead of the run a sitting may start and still be reminded this morning. */
-const WINDOW_HOURS = 18;
+/** reminderSent while a run is sending: claimed, not yet sent. */
+export const REMINDER_SENDING = 2;
+/** The latest a sitting can start and still be on today's date somewhere: a day ahead. */
+const WINDOW_MS = 24 * 60 * 60 * 1000;
+/** After nothing got through, wait this long before trying the same sitting again. */
+export const BALANCE_RETRY_MS = 60 * 60 * 1000;
+/** A sitting that starts before the artist's hour gets the link this many hours before it starts. */
+export const BALANCE_LEAD_HOURS = 2;
+
 const mysql = (d: Date) => d.toISOString().slice(0, 19).replace("T", " ");
+const instant = (value: string) =>
+  new Date(
+    /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : value.replace(" ", "T") + "Z"
+  );
 const dollars = (cents: number) =>
   "$" + (cents / 100).toLocaleString("en-AU", { minimumFractionDigits: 2 });
+const changed = (result: unknown) =>
+  Number(
+    (Array.isArray(result) ? result[0] : (result as any))?.affectedRows ?? 0
+  );
 
 /** The reminder wording, shared by every channel. */
 export function balanceReminderMessage(opts: {
@@ -48,9 +87,44 @@ export function balanceReminderMessage(opts: {
 }
 
 /**
- * Find sittings starting in the next WINDOW_HOURS that still have a balance owing and remind each
- * client once. Times are stored in UTC, so the window is taken from the moment of the run rather
- * than from a calendar date in the server's timezone.
+ * The local hour a sitting's balance link goes out from: the artist's hour, or for a sitting that
+ * starts too soon after it, two hours before the start but not before 7 am (so moving the hour later
+ * never drops the link for early sittings, and never sends one earlier than today's 7 am).
+ */
+export function balanceReminderHour(
+  start: Date,
+  timeZone: string | null | undefined,
+  reminderHour: unknown
+): number {
+  const chosen = reminderHourOf(reminderHour);
+  const startHour = localParts(start, timeZone).hour;
+  return Math.min(
+    chosen,
+    Math.max(DEFAULT_REMINDER_HOUR, startHour - BALANCE_LEAD_HOURS)
+  );
+}
+
+/** True when a sitting's balance link is due at `now`: its local date is today and its hour is reached. */
+export function balanceReminderDue(
+  now: Date,
+  startTime: string,
+  timeZone: string | null | undefined,
+  reminderHour: unknown
+) {
+  const start = instant(startTime);
+  if (!Number.isFinite(+start)) return false;
+  return dueOnLocalMorning(
+    now,
+    start,
+    timeZone,
+    balanceReminderHour(start, timeZone, reminderHour),
+    0
+  );
+}
+
+/**
+ * Reminds each client whose sitting is today, on the sitting's clock, and still has a balance owing.
+ * Safe to run every few minutes and from more than one server: every send is behind a claim.
  */
 export async function sendMorningBalanceReminders(
   now: Date = new Date()
@@ -60,19 +134,50 @@ export async function sendMorningBalanceReminders(
     console.error("[BalanceReminder] Database connection failed");
     return [];
   }
-  const due = await db.query.appointments.findMany({
-    where: and(
-      eq(appointments.paymentStatus, "deposit_paid"),
-      eq(appointments.status, "confirmed"),
-      gte(appointments.startTime, mysql(now)),
-      lt(
-        appointments.startTime,
-        mysql(new Date(+now + WINDOW_HOURS * 3600_000))
-      ),
-      gt(appointments.remainingBalanceCents, 0),
-      or(isNull(appointments.reminderSent), ne(appointments.reminderSent, 1))
-    ),
-  });
+  const candidates = await db
+    .select({
+      id: appointments.id,
+      clientId: appointments.clientId,
+      artistId: appointments.artistId,
+      startTime: appointments.startTime,
+      timeZone: appointments.timeZone,
+      remainingBalanceCents: appointments.remainingBalanceCents,
+      reminderHour: artistSettings.reminderHour,
+      businessName: artistSettings.businessName,
+    })
+    .from(appointments)
+    .leftJoin(artistSettings, eq(artistSettings.userId, appointments.artistId))
+    .where(
+      and(
+        eq(appointments.paymentStatus, "deposit_paid"),
+        eq(appointments.status, "confirmed"),
+        gte(appointments.startTime, mysql(now)),
+        lt(appointments.startTime, mysql(new Date(+now + WINDOW_MS))),
+        gt(appointments.remainingBalanceCents, 0),
+        or(isNull(appointments.reminderSent), eq(appointments.reminderSent, 0)),
+        // a try that reached nobody waits an hour, whichever instance made it
+        or(
+          isNull(appointments.balanceReminderRetryAt),
+          lte(appointments.balanceReminderRetryAt, mysql(now))
+        ),
+        // the artist's switch; no settings row (or no value) is the default, on
+        or(
+          isNull(artistSettings.sendAutomatedReminders),
+          eq(artistSettings.sendAutomatedReminders, 1)
+        )
+      )
+    )
+    .orderBy(asc(appointments.startTime));
+  const due = candidates.filter(booking =>
+    balanceReminderDue(
+      now,
+      booking.startTime,
+      booking.timeZone,
+      booking.reminderHour
+    )
+  );
+  if (!due.length) return [];
+
   const appUrl = (
     process.env.APP_URL ||
     process.env.VITE_APP_URL ||
@@ -81,27 +186,93 @@ export async function sendMorningBalanceReminders(
   const results: BalanceReminderResult[] = [];
 
   for (const booking of due) {
-    const remaining = booking.remainingBalanceCents || 0;
     const base = {
       bookingId: booking.id,
       clientId: booking.clientId,
-      remainingBalanceCents: remaining,
+      remainingBalanceCents: booking.remainingBalanceCents || 0,
     };
+    // The claim: only one run gets 1 row back, and only while the sitting is as it was read.
+    let claimed = false;
     try {
-      const [client, artist, settings] = await Promise.all([
+      claimed =
+        changed(
+          await db
+            .update(appointments)
+            .set({ reminderSent: REMINDER_SENDING })
+            .where(
+              and(
+                eq(appointments.id, booking.id),
+                or(
+                  isNull(appointments.reminderSent),
+                  eq(appointments.reminderSent, 0)
+                ),
+                eq(appointments.status, "confirmed"),
+                eq(appointments.paymentStatus, "deposit_paid"),
+                eq(appointments.startTime, booking.startTime),
+                gt(appointments.remainingBalanceCents, 0),
+                or(
+                  isNull(appointments.balanceReminderRetryAt),
+                  lte(appointments.balanceReminderRetryAt, mysql(now))
+                )
+              )
+            )
+        ) === 1;
+    } catch (error) {
+      results.push({
+        ...base,
+        sent: false,
+        channels: [],
+        error: error instanceof Error ? error.message : "failed",
+      });
+      continue;
+    }
+    if (!claimed) continue; // another run has it, or it changed since it was read
+
+    const channels: string[] = [];
+    const failures: string[] = [];
+    /** A text went to the provider and its delivery is unknown: never resent automatically. */
+    let uncertain = false;
+    /** Nothing was tried because the sitting is no longer what was claimed: no retry wait. */
+    let abandoned = false;
+    let remaining = base.remainingBalanceCents;
+    try {
+      // The row as it is now, after the claim. A move between the claim and here puts reminderSent back
+      // to 0 and changes the start: the link must not go out for a time the sitting no longer has. A
+      // payment a moment ago changes what is owed.
+      const [fresh] = await db
+        .select({
+          reminderSent: appointments.reminderSent,
+          remainingBalanceCents: appointments.remainingBalanceCents,
+          startTime: appointments.startTime,
+        })
+        .from(appointments)
+        .where(eq(appointments.id, booking.id))
+        .limit(1);
+      if (
+        !fresh ||
+        Number(fresh.reminderSent) !== REMINDER_SENDING ||
+        fresh.startTime !== booking.startTime
+      ) {
+        abandoned = true;
+        throw new Error("The sitting changed after it was claimed.");
+      }
+      remaining = fresh.remainingBalanceCents ?? remaining;
+      if (!(remaining > 0)) {
+        abandoned = true;
+        throw new Error("Nothing is owing any more.");
+      }
+      const [client, artist] = await Promise.all([
         db.query.users.findFirst({ where: eq(users.id, booking.clientId) }),
         db.query.users.findFirst({ where: eq(users.id, booking.artistId) }),
-        db.query.artistSettings.findFirst({
-          where: eq(artistSettings.userId, booking.artistId),
-        }),
       ]);
       if (!client) throw new Error("Client not found.");
       const link = `${appUrl}/balance/${booking.id}?token=${createBalanceToken(booking.id)}`;
       const message = balanceReminderMessage({
         clientName: client.name,
-        artistName: settings?.businessName || artist?.name || "your artist",
+        artistName: booking.businessName || artist?.name || "your artist",
+        // the time that was claimed, which the check above found unchanged
         when: `today at ${formatLocalTime(
-          new Date(booking.startTime.replace(" ", "T") + "Z").toISOString(),
+          instant(booking.startTime).toISOString(),
           booking.timeZone,
           "h:mm a"
         )}`,
@@ -110,13 +281,13 @@ export async function sendMorningBalanceReminders(
       });
 
       // Each channel is independent: one failing must not stop the others.
-      const channels: string[] = [];
-      const failures: string[] = [];
       const attempt = async (name: string, send: () => Promise<unknown>) => {
         try {
           await send();
           channels.push(name);
         } catch (e) {
+          // the provider may have delivered it: treat it as sent, so it is never repeated
+          if (e instanceof UncertainSmsError) uncertain = true;
           failures.push(
             `${name}: ${e instanceof Error ? e.message : "failed"}`
           );
@@ -126,7 +297,8 @@ export async function sendMorningBalanceReminders(
         await attempt("email", () =>
           sendEmail(
             { to: client.email!, subject: message.subject, body: message.body },
-            `balance-reminder-${booking.id}`
+            // a sitting moved to a new time is a new reminder, not a repeat of the old one
+            `balance-reminder-${booking.id}-${booking.startTime.replace(/\D/g, "")}`
           )
         );
       if (client.phone && deliveryAvailability().smsAvailable)
@@ -139,35 +311,67 @@ export async function sendMorningBalanceReminders(
         });
         if (!push.success) throw new Error("no device registered");
       });
-
-      if (channels.length)
-        await db
-          .update(appointments)
-          .set({ reminderSent: 1 })
-          .where(eq(appointments.id, booking.id));
-      // Never log recipients, links or message bodies.
-      console.log(
-        `[BalanceReminder] Booking ${booking.id}: ${channels.length ? "sent via " + channels.join(", ") : "not sent"}`
-      );
-      results.push({
-        ...base,
-        sent: channels.length > 0,
-        channels,
-        ...(channels.length
-          ? {}
-          : { error: failures.join("; ") || "No way to reach this client." }),
-      });
     } catch (error) {
-      results.push({
-        ...base,
-        sent: false,
-        channels: [],
-        error: error instanceof Error ? error.message : "failed",
-      });
+      failures.push(error instanceof Error ? error.message : "failed");
     }
+
+    // Settle the claim: 1 once anything got through or may have, else back to 0 for a try an hour on
+    // (no wait when the sitting changed under the claim). Only a row still at 2 changes, so a move that
+    // reset it to 0 meanwhile is kept.
+    const done = channels.length > 0 || uncertain;
+    try {
+      await db
+        .update(appointments)
+        .set(
+          done
+            ? { reminderSent: 1, balanceReminderRetryAt: null }
+            : {
+                reminderSent: 0,
+                ...(abandoned
+                  ? {}
+                  : {
+                      balanceReminderRetryAt: mysql(
+                        new Date(+now + BALANCE_RETRY_MS)
+                      ),
+                    }),
+              }
+        )
+        .where(
+          and(
+            eq(appointments.id, booking.id),
+            eq(appointments.reminderSent, REMINDER_SENDING)
+          )
+        );
+    } catch (error) {
+      // the row stays at 2: never sent again, which is the safe way to be wrong
+      console.error(
+        `[BalanceReminder] Booking ${booking.id}: could not record the reminder`,
+        error
+      );
+    }
+    // Never log recipients, links or message bodies.
+    console.log(
+      `[BalanceReminder] Booking ${booking.id}: ${
+        channels.length
+          ? "sent via " + channels.join(", ")
+          : uncertain
+            ? "text delivery unknown, not resent"
+            : "not sent"
+      }`
+    );
+    results.push({
+      ...base,
+      remainingBalanceCents: remaining,
+      sent: channels.length > 0,
+      channels,
+      ...(channels.length
+        ? {}
+        : { error: failures.join("; ") || "No way to reach this client." }),
+    });
   }
-  console.log(
-    `[BalanceReminder] Processed ${results.length} bookings, ${results.filter(r => r.sent).length} reminders sent`
-  );
+  if (results.length)
+    console.log(
+      `[BalanceReminder] Processed ${results.length} bookings, ${results.filter(r => r.sent).length} reminders sent`
+    );
   return results;
 }

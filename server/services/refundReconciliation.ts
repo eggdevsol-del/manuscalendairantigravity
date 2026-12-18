@@ -1,7 +1,8 @@
 import type Stripe from "stripe";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, asc, eq, inArray, or } from "drizzle-orm";
 import {
   clientOffers,
+  refundTargets,
   notificationOutbox,
   paymentLedger,
   appointments,
@@ -11,13 +12,174 @@ import {
   orderItems,
   seminars,
 } from "../../drizzle/schema";
-import { allocateRefund } from "../domain/refunds";
+import {
+  allocateRefund,
+  baseOfRefund,
+  sittingRefundsSoFar,
+  type SittingAllocation,
+} from "../domain/refunds";
 import type { getDb } from "./core";
-/** Called inside the webhook transaction, which serializes cumulative charge events. */
+// ./stripe loads this module too (the webhook): only read inside functions, so the cycle is safe
+import { stripe } from "./stripe";
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+/**
+ * Splits one refund's new base amount between the sittings a payment paid for:
+ *   1. a sitting a cancel refunded (refund_targets with appliedCents < amountCents, oldest first) takes
+ *      it first, up to its target and its deposit not yet refunded;
+ *   2. what is left goes in session order, each sitting up to its deposit not yet refunded, as before.
+ * When targets took this refund and only a cent or so per target is left, that remainder is rounding
+ * between the cancel's share and the cumulative split: it is never put on a sitting nobody cancelled
+ * (it would mark a booked sitting refunded). It is returned as `unallocatedCents`, recorded with the
+ * booking fee, and the next cumulative refund (whose share is worked out from what was recorded) picks
+ * it up. Pure: `soFar` is what earlier refunds gave back for each sitting (sittingRefundsSoFar).
+ */
+export function splitRefundBySitting(
+  deltaCents: number,
+  sittings: readonly { id: number; weight: number }[],
+  soFar: readonly number[],
+  targets: readonly {
+    id: number;
+    appointmentId: number;
+    amountCents: number;
+    appliedCents: number;
+  }[]
+): {
+  cents: number[];
+  applied: { id: number; cents: number }[];
+  unallocatedCents: number;
+} {
+  const room = sittings.map((s, i) => Math.max(0, s.weight - (soFar[i] || 0)));
+  const cents = sittings.map(() => 0);
+  const applied: { id: number; cents: number }[] = [];
+  let left = Math.max(0, deltaCents);
+  for (const target of targets) {
+    if (left <= 0) break;
+    const i = sittings.findIndex(s => s.id === target.appointmentId);
+    if (i < 0) continue;
+    const give = Math.min(
+      left,
+      Math.max(0, target.amountCents - target.appliedCents),
+      room[i]
+    );
+    if (give <= 0) continue;
+    cents[i] += give;
+    room[i] -= give;
+    left -= give;
+    applied.push({ id: target.id, cents: give });
+  }
+  if (applied.length && left > 0 && left <= applied.length)
+    return { cents, applied, unallocatedCents: left };
+  const capacity = room.reduce((a, b) => a + b, 0);
+  const rest = allocateRefund(Math.min(left, capacity), room);
+  return {
+    cents: cents.map((c, i) => c + rest[i]),
+    applied,
+    unallocatedCents: 0,
+  };
+}
+
+/** Refund states that sent nothing. */
+const UNSUCCESSFUL = ["failed", "canceled"];
+
+export type StripeRefundLike = {
+  id: string;
+  amount: number;
+  status?: string | null;
+  created?: number;
+  metadata?: Record<string, string> | null;
+};
+
+type RefundLister = Pick<typeof stripe, "refunds">;
+
+/** Every refund of a charge, as Stripe lists them (newest first). Pass the caller's Stripe client when
+ *  it has one (this module and ./stripe load each other). */
+export async function listChargeRefunds(
+  chargeId: string,
+  client: RefundLister = stripe
+): Promise<StripeRefundLike[]> {
+  const out: StripeRefundLike[] = [];
+  let startingAfter: string | undefined;
+  for (;;) {
+    const page = await client.refunds.list({
+      charge: chargeId,
+      limit: 100,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    out.push(...(page.data as StripeRefundLike[]));
+    if (!page.has_more || !page.data.length) return out;
+    startingAfter = page.data[page.data.length - 1].id;
+  }
+}
+
+export interface CancelRefundBase {
+  refundId: string;
+  appointmentId: number;
+  /** The base this refund adds to the charge's cumulative split. */
+  baseCents: number;
+  /** The charge's cumulative refunded total once this refund is counted. */
+  endCents: number;
+}
+
+/**
+ * The refunds a cancel made (Stripe metadata cancelAppointmentId), in the order Stripe made them, with
+ * the base each one adds to the cumulative split. Stripe's own metadata is the lasting record of which
+ * sitting a cancel's refund was for, even when the cancel's transaction (and its refund_targets row)
+ * rolled back after Stripe had made the refund.
+ */
+export function cancelRefundBases(
+  refunds: readonly StripeRefundLike[],
+  baseAmountCents: number,
+  chargeAmountCents: number
+): CancelRefundBase[] {
+  // Stripe lists newest first: oldest first here, by creation time, ties in Stripe's order
+  const ordered = refunds
+    .map((refund, at) => ({ refund, at }))
+    .filter(({ refund }) => !UNSUCCESSFUL.includes(refund.status || ""))
+    .sort(
+      (a, b) =>
+        (a.refund.created ?? 0) - (b.refund.created ?? 0) || b.at - a.at
+    );
+  const out: CancelRefundBase[] = [];
+  let end = 0;
+  for (const { refund } of ordered) {
+    const start = end;
+    end += Math.max(0, refund.amount || 0);
+    const appointmentId = Number(refund.metadata?.cancelAppointmentId);
+    if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) continue;
+    out.push({
+      refundId: refund.id,
+      appointmentId,
+      baseCents:
+        baseOfRefund(end, baseAmountCents, chargeAmountCents) -
+        baseOfRefund(start, baseAmountCents, chargeAmountCents),
+      endCents: end,
+    });
+  }
+  return out;
+}
+
+/** The refund_targets key of a target written from a Stripe refund's metadata. */
+export const refundTargetKey = (refundId: string) => `refund:${refundId}`;
+
+/**
+ * Called inside the webhook transaction, which serializes cumulative charge events.
+ *
+ * Each cumulative refund total is split into base and booking fee in proportion to the original charge
+ * (baseOfRefund: a full refund is exactly the base, as before). The base change lands on the sittings:
+ * the payment's sitting rows are locked first (FOR UPDATE, in id order: a cancel holds its sitting's
+ * row while it sends a refund), then refund_targets of the charge is read with a locking read, so a
+ * target a cancel has just committed is seen. A targeted sitting takes the refund first; the rest goes
+ * in session order. The refund ledger row records the split per sitting in its metadata.
+ */
 export async function reconcileChargeRefund(
   db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
   charge: Stripe.Charge,
-  applicationFeeRefundedCents = 0
+  applicationFeeRefundedCents = 0,
+  /** Lists the charge's refunds (Stripe's metadata names the sitting a cancel refunded). */
+  refundsOf: (chargeId: string) => Promise<StripeRefundLike[]> = id =>
+    listChargeRefunds(id)
 ) {
   const paymentId =
     typeof charge.payment_intent === "string"
@@ -50,18 +212,27 @@ export async function reconcileChargeRefund(
       )
     );
   const before = priorRefunds.reduce((sum, row) => sum - row.amountCents, 0);
-  const totalBaseRefund = Math.min(
+  // split against what Stripe really charged: base plus booking fee for deposits and balances, the
+  // amount itself for rows that already hold their fee (supplier and store orders)
+  const chargeAmount =
+    charge.amount || original.amountCents + original.platformFeeCents;
+  const totalBaseRefund = baseOfRefund(
+    charge.amount_refunded || 0,
     original.amountCents,
-    charge.amount_refunded || 0
+    chargeAmount
   );
   const delta = Math.max(0, totalBaseRefund - before);
   const previousFees = priorRefunds.reduce(
     (sum, row) => sum - row.platformFeeCents,
     0
   );
+  // the fee is what the refunds gave back beyond the base recorded once this one is written (an older
+  // row may have counted part of a booking fee as base: it is not counted twice)
   const feeDelta = Math.max(
     0,
-    (charge.amount_refunded || 0) - totalBaseRefund - previousFees
+    (charge.amount_refunded || 0) -
+      Math.max(totalBaseRefund, before) -
+      previousFees
   );
   // Stripe confirms the combined application-fee refund separately from the client refund.
   // Attribute that actual refund proportionally between the two original fee components.
@@ -84,6 +255,9 @@ export async function reconcileChargeRefund(
   );
   const artistFeeDelta = Math.max(0, artistFeeReversed - previousArtistFees);
   if (delta > 0 || feeDelta > 0 || artistFeeDelta > 0) {
+    let allocations: SittingAllocation[] = [];
+    // rounding a cancel's share left over: recorded with the fee, picked up by the next refund
+    let unallocated = 0;
     if(original.transactionType==="voucher_sale"&&delta>0) {
       const [gift]=await db.select().from(clientOffers).where(eq(clientOffers.purchasePaymentId,paymentId)).for("update");
       if(!gift)throw new Error("Refunded gift voucher is missing.");
@@ -101,7 +275,7 @@ export async function reconcileChargeRefund(
           orderBy: sessionPlanItems.id,
         })
       : [];
-    const targets = original.bookingId
+    const sittings = original.bookingId
       ? [{ id: original.bookingId, weight: original.amountCents }]
       : items
           .filter(item => item.appointmentId)
@@ -109,41 +283,17 @@ export async function reconcileChargeRefund(
             id: item.appointmentId!,
             weight: item.depositCents,
           }));
-    if (delta > 0 && targets.length) {
-      const weights = targets.map(target => target.weight);
-      const previous = allocateRefund(
-          Math.min(before, original.amountCents),
-          weights
-        ),
-        current = allocateRefund(totalBaseRefund, weights);
-      for (let i = 0; i < targets.length; i++) {
-        const change = current[i] - previous[i];
-        if (change <= 0) continue;
-        const [booking] = await db
-          .select()
-          .from(appointments)
-          .where(eq(appointments.id, targets[i].id))
-          .for("update");
-        if (!booking)
-          throw new Error("Refund booking is missing; review required.");
-        const paid = Math.max(0, (booking.totalPaidAmountCents || 0) - change);
-        await db
-          .update(appointments)
-          .set({
-            totalPaidAmountCents: paid,
-            remainingBalanceCents: Math.max(
-              0,
-              (booking.totalExpectedAmountCents ?? (booking.price || 0) * 100) -
-                paid
-            ),
-            paymentStatus: "refunded",
-            clientPaid: 0,
-            ...(original.transactionType === "deposit"
-              ? { depositPaid: 0 }
-              : {}),
-          })
-          .where(eq(appointments.id, booking.id));
-      }
+    if (delta > 0 && sittings.length) {
+      ({ allocations, unallocated } = await landOnSittings(db, {
+        chargeId: charge.id,
+        delta,
+        sittings,
+        priorRefunds,
+        depositRow: original.transactionType === "deposit",
+        baseAmountCents: original.amountCents,
+        chargeAmountCents: chargeAmount,
+        refundsOf,
+      }));
     }
     if (
       original.transactionType === "store_order" &&
@@ -184,15 +334,142 @@ export async function reconcileChargeRefund(
       clientId: original.clientId,
       bookingId: original.bookingId,
       transactionType: "refund",
-      amountCents: -delta || 0,
-      platformFeeCents: -feeDelta || 0,
+      amountCents: -(delta - unallocated) || 0,
+      platformFeeCents: -(feeDelta + unallocated) || 0,
       artistFeeCents: -artistFeeDelta || 0,
       stripePaymentId: paymentId,
       paymentMethod: original.paymentMethod,
       metadata: JSON.stringify({
         chargeId: charge.id,
-        cumulativeBaseRefundCents: totalBaseRefund,
+        cumulativeBaseRefundCents: totalBaseRefund - unallocated,
+        // what came off each sitting's paid amount, for payment history and later refunds
+        allocations,
       }),
     });
   }
+}
+
+/**
+ * Locks the sittings, then the charge's refund targets, and lands the base change on the sittings.
+ * A refund a cancel made whose target did not save (its transaction rolled back after Stripe made the
+ * refund) is given its target here from Stripe's metadata, so it still lands on the cancelled sitting.
+ */
+async function landOnSittings(
+  db: Db,
+  input: {
+    chargeId: string;
+    delta: number;
+    sittings: { id: number; weight: number }[];
+    priorRefunds: {
+      amountCents: number;
+      platformFeeCents: number;
+      metadata: string | null;
+    }[];
+    depositRow: boolean;
+    baseAmountCents: number;
+    chargeAmountCents: number;
+    refundsOf: (chargeId: string) => Promise<StripeRefundLike[]>;
+  }
+): Promise<{ allocations: SittingAllocation[]; unallocated: number }> {
+  const ids = [...new Set(input.sittings.map(s => s.id))].sort((a, b) => a - b);
+  // the sittings first, in id order: a cancel sending a refund holds its sitting's row until it commits
+  const locked = await db
+    .select()
+    .from(appointments)
+    .where(inArray(appointments.id, ids))
+    .orderBy(asc(appointments.id))
+    .for("update");
+  // then a locking read, which sees a target the cancel has just committed
+  const targets = await db
+    .select()
+    .from(refundTargets)
+    .where(eq(refundTargets.chargeId, input.chargeId))
+    .orderBy(asc(refundTargets.id))
+    .for("update");
+  if (ids.length > 1) {
+    // what the ledger has already reconciled of the charge: refunds up to there have landed
+    const reconciled = input.priorRefunds.reduce(
+      (sum, row) => sum - row.amountCents - row.platformFeeCents,
+      0
+    );
+    const made = cancelRefundBases(
+      await input.refundsOf(input.chargeId),
+      input.baseAmountCents,
+      input.chargeAmountCents
+    );
+    for (const refund of made) {
+      if (refund.endCents <= reconciled || !ids.includes(refund.appointmentId))
+        continue;
+      const key = refundTargetKey(refund.refundId);
+      if (
+        targets.some(
+          t => t.stripeRefundId === refund.refundId || t.idempotencyKey === key
+        )
+      )
+        continue;
+      const row = {
+        chargeId: input.chargeId,
+        idempotencyKey: key,
+        stripeRefundId: refund.refundId,
+        appointmentId: refund.appointmentId,
+        amountCents: refund.baseCents,
+        appliedCents: 0,
+      };
+      const [result] = (await db
+        .insert(refundTargets)
+        .values(row)) as unknown as [{ insertId: number }];
+      targets.push({
+        ...row,
+        id: Number(result.insertId),
+        createdAt: null,
+      } as (typeof targets)[number]);
+    }
+  }
+  const soFar = sittingRefundsSoFar(input.priorRefunds, input.sittings);
+  const split = splitRefundBySitting(
+    input.delta,
+    input.sittings,
+    soFar,
+    targets
+  );
+  for (const target of split.applied) {
+    const row = targets.find(t => t.id === target.id)!;
+    await db
+      .update(refundTargets)
+      .set({ appliedCents: row.appliedCents + target.cents })
+      .where(eq(refundTargets.id, row.id));
+  }
+  const allocations: SittingAllocation[] = [];
+  for (let i = 0; i < input.sittings.length; i++) {
+    const change = split.cents[i];
+    if (change <= 0) continue;
+    const booking = locked.find(b => b.id === input.sittings[i].id);
+    if (!booking) throw new Error("Refund booking is missing; review required.");
+    const paid = Math.max(0, (booking.totalPaidAmountCents || 0) - change);
+    // refunded only once nothing is left paid or the sitting is cancelled: a sitting still booked
+    // with money left on it stays payable
+    const cleared = paid <= 0 || booking.status === "cancelled";
+    await db
+      .update(appointments)
+      .set({
+        totalPaidAmountCents: paid,
+        remainingBalanceCents: Math.max(
+          0,
+          (booking.totalExpectedAmountCents ?? (booking.price || 0) * 100) -
+            paid
+        ),
+        ...(cleared
+          ? {
+              paymentStatus: "refunded" as const,
+              clientPaid: 0,
+              ...(input.depositRow ? { depositPaid: 0 } : {}),
+            }
+          : {}),
+      })
+      .where(eq(appointments.id, booking.id));
+    // a sitting listed twice keeps its running total
+    booking.totalPaidAmountCents = paid;
+    allocations.push({ appointmentId: booking.id, cents: change });
+  }
+  return { allocations, unallocated: split.unallocatedCents };
 }

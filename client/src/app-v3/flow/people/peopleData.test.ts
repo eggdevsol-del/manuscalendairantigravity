@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { readCalendar } from "../home/homeData";
 import {
+  TAG_SUGGESTIONS,
+  cleanTag,
   orbLabel,
   orbLines,
   projectText,
   readPeople,
+  sameTag,
   searchPeople,
+  tagChoices,
 } from "./peopleData";
 
 const DAY = 86400000;
@@ -361,7 +365,7 @@ describe("readPeople", () => {
 });
 
 describe("searchPeople", () => {
-  it("matches names only, whatever the case and spacing", () => {
+  it("matches names, whatever the case and spacing", () => {
     const people = readPeople(
       [
         { id: "c1", name: "Hana  Sato" },
@@ -374,5 +378,66 @@ describe("searchPeople", () => {
       "c1",
     ]);
     expect(searchPeople(people, "")).toEqual([]);
+  });
+});
+
+describe("tags", () => {
+  it("are on each person, and an empty list when the server sends none", () => {
+    const people = readPeople(
+      [
+        { id: "c1", name: "Hana Sato", tags: ["Latex allergy", " "] },
+        { id: "c2", name: "Theo Grant" },
+        { id: "c3", name: "Ivy Moss", tags: null },
+      ],
+      [],
+      now
+    );
+    expect(people.byId.get("c1")?.tags).toEqual(["Latex allergy"]);
+    expect(people.byId.get("c2")?.tags).toEqual([]);
+    expect(people.byId.get("c3")?.tags).toEqual([]);
+  });
+
+  it("are searched as well as names", () => {
+    const people = readPeople(
+      [
+        { id: "c1", name: "Hana Sato", tags: ["Latex allergy"] },
+        { id: "c2", name: "Theo Grant", tags: ["Prefers quiet"] },
+        { id: "c3", name: "Latoya Ng" },
+      ],
+      [],
+      now
+    );
+    expect(searchPeople(people, "LATEX").map(f => f.person.id)).toEqual([
+      "c1",
+    ]);
+    expect(
+      searchPeople(people, "la")
+        .map(f => f.person.id)
+        .sort()
+    ).toEqual(["c1", "c3"]);
+    expect(searchPeople(people, "quiet").map(f => f.person.id)).toEqual([
+      "c2",
+    ]);
+  });
+
+  it("offer the suggestions first, then the artist's own, each once", () => {
+    expect(tagChoices([])).toEqual(
+      TAG_SUGGESTIONS.map(tag => ({ tag, on: false, own: false }))
+    );
+    const choices = tagChoices(["faints", "Left-handed", "LEFT-HANDED"]);
+    expect(choices.find(c => c.tag === "Faints")).toEqual({
+      tag: "Faints",
+      on: true,
+      own: false,
+    });
+    expect(choices.slice(TAG_SUGGESTIONS.length)).toEqual([
+      { tag: "Left-handed", on: true, own: true },
+    ]);
+  });
+
+  it("are compared and stored the way people type them", () => {
+    expect(cleanTag("  Left   handed ")).toBe("Left handed");
+    expect(sameTag("latex  ALLERGY", "Latex allergy")).toBe(true);
+    expect(sameTag("Latex", "Latex allergy")).toBe(false);
   });
 });

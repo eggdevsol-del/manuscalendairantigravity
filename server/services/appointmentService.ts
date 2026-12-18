@@ -261,9 +261,12 @@ export async function updateAppointment(
     // Sanitize any incoming date fields for MySQL
     const sanitizedUpdates: any = { ...updates };
     // A sitting that moves is reminded again at its new time: the reminder job only sends while
-    // reminderSent is 0, so the flag goes back whenever the start really changes.
-    if (startMoved(oldAppt.startTime, updates.startTime))
+    // reminderSent is 0, so the flag goes back whenever the start really changes. A wait left by a
+    // try that reached nobody was for the old time, so it goes too (balanceReminder.ts).
+    if (startMoved(oldAppt.startTime, updates.startTime)) {
       sanitizedUpdates.reminderSent = 0;
+      sanitizedUpdates.balanceReminderRetryAt = null;
+    }
     const dateFields = [
       "startTime",
       "endTime",
@@ -1279,11 +1282,33 @@ async function deleteAppointmentRows(db: RemovalDb, ids: number[]) {
 }
 
 /**
+ * Tables whose rows make a client someone's record: history, money or paperwork. A placeholder
+ * client with a row in any of these is kept. Conversations, notes and tags are the artist's own
+ * link to the person and are checked separately (see removeUnusedPlaceholderClients).
+ */
+export const CLIENT_HOLDER_TABLES = [
+  appointments,
+  leads,
+  consultations,
+  sessionPlans,
+  consentForms,
+  paymentLedger,
+  paymentRequests,
+  clientContent,
+  waitlistEntries,
+  issuedVouchers,
+  issuedPromotions,
+  clientOffers,
+  orders,
+  procedureLogs,
+] as const;
+
+/**
  * Removes the artist-made client records in `clientIds` that nobody has signed in to and that no
  * artist holds anything for any more. A real account is never removed here: only its owner can
  * delete it, through accountDeletion.
  */
-async function removeUnusedPlaceholderClients(
+export async function removeUnusedPlaceholderClients(
   db: RemovalDb,
   clientIds: string[]
 ) {
@@ -1307,22 +1332,10 @@ async function removeUnusedPlaceholderClients(
     if (unused.size === 0) continue;
     // Deleting a users row cascades into all of these, so one row anywhere keeps the record.
     const holders = [
-      appointments,
+      ...CLIENT_HOLDER_TABLES,
       conversations,
-      leads,
-      consentForms,
-      paymentLedger,
-      paymentRequests,
-      procedureLogs,
       clientNotes,
-      clientContent,
-      consultations,
-      sessionPlans,
-      issuedVouchers,
-      issuedPromotions,
-      clientOffers,
-      orders,
-      waitlistEntries,
+      schema.clientTags,
     ];
     for (const table of holders) {
       if (unused.size === 0) break;
@@ -1429,6 +1442,8 @@ export async function deleteAppointmentsForClient(
       );
     await db.delete(conversations).where(mine(conversations));
     await db.delete(clientNotes).where(mine(clientNotes));
+    // The artist's tags hold the record too (removeUnusedPlaceholderClients), so they go with it.
+    await db.delete(schema.clientTags).where(mine(schema.clientTags));
     await db.delete(leads).where(mine(leads));
     await removeUnusedPlaceholderClients(db, [clientId]);
     return { ...result, clientRemoved: true };
@@ -1583,6 +1598,14 @@ export async function deleteAllClientsForArtist(
           and(
             eq(clientNotes.artistId, artistId),
             inArray(clientNotes.clientId, ids)
+          )
+        );
+      await db
+        .delete(schema.clientTags)
+        .where(
+          and(
+            eq(schema.clientTags.artistId, artistId),
+            inArray(schema.clientTags.clientId, ids)
           )
         );
       await db

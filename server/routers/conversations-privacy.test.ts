@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   createUser: vi.fn(),
   database: vi.fn(),
   push: vi.fn(),
+  fake: null as unknown as FakeDatabase,
 }));
 vi.mock("../services/safety", () => ({
   messagingBlocked: async () => false,
@@ -31,7 +32,11 @@ vi.mock("../db", () => ({
   getArtistSettings: mocks.settings,
   getUnreadMessageCount: vi.fn(async () => 0),
 }));
-vi.mock("../services/core", () => ({ getDb: mocks.database }));
+vi.mock("../services/core", () => ({
+  getDb: mocks.database,
+  withDatabaseTransaction: (work: (db: unknown) => Promise<unknown>) =>
+    mocks.fake.transaction(work),
+}));
 vi.mock("../services/pushService", () => ({
   hasActiveSubscription: mocks.push,
 }));
@@ -39,6 +44,9 @@ vi.mock("../services/userService", () => ({
   getClientRelationships: mocks.relationships,
   shareStudio: mocks.shareStudio,
 }));
+import * as schema from "../../drizzle/schema";
+import { fakeDatabase, type FakeDatabase } from "../services/whereTestKit";
+import { importedEmailNoteId } from "../services/dataImport";
 import { conversationsRouter } from "./conversations";
 
 const caller = (role: string, id: string) =>
@@ -260,16 +268,26 @@ describe("conversations.bulkMessageClients", () => {
 });
 
 describe("conversations.createClient", () => {
-  /** A database whose users lookup by email returns these rows. */
-  const withAccounts = (rows: { id: string }[]) =>
-    mocks.database.mockResolvedValue({
-      select: () => ({
-        from: () => ({ where: () => ({ limit: async () => rows }) }),
-      }),
-    });
+  /** A database holding these accounts besides the artist, and the artist's conversations. */
+  const withAccounts = (
+    rows: Record<string, unknown>[],
+    conversations: Record<string, unknown>[] = []
+  ) => {
+    mocks.fake = fakeDatabase(
+      {
+        users: [{ id: "artist", role: "artist", name: "Ink" }, ...rows],
+        conversations,
+        client_notes: [],
+      },
+      schema
+    );
+    return mocks.fake;
+  };
 
   it("does not attach the artist to an existing account just because they know its email", async () => {
-    withAccounts([{ id: "user_victim" }]);
+    const fake = withAccounts([
+      { id: "user_victim", role: "client", email: "victim@example.com" },
+    ]);
     const conversation = await caller("artist", "artist").createClient({
       name: "x",
       email: "victim@example.com",
@@ -281,42 +299,104 @@ describe("conversations.createClient", () => {
     );
     expect(conversation.clientId).not.toBe("user_victim");
     expect(conversation.clientId).toMatch(/^client_/);
-    expect(mocks.getConversation).not.toHaveBeenCalledWith(
-      "artist",
-      "user_victim"
-    );
+    expect(
+      fake.tables.conversations.some(c => c.clientId === "user_victim")
+    ).toBe(false);
     // The new record must not shadow the real account at sign-in.
-    expect(mocks.createUser).toHaveBeenCalledWith(
-      expect.objectContaining({ role: "client", email: null })
+    expect(
+      fake.tables.users.find(u => u.id === conversation.clientId)
+    ).toMatchObject({ role: "client", email: null });
+    // The address the artist typed is kept as the artist's own note.
+    expect(fake.tables.client_notes).toEqual([
+      expect.objectContaining({
+        id: importedEmailNoteId("artist", "victim@example.com"),
+        clientId: conversation.clientId,
+        note: "Email: victim@example.com",
+      }),
+    ]);
+  });
+
+  it("answers the same whether or not an account holds the email", async () => {
+    withAccounts([
+      { id: "user_victim", role: "client", email: "victim@example.com" },
+    ]);
+    const held = await caller("artist", "artist").createClient({
+      name: "Held",
+      email: "victim@example.com",
+      checkDuplicates: true,
+    });
+    const free = await caller("artist", "artist").createClient({
+      name: "Free",
+      email: "free@example.com",
+      checkDuplicates: true,
+    });
+    expect(Object.keys(held).sort()).toEqual(Object.keys(free).sort());
+    expect(held).not.toHaveProperty("duplicateOf");
+    expect(free).not.toHaveProperty("duplicateOf");
+    expect({ ...held, id: 0, clientId: "" }).toEqual({
+      ...free,
+      id: 0,
+      clientId: "",
+    });
+  });
+
+  it("never offers another artist's client as a duplicate", async () => {
+    withAccounts(
+      [
+        {
+          id: "theirs",
+          role: "client",
+          name: "Mia Wong",
+          phone: "0400000000",
+          email: "mia@example.com",
+        },
+      ],
+      [{ id: 5, artistId: "other-artist", clientId: "theirs" }]
     );
+    mocks.relationships.mockResolvedValue(sets(["theirs"]));
+    for (const input of [
+      { name: "Mia Wong" },
+      { name: "M", phone: "0400 000 000" },
+    ]) {
+      const answer = await caller("artist", "artist").createClient({
+        ...input,
+        checkDuplicates: true,
+      });
+      expect(answer.duplicateOf).toBeUndefined();
+      expect(answer.clientId).toMatch(/^client_/);
+    }
   });
 
   it("reuses an account that is already this artist's client", async () => {
-    withAccounts([{ id: "user_mia" }]);
+    const fake = withAccounts(
+      [{ id: "user_mia", role: "client", email: "mia@example.com" }],
+      [{ id: 3, artistId: "artist", clientId: "user_mia" }]
+    );
     mocks.relationships.mockResolvedValue(sets(["user_mia"]));
     const conversation = await caller("artist", "artist").createClient({
       name: "Mia",
       email: "mia@example.com",
     });
     expect(conversation.clientId).toBe("user_mia");
-    expect(mocks.createUser).not.toHaveBeenCalled();
+    expect(fake.tables.users).toHaveLength(2);
   });
 
   it("creates a new client record with the details the artist typed", async () => {
-    withAccounts([]);
+    const fake = withAccounts([]);
     const conversation = await caller("artist", "artist").createClient({
       name: "New Person",
       email: "new@example.com",
       phone: "0411111111",
     });
-    expect(mocks.createUser).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: conversation.clientId,
-        name: "New Person",
-        email: "new@example.com",
-        phone: "0411111111",
-      })
-    );
+    expect(
+      fake.tables.users.find(u => u.id === conversation.clientId)
+    ).toMatchObject({
+      name: "New Person",
+      email: "new@example.com",
+      phone: "0411111111",
+      role: "client",
+    });
+    expect(fake.tables.client_notes).toEqual([]);
   });
 });
 

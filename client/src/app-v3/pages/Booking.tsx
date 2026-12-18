@@ -401,8 +401,10 @@ export function BookingProject({
         )}
         {session?.status === "completed" && client && (
           <ClientAftercare
+            key={session.id}
             appointmentId={session.id}
             conversationId={id}
+            openOnArrival={focused && qs.get("action") === "aftercare"}
             artistName={data.artist?.name}
             caption={`${nameOf(session.projectName)}, ${fmtWhen(session.startsAt, session.timeZone).replace(/,[^,]*$/, "")}`}
           />

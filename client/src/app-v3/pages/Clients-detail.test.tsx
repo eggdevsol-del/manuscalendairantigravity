@@ -361,6 +361,8 @@ describe("People", () => {
       name: "Theo Grant",
       email: null,
       phone: null,
+      checkDuplicates: true,
+      allowDuplicate: false,
     });
     await waitFor(() =>
       expect(location.history?.at(-1)).toBe("/clients?client=c9")
@@ -394,7 +396,7 @@ describe("People", () => {
     ).toEqual(["Zed Hart", "Ada Moss", "Bo Lane"]);
   });
 
-  it("opens the card of someone already there instead of adding the same name twice", async () => {
+  it("offers the card of someone already there instead of adding the same name twice", async () => {
     mocks.clients = [{ id: "c1", name: "Mara Lind" }];
     const { location } = mount();
     fireEvent.click(screen.getByRole("button", { name: "Add someone" }));
@@ -407,12 +409,16 @@ describe("People", () => {
       );
     });
     expect(mocks.createClient).not.toHaveBeenCalled();
+    // the sheet asks first: open the card that is there, or add a separate record
+    expect(screen.getByText("Already in your list")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Add anyway" })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open card" }));
     await waitFor(() =>
       expect(location.history?.at(-1)).toBe("/clients?client=c1")
     );
-    expect(
-      screen.getByText("Mara Lind is already in your people")
-    ).toBeInTheDocument();
+    expect(mocks.createClient).not.toHaveBeenCalled();
   });
 });
 

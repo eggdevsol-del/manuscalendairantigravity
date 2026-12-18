@@ -44,6 +44,16 @@ export const PRACTICE_SETTINGS = {
   businessAddress: "Brisbane (fictional)",
   subscriptionTier: "free",
   depositPercentage: 25,
+  // the booking page takes requests; its openings stay hidden until the artist shows them
+  funnelEnabled: 1,
+  publicOpenings: 0,
+  // quoted dates are not held, and no automatic reminder but the balance link, until switched on
+  quoteHoldHours: null as number | null,
+  remindQuote: 0,
+  remindForms: 0,
+  remindAftercare: 0,
+  reminderHour: 7,
+  sendAutomatedReminders: 1,
   services: JSON.stringify([
     { name: "Full-day tattoo", duration: 480, price: 1000, sittings: 1 },
     { name: "Half-day tattoo", duration: 240, price: 600, sittings: 1 },

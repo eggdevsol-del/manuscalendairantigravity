@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   conversation: null as any,
@@ -14,6 +14,9 @@ const m = vi.hoisted(() => ({
   wipeAppointments: vi.fn(),
   wipeClients: vi.fn(),
   rawDelete: vi.fn(),
+  /** A fake database for removeClient; the simple one above otherwise. */
+  fake: null as null | FakeDatabase,
+  placeholders: vi.fn(),
 }));
 const database = {
   select: () => ({ from: () => ({ where: async () => m.preferences }) }),
@@ -38,8 +41,15 @@ vi.mock("../db", () => ({
   deleteAllClientsForArtist: m.wipeClients,
 }));
 vi.mock("../services/core", () => ({
-  getDb: async () => database,
-  withDatabaseTransaction: async (work: (db: any) => unknown) => work(database),
+  getDb: async () => m.fake?.db ?? database,
+  withDatabaseTransaction: async (work: (db: any) => Promise<unknown>) =>
+    m.fake ? m.fake.transaction(work) : work(database),
+}));
+// The last step's own checks are tested with the service (placeholder-clients.test.ts); here it is
+// seen being called inside the same transaction, and does the delete the real one would.
+vi.mock("../services/appointmentService", async importOriginal => ({
+  ...(await importOriginal<object>()),
+  removeUnusedPlaceholderClients: m.placeholders,
 }));
 vi.mock("../services/pushService", () => ({ hasActiveSubscription: vi.fn() }));
 vi.mock("../services/userService", () => ({
@@ -50,6 +60,9 @@ vi.mock("../services/artistTimezone", () => ({
   artistTimezone: async () => "Australia/Brisbane",
 }));
 
+import { inArray } from "drizzle-orm";
+import * as schema from "../../drizzle/schema";
+import { fakeDatabase, type FakeDatabase } from "../services/whereTestKit";
 import { appointmentsRouter } from "./appointments";
 import { conversationsRouter } from "./conversations";
 
@@ -66,6 +79,7 @@ const sitting = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.fake = null;
   m.conversation = { id: 4, artistId: "artist", clientId: "client" };
   m.conversations = {};
   m.preferences = [];
@@ -230,5 +244,230 @@ describe("conversations.bulkMessageClients", () => {
     const result = await send(["unsubscribed"]);
     expect(m.createConversation).not.toHaveBeenCalled();
     expect(result).toMatchObject({ count: 0, optedOut: 1, notClients: 0 });
+  });
+});
+
+describe("conversations.removeClient (Undo after Add someone)", () => {
+  const NOW = Date.UTC(2026, 11, 19, 2, 0);
+  const minutesAgo = (n: number) =>
+    new Date(NOW - n * 60000).toISOString().slice(0, 19).replace("T", " ");
+  const fresh = "client_1766109600000_abc123";
+  const person = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    name: "Theo Grant",
+    role: "client",
+    password: null,
+    clerkId: null,
+    googleSub: null,
+    loginMethod: null,
+    createdAt: minutesAgo(1),
+    ...over,
+  });
+  const world = (tables: Record<string, Record<string, unknown>[]> = {}) => {
+    m.fake = fakeDatabase(
+      {
+        users: [
+          { id: "artist", role: "artist", createdAt: minutesAgo(9999) },
+          { id: "other-artist", role: "artist" },
+          person(fresh),
+        ],
+        conversations: [{ id: 30, artistId: "artist", clientId: fresh }],
+        client_notes: [
+          {
+            id: "n1",
+            artistId: "artist",
+            clientId: fresh,
+            note: "Email: t@x.co",
+          },
+        ],
+        client_tags: [
+          { id: 1, artistId: "artist", clientId: fresh, tag: "Faints" },
+        ],
+        ...tables,
+      },
+      schema
+    );
+    return m.fake;
+  };
+  const remove = (clientId = fresh, as_ = as("artist", "artist")) =>
+    conversationsRouter.createCaller(as_).removeClient({ clientId });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    m.placeholders.mockImplementation(async (tx: any, ids: string[]) => {
+      await tx.delete(schema.users).where(inArray(schema.users.id, ids));
+      return ids.length;
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("removes someone just added: their record, conversation, notes and tags", async () => {
+    const fake = world();
+    expect(await remove()).toEqual({ removed: true });
+    expect(fake.tables.users.map(u => u.id)).toEqual([
+      "artist",
+      "other-artist",
+    ]);
+    expect(fake.tables.conversations).toEqual([]);
+    expect(fake.tables.client_notes).toEqual([]);
+    expect(fake.tables.client_tags).toEqual([]);
+    expect(m.placeholders).toHaveBeenCalledWith(expect.anything(), [fresh]);
+    expect(fake.locks.slice(0, 2)).toEqual(["users:update", "users:update"]);
+  });
+
+  it("leaves other people's notes and tags alone", async () => {
+    const fake = world({
+      client_notes: [
+        { id: "n1", artistId: "artist", clientId: fresh, note: "x" },
+        { id: "n2", artistId: "artist", clientId: "mia", note: "keep" },
+      ],
+      client_tags: [
+        { id: 1, artistId: "artist", clientId: fresh, tag: "Faints" },
+        { id: 2, artistId: "artist", clientId: "mia", tag: "Faints" },
+      ],
+    });
+    await remove();
+    expect(fake.tables.client_notes.map(n => n.id)).toEqual(["n2"]);
+    expect(fake.tables.client_tags.map(t => t.id)).toEqual([2]);
+  });
+
+  const KEEPS = "Tattoi keeps people with messages, bookings or payments.";
+  it.each([
+    ["a message", { messages: [{ id: 1, conversationId: 30 }] }],
+    ["an appointment", { appointments: [{ id: 1, clientId: fresh }] }],
+    [
+      "a payment request",
+      { payment_requests: [{ id: 1, clientId: fresh, status: "pending" }] },
+    ],
+    ["a request in the thread", { leads: [{ id: 1, conversationId: 30 }] }],
+    [
+      "a quote",
+      { sessionPlans: [{ id: 1, clientId: fresh, conversationId: 30 }] },
+    ],
+    [
+      "a waitlist place",
+      { waitlist_entries: [{ id: 1, clientId: fresh, status: "waiting" }] },
+    ],
+  ])("keeps someone with %s", async (_what, tables) => {
+    const fake = world(tables as any);
+    await expect(remove()).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: KEEPS,
+    });
+    expect(fake.tables.users).toHaveLength(3);
+    expect(fake.tables.conversations).toHaveLength(1);
+    expect(fake.tables.client_tags).toHaveLength(1);
+    expect(m.placeholders).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a password", { password: "hash" }],
+    ["Clerk", { clerkId: "clerk_1" }],
+    ["Google", { googleSub: "g-1" }],
+    ["a sign-in method", { loginMethod: "email" }],
+    ["an older record", { createdAt: minutesAgo(24 * 60 + 1) }],
+    ["no creation time", { createdAt: null }],
+    ["an artist", { role: "artist" }],
+  ])("refuses a record with %s", async (_what, over) => {
+    const fake = world({
+      users: [
+        { id: "artist", role: "artist" },
+        { id: "other-artist", role: "artist" },
+        person(fresh, over as Record<string, unknown>),
+      ],
+    });
+    await expect(remove()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(fake.tables.users).toHaveLength(3);
+    expect(fake.tables.client_notes).toHaveLength(1);
+  });
+
+  it("refuses someone another artist also has a conversation with", async () => {
+    const fake = world({
+      conversations: [
+        { id: 30, artistId: "artist", clientId: fresh },
+        { id: 31, artistId: "other-artist", clientId: fresh },
+      ],
+    });
+    await expect(remove()).rejects.toMatchObject({ code: "NOT_FOUND" });
+    // and another artist cannot remove the first artist's person
+    await expect(
+      remove(fresh, as("other-artist", "artist"))
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(fake.tables.conversations).toHaveLength(2);
+  });
+
+  it("refuses another artist's person outright", async () => {
+    const fake = world();
+    await expect(
+      remove(fresh, as("other-artist", "artist"))
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(fake.tables.users).toHaveLength(3);
+  });
+
+  it("refuses an imported record and an id that is not a hand-made one", async () => {
+    world({
+      users: [
+        { id: "artist", role: "artist" },
+        person("usr_imp_1"),
+        person("user_real"),
+      ],
+      conversations: [
+        { id: 30, artistId: "artist", clientId: "usr_imp_1" },
+        { id: 31, artistId: "artist", clientId: "user_real" },
+      ],
+    });
+    await expect(remove("usr_imp_1")).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(remove("user_real")).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    await expect(remove("client_missing")).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+  });
+
+  it("is for artists only", async () => {
+    const fake = world();
+    await expect(remove(fresh, as(fresh, "client"))).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(fake.tables.users).toHaveLength(3);
+  });
+
+  it("removes once when Undo is pressed twice, and then says they are gone", async () => {
+    const fake = world();
+    const results = await Promise.allSettled([remove(), remove()]);
+    expect(results.map(r => r.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    const refused = results.find(r => r.status === "rejected") as
+      | PromiseRejectedResult
+      | undefined;
+    expect(refused?.reason).toMatchObject({ code: "NOT_FOUND" });
+    expect(m.placeholders).toHaveBeenCalledTimes(1);
+    expect(fake.tables.users.map(u => u.id)).toEqual([
+      "artist",
+      "other-artist",
+    ]);
+  });
+
+  it("writes nothing when the last step fails", async () => {
+    const fake = world();
+    m.placeholders.mockRejectedValueOnce(new Error("lost connection"));
+    await expect(remove()).rejects.toThrow();
+    expect(fake.tables.conversations).toHaveLength(1);
+    expect(fake.tables.client_notes).toHaveLength(1);
+    expect(fake.tables.client_tags).toHaveLength(1);
+  });
+
+  it("checks a message only in this person's conversation", async () => {
+    const fake = world({ messages: [{ id: 1, conversationId: 99 }] });
+    expect(await remove()).toEqual({ removed: true });
+    expect(fake.tables.messages).toHaveLength(1);
   });
 });

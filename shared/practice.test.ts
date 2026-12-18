@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import {
   PRACTICE_CHAPTERS,
   seedPractice,
@@ -6,6 +8,13 @@ import {
   advancePractice,
   type PracticeState,
 } from "./practice";
+import {
+  CONTROL_MUTATIONS,
+  CONTROL_QUERIES,
+  PracticeRefusal,
+  mutatePracticeControl,
+  queryPracticeControl,
+} from "./practiceControls";
 function values(state: PracticeState) {
   const c = PRACTICE_CHAPTERS.find(c => c.id === state.chapterId)!;
   return Object.fromEntries(
@@ -177,5 +186,162 @@ describe("practice audiences and issued offers", () => {
       "confirmed with deposit"
     );
     expect(s.offers.find(o => o.client === "Sam Chen")?.status).toBe("expired");
+  });
+});
+
+/* ---------------------------------------------------------------- Every procedure a Flow screen calls */
+
+/** The procedures batches 1 to 5 added or changed, each with an input its screen sends. */
+const NEW_QUERIES: [string, unknown][] = [
+  [
+    "appointments.freeSlots",
+    {
+      from: new Date(Date.now() + 86400000),
+      to: new Date(Date.now() + 8 * 86400000),
+      minutes: 60,
+    },
+  ],
+  ["sessionPlans.artistBoard", { includeLapsed: true }],
+  ["reschedules.freeStarts", { appointmentId: 1 }],
+  ["reschedules.list", undefined],
+  ["reschedules.get", { id: 1 }],
+  ["booking.publicOpenings", { slug: "practice-artist" }],
+  ["payouts.ledgerHistory", { limit: 50 }],
+  ["payouts.payoutHistory", { limit: 50 }],
+  ["payouts.refundPreview", { ledgerId: 1, appointmentId: 1 }],
+  ["waitlist.list", undefined],
+  ["waitlist.slotAudience", { hasUpcoming: false }],
+  ["artistSettings.get", undefined],
+  ["safety.conversationStatus", { conversationId: 1 }],
+  ["clientProfile.getConsentForms", undefined],
+  ["conversations.getClients", undefined],
+  ["projects.clientWorkspace", { clientId: "practice-client" }],
+];
+const NEW_MUTATIONS = [
+  "sessionPlans.remind",
+  "sessionPlans.create",
+  "sessionPlans.withdraw",
+  "waitlist.offerMany",
+  "waitlist.withdrawOffer",
+  "waitlist.takeAsMove",
+  "waitlist.offerSlot",
+  "waitlist.join",
+  "reschedules.ask",
+  "reschedules.resolve",
+  "forms.remind",
+  "dashboard.resendPaymentRequest",
+  "dashboard.recordManualPayment",
+  "appointments.cancelSession",
+  "appointments.cancelProjectSessions",
+  "appointments.update",
+  "billing.changeArtistPlan",
+  "clientProfile.setClientTag",
+  "conversations.createClient",
+  "conversations.removeClient",
+  "safety.block",
+  "safety.unblock",
+  "safety.report",
+  "artistSettings.refreshStripeConnectStatus",
+];
+/**
+ * Flow procedures only a client, a public visitor or a payer calls: their screens (My booking, the pay
+ * pages, the public request sheet, claiming an account) are never part of the artist's practice.
+ */
+const NOT_ARTIST_SCREENS = new Set([
+  "appointments.createBalancePaymentIntent",
+  "appointments.getClientBookings",
+  "auth.claimLead",
+  "funnel.getBalanceInfo",
+  "funnel.submitPublicBooking",
+  "funnel.uploadPublicImage",
+  "offers.balanceCheckout",
+  "offers.balanceQuote",
+  "offers.cancelBalanceCheckout",
+  "sessionPlans.accept",
+  "sessionPlans.getByClient",
+]);
+
+/** Every procedure the Flow screens call, by the three ways they call one. */
+function flowProcedures() {
+  const found = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.tsx?$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+        const text = fs.readFileSync(full, "utf8");
+        for (const m of text.matchAll(
+          /\btrpc\.(\w+)\.(\w+)\.use(?:Query|Mutation|InfiniteQuery|SuspenseQuery)\b/g
+        ))
+          found.add(`${m[1]}.${m[2]}`);
+        for (const m of text.matchAll(
+          /\.client\.(\w+)\.(\w+)\.(?:query|mutate)\(/g
+        ))
+          found.add(`${m[1]}.${m[2]}`);
+        for (const m of text.matchAll(/\bt\.(\w+)\.(\w+)\(/g))
+          found.add(`${m[1]}.${m[2]}`);
+      }
+    }
+  };
+  walk(path.resolve(__dirname, "../client/src/app-v3/flow"));
+  return found;
+}
+
+describe("practice twins for every new and changed procedure", () => {
+  it("registers every new procedure", () => {
+    for (const [p] of NEW_QUERIES) expect(CONTROL_QUERIES, p).toContain(p);
+    for (const p of NEW_MUTATIONS) expect(CONTROL_MUTATIONS, p).toContain(p);
+  });
+
+  it("answers every new read from the practice record alone", () => {
+    const s = seedPractice();
+    for (const [p, input] of NEW_QUERIES)
+      expect(() => queryPracticeControl(s, p, input), p).not.toThrow();
+  });
+
+  it("has a twin for every procedure an artist's Flow screen calls", () => {
+    const called = flowProcedures();
+    // the walk reads the screens themselves, so it cannot pass by finding nothing
+    expect(called.size).toBeGreaterThan(60);
+    expect(called).toContain("appointments.freeSlots");
+    const missing = [...called].filter(
+      p =>
+        !NOT_ARTIST_SCREENS.has(p) &&
+        !(CONTROL_QUERIES as readonly string[]).includes(p) &&
+        !(CONTROL_MUTATIONS as readonly string[]).includes(p)
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it("refuses with the live code and keeps the practice record as it was", () => {
+    const s = seedPractice();
+    let refused: any;
+    try {
+      mutatePracticeControl(s, "sessionPlans.remind", { sessionPlanId: 1 });
+    } catch (error) {
+      refused = error;
+    }
+    // the server's TRPCError, carrying the shape the in-browser practice link reads
+    expect(refused).toBeInstanceOf(PracticeRefusal);
+    expect(refused.code).toBe("NOT_FOUND");
+    expect(refused.error.data.code).toBe("NOT_FOUND");
+    expect(s.revision).toBe(0);
+    expect(s.sandbox).toBeUndefined();
+  });
+
+  it("keeps every new mutation inside the practice record", () => {
+    // whatever each does, the only thing that changes is the private copy handed in
+    const s = seedPractice();
+    const before = JSON.stringify(s);
+    for (const p of NEW_MUTATIONS) {
+      try {
+        mutatePracticeControl(s, p, {});
+      } catch (error) {
+        expect(String((error as Error).message)).not.toContain(
+          "not connected to practice"
+        );
+      }
+    }
+    expect(JSON.stringify(s)).toBe(before);
   });
 });

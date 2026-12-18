@@ -490,6 +490,27 @@ describe("deleteAccount", () => {
       ]);
     });
 
+    it("deletes the artist's own client tags, and only theirs", async () => {
+      fixture.user = person("artist");
+      await deleteAccount(u);
+      expect(writesTo(schema.clientTags).map(w => [w.op, w.where])).toEqual([
+        [
+          "delete",
+          { sql: `${col(schema.clientTags.artistId)} = ?`, params: [u] },
+        ],
+      ]);
+    });
+
+    it("keeps other artists' tags about a client who deletes their account, as their notes are kept", async () => {
+      fixture.user = person("client");
+      await deleteAccount(u);
+      // the only tag write is the delete of tags this person wrote as an artist
+      for (const table of [schema.clientTags, schema.clientNotes])
+        expect(writesTo(table).map(w => [w.op, w.where])).toEqual([
+          ["delete", { sql: `${col(table.artistId)} = ?`, params: [u] }],
+        ]);
+    });
+
     it("scrubs leads about the person held by others and deletes only the person's own", async () => {
       fixture.user = person("artist");
       fixture.rows.set(schema.leads, [{ id: 9 }]);

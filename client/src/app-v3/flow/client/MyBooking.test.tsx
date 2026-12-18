@@ -373,6 +373,38 @@ describe("?action=forms", () => {
   });
 });
 
+describe("?action=aftercare", () => {
+  it("opens the aftercare plan of the sitting just finished, once", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/projects/102?session=501&action=aftercare"
+    );
+    given({
+      upcoming: [
+        sitting({
+          status: "completed",
+          completedAt: day(-2),
+          balanceDueCents: 0,
+        }),
+      ],
+    });
+    render(<MyBooking />);
+    expect(
+      screen.getByRole("dialog", { name: "Aftercare sheet" })
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Forms sheet" })).toBeNull();
+  });
+  it("opens nothing without a finished sitting", () => {
+    window.history.replaceState(null, "", "/home?action=aftercare");
+    given({ upcoming: [sitting({ balanceDueCents: 0 })] });
+    render(<MyBooking />);
+    expect(
+      screen.queryByRole("dialog", { name: "Aftercare sheet" })
+    ).toBeNull();
+  });
+});
+
 describe("an earlier time", () => {
   const held = sitting({ balanceDueCents: 0 });
   it("joins and leaves the list with the server's own inputs", () => {

@@ -107,6 +107,7 @@ describe("deleteAppointmentsForClient", () => {
       "appointments",
       "conversations",
       "client_notes",
+      "client_tags",
       "leads",
     ]);
     // Every delete is limited to this artist's side of the relationship.
@@ -175,6 +176,31 @@ describe("deleteAppointmentsForClient", () => {
     // Still guarded in the delete itself against an account someone has signed in to.
     expect(users.sql).toMatch(/`password` is null/);
     expect(users.sql).toMatch(/`clerkId` is null/);
+  });
+
+  it("removes a record the artist tagged, with its tags", async () => {
+    const rows: Record<string, any[]> = {
+      users: [{ id: "client_123_abc" }],
+      client_tags: [{ clientId: "client_123_abc" }],
+    };
+    const deleted = fakeDb(rows);
+    // a delete takes the rows away, so the holder check sees what is left
+    const record = m.db.delete;
+    m.db.delete = (table: any) => ({
+      where: async (condition: any) => {
+        await record(table).where(condition);
+        delete rows[getTableName(table)];
+      },
+    });
+    const result = await deleteAppointmentsForClient(
+      "artist",
+      "client_123_abc",
+      true
+    );
+    expect(result.clientRemoved).toBe(true);
+    const [tags] = deletedFrom(deleted, "client_tags");
+    expect(tags.params).toEqual(["artist", "client_123_abc"]);
+    expect(deletedFrom(deleted, "users")).toHaveLength(1);
   });
 
   it.each(["consent_forms", "payment_ledger", "conversations", "leads"])(

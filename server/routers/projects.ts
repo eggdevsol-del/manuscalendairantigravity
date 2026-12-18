@@ -129,6 +129,21 @@ export function latestRequestOf(
   };
 }
 
+/**
+ * The address in the artist's kept-email note (written when an added or imported person's email
+ * already belonged to another record), or null. Newest note first, as the notes are ordered.
+ */
+export function keptEmailFromNotes(
+  notes: readonly { id: string; note: string }[]
+): string | null {
+  for (const note of notes) {
+    if (!note.id.startsWith("imp_email_")) continue;
+    const match = /^Email(?: from import)?: (\S+@\S+)$/.exec(note.note.trim());
+    if (match) return match[1];
+  }
+  return null;
+}
+
 export const projectsRouter = router({
   clientWorkspace: protectedProcedure
     .input(z.object({ clientId: z.string().min(1) }))
@@ -217,12 +232,37 @@ export const projectsRouter = router({
             )
           ),
       ]);
+      // The artist's own tags on this client. They can be health facts, so
+      // they are read for this artist only and never sent to the client.
+      let tags: string[] = [];
+      try {
+        const tagRows: { tag: string }[] = await db
+          .select({ tag: schema.clientTags.tag })
+          .from(schema.clientTags)
+          .where(
+            and(
+              eq(schema.clientTags.artistId, ctx.user.id),
+              eq(schema.clientTags.clientId, input.clientId)
+            )
+          );
+        tags = tagRows.map(row => row.tag).sort((a, b) => a.localeCompare(b));
+      } catch (error) {
+        console.error("[clientWorkspace] Client tags not read:", error);
+      }
+      const client =
+        people[0] && !profileAvailable
+          ? { ...people[0], email: null, phone: null, birthday: null }
+          : people[0];
       return {
-        client:
-          people[0] && !profileAvailable
-            ? { ...people[0], email: null, phone: null, birthday: null }
-            : people[0],
+        client,
         profileAvailable,
+        tags,
+        /**
+         * The email to show on the card: the record's own, else the address
+         * the artist typed when adding them, kept in their own note because
+         * the record could not carry it.
+         */
+        keptEmail: client?.email || keptEmailFromNotes(notes),
         conversationId: relationships[0].id,
         sessions: sessions.map(
           ({
