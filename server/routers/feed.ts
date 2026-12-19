@@ -40,6 +40,17 @@ function resolveVideoUrl(item: {
   return null;
 }
 
+/** True for the row that is its artist's newest available piece (matching the tag, if one is set). */
+export function discoverCoverCondition(
+  p: typeof schema.portfolios,
+  tag?: string
+) {
+  const tagMatch = tag
+    ? sql` AND JSON_CONTAINS(IF(JSON_VALID(cover.tags), LOWER(cover.tags), '[]'), ${JSON.stringify(tag.toLowerCase())})`
+    : sql``;
+  return sql`${p.id} = (SELECT MAX(cover.id) FROM ${p} AS cover WHERE cover.artistId = ${p.artistId} AND cover.availabilityState = 'available'${tagMatch})`;
+}
+
 export const feedRouter = router({
   /**
    * Get the discover feed — round-robin interleaved portfolio items across all artists.
@@ -73,6 +84,9 @@ export const feedRouter = router({
         conditions.push(
           sql`JSON_CONTAINS(IF(JSON_VALID(${p.tags}), LOWER(${p.tags}), '[]'), ${JSON.stringify(input.tag.toLowerCase())})`
         );
+      // One card per artist: only each artist's newest piece that passes the same filters. Paging by
+      // that piece's id keeps every artist on exactly one page, so no artist repeats down the feed.
+      conditions.push(discoverCoverCondition(p, input.tag));
       // A stable primary-key cursor avoids reshuffling, duplicate cards and offset drift.
       // Only one page and aggregate like counts cross the database boundary.
       const rows = await db

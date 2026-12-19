@@ -81,13 +81,21 @@ export default function DiscoverFeedContent({
     toast.success("Link copied to clipboard");
   }, []);
 
-  const allCards =
+  // One card per artist. The server already sends each artist once; this also holds if a newer piece
+  // is posted while the feed is open and the next page brings the same artist again.
+  const seenArtists = new Set<string>();
+  const allCards = (
     data?.pages.flatMap(page =>
       page.cards.map(card => ({
         ...card,
         videoUrl: (card as any).videoUrl || null,
       }))
-    ) ?? [];
+    ) ?? []
+  ).filter(card => {
+    if (seenArtists.has(card.artistId)) return false;
+    seenArtists.add(card.artistId);
+    return true;
+  });
 
   const handleTagTap = useCallback((tag: string) => {
     setActiveTag(tag);
