@@ -76,6 +76,8 @@ import {
   savePracticeUsualOrder,
 } from "./practiceBusinessControls";
 export { PracticeRefusal } from "./practiceTwins";
+import { clientGlance } from "./clientGlance";
+import { getBusinessTimezone } from "./utils/timezone";
 const confirmedKeys = (raw: any): string[] =>
   Array.isArray(raw?.confirmedOutsideHours)
     ? raw.confirmedOutsideHours.filter((k: unknown) => typeof k === "string")
@@ -478,6 +480,101 @@ const refusal = (
   code: ConstructorParameters<typeof PracticeRefusal>[0],
   message: string
 ) => new PracticeRefusal(code, message);
+/**
+ * projects.clientWorkspace's At a glance facts for the practice client, from the practice records as
+ * the server reads its own (shared/clientGlance): the request, the quote, booked sittings, the open
+ * link, a move they asked for and who wrote last. Someone else in the list has only their records.
+ */
+const practiceGlance = (
+  s: PracticeState,
+  id: string,
+  profileAvailable: boolean
+) => {
+  const own = id === PRACTICE_CLIENT;
+  const box = s.sandbox ?? {};
+  const now = Date.now();
+  const thread = own ? messages(s) : [];
+  // as the server: there are sittings only once the quote is accepted
+  const sittings = own && isBooked(s) ? practiceSessions(s) : [];
+  const finished = box.finished as { id: number; at: string } | undefined;
+  return clientGlance({
+    now,
+    timeZone: getBusinessTimezone(
+      box.settings?.timeZone ??
+        (defaultSettings as { timeZone?: string }).timeZone
+    ),
+    profileAvailable,
+    artistId: PRACTICE_ARTIST,
+    clientId: id,
+    // the practice request (funnel.getLead)
+    leads: own
+      ? [
+          {
+            id: 1,
+            status: box.leadStatus ?? "new",
+            stylePreferences: ["Black and grey"],
+            estimatedSize: null,
+            placement: null,
+            projectDescription:
+              s.client.brief || "Black and grey botanical forearm",
+            createdAt: null,
+          },
+        ]
+      : [],
+    firstClientText:
+      thread.find(m => m.senderId === id && m.messageType === "text")
+        ?.content ?? null,
+    plans: own
+      ? ((box.plans ?? []) as any[]).map((plan: any) => ({
+          id: plan.id,
+          status: planStatus(s, plan, now) ?? "pending",
+          expiresAt: plan.expiresAt ?? null,
+          createdAt: plan.createdAt ?? null,
+          acceptedAt: plan.acceptedAt ?? null,
+          source: plan.source ?? "quote",
+        }))
+      : [],
+    sittings: sittings.map(a => ({
+      id: a.id,
+      startTime: a.startsAt,
+      endTime: a.endsAt,
+      status: a.status,
+      paidCents: a.paidCents,
+      remainingCents: Math.max(0, a.remainingCents),
+      completedAt: finished?.id === a.id ? finished.at : null,
+      sessionPlanId: a.sessionPlanId,
+    })),
+    // as clientWorkspace's forms: practice issues none of its own
+    forms: [],
+    paymentLinks: sittings
+      .filter(a => a.pendingRequest)
+      .map(a => ({
+        id: a.pendingRequest!.id,
+        status: "pending",
+        amountCents: a.pendingRequest!.amountCents,
+        expiresAt: a.pendingRequest!.expiresAt,
+        createdAt: a.pendingRequest!.createdAt,
+        lastSentAt: a.pendingRequest!.lastSentAt,
+        seenAt: a.pendingRequest!.seenAt,
+      })),
+    moves: own
+      ? ((box.moves ?? []) as any[]).map((move: any) => ({
+          id: move.id,
+          appointmentId: move.appointmentId,
+          status: move.status,
+          initiator: move.initiator ?? "client",
+          startsAt: move.startsAt,
+          expiresAt: move.expiresAt,
+        }))
+      : [],
+    messages: thread.map(m => ({
+      id: m.id,
+      senderId: m.senderId,
+      messageType: m.messageType,
+      createdAt: m.createdAt,
+    })),
+  });
+};
 const clientWorkspace = (s: PracticeState, input: any) => {
   const id = input?.clientId ?? PRACTICE_CLIENT;
   const found = peopleList(s).find((p: any) => p.id === id);
@@ -504,6 +601,7 @@ const clientWorkspace = (s: PracticeState, input: any) => {
     sessions: own ? withoutArrival(practiceSessions(s)) : [],
     notes: notesOf(s, id),
     forms: [],
+    glance: practiceGlance(s, id, found?.profileAvailable ?? own),
   };
 };
 const audience = (s: PracticeState, raw: unknown) => {

@@ -417,3 +417,74 @@ body:has(.tf-sheet--client-card) .tf-root.tf-toasts {
     transform: none;
   }
 }
+
+/* ---------------------------------------------------------------- at a glance (ClientGlance.tsx) */
+.tf-root .tf-ppl-glance {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.tf-root .tf-ppl-glance-h {
+  margin: 0;
+}
+.tf-root .tf-ppl-glance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+}
+.tf-root .tf-ppl-glance-row {
+  display: grid;
+  grid-template-columns: minmax(92px, 32%) 1fr;
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: baseline;
+  min-width: 0;
+}
+.tf-root .tf-ppl-glance-row + .tf-ppl-glance-row {
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+.tf-root .tf-ppl-glance-label {
+  grid-column: 1;
+  /* spans as many rows as the line has values (set on the element) */
+  grid-row-start: 1;
+  font-size: var(--fs-cap);
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+.tf-root .tf-ppl-glance-value {
+  grid-column: 2;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.tf-root .tf-ppl-glance-value .tf-dot {
+  flex: none;
+  align-self: center;
+}
+.tf-root .tf-ppl-glance-quiet {
+  color: var(--ink-2);
+  font-size: 14px;
+  /* their own words stay a glance: at most three lines, the full text still read out */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+/* several things waiting: each its own item, a hairline between them */
+.tf-root
+  .tf-ppl-glance-row[data-line="waiting"]
+  .tf-ppl-glance-value
+  + .tf-ppl-glance-value {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+}

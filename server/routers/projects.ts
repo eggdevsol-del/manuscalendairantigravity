@@ -11,12 +11,14 @@ import { withDatabaseTransaction } from "../services/core";
 import { readPresentedPlans } from "../services/sessionPlanPresentation";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { and, eq, inArray, or, asc, desc } from "drizzle-orm";
+import { and, eq, inArray, ne, or, asc, desc } from "drizzle-orm";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../services/core";
 import { requireConversationAccess, requireArtist } from "../services/access";
 import { hasClientRelationship } from "../services/userService";
 import * as schema from "../../drizzle/schema";
+import { clientGlance, type ClientGlance } from "../../shared/clientGlance";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 
 /**
  * The newest pending payment request of a sitting that is past its 48 hours and not yet closed by
@@ -144,6 +146,191 @@ export function keptEmailFromNotes(
   return null;
 }
 
+/**
+ * The client card's At a glance facts (shared/clientGlance), read for one artist and one of their
+ * clients. Every read is scoped to both. When the client's details are held back no message words are
+ * read at all, so the strip can only give status facts.
+ */
+export async function readClientGlance(
+  db: any,
+  input: {
+    artistId: string;
+    clientId: string;
+    conversationIds: number[];
+    profileAvailable: boolean;
+    sessions: {
+      id: number;
+      startTime: string;
+      endTime?: string | null;
+      status: string;
+      completedAt?: string | null;
+      sessionPlanId?: number | null;
+      totalExpectedAmountCents?: number | null;
+      totalPaidAmountCents?: number | null;
+      remainingBalanceCents?: number | null;
+      price?: number | null;
+      amountPaid?: number | null;
+      depositPaid?: number | null;
+      depositAmount?: number | null;
+      paymentStatus?: string | null;
+    }[];
+    forms: { status: string; appointmentId: number | null }[];
+  },
+  now: Date = new Date()
+): Promise<ClientGlance> {
+  const { artistId, clientId, conversationIds } = input;
+  const inThread = conversationIds.length
+    ? inArray(schema.messages.conversationId, conversationIds)
+    : null;
+  const [settings, leads, plans, links, moves, thread] = await Promise.all([
+    db
+      .select({ timeZone: schema.artistSettings.timeZone })
+      .from(schema.artistSettings)
+      .where(eq(schema.artistSettings.userId, artistId)),
+    db
+      .select({
+        id: schema.leads.id,
+        status: schema.leads.status,
+        stylePreferences: schema.leads.stylePreferences,
+        estimatedSize: schema.leads.estimatedSize,
+        placement: schema.leads.placement,
+        projectDescription: schema.leads.projectDescription,
+        createdAt: schema.leads.createdAt,
+      })
+      .from(schema.leads)
+      .where(
+        and(
+          eq(schema.leads.artistId, artistId),
+          eq(schema.leads.clientId, clientId)
+        )
+      ),
+    db
+      .select({
+        id: schema.sessionPlans.id,
+        status: schema.sessionPlans.status,
+        expiresAt: schema.sessionPlans.expiresAt,
+        createdAt: schema.sessionPlans.createdAt,
+        acceptedAt: schema.sessionPlans.acceptedAt,
+        source: schema.sessionPlans.source,
+      })
+      .from(schema.sessionPlans)
+      .where(
+        and(
+          eq(schema.sessionPlans.artistId, artistId),
+          eq(schema.sessionPlans.clientId, clientId)
+        )
+      ),
+    db
+      .select({
+        id: schema.paymentRequests.id,
+        status: schema.paymentRequests.status,
+        amountCents: schema.paymentRequests.amountCents,
+        expiresAt: schema.paymentRequests.expiresAt,
+        createdAt: schema.paymentRequests.createdAt,
+        lastSentAt: schema.paymentRequests.lastSentAt,
+        seenAt: schema.paymentRequests.seenAt,
+      })
+      .from(schema.paymentRequests)
+      .where(
+        and(
+          eq(schema.paymentRequests.artistId, artistId),
+          eq(schema.paymentRequests.clientId, clientId),
+          eq(schema.paymentRequests.status, "pending")
+        )
+      ),
+    db
+      .select({
+        id: schema.rescheduleRequests.id,
+        appointmentId: schema.rescheduleRequests.appointmentId,
+        status: schema.rescheduleRequests.status,
+        initiator: schema.rescheduleRequests.initiator,
+        startsAt: schema.rescheduleRequests.startsAt,
+        expiresAt: schema.rescheduleRequests.expiresAt,
+      })
+      .from(schema.rescheduleRequests)
+      .where(
+        and(
+          eq(schema.rescheduleRequests.artistId, artistId),
+          eq(schema.rescheduleRequests.clientId, clientId),
+          eq(schema.rescheduleRequests.status, "pending")
+        )
+      ),
+    Promise.all([
+      // who wrote last and when, without the words: one row, however long the thread
+      inThread
+        ? db
+            .select({
+              id: schema.messages.id,
+              senderId: schema.messages.senderId,
+              messageType: schema.messages.messageType,
+              createdAt: schema.messages.createdAt,
+            })
+            .from(schema.messages)
+            .where(
+              and(
+                inThread,
+                inArray(schema.messages.senderId, [artistId, clientId]),
+                ne(schema.messages.messageType, "system")
+              )
+            )
+            .orderBy(desc(schema.messages.createdAt), desc(schema.messages.id))
+            .limit(1)
+        : Promise.resolve([]),
+      // the words of their first text, only when their details are open to the artist
+      inThread && input.profileAvailable
+        ? db
+            .select({ content: schema.messages.content })
+            .from(schema.messages)
+            .where(
+              and(
+                inThread,
+                eq(schema.messages.senderId, clientId),
+                eq(schema.messages.messageType, "text")
+              )
+            )
+            .orderBy(asc(schema.messages.createdAt), asc(schema.messages.id))
+            .limit(1)
+        : Promise.resolve([]),
+    ]),
+  ]);
+  const [lastWritten, firstText] = thread as [unknown[], unknown[]];
+  type Written = {
+    id: number;
+    senderId: string;
+    messageType: string | null;
+    createdAt: string | null;
+  };
+  const firstClientText =
+    (firstText as { content: string | null }[])[0]?.content ?? null;
+  return clientGlance({
+    now: now.getTime(),
+    timeZone: getBusinessTimezone(settings[0]?.timeZone),
+    profileAvailable: input.profileAvailable,
+    artistId,
+    clientId,
+    leads,
+    firstClientText,
+    plans,
+    sittings: input.sessions.map(s => {
+      const money = sittingFinancials(s);
+      return {
+        id: s.id,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        status: s.status,
+        completedAt: s.completedAt ?? null,
+        sessionPlanId: s.sessionPlanId ?? null,
+        paidCents: money.paidCents,
+        remainingCents: money.remainingCents,
+      };
+    }),
+    forms: input.forms,
+    paymentLinks: links,
+    moves,
+    messages: lastWritten as Written[],
+  });
+}
+
 export const projectsRouter = router({
   clientWorkspace: protectedProcedure
     .input(z.object({ clientId: z.string().min(1) }))
@@ -198,6 +385,14 @@ export const projectsRouter = router({
             amountPaid: schema.appointments.amountPaid,
             depositPaid: schema.appointments.depositPaid,
             depositAmount: schema.appointments.depositAmount,
+            // for the At a glance strip only: what is still owed, and when it was finished
+            totalExpectedAmountCents:
+              schema.appointments.totalExpectedAmountCents,
+            remainingBalanceCents: schema.appointments.remainingBalanceCents,
+            price: schema.appointments.price,
+            paymentStatus: schema.appointments.paymentStatus,
+            completedAt: schema.appointments.completedAt,
+            sessionPlanId: schema.appointments.sessionPlanId,
           })
           .from(schema.appointments)
           .where(
@@ -249,6 +444,21 @@ export const projectsRouter = router({
       } catch (error) {
         console.error("[clientWorkspace] Client tags not read:", error);
       }
+      // At a glance: where things stand, from this artist's own records with this client only.
+      // Read-only; if it cannot be read the card still shows, without it.
+      let glance: ClientGlance | null = null;
+      try {
+        glance = await readClientGlance(db, {
+          artistId: ctx.user.id,
+          clientId: input.clientId,
+          conversationIds: relationships.map(r => r.id),
+          profileAvailable,
+          sessions,
+          forms,
+        });
+      } catch (error) {
+        console.error("[clientWorkspace] At a glance not read:", error);
+      }
       const client =
         people[0] && !profileAvailable
           ? { ...people[0], email: null, phone: null, birthday: null }
@@ -270,6 +480,12 @@ export const projectsRouter = router({
             amountPaid,
             depositPaid,
             depositAmount,
+            totalExpectedAmountCents: _expected,
+            remainingBalanceCents: _remaining,
+            price: _price,
+            paymentStatus: _paymentStatus,
+            completedAt: _completedAt,
+            sessionPlanId: _sessionPlanId,
             ...session
           }) => ({
             ...session,
@@ -283,6 +499,8 @@ export const projectsRouter = router({
         ),
         notes,
         forms,
+        /** The At a glance strip: stored facts only. Null when it could not be read. */
+        glance,
       };
     }),
   nameProject: protectedProcedure

@@ -19,6 +19,9 @@ import { openQuote } from "../quote";
 import { openSitting } from "../sitting";
 import { SavedTick, useSavedTick } from "../settings/SavedTick";
 import { onPersonRemoved } from "./AddPersonSheet";
+import { GlanceStrip } from "./ClientGlance";
+import { whenLabel } from "../scheduling";
+import type { ClientGlance } from "@shared/clientGlance";
 import {
   TAG_MAX,
   cleanTag,
@@ -165,6 +168,8 @@ export function ClientCardBody({
         tags?: string[];
         /** An email typed when they were added that their record could not carry. */
         keptEmail?: string | null;
+        /** The At a glance facts. Absent from an older server, null when not read. */
+        glance?: ClientGlance | null;
       }
     | undefined;
   const ownName = data?.client?.name?.trim() || "";
@@ -214,6 +219,11 @@ export function ClientCardBody({
   const email = limited ? null : data.client?.email || data.keptEmail || null;
   const phone = limited ? null : data.client?.phone;
   const now = Date.now();
+  // every time on the card on the artist's clock, as the At a glance strip says it; an older server
+  // that sends no glance leaves them on the device's
+  const artistZone = data.glance?.timeZone || null;
+  const dayTime = (at: number) =>
+    artistZone ? whenLabel(at, artistZone, now) : fmtDayTime(at, now);
   // the calendar is not read yet, or failed, or does not reach their date: their own record still
   // has their sittings
   const ahead =
@@ -267,6 +277,13 @@ export function ClientCardBody({
         </div>
       </div>
 
+      <GlanceStrip
+        glance={data.glance}
+        name={name}
+        now={now}
+        shownNextId={summary?.next?.id ?? ahead?.id ?? null}
+      />
+
       <Card className="tf-ppl-facts">
         <div className="tf-grow">
           <p className="tf-figure tf-figure--sm">
@@ -294,6 +311,7 @@ export function ClientCardBody({
         summary={summary}
         ahead={ahead}
         now={now}
+        dayTime={dayTime}
         rowOf={rowOf}
         conversationId={conversationId}
       />
@@ -324,7 +342,7 @@ export function ClientCardBody({
               <Row
                 key={s.id}
                 title={s.projectName || s.title || "Sitting"}
-                sub={`${fmtDayTime(instant(s.startTime).getTime(), now)} · ${statusLabel(s.status)} · ${formatAudShort(s.paidCents || 0)} paid`}
+                sub={`${dayTime(instant(s.startTime).getTime())} · ${statusLabel(s.status)} · ${formatAudShort(s.paidCents || 0)} paid`}
                 chevron
                 onClick={() =>
                   openSitting({
@@ -437,6 +455,7 @@ function NextRow({
   summary,
   ahead,
   now,
+  dayTime = at => fmtDayTime(at, now),
   rowOf,
   conversationId,
 }: {
@@ -444,6 +463,8 @@ function NextRow({
   /** The next sitting from their own record, when the calendar cannot say. */
   ahead: Session | null;
   now: number;
+  /** A date and time in words, on the artist's clock when the card knows it. */
+  dayTime?: (at: number) => string;
   rowOf?: (id: number) => Row | null;
   conversationId: number | null;
 }) {
@@ -470,9 +491,7 @@ function NextRow({
         <NextIcon />
         <span className="tf-grow">
           <span className="tf-cap tf-ppl-line">Next sitting</span>
-          <span className="tf-ppl-next-when">
-            {fmtDayTime(next.start, now)}
-          </span>
+          <span className="tf-ppl-next-when">{dayTime(next.start)}</span>
           <span className="tf-sub tf-ppl-line">{bits.join(". ")}</span>
         </span>
         <span className="tf-ppl-next-chev" aria-hidden="true">
@@ -499,7 +518,7 @@ function NextRow({
         <NextIcon />
         <span className="tf-grow">
           <span className="tf-cap tf-ppl-line">Next sitting</span>
-          <span className="tf-ppl-next-when">{fmtDayTime(at, now)}</span>
+          <span className="tf-ppl-next-when">{dayTime(at)}</span>
           <span className="tf-sub tf-ppl-line">
             {ahead.projectName || ahead.title || "Sitting"}.{" "}
             {statusLabel(ahead.status)}

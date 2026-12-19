@@ -475,6 +475,58 @@ describe("practice client notes and cards", () => {
     expect(refused?.error?.data?.code).toBe("FORBIDDEN");
   });
 });
+describe("the client card's At a glance in practice", () => {
+  it("answers with the same facts the server gives: the request, where it stands, the next sitting, who wrote last", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-18T22:00:00Z"));
+    const s = seedPractice("2026-12-21");
+    const { glance } = queryPracticeControl(s, "projects.clientWorkspace", {
+      clientId: "practice-client",
+    });
+    expect(glance).toMatchObject({
+      timeZone: "Australia/Brisbane",
+      idea: {
+        style: "Black and grey",
+        size: null,
+        placement: null,
+        firstLine: "Black and grey botanical forearm",
+      },
+      // A$250 deposit of A$1,000 is in
+      stage: { kind: "deposit", heldUntil: null },
+      next: {
+        appointmentId: 1,
+        startsAt: "2026-12-20T23:00:00.000Z",
+        timeZone: "Australia/Brisbane",
+        paidCents: 25000,
+        remainingCents: 75000,
+        confirmed: true,
+      },
+      waiting: { unsignedForms: 0, openLink: null, moveAsked: null },
+      lastContact: { from: "artist" },
+    });
+  });
+
+  it("gives only status facts for someone whose details are held back", () => {
+    const s = seedPractice();
+    const card = queryPracticeControl(s, "projects.clientWorkspace", {
+      clientId: "practice-sam",
+    });
+    expect(card.profileAvailable).toBe(false);
+    expect(card.glance.idea).toBeNull();
+    expect(card.glance).toMatchObject({ stage: null, next: null });
+  });
+
+  it("says a quote is out while the practice booking is a proposal", () => {
+    const s = seedPractice();
+    s.booking.status = "proposal sent";
+    s.sandbox = { plans: [{ id: 1, status: "pending", expiresAt: null }] };
+    const { glance } = queryPracticeControl(s, "projects.clientWorkspace", {
+      clientId: "practice-client",
+    });
+    expect(glance.stage).toEqual({ kind: "quoted", heldUntil: null });
+    expect(glance.next).toBeNull();
+  });
+});
 describe("the practice request in the inbox", () => {
   it("is one request: its consultation is shaped as the server sends it and linked to the lead", () => {
     const s = seedPractice();
