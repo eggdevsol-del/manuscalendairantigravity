@@ -19,6 +19,7 @@ const STAGE: Record<GlanceStage, { words: string; tone: Tone | "accent" }> = {
   lapsed: { words: "Quote lapsed", tone: "attention" },
   deposit: { words: "Deposit paid", tone: "paid" },
   booked: { words: "Booked", tone: "paid" },
+  done: { words: "Last sitting not marked finished", tone: "attention" },
   finished: { words: "Finished", tone: "accent" },
 };
 

@@ -509,7 +509,145 @@ describe("At a glance on the client card", () => {
       world({
         appointments: [sitting(1, { startTime: at(-6), endTime: at(-1) })],
       });
-      expect((await glance()).next).toBeNull();
+      const after = await glance();
+      expect(after.next).toBeNull();
+      expect(after.stage).toEqual({ kind: "done", heldUntil: null });
+    });
+
+    const doneLead = {
+      id: 1,
+      artistId: "artist",
+      clientId: "mia",
+      clientName: "Mia",
+      clientEmail: "m@x",
+      status: "new",
+    };
+
+    it("says Sitting done for a confirmed sitting that ended without being marked finished", async () => {
+      world({
+        leads: [{ ...doneLead, createdAt: at(-500) }],
+        appointments: [
+          sitting(1, {
+            status: "confirmed",
+            startTime: at(-30),
+            endTime: at(-26),
+          }),
+        ],
+      });
+      expect((await glance()).stage).toEqual({ kind: "done", heldUntil: null });
+    });
+
+    it("is Finished when a later sitting was marked finished after an earlier unmarked one", async () => {
+      world({
+        appointments: [
+          sitting(1, {
+            status: "confirmed",
+            startTime: at(-64),
+            endTime: at(-60),
+          }),
+          sitting(2, {
+            status: "completed",
+            startTime: at(-24),
+            endTime: at(-20),
+            completedAt: at(-20),
+          }),
+        ],
+      });
+      expect((await glance()).stage).toEqual({
+        kind: "finished",
+        heldUntil: null,
+      });
+    });
+
+    it("is Last sitting not marked finished when only an older sitting was marked, even if marked later", async () => {
+      world({
+        appointments: [
+          sitting(1, {
+            status: "completed",
+            startTime: at(-340),
+            endTime: at(-336),
+            completedAt: at(-1),
+          }),
+          sitting(2, {
+            status: "confirmed",
+            startTime: at(-170),
+            endTime: at(-166),
+          }),
+        ],
+      });
+      expect((await glance()).stage).toEqual({ kind: "done", heldUntil: null });
+    });
+
+    it("lets a later confirmed sitting win over an unmarked past one", async () => {
+      world({
+        appointments: [
+          sitting(1, {
+            status: "confirmed",
+            startTime: at(-30),
+            endTime: at(-26),
+          }),
+          sitting(2, {
+            status: "confirmed",
+            startTime: at(40),
+            endTime: at(44),
+          }),
+        ],
+      });
+      const g = await glance();
+      expect(g.next?.appointmentId).toBe(2);
+      expect(["deposit", "booked"]).toContain(g.stage?.kind);
+    });
+
+    it("hides the line when a later no-show follows an unmarked sitting", async () => {
+      world({
+        appointments: [
+          sitting(1, {
+            status: "confirmed",
+            startTime: at(-60),
+            endTime: at(-56),
+          }),
+          sitting(2, {
+            status: "no-show",
+            startTime: at(-30),
+            endTime: at(-26),
+          }),
+        ],
+      });
+      expect((await glance()).stage).toBeNull();
+    });
+
+    it("never counts a cancelled sitting as done", async () => {
+      world({
+        leads: [{ ...doneLead, createdAt: at(-500) }],
+        appointments: [
+          sitting(1, {
+            status: "cancelled",
+            startTime: at(-30),
+            endTime: at(-26),
+          }),
+        ],
+      });
+      expect((await glance()).stage).toEqual({
+        kind: "request",
+        heldUntil: null,
+      });
+    });
+
+    it("is a Request again when they ask for more after a sitting that was not marked finished", async () => {
+      world({
+        leads: [{ ...doneLead, createdAt: at(-2) }],
+        appointments: [
+          sitting(1, {
+            status: "confirmed",
+            startTime: at(-30),
+            endTime: at(-26),
+          }),
+        ],
+      });
+      expect((await glance()).stage).toEqual({
+        kind: "request",
+        heldUntil: null,
+      });
     });
 
     it("is Finished once the last sitting is done and nothing is ahead", async () => {
@@ -650,18 +788,20 @@ describe("At a glance on the client card", () => {
         });
         expect((await glance()).stage).toBeNull();
       });
-      it("a sitting whose time has passed without being marked finished", async () => {
-        for (const status of ["confirmed", "pending"]) {
-          world({
-            leads: [lead],
-            appointments: [
-              sitting(1, { status, startTime: at(-30), endTime: at(-26) }),
-            ],
-          });
-          const g = await glance();
-          expect(g.stage).toBeNull();
-          expect(g.next).toBeNull();
-        }
+      it("an unpaid date whose time has passed", async () => {
+        world({
+          leads: [lead],
+          appointments: [
+            sitting(1, {
+              status: "pending",
+              startTime: at(-30),
+              endTime: at(-26),
+            }),
+          ],
+        });
+        const g = await glance();
+        expect(g.stage).toBeNull();
+        expect(g.next).toBeNull();
       });
       it("but a request made after them is one", async () => {
         world({

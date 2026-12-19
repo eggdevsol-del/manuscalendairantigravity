@@ -10,6 +10,7 @@ export type GlanceStage =
   | "lapsed"
   | "deposit"
   | "booked"
+  | "done"
   | "finished";
 
 export interface ClientGlance {
@@ -281,10 +282,10 @@ export function clientGlance(input: GlanceInput): ClientGlance {
     };
   } else {
     // nothing live: the most recent of a paid quote waiting for dates, a lapsed quote, a finished
-    // sitting, a request, or something that ended things (a quote declined, withdrawn or refunded, a
-    // no-show, a sitting whose time has passed without being marked finished). That last kind has no
-    // word of its own, so when it is the newest the line is left out rather than calling an old
-    // request fresh.
+    // sitting, a confirmed sitting whose time has passed without being marked finished ("done"), a
+    // request, or something that ended things (a quote declined, withdrawn or refunded, a no-show, an
+    // unpaid date whose time passed). That last kind has no word of its own, so when it is the newest
+    // the line is left out rather than calling an old request fresh.
     const candidates: { kind: GlanceStage | "closed"; at: number }[] = [];
     if (acceptedUnbooked)
       candidates.push({
@@ -293,7 +294,19 @@ export function clientGlance(input: GlanceInput): ClientGlance {
       });
     if (lapsedQuote)
       candidates.push({ kind: "lapsed", at: planAt(lapsedQuote) });
-    if (Number.isFinite(finishedAt))
+    // Finished is dated by when it was marked, so compare by booked times before using it: a
+    // newer sitting whose time passed without being marked outranks an older one marked late.
+    const lastEnd = (keep: (s: (typeof input.sittings)[number]) => boolean) =>
+      input.sittings
+        .filter(keep)
+        .map(endOf)
+        .filter(Number.isFinite)
+        .reduce((top, t) => Math.max(top, t), -Infinity);
+    const lastCompletedEnd = lastEnd(s => s.status === "completed");
+    const lastUnmarkedEnd = lastEnd(
+      s => s.status === "confirmed" && endOf(s) <= now
+    );
+    if (Number.isFinite(finishedAt) && !(lastUnmarkedEnd > lastCompletedEnd))
       candidates.push({ kind: "finished", at: finishedAt });
     if (lead)
       candidates.push({
@@ -308,10 +321,11 @@ export function clientGlance(input: GlanceInput): ClientGlance {
         });
     for (const s of input.sittings) {
       const end = endOf(s);
-      if (
-        Number.isFinite(end) &&
-        (s.status === "no-show" || (LIVE.has(s.status) && end <= now))
-      )
+      if (!Number.isFinite(end)) continue;
+      if (s.status === "no-show") candidates.push({ kind: "closed", at: end });
+      else if (s.status === "confirmed" && end <= now)
+        candidates.push({ kind: "done", at: end });
+      else if (LIVE.has(s.status) && end <= now)
         candidates.push({ kind: "closed", at: end });
     }
     // on a tie the later step wins: a finish over the request that led to it
@@ -320,6 +334,7 @@ export function clientGlance(input: GlanceInput): ClientGlance {
       "closed",
       "lapsed",
       "deposit",
+      "done",
       "finished",
     ];
     const best = candidates.reduce<(typeof candidates)[number] | null>(

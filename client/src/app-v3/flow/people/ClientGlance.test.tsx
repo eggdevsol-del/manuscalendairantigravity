@@ -137,6 +137,7 @@ describe("At a glance", () => {
     [{ kind: "deposit", heldUntil: null }, "Deposit paid"],
     [{ kind: "booked", heldUntil: null }, "Booked"],
     [{ kind: "finished", heldUntil: null }, "Finished"],
+    [{ kind: "done", heldUntil: null }, "Last sitting not marked finished"],
   ] as const)("says where it stands: %o", (stage, words) => {
     strip({ stage: { ...stage } });
     expect(line("Where it stands")).toBe(words);
