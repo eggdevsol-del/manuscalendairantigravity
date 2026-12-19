@@ -223,7 +223,9 @@ function toSitting(row: Row): RiverSitting {
       ? "completed"
       : status === "pending"
         ? "pending"
-        : "confirmed";
+        : status === "no-show"
+          ? "no-show"
+          : "confirmed";
   const pay: SittingPay =
     row.paymentStatus === "fully_paid" ||
     (money.estimateCents > 0 && money.remainingCents <= 0)
@@ -249,7 +251,8 @@ function toSitting(row: Row): RiverSitting {
     status,
     state,
     pay,
-    estimateCents: money.estimateCents,
+    // a no-show is worth what was kept, never its whole price: the rest is not coming
+    estimateCents: state === "no-show" ? money.paidCents : money.estimateCents,
     imageUrl: row.imageUrl || null,
     row,
   };

@@ -114,6 +114,11 @@ describe("the standard plan", () => {
     }
     expect(next - 1).toBe(STANDARD_PLAN_DAYS);
   });
+  it("names each phase once, so the client's phase chips never repeat", () => {
+    const labels = STANDARD_PLAN_PHASES.map(p => p.label);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(labels).toEqual(["Fresh", "Settling", "Peeling", "Healing", "Healed"]);
+  });
   it("has phase ids no stored phase can have, so a reminder claims each once", () => {
     const ids = STANDARD_PLAN_PHASES.map(p => p.id);
     expect(ids).toEqual([-1, -2, -3, -4, -5]);

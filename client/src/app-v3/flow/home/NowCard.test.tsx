@@ -819,7 +819,8 @@ describe("Now card, Add an hour", () => {
   it("holds the new end for the Undo window, then sends only the end", async () => {
     mount(inChair(), at(11, 30));
     expect(
-      screen.getByText("Ends 2:00 pm. The price stays the same")
+      // the line under the button says what it does: the end it moves to, not the end already shown
+      screen.getByText("Finishes at 3:00 pm instead. The price stays the same")
     ).toBeTruthy();
     addHour();
     expect(pill()).toBe("Adding an hour, to 3:00 pm");

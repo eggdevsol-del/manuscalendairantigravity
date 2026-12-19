@@ -475,3 +475,52 @@ describe("practice client notes and cards", () => {
     expect(refused?.error?.data?.code).toBe("FORBIDDEN");
   });
 });
+describe("the practice request in the inbox", () => {
+  it("is one request: its consultation is shaped as the server sends it and linked to the lead", () => {
+    const s = seedPractice();
+    const [consult] = queryPracticeControl(s, "consultations.list", {});
+    expect(consult).toMatchObject({
+      subject: expect.any(String),
+      description: expect.any(String),
+      viewed: 0,
+      client: { name: s.client.name },
+    });
+    const { leads } = queryPracticeControl(s, "funnel.getLeads", {
+      status: "new",
+    });
+    // the inbox folds a consultation into the lead that names it, so no "Unknown Client" twin
+    expect(leads[0].consultationId).toBe(consult.id);
+    expect(
+      queryPracticeControl(s, "funnel.getLead", { id: 1 }).consultationId
+    ).toBe(consult.id);
+  });
+  it("lists the conversation with its newest message, as the server does", () => {
+    const s = seedPractice();
+    const [c] = queryPracticeControl(s, "conversations.list", {});
+    const all = queryPracticeControl(s, "messages.list", {});
+    expect(c.lastMessage).toEqual(all.at(-1));
+    expect(c.lastMessage.content).toBe(s.messages.at(-1)!.text);
+  });
+  it("keeps a quote's booking fee, so the thread's quote says what the client pays today", () => {
+    const sent = mutatePracticeControl(seedPractice(), "sessionPlans.create", {
+      conversationId: 1,
+      serviceName: "Full-day tattoo",
+      sessions: [
+        {
+          startsAt: "2030-01-07T23:00:00.000Z",
+          durationMinutes: 480,
+          estimateCents: 100000,
+          depositCents: 25000,
+        },
+      ],
+      scheduling: { timeZone: "Australia/Brisbane" },
+    });
+    const [plan] = queryPracticeControl(
+      sent.state,
+      "sessionPlans.getByConversation",
+      { conversationId: 1 }
+    );
+    // 3.4% of the A$250 deposit, as the server stores it with the plan
+    expect(plan.platformFeeCents).toBe(850);
+  });
+});

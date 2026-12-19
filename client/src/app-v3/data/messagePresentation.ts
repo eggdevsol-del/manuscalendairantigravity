@@ -14,6 +14,9 @@ export function objectFromJson(
 }
 export function messagePreview(content?: string | null, type?: string | null) {
   if (type === "image") return "Photo";
+  if (type === "video") return "Video";
+  // the server writes a quote's line for its own records ("1 sessions · $1000.00"): say what it is
+  if (type === "session_plan") return "Quote";
   const data = objectFromJson(content);
   if (data.type === "reference_grid") return "Reference photos";
   if (data.type === "placement_grid") return "Placement photos";

@@ -325,6 +325,10 @@ function segmentNode(
           <RiverBlock
             sitting={g.sitting}
             zone={zone}
+            // today's no-show is drawn up to now, as its segment is: the rest of its time is free
+            height={
+              g.e - g.s < g.sitting.minutes ? blockHeight(g.e - g.s) : undefined
+            }
             onClick={() => p.onSitting(g.sitting)}
           />
         </div>

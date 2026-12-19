@@ -728,7 +728,23 @@ export function queryBusinessControl(
       };
     case "dashboard.getArtistOverview":
       return {
-        nextAppointment: sessions[0],
+        // as the server: the first confirmed sitting that starts from now on, never one already
+        // started, finished, cancelled or still waiting for its deposit
+        nextAppointment:
+          sessions
+            .filter(
+              (a: any) =>
+                a.status === "confirmed" &&
+                !["proposal sent", "declined", "draft", "withdrawn"].includes(
+                  s.booking.status
+                ) &&
+                Date.parse(a.startsAt ?? a.startTime) >= Date.now()
+            )
+            .sort(
+              (a: any, b: any) =>
+                Date.parse(a.startsAt ?? a.startTime) -
+                Date.parse(b.startsAt ?? b.startTime)
+            )[0] ?? null,
         appointments: sessions,
         upcomingAppointments: sessions,
         clients: c.clients,
@@ -863,6 +879,7 @@ export function queryBusinessControl(
             projectType: "full-day",
             projectDescription:
               s.client.brief || "Black and grey botanical forearm",
+            consultationId: 1,
             status: b.leadStatus ?? "new",
             createdAt: new Date().toISOString(),
           },
@@ -881,6 +898,7 @@ export function queryBusinessControl(
         bodyPlacementImages: [],
         projectType: "full-day",
         projectDescription: "Botanical forearm enquiry",
+        consultationId: 1,
         status: b.leadStatus ?? "new",
         references: [PRACTICE_REFERENCE],
         createdAt: new Date().toISOString(),
@@ -951,29 +969,31 @@ export function queryBusinessControl(
         })),
         timeZone: "Australia/Brisbane",
       };
-    case "payouts.nextPayout":
+    case "payouts.nextPayout": {
+      // Money sample data: the ledger's unpaid payments, less the plan fee and what was refunded
+      const netCents = ledger.reduce(
+        (sum: number, e: any) =>
+          ["deposit", "balance", "store_order"].includes(e.type) &&
+          !String(e.stripePaymentId ?? "").startsWith("manual_")
+            ? sum +
+              e.amountCents -
+              (e.artistFeeCents ?? 0) -
+              (e.refundedCents ?? 0)
+            : sum,
+        0
+      );
+      // as the server: with no bank connected there is no payout to name, only the pending sum;
+      // once connected, the payout carries what the artist keeps after fees, never the gross charge
       return {
         connected: !!b.bankConnected,
-        availableAmountCents: paid,
-        // Money sample data: with no bank connected the server sums the ledger's unpaid payments,
-        // less the plan fee and what was refunded
-        pendingAmountCents: b.bankConnected
-          ? 0
-          : ledger.reduce(
-              (sum: number, e: any) =>
-                ["deposit", "balance", "store_order"].includes(e.type) &&
-                !String(e.stripePaymentId ?? "").startsWith("manual_")
-                  ? sum +
-                    e.amountCents -
-                    (e.artistFeeCents ?? 0) -
-                    (e.refundedCents ?? 0)
-                  : sum,
-              0
-            ),
-        nextPayoutAmountCents: paid,
+        availableAmountCents: b.bankConnected ? netCents : paid,
+        pendingAmountCents: b.bankConnected ? 0 : netCents,
+        nextPayoutAmountCents:
+          b.bankConnected && netCents > 0 ? netCents : null,
         nextPayoutArrivalDate: null,
         currency: "aud",
       };
+    }
     case "payouts.payoutHistory": {
       // with no bank connected the server sends the ledger alone; practice never has Stripe payouts
       const page = ledgerPage(ledger, {

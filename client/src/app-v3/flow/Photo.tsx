@@ -186,11 +186,14 @@ export const BLOCK_MIN_PX = 54;
 export const blockHeight = (minutes: number) =>
   Math.max(BLOCK_MIN_PX, Math.round((minutes / 60) * BLOCK_PX_PER_HOUR));
 
-export type SittingState = "pending" | "confirmed" | "completed";
+export type SittingState = "pending" | "confirmed" | "completed" | "no-show";
 export type SittingPay = "pending_deposit" | "deposit_paid" | "fully_paid";
 
 /** The money words for a sitting, the short form for narrow blocks, and the dot colour. */
 export function sittingMoney(state: SittingState, pay: SittingPay) {
+  // a no-show keeps what was paid and owes nothing more: it is marked, not chased
+  if (state === "no-show")
+    return { words: "No-show", brief: "No-show", tone: "attention" as const };
   if (pay === "fully_paid")
     return { words: "Paid in full", brief: "Paid", tone: "paid" as const };
   if (state === "pending" || pay === "pending_deposit")
@@ -244,7 +247,7 @@ export function SittingBlock({
   const classes = cx(
     "tf-block",
     state === "pending" && "is-pending",
-    state === "completed" && "is-done",
+    (state === "completed" || state === "no-show") && "is-done",
     className
   );
   const style = {

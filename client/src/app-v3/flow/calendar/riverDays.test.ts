@@ -253,6 +253,13 @@ describe("a day of the river", () => {
       ["break", 780, 810],
       ["free", 810, 1080],
     ]);
+    // it says No-show, and is worth only what was kept: the rest of its price is not coming
+    const ns = (
+      day.segments[0] as { sitting: { state: string; estimateCents: number } }
+    ).sitting;
+    expect(ns.state).toBe("no-show");
+    expect(ns.estimateCents).toBe(20000);
+    expect(day.cents).toBe(20000);
     // a confirmed sitting at the same time keeps all of it
     const kept = buildDay(
       input({

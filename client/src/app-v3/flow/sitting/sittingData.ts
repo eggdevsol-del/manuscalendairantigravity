@@ -33,6 +33,8 @@ export interface SittingRef {
    * the sitting's day on its own clock. Without it, "Fill this time" links to the calendar.
    */
   onFill?: (start: number, dayKey: string) => void;
+  /** Opens straight onto a step: "noshow" asks about the no-show (Home's Now card, once they are late). */
+  then?: "noshow";
 }
 
 /** The parts of projects.summary the sheets read. */

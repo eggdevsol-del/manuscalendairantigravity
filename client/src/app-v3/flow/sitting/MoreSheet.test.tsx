@@ -707,6 +707,37 @@ describe("More, once the sitting has started", () => {
     expect(result()).toHaveTextContent("Nothing was sent to Hana.");
   });
 
+  it("keeps its title once the no-show goes through, rather than renaming itself Refund", async () => {
+    const now = bne(4, 10, 20);
+    const sheet = (s: SummaryLike, open = true) => (
+      <Router hook={memoryLocation({ path: "/calendar" }).hook}>
+        <div className="tf-root">
+          <MoreSheet
+            open={open}
+            mode="noshow"
+            data={data(now, s)}
+            onClose={() => {}}
+            onMove={onMove}
+          />
+        </div>
+      </Router>
+    );
+    vi.setSystemTime(now);
+    const view = render(sheet(summary()));
+    expect(
+      screen.getByRole("dialog", { name: "Cancel or change" })
+    ).toBeTruthy();
+    // the sitting comes back marked: it is no longer live, but this sheet is still about the no-show
+    view.rerender(sheet(summary("no-show")));
+    expect(
+      screen.getByRole("dialog", { name: "Cancel or change" })
+    ).toBeTruthy();
+    // opened again later on a finished sitting, it is the refund sheet
+    view.rerender(sheet(summary("no-show"), false));
+    view.rerender(sheet(summary("no-show")));
+    expect(screen.getByRole("dialog", { name: "Refund" })).toBeTruthy();
+  });
+
   it("tells the client only when the artist turns it on", async () => {
     mount(bne(4, 10, 20), summary(), "noshow");
     fireEvent.click(screen.getByRole("switch", { name: /Tell Hana/ }));

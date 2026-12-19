@@ -598,7 +598,11 @@ export function balanceLines(b: BalanceInput): PayLinesModel {
       {
         value: cash,
         tone: "accent",
-        label: b.label || "Balance",
+        // with an offer the bar's part is less than the row of the same name: say so
+        label:
+          discount + credit
+            ? `${b.label || "Balance"} after the ${credit && !discount ? "voucher" : "offer"}`
+            : b.label || "Balance",
         amount: formatAud(cash),
       },
       {

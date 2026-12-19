@@ -353,6 +353,11 @@ describe("SittingBlock and FreeBlock", () => {
       words: "Paid in full",
       tone: "paid",
     });
+    // a no-show is marked, never shown as a paid deposit or a balance to chase
+    expect(sittingMoney("no-show", "deposit_paid")).toMatchObject({
+      words: "No-show",
+      tone: "attention",
+    });
     expect(sittingMoney("confirmed", "fully_paid").words).toBe("Paid in full");
   });
   it("sizes the photo to the sitting and names the button with the money status", () => {

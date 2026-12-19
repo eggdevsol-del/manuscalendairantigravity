@@ -533,6 +533,12 @@ export function SittingBody({
   // the sheet on top closes when this sitting changes to another
   const id = v?.id;
   useEffect(() => setStacked(null), [id]);
+  // Home's No-show opens the sitting with the no-show question on top, once the sitting has drawn
+  // (after the reset above, which runs as the sitting arrives)
+  const askNoShow = sitting.then === "noshow" && !!v;
+  useEffect(() => {
+    if (askNoShow) setStacked({ kind: "more", mode: "noshow" });
+  }, [askNoShow]);
 
   if (!v) {
     if (load === "loading")
@@ -752,7 +758,7 @@ export function SittingSheetHost() {
     >
       {shown ? (
         <SittingContent
-          key={shown.appointmentId}
+          key={`${shown.appointmentId}-${shown.then ?? ""}`}
           sitting={shown}
           onClose={closeSitting}
         />

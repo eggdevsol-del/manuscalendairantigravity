@@ -236,6 +236,41 @@ export function ToastHost() {
     return () => document.documentElement.classList.remove("tf-has-toast");
   }, [item]);
 
+  // over an open sheet the toast sits just above the sheet's foot, so it never covers the sheet's own
+  // slide or button: an Undo pill there would take the tap meant for the sheet
+  const [lift, setLift] = useState<number | null>(null);
+  useEffect(() => {
+    if (!item) {
+      setLift(null);
+      return;
+    }
+    const measure = () => {
+      const feet = document.querySelectorAll<HTMLElement>(
+        ".tf-sheet-layer.is-open .tf-sheet-foot"
+      );
+      const foot = feet[feet.length - 1];
+      setLift(foot ? foot.offsetHeight : null);
+    };
+    measure();
+    // the sheet layer is made with the first sheet, so watch the page until it exists
+    const layer = document.getElementById("tf-sheets") ?? document.body;
+    const watch =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(measure)
+        : null;
+    watch?.observe(layer, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    window.addEventListener("resize", measure);
+    return () => {
+      watch?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [item]);
+
   const undoable = item?.kind === "undo";
   useEffect(() => {
     if (!undoable) return;
@@ -297,7 +332,12 @@ export function ToastHost() {
     </div>
   );
   return createPortal(
-    <div className="tf-root tf-toasts" role="status" aria-live="polite">
+    <div
+      className="tf-root tf-toasts"
+      role="status"
+      aria-live="polite"
+      style={lift ? { bottom: `${lift + 8}px` } : undefined}
+    >
       {leaving && leaving !== item ? draw(leaving, true) : null}
       {item ? draw(item, false) : null}
     </div>,

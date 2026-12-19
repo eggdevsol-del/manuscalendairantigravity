@@ -39,7 +39,7 @@ vi.mock("@stripe/react-stripe-js", () => ({
   useStripe: () => ({ confirmPayment: confirmIntent }),
   useElements: () => ({}),
 }));
-import { DotsCheckout } from "./DotsCheckout";
+import { CONNECTION_LOST, DotsCheckout } from "./DotsCheckout";
 afterEach(cleanup);
 beforeEach(() => {
   confirm.mockReset();
@@ -147,6 +147,23 @@ describe("Custom Stripe checkout", () => {
     finish({ error: { type: "card_error", message: "Card declined" } });
     await screen.findByText("Card declined");
     expect(complete).not.toHaveBeenCalled();
+  });
+  it("never shows Stripe.js's own network words when the payment call throws, and never reports completion", async () => {
+    confirmIntent.mockRejectedValueOnce(new Error("Failed to fetch"));
+    confirm.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const complete = vi.fn();
+    const error = vi.fn();
+    render(<DotsCheckout clientSecret="pi_test_secret" amountCents={15510} onComplete={complete} onError={error} />);
+    fireEvent.click(screen.getByRole("button", { name: "Pay A$155.10" }));
+    expect(await screen.findByText(CONNECTION_LOST)).toBeTruthy();
+    cleanup();
+    render(<DotsCheckout clientSecret="cs_test_secret" amountCents={0} onComplete={complete} onError={error} />);
+    fireEvent.click(screen.getByRole("button", { name: "Pay A$123.45" }));
+    expect(await screen.findByText(CONNECTION_LOST)).toBeTruthy();
+    expect(screen.queryByText(/Failed to fetch/)).toBeNull();
+    expect(complete).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(CONNECTION_LOST);
+    expect(error).toHaveBeenCalledTimes(2);
   });
 
 });

@@ -146,6 +146,13 @@ describe("the big figure", () => {
       figure: "Nothing booked",
       caption: "Nothing to collect today",
     });
+    // the day's only sitting is finished and nothing comes after it: done, not "Nothing booked"
+    const finished = hana({ status: "completed", clientArrived: 1 });
+    expect(whoNext([finished], at(15))).toMatchObject({
+      kind: "free",
+      figure: "Done for today",
+      caption: "A$600 to collect today",
+    });
   });
 });
 

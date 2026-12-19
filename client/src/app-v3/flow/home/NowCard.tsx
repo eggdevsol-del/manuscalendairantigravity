@@ -691,7 +691,9 @@ export function NowCard({
             Add an hour
           </Button>
           <span className="tf-cap">
-            {nb(`Ends ${fmtTime(s.end)}. The price stays the same`)}
+            {nb(
+              `Finishes at ${fmtTime(s.end + HOUR_MS)} instead. The price stays the same`
+            )}
           </span>
         </div>
         {extendRefusal ? (

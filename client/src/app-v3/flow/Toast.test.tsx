@@ -41,6 +41,35 @@ describe("ToastHost", () => {
     expect(document.documentElement).not.toHaveClass("tf-has-toast");
   });
 
+  it("sits above an open sheet's foot, so the Undo pill never covers the sheet's own button", async () => {
+    const region = screen.getByRole("status");
+    act(() => {
+      undoPill("Nitrile gloves added to your tray", () => {});
+    });
+    // no sheet: the toast keeps its place at the foot of the screen
+    expect(region.style.bottom).toBe("");
+    // a sheet springs up while the pill is showing
+    const layer = document.createElement("div");
+    layer.className = "tf-sheet-layer";
+    const foot = document.createElement("div");
+    foot.className = "tf-sheet-foot";
+    Object.defineProperty(foot, "offsetHeight", { value: 110 });
+    layer.appendChild(foot);
+    document.body.appendChild(layer);
+    await act(async () => {
+      layer.className = "tf-sheet-layer is-open";
+      await Promise.resolve();
+    });
+    expect(region.style.bottom).toBe("118px");
+    // the sheet closes: back down
+    await act(async () => {
+      layer.className = "tf-sheet-layer is-closing";
+      await Promise.resolve();
+    });
+    expect(region.style.bottom).toBe("");
+    layer.remove();
+  });
+
   it("gives a plain toast no way to take a tap, and the pill a real Undo button", () => {
     act(() => toast("Saved"));
     expect(shown()[0]).not.toHaveClass("tf-toast--undo");

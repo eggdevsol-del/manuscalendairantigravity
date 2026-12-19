@@ -4,7 +4,8 @@ import { useInboxRequests } from "./useInboxRequests";
 
 const mocks = vi.hoisted(() => ({
   role: "artist",
-  leadsError: new Error("Could not load booking requests"),
+  leadsError: new Error("Could not load booking requests") as Error | null,
+  leads: undefined as unknown,
   refetchLeads: vi.fn(),
   refetchConsultations: vi.fn(),
 }));
@@ -16,7 +17,7 @@ vi.mock("@/lib/trpc", () => ({
     funnel: {
       getLeads: {
         useQuery: () => ({
-          data: undefined,
+          data: mocks.leads,
           isLoading: false,
           error: mocks.leadsError,
           refetch: mocks.refetchLeads,
@@ -38,6 +39,8 @@ vi.mock("@/lib/trpc", () => ({
 
 beforeEach(() => {
   mocks.role = "artist";
+  mocks.leadsError = new Error("Could not load booking requests");
+  mocks.leads = undefined;
   vi.clearAllMocks();
 });
 
@@ -58,5 +61,16 @@ describe("inbox request recovery", () => {
     await hook.result.current.refetch();
     expect(mocks.refetchLeads).not.toHaveBeenCalled();
     expect(mocks.refetchConsultations).not.toHaveBeenCalled();
+  });
+});
+
+describe("inbox request rows", () => {
+  it("say the kind of project in sentence case, never the stored slug", () => {
+    mocks.leadsError = null;
+    mocks.leads = {
+      leads: [{ id: 1, clientName: "Alex Taylor", projectType: "full-day" }],
+    };
+    const hook = renderHook(() => useInboxRequests());
+    expect(hook.result.current.requestItems[0].subject).toBe("Full day");
   });
 });

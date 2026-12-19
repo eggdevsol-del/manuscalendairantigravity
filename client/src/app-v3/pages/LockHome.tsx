@@ -150,12 +150,13 @@ export default function LockHome() {
     return map;
   }, [calendar.data]);
   const openOne = useCallback(
-    (s: HomeSitting) =>
+    (s: HomeSitting, then?: "noshow") =>
       openSitting({
         appointmentId: s.id,
         conversationId: s.conversationId,
         startsAt: s.start,
         row: rowById.get(s.id) ?? null,
+        then,
       }),
     [rowById]
   );
@@ -449,6 +450,7 @@ export default function LockHome() {
           onChanged={refresh}
           onPreviewTotal={previewTotal}
           onOpen={() => openOne(s)}
+          onNoShow={() => openOne(s, "noshow")}
         />
       ))}
 
@@ -560,7 +562,7 @@ export default function LockHome() {
           href="/money"
           footnote={
             dayLoad === "ready"
-              ? `${formatAudShort(booked.cents)} booked this week and the next 8, after fees`
+              ? `${formatAudShort(booked.cents)} booked this week and the next 8 weeks, after fees`
               : undefined
           }
           load={moneyLoad}

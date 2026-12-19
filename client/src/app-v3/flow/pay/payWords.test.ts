@@ -269,6 +269,32 @@ describe("a balance", () => {
     expect(lines.rows.at(-1)).toMatchObject({ cents: 62040, total: true });
     expect(lines.parts.map(p => p.label)).toEqual(["Balance", "Booking fee"]);
   });
+  it("with an offer, the bar's part never repeats the row's name with a different amount", () => {
+    const lines = balanceLines({
+      dueCents: 60000,
+      discountCents: 6000,
+      feeCents: 1836,
+      totalCents: 55836,
+      label: "Requested payment",
+    });
+    expect(lines.parts.map(p => [p.label, p.amount])).toEqual([
+      ["Offer", "A$60.00"],
+      ["Requested payment after the offer", "A$540.00"],
+      ["Booking fee", "A$18.36"],
+    ]);
+    expect(lines.rows[0]).toMatchObject({ label: "Requested payment", cents: 60000 });
+    const voucher = balanceLines({
+      dueCents: 60000,
+      creditCents: 5000,
+      feeCents: 1870,
+      totalCents: 56870,
+    });
+    expect(voucher.parts.map(p => p.label)).toEqual([
+      "Voucher",
+      "Balance after the voucher",
+      "Booking fee",
+    ]);
+  });
   it("on a request, shows what was paid before", () => {
     const lines = balanceLines({
       dueCents: 60000,

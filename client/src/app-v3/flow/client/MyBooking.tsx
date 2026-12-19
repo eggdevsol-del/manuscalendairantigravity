@@ -554,7 +554,7 @@ export function MyBooking() {
         text:
           b.plan.paymentState === "unverified"
             ? "We could not check this payment just now. If you have paid, please do not pay again; this page checks again by itself."
-            : "Your bank has the payment. The date is held as soon as it is confirmed; you do not need to pay again.",
+            : "Your payment was sent. The date is held as soon as it is confirmed; you do not need to pay again.",
         label: "Check payment status",
         go: () =>
           setSheet({
@@ -577,7 +577,7 @@ export function MyBooking() {
         title: whole ? "Pay for your booking" : "Pay the deposit",
         text: whole
           ? `${formatAud(d.depositCents)} plus ${formatAud(d.feeCents)} booking fee. This pays for the whole booking.${by}`
-          : `${formatAud(d.depositCents)} deposit plus ${formatAud(d.feeCents)} booking fee. The rest is paid on each sitting day, with its own booking fee.${by}`,
+          : `${formatAud(d.depositCents)} deposit plus ${formatAud(d.feeCents)} booking fee. The rest is paid ${b.plan.items.length > 1 ? "on each sitting day" : "on the day"}, with its own booking fee.${by}`,
         label: `${whole ? "Pay" : "Pay deposit"} ${formatAud(d.totalCents)}`,
         go: () =>
           setSheet({

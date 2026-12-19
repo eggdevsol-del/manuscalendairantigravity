@@ -17,6 +17,14 @@ export interface InboxRequest {
  * Hook to fetch and merge all types of inbox requests (Leads, Consultations)
  * Centralizes deduction and sorting logic (SSOT)
  */
+/** "full-day" as the request row says it: "Full day". */
+const sentence = (value: unknown) => {
+  const text = String(value ?? "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+};
+
 export function useInboxRequests() {
   const { user } = useAuth();
   const isArtist = user?.role === "artist" || user?.role === "admin";
@@ -63,7 +71,7 @@ export function useInboxRequests() {
           id: l.id,
           leadId: l.id,
           name: l.clientName || "Unknown Client",
-          subject: l.projectType?.replace(/-/g, " ") || "New consultation",
+          subject: sentence(l.projectType) || "New consultation",
           description: l.projectDescription || null,
           date: l.createdAt || null,
           data: l,

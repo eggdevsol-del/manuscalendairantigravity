@@ -7,6 +7,7 @@ import {
   offerThreadStatus,
   type ThreadOffer,
 } from "./ConversationOffer";
+import { offerDeadline } from "./Offers";
 const now = +new Date("2027-01-01T10:00Z");
 const offer: ThreadOffer = {
   id: 1,
@@ -103,5 +104,18 @@ describe("conversation offer lifecycle", () => {
       screen.getByRole("button", { name: "View January tattoo offer" })
     );
     expect(open).toHaveBeenCalledOnce();
+  });
+  it("says the deadline once, in the app's own words, whatever the browser's language", () => {
+    const words = offerDeadline(offer.rules.expiresAt!);
+    expect(words).toMatch(/^\w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (am|pm)$/);
+    const callbacks = actions();
+    const view = render(
+      <ConversationOfferCard offer={offer} now={now} isArtist={false} {...callbacks} />
+    );
+    expect(view.container.textContent).toContain(`Confirm by ${words}`);
+    expect(view.container.textContent).not.toMatch(/Expires/);
+    view.unmount();
+    render(<ConversationOfferStrip offer={offer} now={now} onOpen={() => {}} />);
+    expect(screen.getByRole("button", { name: "View January tattoo offer" }).textContent).toContain(`Expires ${words}`);
   });
 });

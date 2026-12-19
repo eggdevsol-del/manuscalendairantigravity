@@ -182,6 +182,11 @@ describe("posting a last-minute time", () => {
     expect(m.audience[0]).toEqual({ hasUpcoming: false });
     expect(screen.getByText(/Goes to 12 people/)).toBeTruthy();
     expect(m.offerSlot).not.toHaveBeenCalled();
+    // the price bar keeps its name for screen readers; the line under it says it on screen
+    const bar = screen.getByRole("slider", { name: "Last-minute price" });
+    expect(bar.closest(".tf-fill")?.textContent).not.toContain(
+      "Last-minute price"
+    );
   });
 
   it("posts at the reduced price to people with nothing booked, with the count shown", async () => {

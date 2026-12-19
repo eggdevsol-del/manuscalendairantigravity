@@ -49,6 +49,12 @@ describe("fresh frontend compatibility boundaries", () => {
     ).toBe("Reference photos");
     expect(messagePreview("Hello")).toBe("Hello");
   });
+  it("names a quote in a preview, never the server's record line", () => {
+    expect(messagePreview("1 sessions · $1000.00", "session_plan")).toBe(
+      "Quote"
+    );
+    expect(messagePreview("x", "video")).toBe("Video");
+  });
   it("only renders HTTP media destinations from structured messages", () => {
     expect(
       mediaUrls({

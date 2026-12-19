@@ -206,6 +206,8 @@ export interface ChipProps {
   tone?: Tone;
   disabled?: boolean;
   className?: string;
+  /** What a screen reader says, when the words alone are not enough ("Mon 21 Dec, 9:00 am"). Buttons only. */
+  label?: string;
 }
 
 export function Chip({
@@ -217,6 +219,7 @@ export function Chip({
   tone,
   disabled,
   className,
+  label,
 }: ChipProps) {
   const lead = (
     <>
@@ -239,6 +242,7 @@ export function Chip({
       type="button"
       className={cx("tf-chip", sub != null && "tf-chip--two", className)}
       aria-pressed={on}
+      aria-label={label}
       disabled={disabled}
       onClick={onClick}
     >

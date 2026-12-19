@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MESSAGING_BLOCKED, REPORT_THANKS } from "@shared/safety";
 
@@ -12,6 +18,8 @@ const m = vi.hoisted(() => ({
   asked: [] as any[],
   invalidated: 0,
   practice: null as null | Record<string, unknown>,
+  /** artistSettings.quoteHoldHours as the artist's settings answer it. */
+  holdHours: null as number | null,
 }));
 vi.mock("@/features/practice/PracticeContext", () => ({
   usePractice: () => m.practice,
@@ -59,6 +67,9 @@ vi.mock("@/lib/trpc", () => {
       artistSettings: {
         getPublicByArtistId: {
           useQuery: () => ({ data: { wallpaper: null } }),
+        },
+        get: {
+          useQuery: () => ({ data: { quoteHoldHours: m.holdHours } }),
         },
       },
       safety: {
@@ -122,6 +133,7 @@ beforeEach(() => {
   m.pending = false;
   m.asked = [];
   m.invalidated = 0;
+  m.holdHours = null;
   m.practice = null;
   resetSentReports();
 });
@@ -256,6 +268,21 @@ describe("the info sheet", () => {
     expect(screen.getByRole("button", { name: "Create promo" })).toBeDisabled();
     expect(screen.getByText(/Unblock Kai to book them in/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Unblock Kai" })).toBeEnabled();
+  });
+
+  it("says what a quote does to its dates by the artist's own hold setting", () => {
+    sheet({ side: "artist", tools: { onQuote: () => {} } });
+    expect(
+      screen.getByText("A quote holds no dates until the deposit is paid.")
+    ).toBeInTheDocument();
+    cleanup();
+    m.holdHours = 48;
+    sheet({ side: "artist", tools: { onQuote: () => {} } });
+    expect(
+      screen.getByText(
+        "A quote holds its dates for 48 hours. If the deposit is not paid by then, the dates are free again."
+      )
+    ).toBeInTheDocument();
   });
 
   it("remembers a report of this conversation after a reload, without saying what was done", () => {

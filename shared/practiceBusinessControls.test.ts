@@ -1753,3 +1753,68 @@ describe("the practice usual supply order and its due date", () => {
     expect(r.bookedHours14).toBe(server[0].bookedHours14);
   });
 });
+describe("the practice next payout", () => {
+  it("names no payout until a bank is connected, then the amount after fees", () => {
+    let state = seedPractice();
+    const ledger = query(state, "payouts.ledgerHistory", {}).entries;
+    const net = ledger
+      .filter((e: any) =>
+        ["deposit", "balance", "store_order"].includes(e.type)
+      )
+      .reduce(
+        (sum: number, e: any) =>
+          sum +
+          e.amountCents -
+          (e.artistFeeCents ?? 0) -
+          (e.refundedCents ?? 0),
+        0
+      );
+    expect(net).toBeGreaterThan(0);
+    const off = query(state, "payouts.nextPayout", {});
+    expect(off).toMatchObject({
+      connected: false,
+      pendingAmountCents: net,
+      nextPayoutAmountCents: null,
+    });
+    state = mutate(state, "artistSettings.connectStripe", {}).state;
+    const on = query(state, "payouts.nextPayout", {});
+    expect(on).toMatchObject({
+      connected: true,
+      pendingAmountCents: 0,
+      availableAmountCents: net,
+      nextPayoutAmountCents: net,
+    });
+    // the gross charge is never named as the payout
+    const gross = ledger
+      .filter((e: any) => e.type === "deposit")
+      .reduce((sum: number, e: any) => sum + e.amountCents, 0);
+    expect(on.nextPayoutAmountCents).toBeLessThan(gross);
+  });
+});
+describe("the practice artist overview", () => {
+  afterEach(() => vi.useRealTimers());
+  it("names as next only a confirmed sitting that has not started, as the server does", () => {
+    const state = seedPractice();
+    const [sitting] = query(state, "appointments.getArtistCalendar", {});
+    const start = Date.parse(sitting.startsAt ?? sitting.startTime);
+    vi.useFakeTimers();
+    vi.setSystemTime(start - 60_000);
+    expect(
+      query(state, "dashboard.getArtistOverview", {}).nextAppointment?.id
+    ).toBe(sitting.id);
+    // once it has started it is no longer the next one
+    vi.setSystemTime(start + 60_000);
+    expect(
+      query(state, "dashboard.getArtistOverview", {}).nextAppointment
+    ).toBeNull();
+    // a quote's dates are not a sitting until its deposit is paid
+    vi.setSystemTime(start - 60_000);
+    const quoted = {
+      ...state,
+      booking: { ...state.booking, status: "proposal sent" },
+    } as typeof state;
+    expect(
+      query(quoted, "dashboard.getArtistOverview", {}).nextAppointment
+    ).toBeNull();
+  });
+});

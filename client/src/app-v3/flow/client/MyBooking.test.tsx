@@ -310,6 +310,12 @@ describe("a deposit", () => {
       screen.getByRole("dialog", { name: "Deposit sheet 301" })
     ).toBeTruthy();
   });
+  it("says the rest is paid on the day for a single sitting", () => {
+    given({ plans: [{ ...quote, items: [quote.items[0]] }] });
+    render(<MyBooking />);
+    expect(nextCard().textContent).toMatch(/The rest is paid on the day, with its own booking fee/);
+    expect(nextCard().textContent).not.toMatch(/each sitting day/);
+  });
   it("says a pay-in-full quote pays for the whole booking", () => {
     given({
       plans: [{ ...quote, depositTotalCents: 150000, platformFeeCents: 5100 }],
@@ -325,6 +331,9 @@ describe("a deposit", () => {
     });
     render(<MyBooking />);
     expect(nextCard().textContent).toMatch(/you do not need to pay again/);
+    // a card payment waits on Stripe, not the bank: say only what is known
+    expect(nextCard().textContent).toMatch(/Your payment was sent/);
+    expect(nextCard().textContent).not.toMatch(/bank/);
     expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
   });
   it("is honest when the payment could not be checked", () => {
@@ -333,7 +342,7 @@ describe("a deposit", () => {
     });
     render(<MyBooking />);
     expect(nextCard().textContent).toMatch(/could not check this payment/);
-    expect(nextCard().textContent).not.toMatch(/bank has the payment/);
+    expect(nextCard().textContent).not.toMatch(/Your payment was sent/);
     expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
   });
 });

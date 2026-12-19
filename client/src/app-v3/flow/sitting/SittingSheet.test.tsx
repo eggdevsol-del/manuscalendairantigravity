@@ -280,6 +280,21 @@ describe("the sitting's content", () => {
     );
   });
 
+  it("opens straight onto the no-show question when Home asks for it", async () => {
+    mount(
+      <SittingContent
+        sitting={{ appointmentId: 1, conversationId: 11, then: "noshow" }}
+      />
+    );
+    // the same Flow sheet as the sitting's own No-show button, not a second, older confirmation
+    expect(
+      screen.getByRole("dialog", { name: "Cancel or change" })
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("radio", { name: /^No-show/ })
+    ).toHaveAttribute("aria-checked", "true");
+  });
+
   it("does not offer Move until a sitting waiting for its deposit is confirmed", () => {
     m.summary = summary("pending");
     m.rows = [];

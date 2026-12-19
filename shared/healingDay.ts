@@ -107,7 +107,8 @@ export const STANDARD_PLAN_PHASES: readonly StandardPhase[] = [
   {
     fromDay: 15,
     toDay: 28,
-    label: "Settling",
+    // not "Settling" again: days 3 to 6 have that name, and the client sees the phases side by side
+    label: "Healing",
     instruction:
       "Milky, cloudy look is normal — the top layer is still settling. Moisturise once daily.",
   },

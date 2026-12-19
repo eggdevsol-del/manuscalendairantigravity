@@ -437,6 +437,12 @@ describe("Move", () => {
         .getAllByRole("button")
         .map(b => b.textContent)
     ).toEqual(["1:00 pm", "9:00 am"]);
+    // each time says its day to a screen reader: the visible day label sits beside the times
+    const names = within(group)
+      .getAllByRole("button")
+      .map(b => b.getAttribute("aria-label"));
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.every(n => /, (1:00 pm|9:00 am)$/.test(n ?? ""))).toBe(true);
     expect(m.freeInputs[0]).toMatchObject({
       minutes: 180,
       excludeAppointmentId: 1,

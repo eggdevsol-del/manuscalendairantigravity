@@ -321,7 +321,8 @@ export function whoNext(sittings: HomeSitting[], now: number): WhoNext {
     return {
       kind: "free",
       sitting: null,
-      figure: "Nothing booked",
+      // today's sittings are finished: the day was booked, so it is done, not empty
+      figure: today.length ? "Done for today" : "Nothing booked",
       caption: cap,
     };
   const n = dayDiff(later.start, now);

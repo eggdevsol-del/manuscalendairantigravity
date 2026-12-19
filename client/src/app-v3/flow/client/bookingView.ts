@@ -72,6 +72,8 @@ export interface ClientPlan {
   source?: string | null;
   /** A book-now plan holds its time until then while the client pays; null on a quote. */
   holdUntil?: string | null;
+  /** The plan's proposal line; a book-now plan's metadata names the service booked. */
+  message?: { metadata?: string | null } | null;
   items: {
     id: number;
     sessionIndex: number;
@@ -300,6 +302,18 @@ export function lapsedSince(
   return Number.isFinite(t) ? t : null;
 }
 
+/** The service a book-now plan booked, from its proposal's metadata (sessionPlans.createFromService). */
+export function bookedService(
+  plan: Pick<ClientPlan, "message">
+): string | null {
+  try {
+    const name = JSON.parse(plan.message?.metadata || "{}")?.serviceName;
+    return typeof name === "string" && name.trim() ? name.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** True for a service the client booked without a quote (sessionPlans.source 'booknow'). */
 export const isBookNow = (plan: Pick<ClientPlan, "source">) =>
   plan.source === "booknow";
@@ -432,7 +446,7 @@ export function gatherBookings(
       timeZone: zoneOf(plan.artist.id),
       title:
         projectTitle(plan.projectName) ??
-        (isBookNow(plan) ? "Your booking" : "Your quote"),
+        (isBookNow(plan) ? (bookedService(plan) ?? "Your booking") : "Your quote"),
       sittings: [],
       plan,
       request: null,
@@ -713,11 +727,14 @@ export function headline(
         caption: date
           ? `to hold ${fmtWhen(date, zone)}`
           : "deposit and booking fee",
-        sentence: `${First} has quoted. Pay the deposit to hold your ${b.plan!.items.length > 1 ? "dates" : "date"}${
-          b.plan!.expiresAt && !planRanOut(b.plan!, now)
-            ? ` by ${fmtWhen(b.plan!.expiresAt, zone)}`
-            : ""
-        }.`,
+        // a time booked with Book now was never quoted: it is held while the client pays
+        sentence: isBookNow(b.plan!)
+          ? "You picked this time. Pay the deposit to book it."
+          : `${First} has quoted. Pay the deposit to hold your ${b.plan!.items.length > 1 ? "dates" : "date"}${
+              b.plan!.expiresAt && !planRanOut(b.plan!, now)
+                ? ` by ${fmtWhen(b.plan!.expiresAt, zone)}`
+                : ""
+            }.`,
       };
     }
     case "confirming":
@@ -841,8 +858,10 @@ export function bookingSteps(b: Booking): {
   current: number;
 } {
   const labels = [
-    "Send your idea",
-    `${capital(artistWord(b.artistName))} quotes`,
+    // Book now skips the idea and the quote: the client picked a listed service and a time
+    ...(b.plan && isBookNow(b.plan)
+      ? ["Pick a service", "Pick a time"]
+      : ["Send your idea", `${capital(artistWord(b.artistName))} quotes`]),
     "Pay the deposit",
     "Date held",
   ];
@@ -894,7 +913,10 @@ export function statusWords(b: Booking): string {
     case "owing":
       return `${formatAud(balanceDue(b.sitting!).totalCents)} to pay`;
     case "quote":
-      return "Quote waiting for its deposit";
+      // a book-now time is not a quote: it is held for a few minutes while the client pays
+      return b.plan && isBookNow(b.plan)
+        ? "Held while you pay the deposit"
+        : "Quote waiting for its deposit";
     case "confirming":
       return "Payment being confirmed";
     case "lapsed":

@@ -224,6 +224,40 @@ describe("which booking is in focus", () => {
   });
 });
 
+describe("a time booked with Book now", () => {
+  const held = (metadata: string | null) =>
+    plan({
+      id: 9,
+      projectName: null,
+      source: "booknow",
+      holdUntil: day(0, 0.25),
+      message: { metadata },
+    });
+  it("is named by the service booked and said to be held, not called a quote", () => {
+    const b = gatherBookings(
+      {
+        sittings: [],
+        plans: [held(JSON.stringify({ type: "session_plan", source: "booknow", serviceName: "Fine-line piece" }))],
+      },
+      NOW
+    )[0];
+    expect(b.title).toBe("Fine-line piece");
+    expect(statusWords(b)).toBe("Held while you pay the deposit");
+    expect(headline(b, NOW).sentence).toBe("You picked this time. Pay the deposit to book it.");
+    expect(headline(b, NOW).sentence).not.toMatch(/quoted/);
+    expect(bookingSteps(b)).toEqual({
+      labels: ["Pick a service", "Pick a time", "Pay the deposit", "Date held"],
+      current: 2,
+    });
+  });
+  it("falls back to its own words when the proposal names nothing", () => {
+    const b = gatherBookings({ sittings: [], plans: [held("not json")] }, NOW)[0];
+    expect(b.title).toBe("Your booking");
+    const quote = gatherBookings({ sittings: [], plans: [plan({ id: 3 })] }, NOW)[0];
+    expect(statusWords(quote)).toBe("Quote waiting for its deposit");
+  });
+});
+
 describe("the words", () => {
   it("counts days on the sitting's calendar", () => {
     expect(daysTo(day(1), NOW, "Australia/Melbourne")).toBe(1);

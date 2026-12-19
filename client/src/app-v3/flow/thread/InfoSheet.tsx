@@ -96,6 +96,13 @@ export function InfoSheet(props: InfoSheetProps) {
     : reports.length
       ? `You reported a message in this conversation earlier. ${reports[0].reviewed ? "We have reviewed your report." : "We review reports within 24 hours."}`
       : null;
+  // the artist's own hold setting decides what a quote does to its dates
+  const settings = trpc.artistSettings.get.useQuery(undefined, {
+    enabled: open && !!tools,
+  });
+  const holdHours = (
+    settings.data as { quoteHoldHours?: number | null } | undefined
+  )?.quoteHoldHours;
   const block = trpc.safety.block.useMutation();
   const unblock = trpc.safety.unblock.useMutation();
   useEffect(() => {
@@ -207,7 +214,9 @@ export function InfoSheet(props: InfoSheetProps) {
               </p>
             ) : (
               <p className="tf-sub">
-                A quote holds no dates until the deposit is paid.
+                {holdHours
+                  ? `A quote holds its dates for ${holdHours} hours. If the deposit is not paid by then, the dates are free again.`
+                  : "A quote holds no dates until the deposit is paid."}
               </p>
             )}
             <div className="tf-thr-info-tools">

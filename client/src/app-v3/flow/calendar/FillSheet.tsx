@@ -1276,6 +1276,8 @@ function LastMinuteCard(
           {option && list > floor ? (
             <FillBar
               label="Last-minute price"
+              // the line under the bar names it: the words inside would run under the thumb
+              hideLabel
               value={price}
               min={floor}
               max={list}

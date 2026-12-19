@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Gift } from "lucide-react";
-import { OfferCard } from "./Offers";
+import { OfferCard, offerDeadline } from "./Offers";
 import { Action } from "../design/primitives";
 import { money } from "@/features/workspace/bookingPresentation";
 import type { OfferRules } from "@shared/offerRules";
@@ -69,17 +69,7 @@ export function ConversationOfferCard({
   return (
     <OfferCard rules={offer.rules} remaining={offer.remainingValue}>
       <strong role="status">{offerStatusLabel(status)}</strong>
-      {offer.rules.expiresAt && (
-        <small>
-          Expires{" "}
-          {new Date(offer.rules.expiresAt).toLocaleString(undefined, {
-            day: "numeric",
-            month: "short",
-            hour: "numeric",
-            minute: "2-digit",
-          })}
-        </small>
-      )}
+      {/* the deadline is on the card already ("Confirm by ..."): not said twice */}
       {status === "discussing" && !isArtist && (
         <small>
           Your artist will confirm the design, dates and price before sending a
@@ -133,7 +123,7 @@ export function ConversationOfferStrip({
         <small>
           {offerStatusLabel(offerThreadStatus(offer, now))}
           {offer.rules.expiresAt
-            ? ` · Expires ${new Date(offer.rules.expiresAt).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`
+            ? ` · Expires ${offerDeadline(offer.rules.expiresAt)}`
             : ""}
         </small>
       </span>

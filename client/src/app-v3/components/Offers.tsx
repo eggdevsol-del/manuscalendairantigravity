@@ -8,6 +8,7 @@ import { trpc } from "@/lib/trpc";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { Action, Feedback, Panel, Section } from "../design/primitives";
 import { money } from "@/features/workspace/bookingPresentation";
+import { whenText } from "../flow/pay/payWords";
 import { OFFER_TERMS, type OfferRules, type OfferAudience as AudienceFilters } from "../../../../shared/offerRules";
 import { StageFigure, StageRing, Voucher } from "./DetailStages";
 import { LiveStage } from "../design/live";
@@ -21,6 +22,14 @@ const dateLabel = (value: string | null) =>
         year: "numeric",
       })
     : "No expiry";
+/**
+ * An offer's deadline in the app's own words ("Wed 17 Feb, 9:45 am"), on this device's clock, the same
+ * on every screen and in every browser language.
+ */
+export function offerDeadline(expiresAt: string | Date): string {
+  return whenText(expiresAt);
+}
+
 export function OfferCard({
   rules,
   remaining,
@@ -67,7 +76,7 @@ export function OfferCard({
             : "New & existing unpaid balances"}{" "}
           ·{" "}
           {rules.expiresAt
-            ? `Confirm by ${new Date(rules.expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
+            ? `Confirm by ${offerDeadline(rules.expiresAt)}`
             : rules.availableHours ? `Available for ${rules.availableHours} hours after sending` : rules.funding === "sale" && rules.validityYears !== null
               ? `Valid ${rules.validityYears ?? 3} years after purchase`
               : "No expiry"}

@@ -1080,8 +1080,10 @@ body:has(.v3-calendar-page) .tattoi-notice {
 }
 .v3-heading-lockup {
   display: flex;
+  /* a title too long to sit beside the wordmark goes under it, not into a narrow column */
+  flex-wrap: wrap;
   align-items: last baseline;
-  gap: 12px;
+  gap: 6px 12px;
   flex: 1;
   min-width: 0;
 }

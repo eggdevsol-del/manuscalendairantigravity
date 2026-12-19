@@ -38,6 +38,8 @@ vi.mock("@/lib/trpc", () => {
             return { data: { wallpaper: m.shared[artistId] ?? null } };
           },
         },
+        // the artist's own settings, read by the details sheet for the quote hold line
+        get: { useQuery: () => ({ data: undefined }) },
       },
       safety: {
         myReports: { useQuery: () => ({ data: [], isSuccess: true }) },

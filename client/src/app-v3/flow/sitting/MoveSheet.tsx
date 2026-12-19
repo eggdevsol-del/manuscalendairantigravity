@@ -467,6 +467,7 @@ function MoveBody({
       on={start === t}
       onClick={() => choose(t)}
       disabled={move.pending}
+      label={scheduling.whenLabel(t, zone, now)}
     >
       {scheduling.timeLabel(t, zone)}
     </Chip>

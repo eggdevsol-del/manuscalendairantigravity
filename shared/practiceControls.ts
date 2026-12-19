@@ -23,6 +23,7 @@ import {
   parseWorkSchedule,
 } from "./bookingAvailability";
 import { PRACTICE_CHAPTERS } from "./practice";
+import { calculateTransactionFees, resolvePaymentTier } from "./fees";
 import { OutsideHoursError, unconfirmedOutsideHours } from "./businessHours";
 import { healingDay, STANDARD_PLAN_DAYS } from "./healingDay";
 import { isWallpaperId } from "./wallpapers";
@@ -315,7 +316,8 @@ const conversation = (s: PracticeState) => ({
   artist,
   client: PRACTICE_CLIENTS[0],
   unreadCount: 1,
-  lastMessage: null,
+  // as the server: the newest message, so the inbox and Home show its words, not a placeholder
+  lastMessage: messages(s).at(-1) ?? null,
   pinnedConsultationId: null,
 });
 const encodeMetadata = (value: unknown) =>
@@ -541,16 +543,25 @@ const isoOrNull = (value: unknown) => {
  */
 const planView = (s: PracticeState, plan: any) => {
   const status = planStatus(s, plan);
+  const depositTotalCents =
+    plan === s.sandbox?.plans?.[0] ? s.booking.deposit : plan.depositTotalCents;
   return {
     ...plan,
     totalEstimateCents:
       plan === s.sandbox?.plans?.[0]
         ? s.booking.price
         : plan.totalEstimateCents,
-    depositTotalCents:
-      plan === s.sandbox?.plans?.[0]
-        ? s.booking.deposit
-        : plan.depositTotalCents,
+    depositTotalCents,
+    // as sessionPlans.create stores it: the client's booking fee on the deposit, on the artist's plan
+    platformFeeCents:
+      plan.platformFeeCents ??
+      calculateTransactionFees(
+        depositTotalCents ?? 0,
+        resolvePaymentTier(
+          ({ ...defaultSettings, ...s.sandbox?.settings } as any)
+            .subscriptionTier
+        )
+      ).platformFeeCents,
     status,
     expiresAt: isoOrNull(plan.expiresAt),
     lapsed: status === "lapsed",
@@ -759,15 +770,29 @@ export function queryPracticeControl(
     case "quickActions.list":
       return box.quickActions ?? [];
     case "consultations.list":
+      // as the server: the request's consultation row with the client joined on, linked to its
+      // lead (funnel.getLeads names it as consultationId), so the inbox shows the request once
       return (
         box.consultations ?? [
           {
             id: 1,
-            clientName: s.client.name,
+            artistId: PRACTICE_ARTIST,
             clientId: PRACTICE_CLIENT,
-            status: "pending",
             conversationId: 1,
-            projectDescription: s.client.brief,
+            subject: "Full-day tattoo",
+            description: s.client.brief || "Black and grey botanical forearm",
+            status: "pending",
+            leadId: 1,
+            viewed: 0,
+            createdAt: new Date().toISOString(),
+            client: {
+              id: PRACTICE_CLIENT,
+              name: s.client.name,
+              avatar: null,
+              city: s.client.city ?? null,
+              bio: null,
+              role: "client",
+            },
           },
         ]
       );

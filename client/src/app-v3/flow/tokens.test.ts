@@ -253,4 +253,18 @@ describe("kit styles", () => {
     expect(reduced).toMatch(/animation:\s*none/);
     expect(reduced).toMatch(/transition-duration:\s*1ms !important/);
   });
+  it("paints only primary actions white: quiet actions stay text, not a second white button", () => {
+    const primary = Object.keys(
+      Object.fromEntries(
+        [...tokens.matchAll(/([^{}]+)\{[^{}]*background:\s*var\(--primary\)[^{}]*\}/g)].map(m => [m[1].trim(), 1])
+      )
+    ).find(s => s.startsWith(".v3-action:not("));
+    expect(primary).toBeDefined();
+    // the attribute the old rule excluded is never set on an action: the class is what marks quiet
+    expect(primary).toContain(":not(.v3-action-quiet)");
+    expect(block(tokens, ".v3-action.v3-action-quiet")).toMatchObject({
+      background: "transparent",
+    });
+  });
 });
+

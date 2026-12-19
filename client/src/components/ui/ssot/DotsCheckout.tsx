@@ -257,6 +257,10 @@ export function DotsCheckout({
   );
 }
 
+/** When Stripe.js throws rather than answering, the charge may or may not have gone through. */
+export const CONNECTION_LOST =
+  "The connection dropped before Stripe answered. Check your booking before you pay again, so you aren’t charged twice.";
+
 // ── Inner Checkout Form ──────────────────────────────────────────────────────
 function CheckoutForm({
   amountCents,
@@ -305,10 +309,11 @@ function CheckoutForm({
           // Payment succeeded without redirect
           onComplete();
         }
-      } catch (err: any) {
-        const msg = err.message || "Payment failed";
-        setErrorMessage(msg);
-        onError?.(msg);
+      } catch {
+        // Stripe.js itself failed (a dropped connection): its words ("Failed to fetch") mean nothing
+        // to a client, and the charge may or may not have gone through
+        setErrorMessage(CONNECTION_LOST);
+        onError?.(CONNECTION_LOST);
       } finally {
         submitting.current = false;
         setIsProcessing(false);
@@ -387,15 +392,18 @@ function SessionCheckoutForm({
         ...(!checkout.email ? { email } : {}),
         ...(phone ? { phoneNumber: phone } : {}),
       });
-      if (result.type === "error") throw new Error(result.error.message);
+      if (result.type === "error") {
+        const message =
+          result.error.message || "Payment failed. Please try again.";
+        setError(message);
+        onError?.(message);
+        return;
+      }
       onComplete(); // Callers verify paid/active state through the server webhook.
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : "Payment failed. Please try again.";
-      setError(message);
-      onError?.(message);
+    } catch {
+      // Stripe.js itself failed (a dropped connection): see CONNECTION_LOST
+      setError(CONNECTION_LOST);
+      onError?.(CONNECTION_LOST);
     } finally {
       submitting.current = false;
       setProcessing(false);

@@ -460,9 +460,14 @@ select {
 }
 
 /* Buttons: primary is white with the wallpaper's deep tone, secondary is glass. */
-.v3-action:not(.v3-action-secondary):not([data-tone="quiet"]) {
+.v3-action:not(.v3-action-secondary):not(.v3-action-quiet) {
   background: var(--primary);
   color: var(--wall-deep);
+}
+/* quiet is a text action ("Sign in instead", "Forgot password?"): never a second white button */
+.v3-action.v3-action-quiet {
+  background: transparent;
+  color: var(--v3-ink);
 }
 .v3-action-secondary,
 .v3-icon-button,

@@ -141,11 +141,17 @@ export function MoreSheet({
   const v = data.view;
   const live =
     v && (v.home.status === "confirmed" || v.home.status === "pending");
+  // the title is the one it opened with: once a no-show or cancel goes through the sitting is no
+  // longer live, and the sheet saying what happened must not rename itself "Refund"
+  const opened = useRef<string | null>(null);
+  const titleNow = live ? "Cancel or change" : "Refund";
+  if (!open) opened.current = null;
+  else if (opened.current == null && v) opened.current = titleNow;
   return (
     <FlowSheet
       open={open && !!v}
       onClose={onClose}
-      title={live ? "Cancel or change" : "Refund"}
+      title={opened.current ?? titleNow}
       className="tf-sheet--sit-more"
     >
       {open && v ? (

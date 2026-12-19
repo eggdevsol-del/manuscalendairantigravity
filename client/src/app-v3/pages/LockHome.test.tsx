@@ -436,7 +436,7 @@ describe("artist Home", () => {
       money.getByText("Still to collect").closest(".tf-home-money")?.textContent
     ).toContain("from Ava");
     expect(
-      money.getByText("A$882 booked this week and the next 8, after fees")
+      money.getByText("A$882 booked this week and the next 8 weeks, after fees")
     ).toBeTruthy();
 
     const people = body("people");
@@ -506,7 +506,7 @@ describe("artist Home", () => {
     expect(summary("Calendar")).toBe("Loading");
     expect(summary("People")).toBe("Loading");
     expect(document.body.textContent).not.toMatch(
-      /Not a working day|Day off|booked this week and the next 8/
+      /Not a working day|Day off|booked this week and the next 8 weeks/
     );
     // who is next needs only the calendar
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
