@@ -106,6 +106,7 @@ export const CONTROL_QUERIES = [
   "offers.deliveryActivity",
   "projects.summary",
   "projects.clientWorkspace",
+  "projects.clientConversationSummary",
   "booking.checkAvailability",
   "forms.getTemplates",
   "forms.getProcedureLogs",
@@ -604,6 +605,27 @@ const clientWorkspace = (s: PracticeState, input: any) => {
     glance: practiceGlance(s, id, found?.profileAvailable ?? own),
   };
 };
+/**
+ * projects.clientConversationSummary for practice: a fixed sample of the AI summary, so the card
+ * shows how it reads. Practice never calls the AI. Null for anyone but the practice client, and when
+ * their details are held back, as the server answers.
+ */
+const practiceConversationSummary = (s: PracticeState, input: any) => {
+  const id = input?.clientId ?? PRACTICE_CLIENT;
+  const found = peopleList(s).find((p: any) => p.id === id);
+  const own = id === PRACTICE_CLIENT;
+  if (!found && !own)
+    throw refusal("FORBIDDEN", "This client is not in your client list.");
+  if (!own || (found?.profileAvailable ?? own) === false) return null;
+  const firstName = (s.client.name || "").trim().split(/\s+/)[0] || "They";
+  // only what the seeded practice thread says, as the real summary may only say what the messages do
+  return {
+    idea: "A black and grey botanical tattoo on the forearm.",
+    points: ["Hoping to do it in one full-day sitting"],
+    next: `Artist and ${firstName} to talk through the design in the thread`,
+    writtenAt: new Date(Date.now() - 4 * 60_000).toISOString(),
+  };
+};
 const audience = (s: PracticeState, raw: unknown) => {
   const f = audienceSchema.parse(raw ?? {});
   return people(s).filter(
@@ -983,6 +1005,8 @@ export function queryPracticeControl(
       };
     case "projects.clientWorkspace":
       return clientWorkspace(s, input);
+    case "projects.clientConversationSummary":
+      return practiceConversationSummary(s, input);
     case "forms.getTemplates":
       return (
         box.templates ?? {

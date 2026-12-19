@@ -4,12 +4,22 @@ import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import type { ClientGlance } from "@shared/clientGlance";
 
-const m = vi.hoisted(() => ({ workspace: null as any }));
+const m = vi.hoisted(() => ({
+  workspace: null as any,
+  summary: { data: null as any, isLoading: false },
+  summaryInput: [] as unknown[],
+}));
 vi.mock("../quote", () => ({ openQuote: vi.fn() }));
 vi.mock("../sitting", () => ({ openSitting: vi.fn() }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     projects: {
+      clientConversationSummary: {
+        useQuery: (input: unknown, options: unknown) => {
+          m.summaryInput.push({ input, options });
+          return m.summary;
+        },
+      },
       clientWorkspace: {
         useQuery: () => ({
           data: m.workspace,
@@ -393,5 +403,185 @@ describe("At a glance on the client card", () => {
     mount();
     expect(screen.queryByRole("region", { name: "At a glance" })).toBeNull();
     expect(screen.getByText("nothing paid yet")).toBeTruthy();
+  });
+});
+
+describe("the AI summary of the conversation", () => {
+  const SUMMARY = {
+    idea: "A fine-line fern on the left forearm.",
+    points: ["Wants it soft, no heavy black", "Has sensitive skin"],
+    next: "Mara is choosing between two sizes",
+    writtenAt: iso(-0.5),
+  };
+  const withIdea: Partial<ClientGlance> = {
+    idea: {
+      style: "fine line",
+      size: null,
+      placement: "Forearm",
+      firstLine: "Hi! I was wondering if you do ferns",
+    },
+    stage: { kind: "quoted", heldUntil: null },
+    waiting: {
+      unsignedForms: 0,
+      openLink: { amountCents: 25000, sentAt: null, seenAt: null },
+      moveAsked: null,
+    },
+  };
+  const summaryRegion = () =>
+    screen.getByRole("region", { name: "Summary of the conversation" });
+  const stripWith = (
+    summary: unknown,
+    summaryLoading = false,
+    over: Partial<ClientGlance> = withIdea
+  ) =>
+    render(
+      <div className="tf-root">
+        <GlanceStrip
+          glance={{ ...empty, ...over }}
+          name="Mara Lind"
+          now={NOW}
+          summary={summary as any}
+          summaryLoading={summaryLoading}
+        />
+      </div>
+    );
+  afterEach(() => {
+    m.summary = { data: null, isLoading: false };
+    m.summaryInput = [];
+  });
+
+  it("shows a quiet line while it is being written, and the facts do not wait for it", () => {
+    stripWith(null, true);
+    const wait = within(region()).getByRole("status");
+    expect(wait.textContent).toBe("Summarising the conversation…");
+    expect(line("Where it stands")).toBe("Quoted");
+    expect(line("The idea")).toBe(
+      "Fine line · Forearm | “Hi! I was wondering if you do ferns”"
+    );
+  });
+
+  it("replaces their quoted first words with the summary, marked as written by AI and when", () => {
+    stripWith(SUMMARY);
+    const s = summaryRegion();
+    expect(within(s).getByText(SUMMARY.idea)).toBeTruthy();
+    const points = within(s)
+      .getAllByRole("listitem")
+      .map(li => li.textContent);
+    expect(points).toEqual(SUMMARY.points);
+    expect(within(s).getByText("Next")).toBeTruthy();
+    expect(within(s).getByText(SUMMARY.next)).toBeTruthy();
+    expect(
+      within(s).getByText(/Written by AI from your messages, check the thread/)
+        .textContent
+    ).toBe(
+      "Written by AI from your messages, check the thread. Updated 30 minutes ago."
+    );
+    // their first words give way; what their request form says stays, as a fact
+    expect(screen.queryByText(/I was wondering/)).toBeNull();
+    expect(within(region()).queryByText("The idea")).toBeNull();
+    expect(line("Their request")).toBe("Fine line · Forearm");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("leaves money, dates and status to the facts lines", () => {
+    stripWith({ ...SUMMARY, points: [], next: null });
+    expect(line("Where it stands")).toBe("Quoted");
+    expect(line("Waiting on")).toBe("Payment link for A$250, not paid yet");
+    const s = summaryRegion();
+    expect(within(s).queryByRole("list")).toBeNull();
+    expect(within(s).queryByText("Next")).toBeNull();
+    expect(s.textContent).not.toMatch(/\$|Quoted|paid/);
+  });
+
+  it("keeps today's facts-only idea line when there is no summary", () => {
+    stripWith(null, false);
+    expect(
+      screen.queryByRole("region", { name: "Summary of the conversation" })
+    ).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(line("The idea")).toBe(
+      "Fine line · Forearm | “Hi! I was wondering if you do ferns”"
+    );
+  });
+
+  it("shows the summary even when the facts have nothing else to say", () => {
+    stripWith(SUMMARY, false, {});
+    expect(summaryRegion()).toBeTruthy();
+    expect(region().querySelector("dl")).toBeNull();
+  });
+
+  it("does not wait for a summary when their details are held back (no idea to give way)", () => {
+    stripWith(null, true, { stage: { kind: "request", heldUntil: null } });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  describe("on the client card", () => {
+    const workspace = {
+      client: { id: "c1", name: "Mara Lind", email: null, phone: null },
+      profileAvailable: true,
+      conversationId: 7,
+      sessions: [],
+      notes: [],
+      forms: [],
+      glance: { ...empty, ...withIdea },
+    };
+    const mount = (listed: Record<string, unknown> = {}) => {
+      const location = memoryLocation({ path: "/clients" });
+      render(
+        <Router hook={location.hook} searchHook={location.searchHook}>
+          <div className="tf-root">
+            <ClientCardBody
+              clientId="c1"
+              listed={{ id: "c1", name: "Mara Lind", ...listed } as any}
+            />
+          </div>
+        </Router>
+      );
+    };
+
+    it("reads the summary in its own query and shows the card while it loads", () => {
+      m.workspace = workspace;
+      m.summary = { data: undefined, isLoading: true };
+      mount();
+      expect(m.summaryInput[0]).toMatchObject({
+        input: { clientId: "c1" },
+        options: { enabled: true, retry: false },
+      });
+      expect(within(region()).getByRole("status").textContent).toBe(
+        "Summarising the conversation…"
+      );
+      expect(line("Where it stands")).toBe("Quoted");
+      expect(screen.getByText("nothing paid yet")).toBeTruthy();
+    });
+
+    it("shows the summary once it is read", () => {
+      m.workspace = workspace;
+      m.summary = { data: SUMMARY, isLoading: false };
+      mount();
+      expect(within(summaryRegion()).getByText(SUMMARY.idea)).toBeTruthy();
+      expect(line("Their request")).toBe("Fine line · Forearm");
+    });
+
+    it("falls back to the facts when the summary is null", () => {
+      m.workspace = workspace;
+      m.summary = { data: null, isLoading: false };
+      mount();
+      expect(
+        screen.queryByRole("region", { name: "Summary of the conversation" })
+      ).toBeNull();
+      expect(line("The idea")).toMatch(/I was wondering/);
+    });
+
+    it("does not ask for a summary when the client list holds their details back", () => {
+      m.workspace = { ...workspace, profileAvailable: false };
+      m.summary = { data: SUMMARY, isLoading: false };
+      mount({ profileAvailable: false });
+      expect(m.summaryInput[0]).toMatchObject({
+        options: { enabled: false },
+      });
+      expect(
+        screen.queryByRole("region", { name: "Summary of the conversation" })
+      ).toBeNull();
+    });
   });
 });

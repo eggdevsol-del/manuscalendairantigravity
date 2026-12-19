@@ -47,6 +47,9 @@ vi.mock("@/lib/trpc", () => ({
       },
     },
     projects: {
+      clientConversationSummary: {
+        useQuery: () => ({ data: null, isLoading: false }),
+      },
       clientWorkspace: {
         useQuery: ({ clientId }: { clientId: string }) => ({
           data: {

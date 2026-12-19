@@ -1,13 +1,17 @@
 import { useId } from "react";
 import { formatInTimeZone } from "date-fns-tz";
 import type { ClientGlance, GlanceStage } from "@shared/clientGlance";
+import type { ConversationSummary } from "@shared/conversationSummary";
 import { StatusDot, type Tone } from "../controls";
 import { formatAudShort } from "../money";
 import { scheduleZone, whenLabel } from "../scheduling";
 
 /* The client card's At a glance strip: the stored facts of where things stand with this client,
-   each line shown only when the records have something true to say. Nothing is generated: the words
-   are fixed, the facts come from projects.clientWorkspace (shared/clientGlance). */
+   each line shown only when the records have something true to say. The facts' words are fixed and
+   come from projects.clientWorkspace (shared/clientGlance). Above them, when there is one, sits the
+   AI's summary of the conversation (projects.clientConversationSummary, read on its own so the card
+   never waits for it): it takes the place of their quoted first words, and never says money, dates
+   or status, which stay with the facts. */
 
 const STAGE: Record<GlanceStage, { words: string; tone: Tone | "accent" }> = {
   request: { words: "Request", tone: "waiting" },
@@ -72,12 +76,15 @@ export function glanceLines(
     firstName,
     timeZone,
     shownNextId = null,
+    summarised = false,
   }: {
     now: number;
     firstName: string;
     timeZone: string;
     /** The sitting the card's own Next sitting row already shows: the strip does not repeat it. */
     shownNextId?: number | null;
+    /** The AI summary says what they want: their quoted first words give way to it. */
+    summarised?: boolean;
   }
 ): GlanceLine[] {
   const zone = glance.timeZone || glance.next?.timeZone || timeZone;
@@ -88,9 +95,15 @@ export function glanceLines(
       .filter((v): v is string => !!v)
       .map((v, i) => (i === 0 ? v.charAt(0).toUpperCase() + v.slice(1) : v));
     const lines = facts.length ? [facts.join(" · ")] : [];
-    const quiet = idea.firstLine ? [`“${idea.firstLine}”`] : [];
+    const quiet = idea.firstLine && !summarised ? [`“${idea.firstLine}”`] : [];
     if (lines.length || quiet.length)
-      out.push({ key: "idea", label: "The idea", lines, quiet });
+      out.push({
+        key: "idea",
+        // beside the summary, what is left is what their request form says
+        label: summarised ? "Their request" : "The idea",
+        lines,
+        quiet,
+      });
   }
   if (glance.stage) {
     const s = STAGE[glance.stage.kind];
@@ -159,6 +172,47 @@ export function glanceLines(
   return out;
 }
 
+/** The AI's summary of the conversation, labelled as written by AI and when. */
+export function SummaryBlock({
+  summary,
+  now,
+  timeZone,
+}: {
+  summary: ConversationSummary;
+  now: number;
+  timeZone: string;
+}) {
+  const id = useId();
+  const written = Date.parse(summary.writtenAt);
+  return (
+    <section className="tf-ppl-sum" aria-labelledby={id}>
+      <h4 id={id} className="tf-ppl-sum-h">
+        Summary of the conversation
+      </h4>
+      <p className="tf-ppl-sum-idea">{summary.idea}</p>
+      {summary.points.length ? (
+        <ul className="tf-ppl-sum-points">
+          {summary.points.map((point, i) => (
+            <li key={i}>{point}</li>
+          ))}
+        </ul>
+      ) : null}
+      {summary.next ? (
+        <p className="tf-ppl-sum-next">
+          <span className="tf-ppl-sum-next-k">Next</span>
+          <span>{summary.next}</span>
+        </p>
+      ) : null}
+      <p className="tf-ppl-sum-note">
+        Written by AI from your messages, check the thread.
+        {Number.isFinite(written)
+          ? ` Updated ${agoWords(written, now, timeZone)}.`
+          : ""}
+      </p>
+    </section>
+  );
+}
+
 /** The At a glance strip, or nothing when the records have nothing to say yet. */
 export function GlanceStrip({
   glance,
@@ -166,6 +220,8 @@ export function GlanceStrip({
   timeZone = "Australia/Brisbane",
   now = Date.now(),
   shownNextId = null,
+  summary = null,
+  summaryLoading = false,
 }: {
   glance: ClientGlance | null | undefined;
   /** The client's name, for "Mia wrote last". */
@@ -175,13 +231,26 @@ export function GlanceStrip({
   now?: number;
   /** The sitting the card's Next sitting row shows, so the strip does not say it twice. */
   shownNextId?: number | null;
+  /** The AI's summary of the conversation; null when there is none, so the facts stand alone. */
+  summary?: ConversationSummary | null;
+  /** The summary is still being read: a quiet line holds its place. */
+  summaryLoading?: boolean;
 }) {
   const id = useId();
   if (!glance) return null;
   const firstName =
     name && name !== "Client" ? name.trim().split(/\s+/)[0] : "They";
-  const lines = glanceLines(glance, { now, firstName, timeZone, shownNextId });
-  if (!lines.length) return null;
+  const zone = glance.timeZone || timeZone;
+  const lines = glanceLines(glance, {
+    now,
+    firstName,
+    timeZone,
+    shownNextId,
+    summarised: !!summary,
+  });
+  // the summary is only asked for when their details are open: no idea, no wait for one
+  const waitingForSummary = summaryLoading && !summary && !!glance.idea;
+  if (!lines.length && !summary && !waitingForSummary) return null;
   return (
     <section
       className="tf-card tf-card--tight tf-ppl-glance"
@@ -190,39 +259,48 @@ export function GlanceStrip({
       <h3 id={id} className="tf-over tf-ppl-glance-h">
         At a glance
       </h3>
-      <dl className="tf-ppl-glance-list">
-        {lines.map(line => (
-          <div
-            key={line.key}
-            className="tf-ppl-glance-row"
-            data-line={line.key}
-          >
-            <dt
-              className="tf-ppl-glance-label"
-              // the label runs down beside exactly as many values as the line has
-              style={{
-                gridRowEnd: `span ${line.lines.length + (line.quiet?.length ?? 0)}`,
-              }}
+      {summary ? (
+        <SummaryBlock summary={summary} now={now} timeZone={zone} />
+      ) : waitingForSummary ? (
+        <p className="tf-ppl-sum-wait" role="status">
+          Summarising the conversation…
+        </p>
+      ) : null}
+      {lines.length ? (
+        <dl className="tf-ppl-glance-list">
+          {lines.map(line => (
+            <div
+              key={line.key}
+              className="tf-ppl-glance-row"
+              data-line={line.key}
             >
-              {line.label}
-            </dt>
-            {line.lines.map((text, i) => (
-              <dd key={i} className="tf-ppl-glance-value">
-                {line.tone && i === 0 ? <StatusDot tone={line.tone} /> : null}
-                {text}
-              </dd>
-            ))}
-            {(line.quiet ?? []).map((text, i) => (
-              <dd
-                key={`q${i}`}
-                className="tf-ppl-glance-value tf-ppl-glance-quiet"
+              <dt
+                className="tf-ppl-glance-label"
+                // the label runs down beside exactly as many values as the line has
+                style={{
+                  gridRowEnd: `span ${line.lines.length + (line.quiet?.length ?? 0)}`,
+                }}
               >
-                {text}
-              </dd>
-            ))}
-          </div>
-        ))}
-      </dl>
+                {line.label}
+              </dt>
+              {line.lines.map((text, i) => (
+                <dd key={i} className="tf-ppl-glance-value">
+                  {line.tone && i === 0 ? <StatusDot tone={line.tone} /> : null}
+                  {text}
+                </dd>
+              ))}
+              {(line.quiet ?? []).map((text, i) => (
+                <dd
+                  key={`q${i}`}
+                  className="tf-ppl-glance-value tf-ppl-glance-quiet"
+                >
+                  {text}
+                </dd>
+              ))}
+            </div>
+          ))}
+        </dl>
+      ) : null}
     </section>
   );
 }

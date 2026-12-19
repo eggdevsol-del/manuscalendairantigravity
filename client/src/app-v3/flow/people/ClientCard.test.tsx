@@ -13,6 +13,9 @@ vi.mock("../sitting", () => ({ openSitting: vi.fn() }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     projects: {
+      clientConversationSummary: {
+        useQuery: () => ({ data: null, isLoading: false }),
+      },
       clientWorkspace: {
         useQuery: () => ({
           data: m.workspace,

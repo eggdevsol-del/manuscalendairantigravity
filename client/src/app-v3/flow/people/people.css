@@ -488,3 +488,85 @@ body:has(.tf-sheet--client-card) .tf-root.tf-toasts {
   padding-top: 6px;
   border-top: 1px solid var(--hair);
 }
+/* the AI's summary of the conversation, above the facts: its own small block, marked as AI-written */
+.tf-root .tf-ppl-sum {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hair);
+}
+.tf-root .tf-ppl-sum-h {
+  margin: 0;
+  font-size: var(--fs-cap);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+.tf-root .tf-ppl-sum-idea {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-ppl-sum-points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tf-root .tf-ppl-sum-points li {
+  position: relative;
+  padding-left: 14px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-ppl-sum-points li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.6em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-2);
+}
+.tf-root .tf-ppl-sum-next {
+  margin: 2px 0 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-ppl-sum-next-k {
+  flex: none;
+  font-size: var(--fs-cap);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.tf-root .tf-ppl-sum-note,
+.tf-root .tf-ppl-sum-wait {
+  margin: 0;
+  font-size: var(--fs-cap);
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+.tf-root .tf-ppl-sum-wait {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hair);
+}
+/* nothing below the summary: no rule under it */
+.tf-root .tf-ppl-sum:last-child,
+.tf-root .tf-ppl-sum-wait:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}

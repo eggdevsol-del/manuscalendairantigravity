@@ -19,6 +19,8 @@ import { hasClientRelationship } from "../services/userService";
 import * as schema from "../../drizzle/schema";
 import { clientGlance, type ClientGlance } from "../../shared/clientGlance";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
+import { summariseClientConversation } from "../services/conversationSummary";
+import type { ConversationSummary } from "../../shared/conversationSummary";
 
 /**
  * The newest pending payment request of a sitting that is past its 48 hours and not yet closed by
@@ -502,6 +504,59 @@ export const projectsRouter = router({
         /** The At a glance strip: stored facts only. Null when it could not be read. */
         glance,
       };
+    }),
+  /**
+   * The At a glance strip's AI summary of this artist's conversation with one of their clients,
+   * read apart from clientWorkspace so the card never waits for it. Scoped as clientWorkspace: the
+   * client must be in the artist's list, and every read is this artist's with this client. When their
+   * details are held back nothing is read or sent to the AI. Null whenever there is no summary.
+   */
+  clientConversationSummary: protectedProcedure
+    .input(z.object({ clientId: z.string().min(1) }))
+    .query(async ({ ctx, input }): Promise<ConversationSummary | null> => {
+      requireArtist(ctx.user);
+      const db = await getDb();
+      if (!db) throw new Error("Database unavailable");
+      const relationships = await db
+        .select({ id: schema.conversations.id })
+        .from(schema.conversations)
+        .where(
+          and(
+            eq(schema.conversations.artistId, ctx.user.id),
+            eq(schema.conversations.clientId, input.clientId)
+          )
+        );
+      if (!relationships.length)
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "This client is not in your client list.",
+        });
+      const profileAvailable = await hasClientRelationship(
+        db,
+        ctx.user.id,
+        input.clientId
+      );
+      if (!profileAvailable) return null;
+      try {
+        const [person] = await db
+          .select({ name: schema.users.name })
+          .from(schema.users)
+          .where(eq(schema.users.id, input.clientId));
+        const firstName = person?.name?.trim().split(/\s+/)[0] || null;
+        return await summariseClientConversation(db, {
+          artistId: ctx.user.id,
+          clientId: input.clientId,
+          conversationIds: relationships.map(r => r.id),
+          firstName,
+        });
+      } catch (error) {
+        // never the message words: only that it could not be read
+        console.error(
+          "[clientConversationSummary] Not read:",
+          error instanceof Error ? error.name : "error"
+        );
+        return null;
+      }
     }),
   nameProject: protectedProcedure
     .input(

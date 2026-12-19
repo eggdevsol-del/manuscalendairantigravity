@@ -218,6 +218,7 @@ const NEW_QUERIES: [string, unknown][] = [
   ["clientProfile.getConsentForms", undefined],
   ["conversations.getClients", undefined],
   ["projects.clientWorkspace", { clientId: "practice-client" }],
+  ["projects.clientConversationSummary", { clientId: "practice-client" }],
   // batches 6 to 10
   ["sessionPlans.getById", { sessionPlanId: 1 }],
   ["sessionPlans.getByConversation", { conversationId: 1 }],

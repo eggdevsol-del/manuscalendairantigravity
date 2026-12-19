@@ -22,6 +22,7 @@ import { onPersonRemoved } from "./AddPersonSheet";
 import { GlanceStrip } from "./ClientGlance";
 import { whenLabel } from "../scheduling";
 import type { ClientGlance } from "@shared/clientGlance";
+import type { ConversationSummary } from "@shared/conversationSummary";
 import {
   TAG_MAX,
   cleanTag,
@@ -151,6 +152,20 @@ export function ClientCardBody({
     { clientId },
     { retry: (count, error) => !isForbidden(error) && count < 2 }
   );
+  // the AI summary for the At a glance strip, read on its own so the card never waits for it; not
+  // asked for when the client list already says their details are held back
+  const summaryWanted = listed?.profileAvailable !== false;
+  const summaryQuery = trpc.projects.clientConversationSummary.useQuery(
+    { clientId },
+    {
+      enabled: summaryWanted,
+      retry: false,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+    }
+  );
+  const conversationSummary =
+    (summaryQuery.data as ConversationSummary | null | undefined) ?? null;
   const data = query.data as
     | {
         client?: {
@@ -282,6 +297,8 @@ export function ClientCardBody({
         name={name}
         now={now}
         shownNextId={summary?.next?.id ?? ahead?.id ?? null}
+        summary={limited ? null : conversationSummary}
+        summaryLoading={!limited && summaryWanted && summaryQuery.isLoading}
       />
 
       <Card className="tf-ppl-facts">

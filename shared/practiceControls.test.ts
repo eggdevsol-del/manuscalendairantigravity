@@ -576,3 +576,42 @@ describe("the practice request in the inbox", () => {
     expect(plan.platformFeeCents).toBe(850);
   });
 });
+describe("the client card's conversation summary in practice", () => {
+  it("answers with a fixed sample that passes the server's own checks, never the AI", async () => {
+    const { parseConversationSummary } = await import("./conversationSummary");
+    const s = seedPractice();
+    const summary = queryPracticeControl(
+      s,
+      "projects.clientConversationSummary",
+      { clientId: "practice-client" }
+    );
+    expect(summary.idea).toMatch(/botanical/);
+    expect(summary.points.length).toBeGreaterThan(0);
+    expect(summary.points.length).toBeLessThanOrEqual(4);
+    expect(Date.parse(summary.writtenAt)).not.toBeNaN();
+    // the sample is exactly what the server would let through: no money, dates or times
+    const { writtenAt, ...body } = summary;
+    expect(parseConversationSummary(body, writtenAt)).toEqual(summary);
+    // and it only says what the seeded practice thread says: no invented notes or decisions
+    const thread = s.messages.map((m: any) => m.text).join(" ").toLowerCase();
+    for (const word of ["black", "grey", "botanical", "forearm", "full-day"])
+      expect(thread).toContain(word);
+    expect(JSON.stringify(summary)).not.toMatch(/linework|bruise|break|arm it/i);
+  });
+
+  it("refuses someone who is not the artist's client, as the server does", () => {
+    let refused: any = null;
+    try {
+      queryPracticeControl(
+        seedPractice(),
+        "projects.clientConversationSummary",
+        {
+          clientId: "someone-else",
+        }
+      );
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused?.error?.data?.code).toBe("FORBIDDEN");
+  });
+});
