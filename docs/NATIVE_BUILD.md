@@ -89,8 +89,19 @@ All of it keys off one helper, `isNativeApp()` in `client/src/lib/platform.ts`.
   studio screen shows membership status only. Features that need another plan
   show as unavailable on the current plan.
 - **Payments for real-world goods and services** are unchanged: client
-  deposits and balances for tattoo sittings, and supplier orders of physical
-  goods, are still paid by card through Stripe.
+  deposits (Book now included) and balances for tattoo sittings, and supplier
+  orders of physical goods, are still paid by card through Stripe.
+  The card form runs in the app's own page, so expect card entry only, without
+  Apple Pay or Google Pay. The phone tests are in
+  [Before release](release/BEFORE_RELEASE.md).
+- **Payout setup.** Stripe does not support its embedded account setup inside
+  an app. The Bank & payouts screen opens `/bank-payouts` on the public website
+  (`VITE_PUBLIC_WEB_URL`, or `VITE_API_BASE_URL`) in the phone's browser, where
+  the artist signs in. The status refreshes when they come back to the app.
+- **Notifications.** The apps get alerts through OneSignal, browsers through
+  web push. The server sends each alert to both, and asks OneSignal only for
+  app devices. It needs `VITE_ONESIGNAL_APP_ID` and `ONESIGNAL_API_KEY` set on
+  the server, and the APNs and Firebase credentials saved in OneSignal.
 - **Sign-in.** The Google button renders nothing. Email and password, and
   emailed sign-in links, remain.
 - **Updates.** The "Update available" banner, the server version poll and the

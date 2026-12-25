@@ -5,8 +5,6 @@ import {
   changeOrderInventory,
   releaseExpiredStoreOrder,
 } from "./storeInventory";
-import { or } from "drizzle-orm";
-import { inArray } from "drizzle-orm";
 import { reconcileChargeRefund } from "./refundReconciliation";
 import { notificationOutbox } from "../../drizzle/schema";
 import { paidMoreThanOwed, settledBalance } from "../domain/paymentState";
@@ -42,6 +40,8 @@ import {
 } from "../../drizzle/schema";
 import { TRPCError } from "@trpc/server";
 import type { Request, Response } from "express";
+import { tellLinkDepositPaid } from "./paymentAlerts";
+import { recordDispute, settleDueDisputes } from "./disputeRecovery";
 
 /**
  * REQUIRED_WEBHOOK_EVENTS — Register ALL of these in the Stripe Dashboard.
@@ -78,9 +78,11 @@ export const REQUIRED_WEBHOOK_EVENTS = [
   // ── Refund Events ──
   "charge.refunded", // Refund issued → negative ledger entry
 
-  // ── Dispute Events (v2.3 §6) ──
-  "charge.dispute.created", // Freeze artist payout, write dispute ledger entry
-  "charge.dispute.closed", // Release payout (won) or deduct (lost)
+  // ── Dispute Events (disputeRecovery.ts) ──
+  "charge.dispute.created", // Shown to the artist as held
+  "charge.dispute.closed", // Lost: the artist's share is taken back. Won: they keep it
+  "charge.dispute.funds_withdrawn", // Stripe took the money late → look at the recovery again
+  "charge.dispute.funds_reinstated", // Stripe gave money back → return it to the artist
 ] as const;
 
 // Initialize Stripe with secret key
@@ -650,69 +652,6 @@ export async function createPaymentRequestCheckoutSession(opts: {
 }
 
 /**
- * Whose takings a disputed charge was: the artist, client and sitting of the payment's original ledger
- * row, found by the payment intent (or the charge id on older rows). Empty when no row is found or the
- * payment was the artist's own supply purchase, which is spending, not takings: the dispute row then has
- * no artist, as before.
- */
-export async function disputeAttribution(
-  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
-  dispute: Stripe.Dispute,
-  chargeId: string | undefined
-): Promise<{
-  artistId?: string;
-  clientId?: string | null;
-  bookingId?: number | null;
-}> {
-  let paymentId =
-    typeof dispute.payment_intent === "string"
-      ? dispute.payment_intent
-      : dispute.payment_intent?.id;
-  if (!paymentId && chargeId) {
-    const charge = await stripe.charges.retrieve(chargeId);
-    paymentId =
-      typeof charge.payment_intent === "string"
-        ? charge.payment_intent
-        : charge.payment_intent?.id;
-  }
-  const ids = [paymentId, chargeId].filter((id): id is string => !!id);
-  if (!ids.length) return {};
-  const original = await db.query.paymentLedger.findFirst({
-    where: and(
-      inArray(paymentLedger.stripePaymentId, ids),
-      inArray(paymentLedger.transactionType, [
-        "deposit",
-        "balance",
-        "store_order",
-        "voucher_sale",
-      ])
-    ),
-  });
-  if (!original?.artistId) return {};
-  if (original.transactionType === "store_order") {
-    if ((original.metadata || "").includes('"supplierOrderId"')) return {};
-    const { supplierOrders } = await import("../../drizzle/schema");
-    const supply = original.stripePaymentId
-      ? await db.query.supplierOrders.findFirst({
-          where: and(
-            eq(supplierOrders.artistId, original.artistId),
-            or(
-              eq(supplierOrders.stripePaymentIntentId, original.stripePaymentId),
-              eq(supplierOrders.stripeCheckoutSessionId, original.stripePaymentId)
-            )
-          ),
-        })
-      : null;
-    if (supply) return {};
-  }
-  return {
-    artistId: original.artistId,
-    clientId: original.clientId ?? null,
-    bookingId: original.bookingId ?? null,
-  };
-}
-
-/**
  * Express middleware to handle Stripe Webhook events.
  */
 /**
@@ -860,6 +799,14 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                 tier: (session.metadata.tier as any) || "free",
                 paymentMethod: "card", // Deposits are always card
                 metadata: depositLedgerMetadata(leadId, settlement),
+              });
+
+              // queued with the payment, so it is sent once and only after this commits
+              await tellLinkDepositPaid(db, {
+                lead,
+                amountCents: settlement.paidCents,
+                needsReview,
+                appointmentIds: settlement.appointmentIds,
               });
 
               if (needsReview) {
@@ -1502,6 +1449,14 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                 metadata: depositLedgerMetadata(leadId, settlement),
               });
 
+              // queued with the payment, so it is sent once and only after this commits
+              await tellLinkDepositPaid(db, {
+                lead,
+                amountCents: settlement.paidCents,
+                needsReview,
+                appointmentIds: settlement.appointmentIds,
+              });
+
               if (needsReview) {
                 console.error(
                   `[Stripe PI] Deposit for Lead ${leadId} (${pi.id}) recorded for review, nothing confirmed`
@@ -2008,63 +1963,13 @@ export async function handleStripeWebhook(req: Request, res: Response) {
           break;
         }
 
-        // ── Dispute Handling (v2.3 §6) ─────────────────────────
-        case "charge.dispute.created": {
-          const dispute = event.data.object as Stripe.Dispute;
-          const chargeId =
-            typeof dispute.charge === "string"
-              ? dispute.charge
-              : dispute.charge?.id;
-
-          // Write dispute ledger entry, on the artist whose takings were disputed
-          await db.insert(paymentLedger).values({
-            ...(await disputeAttribution(db, dispute, chargeId)),
-            transactionType: "dispute",
-            amountCents: dispute.amount, // Disputed amount (positive — held)
-            platformFeeCents: 0,
-            artistFeeCents: 0,
-            stripePaymentId: chargeId || dispute.id,
-            payoutStatus: "held",
-            metadata: JSON.stringify({
-              disputeId: dispute.id,
-              reason: dispute.reason,
-              status: dispute.status,
-            }),
-          });
-
-          console.log(
-            `[Stripe] Dispute created: ${dispute.id}, amount: ${dispute.amount}, charge: ${chargeId}`
-          );
-          break;
-        }
-
-        case "charge.dispute.closed": {
-          const dispute = event.data.object as Stripe.Dispute;
-          const chargeId =
-            typeof dispute.charge === "string"
-              ? dispute.charge
-              : dispute.charge?.id;
-          const won = dispute.status === "won";
-
-          // Update ledger: release payout if won, deduct if lost
-          await db.insert(paymentLedger).values({
-            ...(await disputeAttribution(db, dispute, chargeId)),
-            transactionType: "dispute",
-            amountCents: won ? 0 : -dispute.amount, // Lost = deduct from artist
-            platformFeeCents: 0,
-            artistFeeCents: 0,
-            stripePaymentId: chargeId || dispute.id,
-            payoutStatus: won ? "paid" : "held",
-            metadata: JSON.stringify({
-              disputeId: dispute.id,
-              outcome: won ? "won" : "lost",
-              status: dispute.status,
-            }),
-          });
-
-          console.log(
-            `[Stripe] Dispute closed: ${dispute.id}, outcome: ${won ? "WON" : "LOST"}`
-          );
+        // ── Dispute Handling ─────────────────────────
+        // writes the ledger and tells the artist; the money moves after this commits (settleDueDisputes)
+        case "charge.dispute.created":
+        case "charge.dispute.closed":
+        case "charge.dispute.funds_withdrawn":
+        case "charge.dispute.funds_reinstated": {
+          await recordDispute(db, event);
           break;
         }
 
@@ -2167,6 +2072,8 @@ export async function handleStripeWebhook(req: Request, res: Response) {
       }
     });
     res.status(200).send("Event processed successfully");
+    // after the commit and the answer: takes back lost disputes, and retries any that failed earlier
+    void settleDueDisputes();
   } catch (error) {
     console.error("[Stripe Webhook Error]", error);
     res.status(500).send("Webhook handler failed");

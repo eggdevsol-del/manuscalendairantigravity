@@ -536,6 +536,12 @@ export default function Calendar() {
         {inspect ? (
           <BookingInspector
             appointment={inspect}
+            // the river's clock; the booking's own only while the saved zone is not known
+            zone={
+              hours.query.data?.timeZone
+                ? zone
+                : scheduling.scheduleZone(inspect.timeZone)
+            }
             onChange={data.refetch}
             onClose={() => setInspect(null)}
           />
@@ -548,10 +554,13 @@ export default function Calendar() {
 /** A connected calendar's event, or a sitting opened before the Sitting sheet's host is in place. */
 function BookingInspector({
   appointment: a,
+  zone,
   onClose,
   onChange,
 }: {
   appointment: any;
+  /** The clock its times are read on. */
+  zone: string;
   onChange: () => unknown;
   onClose: () => void;
 }) {
@@ -593,12 +602,9 @@ function BookingInspector({
           {external ? "External calendar" : statusLabel(a.status)}
         </Status>
       </div>
+      <Row title={bookingDate(a.startTime, zone)} icon={<CalendarDays />} />
       <Row
-        title={bookingDate(a.startTime, a.timeZone || "Australia/Brisbane")}
-        icon={<CalendarDays />}
-      />
-      <Row
-        title={`${bookingTime(a.startTime, a.timeZone || "Australia/Brisbane")}–${bookingTime(a.endTime, a.timeZone || "Australia/Brisbane")}`}
+        title={`${bookingTime(a.startTime, zone)}–${bookingTime(a.endTime, zone)}`}
         icon={<Clock />}
       />
       {summary.data?.location && (
@@ -652,7 +658,7 @@ function BookingInspector({
             id: a.id,
             startsAt: a.startTime,
             endsAt: a.endTime,
-            timeZone: a.timeZone || "Australia/Brisbane",
+            timeZone: zone,
             status: a.status,
             remainingCents: a.remainingBalanceCents || 0,
             sessionPlanId: a.sessionPlanId,

@@ -12,6 +12,8 @@ import * as schema from "../../drizzle/schema";
 import { generateRequiredForms } from "./appointmentService";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { BOOK_NOW_REFUNDED_TEXT } from "./bookNowHolds";
+import { tellDepositPaid } from "./paymentAlerts";
+import { planZone } from "./planZone";
 import { stripe } from "./stripe";
 import {
   readStamp,
@@ -571,13 +573,7 @@ export async function fulfillSessionPlan(
       .from(schema.users)
       .where(eq(schema.users.id, plan.artistId))
       .for("update");
-    // Scheduling metadata is stored with the proposal, so confirmation preserves its zone.
     const proposalMessage = plan.messageId ? await tx.query.messages.findFirst({ where: eq(schema.messages.id, plan.messageId) }) : null;
-    let bookingZone = "Australia/Brisbane"; // Legacy proposals predate scheduling metadata.
-    if (proposalMessage?.metadata) {
-      const zone = JSON.parse(proposalMessage.metadata).scheduling?.timeZone;
-      if (zone) { new Intl.DateTimeFormat("en", { timeZone: zone }); bookingZone = zone; }
-    }
     const items = await tx.query.sessionPlanItems.findMany({
       where: eq(schema.sessionPlanItems.sessionPlanId, plan.id),
     });
@@ -585,6 +581,8 @@ export async function fulfillSessionPlan(
     const settings = await tx.query.artistSettings.findFirst({
       where: eq(schema.artistSettings.userId, plan.artistId),
     });
+    // The proposal's own zone; one that saved none (older offers) is on the artist's clock.
+    const bookingZone = planZone(proposalMessage?.metadata, settings?.timeZone);
     const destination =
       typeof payment?.transfer_data?.destination === "string"
         ? payment.transfer_data.destination
@@ -750,6 +748,17 @@ export async function fulfillSessionPlan(
     // a client booked one of the artist's services without a quote: the artist hears of it at once
     if (plan.source === "booknow")
       await tellArtistBooked(tx, plan, items, settings?.timeZone ?? null);
+    else
+      await tellDepositPaid(tx, {
+        artistId: plan.artistId,
+        clientId: plan.clientId,
+        conversationId: plan.conversationId ?? null,
+        amountCents: payment ? plan.depositTotalCents : 0,
+        sittings: items,
+        timeZone: bookingZone,
+        url: "/calendar",
+        data: { sessionPlanId: plan.id },
+      });
     cancels = await closeLosers(tx, plan, ranges, offerGroupId);
     return { alreadyProcessed: false };
   });

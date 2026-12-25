@@ -35,14 +35,12 @@ import {
   balanceMoney,
   canArrive,
   chairNumbers,
-  fmtDate,
-  fmtRange,
-  fmtTime,
   nowPhase,
   sittingHref,
   type HomeSitting,
   type RowPendingRequest,
 } from "./homeData";
+import { fmtDate, fmtRange, fmtTime } from "./zoneTime";
 import { nb, type Load } from "./HomeTop";
 import { trackRequest, type TrackedPending } from "../thread/requestTracker";
 import { LinkTracker, SendAgain } from "../thread/SendAgain";
@@ -104,16 +102,14 @@ export function rowRequestExtras(
 }
 
 /**
- * The sitting's own day, on its own clock (the device's when it has none): Arrived is only taken on
+ * The sitting's own day, on its own clock (the business default when it has none): Arrived is only taken on
  * that day, as the server rules.
  */
 export function isSittingDay(
   s: { start: number; timeZone?: string | null },
   now: number
 ): boolean {
-  const zone = s.timeZone
-    ? scheduleZone(s.timeZone)
-    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = scheduleZone(s.timeZone);
   return dayKeyOf(now, zone) === dayKeyOf(s.start, zone);
 }
 
@@ -156,6 +152,8 @@ const linkRefusalOf = (result: unknown): string | null => {
 export interface NowCardProps {
   sitting: HomeSitting;
   now: number;
+  /** The artist's saved zone. Left out, the card is read on the zone the sitting was booked in. */
+  zone?: string;
   tier: PaymentTier;
   extras?: SittingExtras;
   /** Load the calendar again after something changed. */
@@ -171,13 +169,13 @@ export interface NowCardProps {
 }
 
 /** Time in the chair, redrawn each second so the bar never looks stuck. */
-function ChairBar({ sitting }: { sitting: HomeSitting }) {
+function ChairBar({ sitting, zone }: { sitting: HomeSitting; zone: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
-  const n = chairNumbers(sitting, now);
+  const n = chairNumbers(sitting, now, zone);
   return (
     <div
       className={cx("tf-now-prog", n.over && "is-over")}
@@ -228,10 +226,12 @@ function Thumb({ sitting }: { sitting: HomeSitting }) {
 /** The way into the sitting: its own sheet when one is given, else its page. */
 function HeadLink({
   sitting: s,
+  zone,
   onOpen,
   children,
 }: {
   sitting: HomeSitting;
+  zone: string;
   onOpen?: () => void;
   children: ReactNode;
 }) {
@@ -246,7 +246,7 @@ function HeadLink({
       {children}
     </button>
   ) : (
-    <Link href={sittingHref(s)} className="tf-now-head" aria-label={label}>
+    <Link href={sittingHref(s, zone)} className="tf-now-head" aria-label={label}>
       {children}
     </Link>
   );
@@ -262,6 +262,7 @@ type Panel = "adjust" | "cash" | null;
 export function NowCard({
   sitting: s,
   now,
+  zone = scheduleZone(s.timeZone),
   tier,
   extras: given,
   onChanged,
@@ -270,7 +271,7 @@ export function NowCard({
   onOpen,
   onNoShow,
 }: NowCardProps) {
-  const phase = nowPhase(s, now);
+  const phase = nowPhase(s, now, zone);
   // the calendar row says which link is out, so no project needs asking for it
   const fromRow =
     s.request === undefined
@@ -479,8 +480,8 @@ export function NowCard({
     optimistic: () => {
       setExtendRefusal(null);
     },
-    text: v => `Adding an hour, to ${fmtTime(v.end)}`,
-    doneText: v => `${s.first}’s sitting now ends at ${fmtTime(v.end)}`,
+    text: v => `Adding an hour, to ${fmtTime(v.end, zone)}`,
+    doneText: v => `${s.first}’s sitting now ends at ${fmtTime(v.end, zone)}`,
     undoneText: "No hour added. Nothing was sent",
     onError: (error, v) => {
       const issue = outsideHoursFromError(error)?.[0];
@@ -552,7 +553,7 @@ export function NowCard({
       ? phase === "missed"
         ? "Missed"
         : "Due now"
-      : `Next up, ${fmtTime(s.start)}`;
+      : `Next up, ${fmtTime(s.start, zone)}`;
     tone = late ? "attention" : undefined;
     const forms =
       extras?.forms == null
@@ -570,7 +571,7 @@ export function NowCard({
         <p className="tf-now-title">
           {nb(
             late
-              ? `${s.first} was due ${phase === "missed" ? `on ${fmtDate(s.start)} ` : ""}at ${fmtTime(s.start)}`
+              ? `${s.first} was due ${phase === "missed" ? `on ${fmtDate(s.start, zone)} ` : ""}at ${fmtTime(s.start, zone)}`
               : forms
                 ? `${forms}. ${moneyWords}`
                 : moneyWords
@@ -596,7 +597,7 @@ export function NowCard({
           </Button>
         ) : (
           <p className="tf-cap">
-            {nb(`Arrived opens at ${fmtTime(s.start - ARRIVAL_WINDOW)}`)}
+            {nb(`Arrived opens at ${fmtTime(s.start - ARRIVAL_WINDOW, zone)}`)}
           </p>
         )}
         {arriveRefusal ? (
@@ -628,11 +629,11 @@ export function NowCard({
     const range = adjustRange(s);
     body = (
       <>
-        <ChairBar sitting={s} />
+        <ChairBar sitting={s} zone={zone} />
         {/* with the cash panel open there is one slide on the card, not two that look alike */}
         {now < s.start ? (
           // the server finishes a sitting only once its booked start has passed
-          <p className="tf-cap">{nb(`Finish opens at ${fmtTime(s.start)}`)}</p>
+          <p className="tf-cap">{nb(`Finish opens at ${fmtTime(s.start, zone)}`)}</p>
         ) : panel === "cash" && due > 0 ? (
           <button
             type="button"
@@ -685,14 +686,14 @@ export function NowCard({
             small
             icon="clock"
             disabled={busy || adjust.pending}
-            aria-label={`Add an hour: ${s.first} finishes at ${fmtTime(s.end + HOUR_MS)}`}
+            aria-label={`Add an hour: ${s.first} finishes at ${fmtTime(s.end + HOUR_MS, zone)}`}
             onClick={() => addHour()}
           >
             Add an hour
           </Button>
           <span className="tf-cap">
             {nb(
-              `Finishes at ${fmtTime(s.end + HOUR_MS)} instead. The price stays the same`
+              `Finishes at ${fmtTime(s.end + HOUR_MS, zone)} instead. The price stays the same`
             )}
           </span>
         </div>
@@ -700,7 +701,7 @@ export function NowCard({
           <div className="tf-now-chips" role="alert">
             <span className="tf-cap">
               {extendRefusal.confirmKey
-                ? `Until ${fmtTime(extendRefusal.end)} is outside your hours. ${extendRefusal.words}`
+                ? `Until ${fmtTime(extendRefusal.end, zone)} is outside your hours. ${extendRefusal.words}`
                 : extendRefusal.words}
             </span>
             {extendRefusal.confirmKey ? (
@@ -754,13 +755,13 @@ export function NowCard({
     const sent = lapsed ? null : out;
     // the artist's tracker for the link that is out: sent when, seen when, Send again
     const live = extras?.pendingRequest;
-    // days in "Seen yesterday" are counted on the sitting's own clock
+    // days in "Seen yesterday" are counted on the clock the card is read on
     const tracker =
       sent && live && typeof live.id === "number"
         ? trackRequest(
             { pending: { ...live, id: live.id } },
             new Date(now),
-            s.timeZone ?? undefined
+            zone
           )
         : null;
     // undefined: the request has not been looked up yet, so the card does not offer to send one
@@ -887,13 +888,13 @@ export function NowCard({
       onKeyDown={onKeyDown}
     >
       {header ? (
-        <HeadLink sitting={s} onOpen={onOpen}>
+        <HeadLink sitting={s} zone={zone} onOpen={onOpen}>
           <Thumb sitting={s} />
           <span className="tf-grow">
             <span className="tf-now-name tf-clip">{s.name}</span>
             <span className="tf-cap tf-clip">
               {s.total > 1 ? `Sitting ${s.index} of ${s.total}` : s.service},{" "}
-              {fmtRange(s.start, s.end)}
+              {fmtRange(s.start, s.end, zone)}
             </span>
           </span>
           <Icon name="forward" size={18} />
@@ -910,8 +911,7 @@ export function NowCard({
             id: s.id,
             startsAt: new Date(s.start).toISOString(),
             endsAt: new Date(s.end).toISOString(),
-            timeZone:
-              s.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+            timeZone: zone,
             status: s.status,
             remainingCents: s.remainingCents,
             sessionPlanId: s.sessionPlanId,
@@ -929,8 +929,11 @@ export function NowCard({
 export function PaidLine({
   sitting: s,
   onOpen,
+  zone = scheduleZone(s.timeZone),
 }: {
   sitting: HomeSitting;
+  /** The artist's saved zone, for the calendar day the line opens. */
+  zone?: string;
   /** Open the sitting in the Sitting sheet in place of following its link. */
   onOpen?: () => void;
 }) {
@@ -939,7 +942,7 @@ export function PaidLine({
     : `${s.first} is paid in full`;
   return (
     <Card
-      {...(onOpen ? { onClick: onOpen } : { href: sittingHref(s) })}
+      {...(onOpen ? { onClick: onOpen } : { href: sittingHref(s, zone) })}
       className="tf-now-paidline"
       aria-label={`${text}. Open ${s.first}’s sitting`}
     >

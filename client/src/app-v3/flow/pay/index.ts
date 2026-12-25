@@ -34,6 +34,7 @@ export {
   PayLines,
   PayLoading,
   PayNotice,
+  PayPolicy,
   PayRefusal,
   PaySittings,
   PayTerms,

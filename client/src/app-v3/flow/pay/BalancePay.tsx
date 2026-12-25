@@ -6,6 +6,11 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
+import {
+  readerElsewhere,
+  zoneName,
+} from "@/features/workspace/bookingPresentation";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 import { Button } from "../controls";
 import { formatAud } from "../money";
 import { SheetFoot } from "../Sheet";
@@ -22,6 +27,7 @@ import {
   PayLines,
   PayLoading,
   PayNotice,
+  PayPolicy,
   PayRefusal,
   PayTerms,
 } from "./PayParts";
@@ -52,14 +58,22 @@ export interface BalancePayProps {
   onSent?: () => void;
 }
 
-/** "the balance for Thu 24 Dec", or plain words when the server has no date. */
-export function balanceCaption(selectedDate?: string | null): string {
+/**
+ * "the balance for Thu 24 Dec", or plain words when the server has no date. The day is the artist's
+ * (their zone when the server sends it, else the business default), named when the client is elsewhere.
+ */
+export function balanceCaption(
+  selectedDate?: string | null,
+  timeZone?: string | null
+): string {
   if (!selectedDate || selectedDate === "TBC")
     return "the balance for your sitting";
   const t = Date.parse(selectedDate);
   return Number.isNaN(t)
     ? "the balance for your sitting"
-    : `the balance for ${dayText(new Date(t))}`;
+    : `the balance for ${dayText(new Date(t), getBusinessTimezone(timeZone))}${
+        timeZone && readerElsewhere(timeZone) ? `, ${zoneName(timeZone)}` : ""
+      }`;
 }
 
 export function BalancePay({
@@ -285,11 +299,16 @@ export function BalancePay({
   const offersError = offersOn ? offers.query.error : null;
   const card = total > 0;
   const ready = !offersOn || offers.ready;
+  // the words on this sheet: refused, and read again here, if the artist has changed them since
+  const policyShown = data.cancellationPolicy?.text;
 
   return (
     <PayColumn state="due" busy={create.isPending || offers.starting}>
       {head}
-      <PayFigure cents={total} caption={balanceCaption(data.selectedDate)} />
+      <PayFigure
+        cents={total}
+        caption={balanceCaption(data.selectedDate, data.sessionTimeZone)}
+      />
       {refusal ? (
         <PayRefusal
           refusal={refusal}
@@ -318,6 +337,7 @@ export function BalancePay({
       />
       {offersOn ? <BalanceOffers offers={offers} /> : null}
       <PayTerms>This pays the balance of this sitting in full.</PayTerms>
+      <PayPolicy policy={data.cancellationPolicy} />
       <SheetFoot>
         <SlideBar
           disabled={!ready}
@@ -338,14 +358,17 @@ export function BalancePay({
             onBusy?.(true);
             try {
               if (offersOn) {
-                const r = await offers.start();
+                const r = await offers.start(policyShown);
                 prepared.current = r.confirmed
                   ? "confirmed"
                   : r.clientSecret
                     ? { secret: r.clientSecret, total: r.totalCents }
                     : null;
               } else {
-                const r = await create.mutateAsync({ appointmentId });
+                const r = await create.mutateAsync({
+                  appointmentId,
+                  policyShown,
+                });
                 prepared.current = {
                   secret: r.clientSecret,
                   total: r.totalCents,

@@ -21,6 +21,12 @@ const state = {
     confirm,
   },
 };
+const native = vi.hoisted(() => ({ on: false }));
+vi.mock("@/lib/platform", () => ({ isNativeApp: () => native.on }));
+vi.mock("@/const", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/const")>()),
+  PUBLIC_WEB_ORIGIN: "https://www.tattoi.example",
+}));
 vi.mock("@/lib/stripe", () => ({ getStripePromise: () => Promise.resolve({}) }));
 vi.mock("@stripe/react-stripe-js/checkout", () => ({
   CheckoutElementsProvider: ({ children }: any) => children,
@@ -44,6 +50,7 @@ afterEach(cleanup);
 beforeEach(() => {
   confirm.mockReset();
   confirmIntent.mockReset();
+  native.on = false;
   state.checkout.recurring = null;
   state.checkout.shippingOptions = [];
 });
@@ -147,6 +154,19 @@ describe("Custom Stripe checkout", () => {
     finish({ error: { type: "card_error", message: "Card declined" } });
     await screen.findByText("Card declined");
     expect(complete).not.toHaveBeenCalled();
+  });
+  it.each([
+    [false, () => window.location.href],
+    [true, () => "https://www.tattoi.example/bookings?tab=upcoming"],
+  ])("sends a bank's redirect back to a real page (native app: %s)", async (on, url) => {
+    native.on = on;
+    window.history.pushState({}, "", "/bookings?tab=upcoming");
+    confirmIntent.mockResolvedValue({});
+    const complete = vi.fn();
+    render(<DotsCheckout clientSecret="pi_test_secret" amountCents={15510} onComplete={complete} />);
+    fireEvent.click(screen.getByRole("button", { name: "Pay A$155.10" }));
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(confirmIntent.mock.calls[0][0].confirmParams.return_url).toBe(url());
   });
   it("never shows Stripe.js's own network words when the payment call throws, and never reports completion", async () => {
     confirmIntent.mockRejectedValueOnce(new Error("Failed to fetch"));

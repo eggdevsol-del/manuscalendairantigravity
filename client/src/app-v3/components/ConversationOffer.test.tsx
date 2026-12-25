@@ -118,4 +118,19 @@ describe("conversation offer lifecycle", () => {
     render(<ConversationOfferStrip offer={offer} now={now} onOpen={() => {}} />);
     expect(screen.getByRole("button", { name: "View January tattoo offer" }).textContent).toContain(`Expires ${words}`);
   });
+  it("is on the artist's clock for whoever reads it, with the zone named when it is not theirs", () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const [zone, time, name] =
+      device === "Australia/Perth"
+        ? ["Australia/Sydney", "10:00 pm", "Sydney time"]
+        : ["Australia/Perth", "7:00 pm", "Perth time"];
+    const view = render(
+      <ConversationOfferCard offer={offer} now={now} isArtist={false} timeZone={zone} {...actions()} />
+    );
+    expect(view.container.textContent).toContain(`Confirm by Fri 1 Jan, ${time}`);
+    expect(screen.getByText(`Times are in ${name}.`)).toBeTruthy();
+    view.unmount();
+    render(<ConversationOfferStrip offer={offer} now={now} timeZone={zone} onOpen={() => {}} />);
+    expect(screen.getByRole("button", { name: "View January tattoo offer" }).textContent).toContain(`Expires Fri 1 Jan, ${time}, ${name}`);
+  });
 });

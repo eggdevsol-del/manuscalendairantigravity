@@ -1,13 +1,28 @@
 import { NumericInput } from "@/components/ui/numeric-input";
 import { useRef, useState } from "react";
-import { format } from "date-fns";
 import { trpc } from "@/lib/trpc";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { Action, Tabs } from "@/app-v3/design/primitives";
+import { formatAud } from "@/app-v3/flow/money";
+import { instant, zoneName } from "@/features/workspace/bookingPresentation";
+import {
+  formatForInput,
+  getBusinessTimezone,
+  localToUTC,
+} from "@shared/utils/timezone";
 import {
   OutsideHoursConfirm,
   useOutsideHours,
 } from "@/app-v3/components/OutsideHoursConfirm";
+
+/** The moment a typed date and time name on the clock of `zone`, or null when they cannot be read. */
+function typedInstant(date: string, time: string, zone: string): Date | null {
+  try {
+    return new Date(localToUTC(`${date}T${time}`, zone));
+  } catch {
+    return null;
+  }
+}
 
 interface EditBookingModalProps {
   isOpen: boolean;
@@ -56,16 +71,9 @@ function BookingEditor({
     )
   );
   const [applyToAll, setApplyToAll] = useState(false);
-  const [date, setDate] = useState(
-    appointment.startTime
-      ? format(new Date(appointment.startTime), "yyyy-MM-dd")
-      : ""
-  );
-  const [time, setTime] = useState(
-    appointment.startTime
-      ? format(new Date(appointment.startTime), "HH:mm")
-      : ""
-  );
+  // what the artist typed; until then the fields show the sitting's own start
+  const [typedDate, setTypedDate] = useState<string | null>(null);
+  const [typedTime, setTypedTime] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const settings = trpc.artistSettings.getPublicByArtistId.useQuery(
@@ -90,29 +98,58 @@ function BookingEditor({
     retry: false,
   });
   const dateInput = useRef<HTMLInputElement>(null);
-  const moved = new Date(`${date}T${time}`);
+  // Times are read and typed on the artist's saved clock, as in the Move sheet, never the device's. The
+  // sitting's own zone stands in only when the saved one cannot be had. The first answer is kept, so a
+  // time already typed never changes its meaning.
+  const settled = useRef<string | null>(null);
+  if (!settled.current && tab === "Reschedule" && (own.data || own.error))
+    settled.current = getBusinessTimezone(
+      own.data && (own.data as any).userId === appointment.artistId
+        ? own.data.timeZone
+        : appointment.timeZone
+    );
+  const zone = settled.current;
+  const originalStart = appointment.startTime
+    ? instant(appointment.startTime).getTime()
+    : NaN;
   const length =
     (appointment.endTime
-      ? new Date(appointment.endTime).getTime()
-      : new Date(appointment.startTime).getTime() + 3600000) -
-    new Date(appointment.startTime).getTime();
+      ? instant(appointment.endTime).getTime()
+      : originalStart + 3600000) - originalStart;
+  const [startDate = "", startClock = ""] =
+    zone && Number.isFinite(originalStart)
+      ? formatForInput(new Date(originalStart).toISOString(), zone).split("T")
+      : [];
+  const date = typedDate ?? startDate;
+  const time = typedTime ?? startClock;
+  // the time it already has is that exact moment, even in the hour a clock change repeats
+  const moved = !zone
+    ? null
+    : date === startDate && time === startClock && startDate
+      ? new Date(originalStart)
+      : typedInstant(date, time, zone);
   const hours = useOutsideHours(
-    tab === "Reschedule" && +moved !== new Date(appointment.startTime).getTime()
+    tab === "Reschedule" && moved && +moved !== originalStart
       ? [{ start: moved, end: new Date(+moved + length) }]
       : [],
     own.data && (own.data as any).userId === appointment.artistId
       ? own.data.workSchedule
       : undefined,
-    // The server judges a move in the appointment's own zone.
-    appointment.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone
+    zone ?? getBusinessTimezone(appointment.timeZone)
   );
   const [hoursAttention, setHoursAttention] = useState(0);
   const updateProfile = trpc.clientProfile.updateClientProfile.useMutation();
   const update = trpc.appointments.update.useMutation();
+  const reschedule = trpc.appointments.reschedule.useMutation();
+  // the move would take the sitting outside its promotion's dates: the artist chooses how
+  const [terms, setTerms] = useState<{
+    oldEstimateCents: number;
+    estimateCents: number;
+  } | null>(null);
   const batch = trpc.appointments.batchUpdateClientPrices.useMutation();
   const saveSettings = trpc.artistSettings.upsert.useMutation();
   const utils = trpc.useUtils();
-  async function save() {
+  async function save(choice?: "ask" | "keep") {
     if (busy) return;
     setBusy(true);
     setError("");
@@ -176,19 +213,9 @@ function BookingEditor({
           });
         }
       } else {
-        const start = new Date(`${date}T${time}`);
-        const originalStart = new Date(appointment.startTime).getTime();
-        const originalEnd = appointment.endTime
-          ? new Date(appointment.endTime).getTime()
-          : originalStart + 3600000;
-        const durationMs = originalEnd - originalStart;
-        if (
-          !date ||
-          !time ||
-          !Number.isFinite(start.getTime()) ||
-          !Number.isFinite(durationMs) ||
-          durationMs <= 0
-        )
+        if (!zone)
+          throw new Error("Checking your time zone. Try again in a moment.");
+        if (!date || !time || !moved || !Number.isFinite(length) || length <= 0)
           throw new Error("Choose a valid date and time.");
         if (hours.pending.length) {
           setHoursAttention(n => n + 1);
@@ -196,12 +223,30 @@ function BookingEditor({
             "Confirm this sitting outside your business hours, or change the time."
           );
         }
-        await update.mutateAsync({
-          id: appointment.id,
-          startTime: start.toISOString(),
-          endTime: new Date(start.getTime() + durationMs).toISOString(),
-          confirmedOutsideHours: hours.confirmed,
-        });
+        const startTime = moved.toISOString();
+        const endTime = new Date(+moved + length).toISOString();
+        if (appointment.status === "confirmed") {
+          // the Move sheet's own action: the client gets a message and an alert
+          const result = await reschedule.mutateAsync({
+            appointmentId: appointment.id,
+            newStartTime: startTime,
+            newEndTime: endTime,
+            allowOutsideOfferDates: choice === "keep",
+            requestApproval: choice === "ask",
+            confirmedOutsideHours: hours.confirmed,
+          });
+          if (result.requiresApproval && "terms" in result && result.terms) {
+            setTerms(result.terms);
+            return;
+          }
+        } else
+          // dates not booked yet cannot be rescheduled; the server tells the client of this change too
+          await update.mutateAsync({
+            id: appointment.id,
+            startTime,
+            endTime,
+            confirmedOutsideHours: hours.confirmed,
+          });
       }
       void utils.appointments.invalidate();
       void utils.clientProfile.invalidate();
@@ -239,6 +284,7 @@ function BookingEditor({
           if (!busy) {
             setTab(value);
             setError("");
+            setTerms(null);
           }
         }}
         label="Booking editor sections"
@@ -353,8 +399,13 @@ function BookingEditor({
                   ref={dateInput}
                   type="date"
                   required
+                  disabled={!zone}
+                  aria-describedby="edit-booking-zone"
                   value={date}
-                  onChange={event => setDate(event.target.value)}
+                  onChange={event => {
+                    setTypedDate(event.target.value);
+                    setTerms(null);
+                  }}
                 />
               </label>
               <label>
@@ -362,13 +413,21 @@ function BookingEditor({
                 <input
                   type="time"
                   required
+                  disabled={!zone}
+                  aria-describedby="edit-booking-zone"
                   value={time}
-                  onChange={event => setTime(event.target.value)}
+                  onChange={event => {
+                    setTypedTime(event.target.value);
+                    setTerms(null);
+                  }}
                 />
               </label>
+              <small id="edit-booking-zone" role="status">
+                {zone ? zoneName(zone) : "Checking your time zone…"}
+              </small>
               <p className="v3-muted">
-                The session duration stays the same. Times use this device’s
-                local timezone.
+                The session duration stays the same and your client is told of
+                the new time.
               </p>
               <OutsideHoursConfirm
                 issues={hours.issues}
@@ -383,15 +442,36 @@ function BookingEditor({
             </>
           )}
           {error && <p role="alert">{error}</p>}
-          <Action type="submit">
-            {busy
-              ? "Saving…"
-              : tab === "Contact"
-                ? "Save details"
-                : tab === "Reschedule"
-                  ? "Confirm reschedule"
-                  : "Save updates"}
-          </Action>
+          {terms && tab === "Reschedule" ? (
+            <div role="group" aria-label="Promotion dates" className="v3-form">
+              <p role="status">
+                Not moved yet. This time is outside the dates of their
+                promotion. Without it the sitting costs{" "}
+                {formatAud(terms.estimateCents)} instead of{" "}
+                {formatAud(terms.oldEstimateCents)}.
+              </p>
+              <Action type="button" onClick={() => void save("ask")}>
+                Ask them to approve the new price
+              </Action>
+              <Action
+                type="button"
+                tone="secondary"
+                onClick={() => void save("keep")}
+              >
+                Move it and keep the promotion
+              </Action>
+            </div>
+          ) : (
+            <Action type="submit" disabled={tab === "Reschedule" && !zone}>
+              {busy
+                ? "Saving…"
+                : tab === "Contact"
+                  ? "Save details"
+                  : tab === "Reschedule"
+                    ? "Confirm reschedule"
+                    : "Save updates"}
+            </Action>
+          )}
         </fieldset>
       </form>
     </SheetShell>

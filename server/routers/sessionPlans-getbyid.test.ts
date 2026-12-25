@@ -19,6 +19,14 @@ const m = vi.hoisted(() => ({
 /** The rows a where clause asks for: the id compared first. */
 const firstParam = (where: any) => dialect.sqlToQuery(where).params[0];
 
+const policy = vi.hoisted(() => ({ row: undefined as any, log: vi.fn() }));
+vi.mock("../services/policyService", () => ({
+  getPolicyByType: async () => policy.row,
+}));
+vi.mock("../services/systemLogService", () => ({
+  sysLogger: { info: policy.log },
+  createLog: async () => {},
+}));
 vi.mock("../db", () => ({
   getDb: async () => ({
     query: {
@@ -496,6 +504,37 @@ function acceptWorld(row: Record<string, unknown>) {
   };
   return { locks, updates };
 }
+
+describe("a quote's deposit and the cancellation policy", () => {
+  it("sends the artist's policy with the quote", async () => {
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    m.plans = [plan({})];
+    const result = await caller("client").getById({ sessionPlanId: 5 });
+    policy.row = undefined;
+    expect(result.cancellationPolicy).toEqual({
+      text: "A week's notice, please.",
+      custom: true,
+    });
+  });
+
+  it("makes no checkout under words the artist has since changed", async () => {
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    const w = acceptWorld({ expiresAt: inHours(5) });
+    await expect(
+      caller("client").accept({
+        sessionPlanId: 5,
+        policyShown: "Deposits are non-refundable.",
+      })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("policy has just changed"),
+    });
+    policy.row = undefined;
+    expect(m.createIntent).not.toHaveBeenCalled();
+    expect(w.updates).toEqual([]);
+    expect(policy.log).not.toHaveBeenCalled();
+  });
+});
 
 describe("sessionPlans.accept after the hold ran out", () => {
   it("refuses calmly and makes no checkout when none was started", async () => {

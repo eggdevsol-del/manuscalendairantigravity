@@ -74,6 +74,8 @@ import {
 } from "./bookingView";
 import { PAYING_EVENT, isBalancePaying, markBalancePaying } from "./payingMark";
 import { OfferTakeWays } from "../pay/OfferPick";
+import { ZoneNote } from "../pay/ZoneNote";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 import "./client.css";
 
 type Sheet =
@@ -362,7 +364,11 @@ export function MyBooking() {
     setSheet({ kind: "care", sitting: done });
   }, [search, b?.lastDone?.id, b?.key]);
 
-  const loading = upcoming.isLoading || plans.isLoading;
+  // a booking with no sitting yet takes its artist's zone from the conversation, so it waits for that
+  const loading =
+    upcoming.isLoading ||
+    plans.isLoading ||
+    (!!b && !b.timeZone && conversations.isLoading);
   const failed = upcoming.error || plans.error;
 
   const header = (
@@ -507,6 +513,11 @@ export function MyBooking() {
   const allSittings = [
     ...((upcoming.data?.appointments ?? []) as ClientSitting[]),
   ];
+  // times said before a sitting exists are on the artist's clock, never this device's
+  const zone = getBusinessTimezone(
+    b.timeZone ??
+      (conv as { artistTimeZone?: string | null } | undefined)?.artistTimeZone
+  );
   const pendingPlan = !!(b.plan?.requiresDeposit || b.plan?.paymentState);
   const lapsed = b.stage === "lapsed";
   // a quote with no sittings lists its proposed dates, on the artist's clock
@@ -568,7 +579,7 @@ export function MyBooking() {
       const d = depositDue(b.plan);
       const whole = d.depositCents >= b.plan.totalEstimateCents;
       // a quote that holds its dates says until when; past it the dates are let go
-      const payBy = planPayBy(b.plan, now, b.next?.timeZone ?? b.timeZone);
+      const payBy = planPayBy(b.plan, now, b.next?.timeZone ?? zone);
       // a time booked without a quote is held for a few minutes while it is paid for
       const by = payBy
         ? ` ${payBy} to keep ${isBookNow(b.plan) ? "this time" : "these dates"}.`
@@ -591,7 +602,7 @@ export function MyBooking() {
       const at = b.plan.lapsedAt || b.plan.expiresAt;
       return {
         title: "Ask for new dates",
-        text: `The deposit was not paid${at ? ` by ${fmtWhen(at, b.timeZone ?? undefined)}` : " in time"}, so ${artist} let these dates go. If a payment went through after that, it is refunded. Message ${artist} to ask for new dates.`,
+        text: `The deposit was not paid${at ? ` by ${fmtWhen(at, zone)}` : " in time"}, so ${artist} let these dates go. If a payment went through after that, it is refunded. Message ${artist} to ask for new dates.`,
         label: `Message ${artist}`,
         href: chat,
       };
@@ -789,7 +800,7 @@ export function MyBooking() {
             {(quoteDates
               ? b.plan!.items.map(it => ({
                   key: it.id,
-                  when: fmtWhen(it.startsAt, b.timeZone ?? undefined),
+                  when: fmtWhen(it.startsAt, zone),
                   sub: lapsed
                     ? `${amount(it.estimateCents)}, date let go`
                     : `${amount(it.estimateCents)}, deposit to hold it`,
@@ -910,6 +921,13 @@ export function MyBooking() {
           />
         )}
         <p className="tf-mb-sentence">{head.sentence}</p>
+        {/* an offered time names the zone on its own card */}
+        {(b.sitting || quoteDates) && !openOffer && !acceptedOffer ? (
+          <ZoneNote
+            timeZone={b.sitting?.timeZone ?? zone}
+            className="tf-mb-centre"
+          />
+        ) : null}
       </div>
 
       {!b.request && !b.consult ? (
@@ -1010,6 +1028,7 @@ export function MyBooking() {
 
       <OfferCard
         booking={b}
+        zone={zone}
         entry={openOffer}
         accepted={acceptedOffer ?? null}
         news={offerNews}
@@ -1694,6 +1713,7 @@ function WaitGroup({
 
 function OfferCard({
   booking: b,
+  zone,
   entry,
   accepted,
   news,
@@ -1703,6 +1723,8 @@ function OfferCard({
   onMoved,
 }: {
   booking: Booking;
+  /** The artist's zone: an offered time is theirs. */
+  zone: string;
   entry: WaitEntry | null;
   accepted: WaitEntry | null;
   /** What closed an offer here lately: taken by someone else, refunded, closed. */
@@ -1725,8 +1747,11 @@ function OfferCard({
             : "Earlier time waiting for its deposit"}
         </StatusLine>
         {accepted.startsAt ? (
-          <div className="tf-mb-offer-when">{fmtWhen(accepted.startsAt)}</div>
+          <div className="tf-mb-offer-when">
+            {fmtWhen(accepted.startsAt, zone)}
+          </div>
         ) : null}
+        <ZoneNote timeZone={zone} />
         <Button
           kind="primary"
           big
@@ -1754,6 +1779,7 @@ function OfferCard({
   return (
     <OpenOffer
       booking={b}
+      zone={zone}
       entry={{ ...entry, startsAt: entry.startsAt }}
       sittings={sittings}
       onReview={onReview}
@@ -1770,6 +1796,7 @@ function OfferCard({
  */
 function OpenOffer({
   booking: b,
+  zone,
   entry,
   sittings,
   onReview,
@@ -1777,6 +1804,7 @@ function OpenOffer({
   onMoved,
 }: {
   booking: Booking;
+  zone: string;
   entry: WaitEntry & { startsAt: string };
   sittings: readonly ClientSitting[];
   onReview: (planId: number, conversationId: number) => void;
@@ -1789,7 +1817,7 @@ function OpenOffer({
   const slot = entry.source === "slot_offer";
   const deposit = entry.depositCents ?? 0;
   const fee = bookingFee(deposit);
-  const until = entry.expiresAt ? fmtWhen(entry.expiresAt) : null;
+  const until = entry.expiresAt ? fmtWhen(entry.expiresAt, zone) : null;
   const held = !!b.next && !(b.plan?.requiresDeposit || b.plan?.paymentState);
   const from = movableSitting(entry, sittings);
   const list = entry.listEstimateCents ?? 0;
@@ -1811,7 +1839,8 @@ function OpenOffer({
         </StatusLine>
         {until ? <span className="tf-cap">Open until {until}</span> : null}
       </div>
-      <div className="tf-mb-offer-when">{fmtWhen(entry.startsAt)}</div>
+      <div className="tf-mb-offer-when">{fmtWhen(entry.startsAt, zone)}</div>
+      <ZoneNote timeZone={zone} />
       <p className="tf-sub">
         {entry.serviceName && slot ? `${entry.serviceName}, ` : ""}
         {entry.durationMinutes

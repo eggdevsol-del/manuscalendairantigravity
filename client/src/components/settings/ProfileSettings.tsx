@@ -4,7 +4,7 @@
  * Shows the artist's profile exactly as clients see it, but editable.
  * - Editable: avatar, display name, handle, bio, contact toggles
  * - Drag-and-drop portfolio grid with delete + add
- * - WYSIWYG: matches ArtistProfileOverlay layout
+ * - WYSIWYG: laid out like the profile clients see
  */
 import { useRef, useState, useCallback, useEffect } from "react";
 import {

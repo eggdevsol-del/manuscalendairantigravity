@@ -3,6 +3,8 @@ import { ImportProgressSheet } from "../components/ImportProgressSheet";
 import { useState } from "react";
 import Papa from "papaparse";
 import { trpc } from "@/lib/trpc";
+import { zoneName } from "@/features/workspace/bookingPresentation";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 import {
   Action,
   Feedback,
@@ -310,8 +312,12 @@ export default function DataImport() {
         <p className="v3-muted">
           Each client needs an email or phone. Dates and times are converted
           automatically from most formats (25/12/2026, 2026-12-25, 25 Dec 2026,
-          2:30 PM, 14:30, or date and time in one column). Appointment imports
-          use Australia/Brisbane time.
+          2:30 PM, 14:30, or date and time in one column).
+          {settings.data
+            ? ` Times are read in your business time zone, ${zoneName(
+                getBusinessTimezone(settings.data.timeZone)
+              ).replace(/ time$/, "")}.`
+            : " Times are read in the time zone in your Business details."}
         </p>
       </Section>
       {practice && (

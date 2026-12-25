@@ -74,6 +74,7 @@ vi.mock("@/lib/trpc", () => {
 });
 vi.mock("./SessionActions", () => ({ SessionActions: () => null }));
 
+import { owedSince } from "../flow/home/homeData";
 import LockHome from "./LockHome";
 
 // Tuesday 15 December 2026, 8:40 am
@@ -202,7 +203,8 @@ const full = (): Record<string, Answer> => ({
     data: {
       connected: true,
       nextPayoutAmountCents: 184300,
-      nextPayoutArrivalDate: iso(9, 0, 17),
+      // Stripe sends a bank date as midnight UTC of that date
+      nextPayoutArrivalDate: "2026-12-17T00:00:00.000Z",
       currency: "aud",
     },
   },
@@ -317,12 +319,106 @@ describe("artist Home", () => {
     expect(screen.queryByText(/lapsed/i)).toBeNull();
   });
 
-  it("asks for the calendar from thirty days back, so a finished sitting that still owes is seen", () => {
+  it("asks for the calendar as far back as Money does, so a finished sitting that still owes is seen", () => {
     mount();
     const input = m.inputs.calendar as { startDate: Date; endDate: Date };
-    expect(input.startDate.getTime()).toBe(at(0, 0, -15).getTime());
-    expect(input.endDate.getTime()).toBe(new Date(2027, 1, 17).getTime());
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // whole UTC days with one to spare, so the artist's 180 days are inside whatever their zone
+    expect(input.startDate.getTime()).toBeLessThanOrEqual(
+      owedSince(at(8, 40).getTime(), zone)
+    );
+    expect(input.startDate.getTime()).toBeGreaterThan(
+      owedSince(at(8, 40).getTime(), zone) - 3 * 86400000
+    );
+    expect(input.endDate.getTime()).toBeGreaterThanOrEqual(
+      new Date(2027, 1, 17).getTime()
+    );
   });
+
+  it("lists a balance finished 100 days ago, as Money does, and none past 180 days", () => {
+    const ago = (id: number, name: string, days: number) => {
+      const start = at(11).getTime() - days * 86400000;
+      return sitting({
+        id,
+        conversationId: 60 + id,
+        clientId: name,
+        clientName: name,
+        serviceName: "Flash piece",
+        status: "completed",
+        clientArrived: 1,
+        startTime: new Date(start).toISOString(),
+        endTime: new Date(start + 3600000).toISOString(),
+        totalExpectedAmountCents: 30000,
+        totalPaidAmountCents: 10000,
+        remainingBalanceCents: 20000,
+      });
+    };
+    m.answers.calendar = {
+      data: [ago(61, "Olive", 100), ago(62, "Percy", 182)],
+    };
+    mount();
+    expect(summary("Needs you")).toBe("Olive owes A$200");
+  });
+
+  it("writes the next payout in the currency the bank is paid in", () => {
+    m.answers.payout = {
+      data: {
+        connected: true,
+        nextPayoutAmountCents: 184300,
+        nextPayoutArrivalDate: "2026-12-17T00:00:00.000Z",
+        currency: "nzd",
+      },
+    };
+    mount();
+    expect(summary("Money")).toBe("NZ$1,843.00 pays out Thu 17 Dec");
+    fireEvent.click(group("Money"));
+    const money = within(
+      document.getElementById("tf-home-group-money") as HTMLElement
+    );
+    expect(
+      money.getByText("Pays out").closest(".tf-home-money")?.textContent
+    ).toContain("NZ$1,843.00");
+    // takings stay in Australian dollars
+    expect(
+      money.getByText("Received this week").closest(".tf-home-money")
+        ?.textContent
+    ).toContain("A$642.50");
+  });
+
+  it.each([
+    // the sitting is 10 am in Sydney on 15 December, daylight saving time
+    ["Australia/Sydney", "until Hana, 10:00 am to 2:00 pm."],
+    ["Australia/Perth", "until Hana, 7:00 am to 11:00 am."],
+    ["Pacific/Auckland", "until Hana, 12:00 pm to 4:00 pm."],
+  ])(
+    "says today's times on the saved clock in %s, whatever the phone",
+    (timeZone, words) => {
+      const start = Date.UTC(2026, 11, 14, 23);
+      vi.setSystemTime(start - 80 * 60000);
+      m.answers.settings = {
+        data: { workSchedule: week, subscriptionTier: "basic", timeZone },
+      };
+      m.answers.calendar = {
+        data: [
+          sitting({
+            id: 1,
+            conversationId: 11,
+            clientId: "hana",
+            clientName: "Hana Sato",
+            serviceName: "Half sleeve",
+            startTime: new Date(start).toISOString(),
+            endTime: new Date(start + 4 * 3600000).toISOString(),
+            totalExpectedAmountCents: 80000,
+            totalPaidAmountCents: 20000,
+            remainingBalanceCents: 60000,
+          }),
+        ],
+      };
+      mount();
+      expect(screen.getByText(words)).toBeTruthy();
+      expect(summary("Calendar")).toBe("1 sitting today, A$800");
+    }
+  );
 
   it("lists the six groups in order, each with a one-line summary", () => {
     mount();
@@ -508,9 +604,9 @@ describe("artist Home", () => {
     expect(document.body.textContent).not.toMatch(
       /Not a working day|Day off|booked this week and the next 8 weeks/
     );
-    // who is next needs only the calendar
+    // no time is said before the saved zone is known, so none is ever said on the phone's clock
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
-      "1\u00a0h\u00a020\u00a0m"
+      "Loading your day"
     );
   });
 

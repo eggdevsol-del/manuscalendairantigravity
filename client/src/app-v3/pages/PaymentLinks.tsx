@@ -24,6 +24,7 @@ import {
   PayLines,
   PayLoading,
   PayNotice,
+  PayPolicy,
   PayRefusal,
   PayTerms,
   type PayNext,
@@ -381,6 +382,7 @@ export function PaymentRequestPage() {
           Your artist asked for this payment. You pay it here by card, with its
           booking fee.
         </PayTerms>
+        <PayPolicy policy={info.cancellationPolicy} />
         <div className="tf-pay-actions">
           <SlideBar
             disabled={!ready}
@@ -400,14 +402,17 @@ export function PaymentRequestPage() {
               setRefusal(null);
               try {
                 if (offersOn) {
-                  const r = await offers.start();
+                  const r = await offers.start(info.cancellationPolicy?.text);
                   prepared.current = r.confirmed
                     ? "confirmed"
                     : r.clientSecret
                       ? { secret: r.clientSecret, total: r.totalCents }
                       : null;
                 } else {
-                  const r = await create.mutateAsync({ token });
+                  const r = await create.mutateAsync({
+                    token,
+                    policyShown: info.cancellationPolicy?.text,
+                  });
                   if (r.error) {
                     const said = requestCheckoutRefusal(r.error);
                     if (r.error === "payment_confirming") {
@@ -554,6 +559,8 @@ export function PaymentLinkPage({
     if (paid) forget();
   }, [paid, forget]);
 
+  // the words on this page, kept with the payment and refused if the artist has changed them since
+  const policyShown = data?.cancellationPolicy?.text;
   const amount = isDeposit
     ? deposit.data?.depositAmount || 0
     : balance.data?.remainingBalanceCents || 0;
@@ -567,12 +574,17 @@ export function PaymentLinkPage({
     setRefusal(null);
     try {
       if (isDeposit)
-        await claimDeposit.mutateAsync({ token, paymentMethod: method });
+        await claimDeposit.mutateAsync({
+          token,
+          paymentMethod: method,
+          policyShown,
+        });
       else
         await claimBalance.mutateAsync({
           bookingId,
           token: token || undefined,
           paymentMethod: method,
+          policyShown,
         });
       setClaimed(method);
     } catch (e) {
@@ -724,7 +736,7 @@ export function PaymentLinkPage({
               ? canCard
                 ? "today by card, to secure your booking"
                 : "to secure your booking"
-              : balanceCaption(data.selectedDate)
+              : balanceCaption(data.selectedDate, balance.data?.sessionTimeZone)
           }
         />
         {refusal ? (
@@ -754,11 +766,9 @@ export function PaymentLinkPage({
         />
         {offersOn ? <BalanceOffers offers={offers} /> : null}
         {isDeposit ? (
-          <PayTerms>
-            The deposit comes off your price. Deposits are non-refundable under
-            the booking terms.
-          </PayTerms>
+          <PayTerms>The deposit comes off your price.</PayTerms>
         ) : null}
+        <PayPolicy policy={data.cancellationPolicy} />
         {canCard ? (
           <div className="tf-pay-actions">
             <SlideBar
@@ -779,7 +789,7 @@ export function PaymentLinkPage({
                 setRefusal(null);
                 try {
                   if (offersOn) {
-                    const r = await offers.start();
+                    const r = await offers.start(policyShown);
                     prepared.current = r.confirmed
                       ? "confirmed"
                       : r.clientSecret
@@ -787,10 +797,11 @@ export function PaymentLinkPage({
                         : null;
                   } else {
                     const r = isDeposit
-                      ? await startDeposit.mutateAsync({ token })
+                      ? await startDeposit.mutateAsync({ token, policyShown })
                       : await startBalance.mutateAsync({
                           bookingId,
                           balanceToken: token || undefined,
+                          policyShown,
                         });
                     prepared.current = r.clientSecret
                       ? {

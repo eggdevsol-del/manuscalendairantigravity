@@ -12,6 +12,7 @@ import { SittingContent } from "../flow/sitting";
 import { ProjectHero } from "../components/ProjectHero";
 import { projectKey, projectSessions } from "../data/projectSessions";
 import { projectTitle } from "../design/lockHome";
+import { cardTotalWords } from "@shared/cardTotalWords";
 
 /** A project's name: the first real one given, or "Tattoo project". Placeholders such as "N/A" don't count. */
 const nameOf = (...names: (string | null | undefined)[]) =>
@@ -32,13 +33,17 @@ import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { FormsSheet } from "../flow/client/FormsSheet";
 import { ClientAftercare } from "../flow/client/ClientAftercare";
 import { fmtWhen } from "../flow/client/bookingView";
+import { ZoneNote } from "../flow/pay/ZoneNote";
+import { sittingZone } from "../flow/thread/threadData";
 import { SessionPlanCheckoutSheet } from "./Checkout";
 import { BalanceCheckoutSheet } from "./Checkout";
 import {
   bookingDate,
   money,
   instant,
+  readerElsewhere,
   statusLabel,
+  zoneName,
 } from "@/features/workspace/bookingPresentation";
 import {
   SittingDate,
@@ -176,12 +181,32 @@ export function BookingProject({
     { conversationId: id },
     { enabled: id > 0 }
   );
+  const client = isConversationClient(user, query.data?.client?.id);
+  const artistZone = query.data?.artistTimeZone;
+  // every sitting carries the clock this person reads it on, so all of the page below says one time: the
+  // artist's saved zone for the artist, the sitting's own for the client
   const data = query.data && {
     ...query.data,
-    sessions: query.data.sessions.filter(s => projectKey(s) === projectId),
+    sessions: query.data.sessions
+      .filter(s => projectKey(s) === projectId)
+      .map(s => ({
+        ...s,
+        timeZone: sittingZone(
+          client ? "client" : "artist",
+          s.timeZone,
+          artistZone
+        ),
+      })),
     plans: query.data.plans.filter(p => `plan:${p.id}` === projectId),
   };
-  const client = isConversationClient(user, data?.client?.id);
+  /** ", Sydney time" for a client whose own device is on another clock. */
+  const clock = (timeZone: string) =>
+    client && readerElsewhere(timeZone) ? `, ${zoneName(timeZone)}` : "";
+  /** When a payment was made, on the artist's clock for both sides: it may be for several sittings. */
+  const paidAt = (createdAt: string) => {
+    const zone = sittingZone("artist", null, artistZone);
+    return `${bookingDate(createdAt, zone)}${clock(zone)}`;
+  };
   const session = selectedId
     ? data?.sessions.find(s => s.id === selectedId)
     : data?.sessions.find(
@@ -283,7 +308,7 @@ export function BookingProject({
                 {p.paymentState ? (
                   "Check payment confirmation"
                 ) : (
-                  <>Review {money(p.depositCents)} deposit</>
+                  <>Review deposit: {cardTotalWords(p.depositCents)}</>
                 )}
               </Action>
             </Panel>
@@ -434,7 +459,8 @@ export function BookingProject({
                 tone="primary"
                 href={`/pay/${session.pendingRequest.token}`}
               >
-                Review {money(session.pendingRequest.amountCents)} request
+                Review request:{" "}
+                {cardTotalWords(session.pendingRequest.amountCents)}
               </ActionLink>
             )}
             {client &&
@@ -447,7 +473,7 @@ export function BookingProject({
                     setBalance(true)
                   )}
                 >
-                  Review balance
+                  Review balance: {cardTotalWords(session.remainingCents)}
                 </Action>
               )}
           </Section>
@@ -523,7 +549,8 @@ export function BookingProject({
                       tone="primary"
                     >
                       Sitting {s.sessionIndex || siblings.indexOf(s) + 1}:
-                      review {money(s.pendingRequest!.amountCents)} request
+                      review request,{" "}
+                      {cardTotalWords(s.pendingRequest!.amountCents)}
                     </ActionLink>
                   ))}
               {client && projectForms.length > 0 && (
@@ -554,6 +581,9 @@ export function BookingProject({
                       label={bookingDate(next.startsAt, next.timeZone)}
                     />
                   </h2>
+                  {client && (
+                    <ZoneNote timeZone={next.timeZone} className="v3-muted" />
+                  )}
 
                   <p>{money(next.remainingCents)} remaining</p>
                   <div className="simple-action-pair">
@@ -582,7 +612,7 @@ export function BookingProject({
                     inline={embedded}
                     headerClassName="v3-row"
                     title={`Sitting ${s.sessionIndex || i + 1} · ${statusLabel(s.status)}${s.rescheduled ? " · Rescheduled" : ""}`}
-                    detail={bookingDate(s.startsAt, s.timeZone)}
+                    detail={`${bookingDate(s.startsAt, s.timeZone)}${clock(s.timeZone)}`}
                     expanded={
                       !sign &&
                       !balance &&
@@ -732,7 +762,7 @@ export function BookingProject({
                       <Row
                         key={h.id}
                         title={statusLabel(h.type)}
-                        detail={h.createdAt && bookingDate(h.createdAt)}
+                        detail={h.createdAt && paidAt(h.createdAt)}
                         trailing={<strong>{money(h.amountCents)}</strong>}
                       />
                     ))}
@@ -774,7 +804,7 @@ export function BookingProject({
                     const detail = [
                       statusLabel(h.type),
                       h.method,
-                      h.createdAt && bookingDate(h.createdAt),
+                      h.createdAt && paidAt(h.createdAt),
                     ]
                       .filter(Boolean)
                       .join(" · ");
@@ -841,7 +871,7 @@ export function BookingProject({
           artistName={data?.artist?.name}
           sittingLine={
             session
-              ? `${session.sessionTotal && session.sessionTotal > 1 ? `Sitting ${session.sessionIndex} of ${session.sessionTotal}, ` : ""}${fmtWhen(session.startsAt, session.timeZone)}`
+              ? `${session.sessionTotal && session.sessionTotal > 1 ? `Sitting ${session.sessionIndex} of ${session.sessionTotal}, ` : ""}${fmtWhen(session.startsAt, session.timeZone)}${clock(session.timeZone)}`
               : null
           }
           onSigned={refresh}

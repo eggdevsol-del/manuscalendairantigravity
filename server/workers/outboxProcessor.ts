@@ -14,12 +14,30 @@ import {
 } from "../services/supplierFulfilment";
 let running = false;
 let timer: ReturnType<typeof setInterval> | undefined;
+let disputeTimer: ReturnType<typeof setInterval> | undefined;
+/** How often a dispute recovery that failed or was cut short is looked for. */
+export const DISPUTE_CHECK_MS = 10 * 60 * 1000;
+/**
+ * The first attempt runs when the Stripe event arrives; this picks up what is due again. With nothing due
+ * it is one indexed read. It never overlaps itself (settleDueDisputes), and two servers never take the
+ * money twice: each dispute is settled under its ledger row's lock and checked again once locked.
+ */
+async function checkDisputes() {
+  try {
+    const { settleDueDisputes } = await import("../services/disputeRecovery");
+    await settleDueDisputes();
+  } catch (error) {
+    console.error("[Disputes] Timed check failed", error instanceof Error ? error.message : "unknown");
+  }
+}
 const mysql = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
 export function startOutboxWorker() {
   startProjectNamingWorker();
   if (timer) return;
   timer = setInterval(() => { void processOutbox(); void processOfferDeliveries().catch(error=>console.error("[OfferDelivery] Worker failed", error instanceof Error?error.message:"unknown")); }, 5000);
   timer.unref();
+  disputeTimer ??= setInterval(() => void checkDisputes(), DISPUTE_CHECK_MS);
+  disputeTimer.unref();
 }
 export async function deliverOutboxItem(
   item: typeof notificationOutbox.$inferSelect,
@@ -90,7 +108,7 @@ export async function deliverOutboxItem(
     // The payload names the row only; the link is rebuilt from it here, so a retry sends the same link.
     const { leadClaimLinks, leads, artistSettings } =
       await import("../../drizzle/schema");
-    const { claimLinkEmail, claimLinksBefore, CLAIM_LINKS_PER_DAY } =
+    const { claimLinkAllowed, claimLinkEmail } =
       await import("../services/leadClaim");
     const link = await db.query.leadClaimLinks.findFirst({
       where: eq(leadClaimLinks.id, Number(payload.claimId)),
@@ -102,9 +120,10 @@ export async function deliverOutboxItem(
       new Date(`${link.expiresAt.replace(" ", "T")}Z`).getTime() <= Date.now()
     )
       return;
-    // The 3-a-day cap, made exact here: requests written at the same moment can each pass the
-    // count at write time, but only the first three rows in 24 hours, by row order, are ever sent.
-    if ((await claimLinksBefore(db, link)) >= CLAIM_LINKS_PER_DAY) return;
+    // The daily limits, made exact here: requests written at the same moment can each pass the count at
+    // write time, but only the first rows in 24 hours, by row order, are ever sent. An artist's replies
+    // and quotes, and reminders about a quote, have their own limits, apart from the public form's three.
+    if (!(await claimLinkAllowed(db, link))) return;
     const lead = await db.query.leads.findFirst({
       where: eq(leads.id, link.leadId),
     });
@@ -128,6 +147,7 @@ export async function deliverOutboxItem(
       claimLinkEmail(link, {
         artistName: settings?.businessName || artist?.name,
         expiresLabel,
+        reason: payload.reason,
       }),
       `outbox-${item.id}`
     );
@@ -174,6 +194,7 @@ export async function deliverOutboxItem(
       body: payload.body,
       url: payload.url,
       data: payload.data,
+      dedupeKey: `outbox-${item.id}`,
     });
     if (!result.success) throw new Error("Push delivery did not succeed.");
   } else if (["email", "merchant_store_live"].includes(item.eventType)) {

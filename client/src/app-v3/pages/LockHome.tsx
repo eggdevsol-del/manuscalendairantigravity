@@ -3,7 +3,6 @@ import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { getAssetUrl } from "@/lib/assets";
 import { messagePreview } from "../data/messagePresentation";
-import { addDays, startOfDay } from "../design/calendarDays";
 import { useNow } from "../design/LockParts";
 import {
   Button,
@@ -40,14 +39,12 @@ import {
 import {
   bookedRing,
   chairRing,
-  dayDiff,
-  fmtAgo,
-  fmtDate,
-  fmtDayTime,
+  OWED_DAYS,
   miniDays,
   needsTally,
   needsYou,
   nowCards,
+  owedSince,
   plural,
   readCalendar,
   receivedThisWeek,
@@ -59,14 +56,23 @@ import {
   whoNext,
   type HomeSitting,
 } from "../flow/home/homeData";
+import {
+  dayDiff,
+  dayStart,
+  fmtAgo,
+  fmtDate,
+  fmtDayTime,
+} from "../flow/home/zoneTime";
 import { NowCard, PaidLine, type SittingExtras } from "../flow/home/NowCard";
+import { payoutDay } from "../flow/money/moneyData";
+import { payoutMoney } from "../flow/money/payoutMoney";
 import { openQuote } from "../flow/quote";
 import { openSitting } from "../flow/sitting";
 import "../flow/home/home.css";
 
-const BACK_DAYS = 30; // far enough back to see a finished sitting that still owes
 const AHEAD_DAYS = 64; // this week and the eight after it
 const HOUR = 3600000;
+const DAY = 24 * HOUR;
 /** Sittings near enough to check their forms and balance request, and how many projects that may load. */
 const CHECK_AHEAD = 48 * HOUR;
 const CHECK_LIMIT = 8;
@@ -91,20 +97,31 @@ const loadOf = (q: {
 export default function LockHome() {
   const { user } = useAuth();
   const now = useNow();
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const day0 = startOfDay(now);
+  // Asked for in UTC days with a day to spare each side, so it covers the artist's days in any zone and
+  // the calendar need not wait for the settings that name it.
+  const utcDay = Math.floor(now / DAY);
   const range = useMemo(
     () => ({
-      start: new Date(addDays(day0, -BACK_DAYS)),
-      end: new Date(addDays(day0, AHEAD_DAYS)),
+      start: new Date((utcDay - OWED_DAYS - 1) * DAY),
+      end: new Date((utcDay + AHEAD_DAYS + 1) * DAY),
     }),
-    [day0]
+    [utcDay]
   );
   const calendar = trpc.appointments.getArtistCalendar.useQuery(
     { artistId: user?.id ?? "", startDate: range.start, endDate: range.end },
     { enabled: !!user?.id, refetchInterval: 60000 }
   );
   const settings = trpc.artistSettings.get.useQuery();
+  // Every day and time here is on the artist's own clock, never the device's. When settings failed, the
+  // zone their sittings were booked in stands in; until either is known no time is shown.
+  const zoneKnown = !settings.isLoading;
+  const artistZone = scheduling.scheduleZone(
+    settings.data
+      ? (settings.data as { timeZone?: string | null }).timeZone
+      : ((calendar.data ?? []) as { timeZone?: string | null }[]).find(
+          row => row?.timeZone
+        )?.timeZone
+  );
   const leads = trpc.funnel.getLeads.useQuery(
     { status: "new", limit: 20, offset: 0 },
     { refetchInterval: 30000 }
@@ -113,10 +130,10 @@ export default function LockHome() {
     refetchInterval: 30000,
   });
   const payout = trpc.payouts.nextPayout.useQuery();
-  const earnings = trpc.payouts.earningsBreakdown.useQuery({
-    period: "7d",
-    timeZone: zone,
-  });
+  const earnings = trpc.payouts.earningsBreakdown.useQuery(
+    { period: "7d", timeZone: artistZone },
+    { enabled: zoneKnown }
+  );
   const clients = trpc.conversations.getClients.useQuery();
   const suppliers = trpc.suppliers.getSuppliers.useQuery();
 
@@ -137,7 +154,8 @@ export default function LockHome() {
   }, []);
 
   // ── Sittings ─────────────────────────────────────────────
-  const calendarLoad: Load = !user?.id ? "loading" : loadOf(calendar);
+  const calendarLoad: Load =
+    !user?.id || !zoneKnown ? "loading" : loadOf(calendar);
   const read = useMemo(
     () => readCalendar((calendar.data ?? []) as Record<string, any>[]),
     [calendar.data]
@@ -162,7 +180,7 @@ export default function LockHome() {
   );
   const sittings = useMemo(
     () =>
-      read.sittings.map(s =>
+      (zoneKnown ? read.sittings : []).map(s =>
         totals[s.id] == null
           ? s
           : {
@@ -171,18 +189,14 @@ export default function LockHome() {
               remainingCents: Math.max(0, totals[s.id] - s.paidCents),
             }
       ),
-    [read.sittings, totals]
+    [read.sittings, totals, zoneKnown]
   );
-  // hours are read on the artist's own clock, as the server checks them, never the device's
   const schedule = settings.data?.workSchedule;
-  const artistZone = scheduling.scheduleZone(
-    (settings.data as { timeZone?: string | null } | undefined)?.timeZone
-  );
   const tier = tierOf(settings.data?.subscriptionTier);
   // working hours and the plan come from settings: without them the rings, the day and the net are not known
   const settingsLoad = loadOf(settings);
   const dayLoad: Load = calendarLoad !== "ready" ? calendarLoad : settingsLoad;
-  const cards = nowCards(sittings, now);
+  const cards = nowCards(sittings, now, artistZone);
 
   // Forms and the balance request live on the project, so the projects of the sittings near now are read.
   const near = sittings.filter(
@@ -191,7 +205,7 @@ export default function LockHome() {
       ((s.status === "confirmed" &&
         s.end > now &&
         s.start - now < CHECK_AHEAD) ||
-        (dayDiff(s.start, now) === 0 && s.status === "completed"))
+        (dayDiff(s.start, now, artistZone) === 0 && s.status === "completed"))
   );
   // the Now cards' projects come first, so a card always learns about its own balance request
   const onCard = new Set(cards.cards.map(s => s.id));
@@ -251,9 +265,12 @@ export default function LockHome() {
       : "ready";
   const needsLoad: Load =
     calendarLoad !== "ready" ? calendarLoad : summariesLoad;
-  const needs = needsYou(sittings, unsigned, now);
+  // the same reach back as Money's Still to collect, so the two never disagree about who owes
+  const reach = owedSince(now, artistZone);
+  const inReach = sittings.filter(s => s.start >= reach);
+  const needs = needsYou(inReach, unsigned, now, artistZone);
   // clients waiting for an answer to a move they asked for count as needing the artist too
-  const moves = useMoveNeeds();
+  const moves = useMoveNeeds(artistZone);
   const tally = needsTally(needs, moves, formsPartial);
 
   const utils = trpc.useUtils();
@@ -271,15 +288,17 @@ export default function LockHome() {
     for (const q of summaries) if (q.error) void q.refetch();
   };
 
-  const who = calendarLoad === "ready" ? whoNext(sittings, now) : null;
+  const who =
+    calendarLoad === "ready" ? whoNext(sittings, now, artistZone) : null;
   const chair = chairRing(sittings, schedule, now, artistZone);
   const booked = bookedRing(sittings, schedule, tier, now, artistZone);
-  const today = todays(sittings, now);
+  const today = todays(sittings, now, artistZone);
 
   // ── Requests ─────────────────────────────────────────────
   const requests = requestCards(
     (leads.data?.leads ?? []) as Record<string, any>[],
-    now
+    now,
+    artistZone
   );
 
   // ── Calendar ─────────────────────────────────────────────
@@ -298,7 +317,7 @@ export default function LockHome() {
       avatar: c.otherUser?.avatar ? getAssetUrl(c.otherUser.avatar) : null,
       text: `${last?.senderId && last.senderId === user?.id ? "You: " : ""}${messagePreview(last?.content, last?.messageType)}`,
       unread: c.unreadCount || 0,
-      when: at == null ? "" : fmtAgo(at, now).replace(/ ago$/, ""),
+      when: at == null ? "" : fmtAgo(at, now, artistZone).replace(/ ago$/, ""),
     };
   };
   const threads = [...chats]
@@ -309,26 +328,28 @@ export default function LockHome() {
   // ── Money ───────────────────────────────────────────────
   const payoutData =
     payout.data && !("error" in payout.data) ? payout.data : null;
-  const collect = toCollect(sittings);
+  const collect = toCollect(inReach);
   const facts: MoneyFacts = {
     weekCents: earnings.data
-      ? receivedThisWeek(earnings.data.daily ?? [], now)
+      ? receivedThisWeek(earnings.data.daily ?? [], now, artistZone)
       : null,
     weekLoad: loadOf(earnings),
     payout:
       payoutData && (payoutData.nextPayoutAmountCents ?? 0) > 0
         ? {
             cents: payoutData.nextPayoutAmountCents as number,
-            arrives: timeOf(payoutData.nextPayoutArrivalDate),
+            arrives: payoutDay(payoutData.nextPayoutArrivalDate, artistZone),
+            currency: payoutData.currency,
           }
         : null,
     payoutsOff: !!payoutData && payoutData.connected === false,
     payoutLoad: payoutData ? "ready" : payout.isLoading ? "loading" : "error",
     collectCents: collect.cents,
     collectFrom: collect.from,
+    zone: artistZone,
   };
   const moneySummary = facts.payout
-    ? `${formatAud(facts.payout.cents)} pays out${facts.payout.arrives != null ? ` ${fmtDate(facts.payout.arrives)}` : " next"}`
+    ? `${payoutMoney(facts.payout.cents, facts.payout.currency)} pays out${facts.payout.arrives != null ? ` ${fmtDate(facts.payout.arrives, artistZone)}` : " next"}`
     : facts.weekCents != null
       ? `${formatAud(facts.weekCents)} received this week`
       : collect.cents
@@ -336,7 +357,7 @@ export default function LockHome() {
         : "This week so far";
   // each money line says for itself when its own figure is missing; the group only waits for the first
   const moneyLoad: Load =
-    earnings.isLoading && payout.isLoading
+    loadOf(earnings) === "loading" && payout.isLoading
       ? "loading"
       : !earnings.data && !payoutData
         ? "error"
@@ -348,13 +369,14 @@ export default function LockHome() {
       .filter(Boolean)
       .map(c => [String(c.id), c])
   );
+  const eightWeeks = dayStart(now, artistZone, 56);
   const nextByClient = new Map<string, HomeSitting>();
   for (const s of sittings) {
     if (
       s.status !== "confirmed" ||
       !s.clientId ||
       s.end <= now ||
-      s.start >= addDays(day0, 56) ||
+      s.start >= eightWeeks ||
       nextByClient.has(s.clientId)
     )
       continue;
@@ -367,8 +389,9 @@ export default function LockHome() {
       id: String(s.clientId),
       name: client?.name || s.name,
       avatar: client?.avatar ? getAssetUrl(client.avatar) : null,
-      sub: `${s.total > 1 ? `Sitting ${s.index} of ${s.total}` : s.service}, ${fmtDayTime(s.start, now)}`,
-      near: 1 - Math.min(56, Math.max(0, dayDiff(s.start, now))) / 57,
+      sub: `${s.total > 1 ? `Sitting ${s.index} of ${s.total}` : s.service}, ${fmtDayTime(s.start, now, artistZone)}`,
+      near:
+        1 - Math.min(56, Math.max(0, dayDiff(s.start, now, artistZone))) / 57,
     };
   });
 
@@ -415,6 +438,7 @@ export default function LockHome() {
     <FlowScreen name="home" tourTitle="Home">
       <HomeTopLine
         now={now}
+        zone={artistZone}
         unread={unread}
         name={user?.name}
         avatar={user?.avatar ? getAssetUrl(user.avatar) : null}
@@ -438,6 +462,7 @@ export default function LockHome() {
         <PaidLine
           sitting={cards.paidLine}
           onOpen={() => cards.paidLine && openOne(cards.paidLine)}
+          zone={artistZone}
         />
       ) : null}
       {cards.cards.map(s => (
@@ -445,6 +470,7 @@ export default function LockHome() {
           key={s.id}
           sitting={s}
           now={now}
+          zone={artistZone}
           tier={tier}
           extras={extras.get(s.id)}
           onChanged={refresh}
@@ -506,6 +532,7 @@ export default function LockHome() {
             moves={moves}
             checkedProjects={formsPartial ? CHECK_LIMIT : undefined}
             onOpen={openOne}
+            zone={artistZone}
           />
         </Group>
         <Group
@@ -522,7 +549,7 @@ export default function LockHome() {
           open={open === "calendar"}
           onToggle={toggle}
           href="/calendar"
-          footnote={`Today to ${fmtDate(lastDay.day)}`}
+          footnote={`Today to ${fmtDate(lastDay.day, artistZone)}`}
           load={dayLoad}
           what="your calendar"
           onRetry={retryCalendar}

@@ -298,6 +298,26 @@ describe("paying for the time picked", () => {
     );
   });
 
+  it("shows the artist's cancellation policy before the slide, and sends it back", async () => {
+    m.create.mockResolvedValue(booked);
+    m.plan = heldPlan();
+    sheet(client, {
+      policy: { text: "A week's notice, please.", custom: true },
+    });
+    toPay();
+    const box = screen.getByRole("region", { name: "Cancellation policy" });
+    expect(box).toHaveTextContent("A week's notice, please.");
+    expect(box).toHaveTextContent(
+      "Your rights under consumer law still apply."
+    );
+    expect(document.body).not.toHaveTextContent(/booking terms/i);
+    tickTerms();
+    await slide(/Slide to pay A\$55\.00/);
+    expect(m.create.mock.calls[0][0].policyShown).toBe(
+      "A week's notice, please."
+    );
+  });
+
   it("never opens the card form for a figure the client did not agree to, and agrees to the new one on the next slide", async () => {
     m.create.mockResolvedValue({ ...booked, totalCents: 6000 });
     m.plan = heldPlan();
@@ -452,10 +472,18 @@ describe("Book now on the artist's page", () => {
     expect(screen.queryByRole("button", { name: /Book now/ })).toBeNull();
   });
 
-  it("is not offered in the native app", () => {
+  it("is offered in the iPhone and Android apps, with the way back through sign in kept", () => {
     m.native = true;
-    page();
-    expect(screen.queryByRole("button", { name: /Book now/ })).toBeNull();
+    const location = page();
+    fireEvent.click(screen.getByRole("button", { name: "Book now" }));
+    pickTime("9:30 am");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in to book this time" })
+    );
+    expect(window.sessionStorage.getItem("tattoi-return-to")).toBe(
+      `/mia?book=Flash&at=${encodeURIComponent(TUE_930)}`
+    );
+    expect(location.history?.at(-1)).toBe("/login");
   });
 
   it("keeps the way back when a visitor goes to sign in, then opens on that time when they return", () => {

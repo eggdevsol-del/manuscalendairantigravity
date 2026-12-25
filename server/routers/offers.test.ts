@@ -66,6 +66,61 @@ describe("offer access and activation", () => {
 
 });
 
+describe("the client's offers", () => {
+  it("carry the zone of the artist who made each one", async () => {
+    const rules = {
+      name: "Summer offer",
+      kind: "discount",
+      valueType: "percentage",
+      value: 10,
+      currency: "AUD",
+      eligibility: "new",
+      expiresAt: "2027-02-17T12:59:59.000Z",
+      sittingFrom: null,
+      sittingUntil: null,
+    };
+    const offer = (id: number, artistId: string, to = {}) => ({
+      offer: {
+        id,
+        artistId,
+        clientId: "client-1",
+        transferTo: null,
+        rulesJson: JSON.stringify(rules),
+        ...to,
+      },
+      artistName: artistId,
+    });
+    const zones = vi.fn(async () => [
+      { userId: "perth", timeZone: "Australia/Perth" },
+    ]);
+    let rows = [
+      offer(1, "perth"),
+      offer(2, "unset"),
+      offer(3, "perth", { clientId: "friend", transferTo: "client-1" }),
+    ];
+    state.db = {
+      select: () => ({
+        from: (table: any) =>
+          table === schema.artistSettings
+            ? { where: zones }
+            : { innerJoin: () => ({ where: async () => rows }) },
+      }),
+    };
+    const list = await caller().list();
+    expect(list.offers.map(o => [o.id, o.artistTimeZone])).toEqual([
+      [1, "Australia/Perth"],
+      [2, "Australia/Brisbane"],
+    ]);
+    expect(list.incoming.map(o => o.artistTimeZone)).toEqual([
+      "Australia/Perth",
+    ]);
+    rows = [];
+    zones.mockClear();
+    expect((await caller().list()).offers).toEqual([]);
+    expect(zones).not.toHaveBeenCalled();
+  });
+});
+
 describe("conversation promotion recipient", () => {
   for (const [clientId, expected] of [["client-b", 1], ["unrelated-client", 0]] as const) {
     it(`limits the audience for ${clientId} to ${expected}`, async () => {

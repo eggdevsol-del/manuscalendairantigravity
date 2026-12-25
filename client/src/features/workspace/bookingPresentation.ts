@@ -1,4 +1,5 @@
 import { formatAud } from "@/app-v3/flow/money";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 
 /** Shared display rules. Money stays in cents; server timestamps are UTC. */
 export function instant(value: string | Date): Date {
@@ -21,6 +22,24 @@ export function money(cents: number, currency = "AUD") {
   if (code === "AUD") return aud;
   const letters = OTHER_DOLLARS[code] ?? `${code} `;
   return aud.replace("A$", letters);
+}
+/** "Sydney time", from the artist's zone, to say which clock a time is on. */
+export function zoneName(timeZone?: string | null) {
+  const zone = getBusinessTimezone(timeZone);
+  return `${zone.split("/").pop()!.replace(/_/g, " ")} time`;
+}
+/** Whether the person reading is in another zone than the artist, so the artist's needs naming. */
+export function readerElsewhere(timeZone?: string | null) {
+  return (
+    getBusinessTimezone(timeZone) !==
+    Intl.DateTimeFormat().resolvedOptions().timeZone
+  );
+}
+/** "Times are in Sydney time" when the reader's device is in another zone; null when it is not. */
+export function zoneNote(timeZone?: string | null) {
+  return readerElsewhere(timeZone)
+    ? `Times are in ${zoneName(timeZone)}`
+    : null;
 }
 export function bookingDate(
   value: string | Date,
@@ -45,6 +64,14 @@ export function bookingTime(
     hour12: false,
     timeZone,
   }).format(instant(value));
+}
+/**
+ * An event's date with its clock always named, "Sat, 9 Jan, 10:00 am, Sydney time": anyone may read it,
+ * from anywhere, and it stays on their ticket.
+ */
+export function eventDate(value: string | Date, timeZone?: string | null) {
+  const zone = getBusinessTimezone(timeZone);
+  return `${bookingDate(value, zone)}, ${zoneName(zone)}`;
 }
 export function statusLabel(status: string) {
   return (

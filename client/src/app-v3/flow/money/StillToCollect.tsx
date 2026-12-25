@@ -7,7 +7,9 @@ import { Icon } from "../icons";
 import { SlideBar, type SlideBarHandle } from "../SlideBar";
 import { readableError, useConfirmed } from "../useConfirmed";
 import { formatAud, formatAudShort } from "../money";
-import { fmtDate, fmtDay, type HomeSitting } from "../home/homeData";
+import { type HomeSitting } from "../home/homeData";
+import { useArtistZone } from "../home/useArtistZone";
+import { fmtDate, fmtDay } from "../home/zoneTime";
 import { openSitting } from "../sitting";
 import { Amount } from "./Payments";
 import {
@@ -113,6 +115,7 @@ export function StillToCollect({
   onRetry?: () => void;
 }) {
   const [, navigate] = useLocation();
+  const { zone } = useArtistZone();
   const conversations = [
     ...new Set(
       owed.map(s => s.conversationId).filter((id): id is number => !!id)
@@ -323,10 +326,7 @@ export function StillToCollect({
           const lapsed = !!sentLink && expires != null && expires <= now;
           const pending = lapsed ? null : sentLink;
           if (pending)
-            trackers.set(
-              s.id,
-              trackRequest({ pending }, new Date(now), s.timeZone ?? undefined)
-            );
+            trackers.set(s.id, trackRequest({ pending }, new Date(now), zone));
           const stuck = !pending && !lapsed && onFile.has(s.id);
           const refusal = refused.get(s.id);
           const state = isSending
@@ -338,7 +338,7 @@ export function StillToCollect({
                 : l.state === "none"
                   ? "Open the sitting to collect"
                   : pending
-                    ? `Link sent for ${formatAudShort(pending.amountCents)}, not paid yet${expires ? `. It works until ${fmtDate(expires)}` : ""}`
+                    ? `Link sent for ${formatAudShort(pending.amountCents)}, not paid yet${expires ? `. It works until ${fmtDate(expires, zone)}` : ""}`
                     : lapsed
                       ? "Link lapsed · Send a new one"
                       : stuck
@@ -364,7 +364,7 @@ export function StillToCollect({
                   <span className="tf-row-main">
                     <span className="tf-row-title">{s.name}</span>
                     <span className="tf-row-sub">
-                      {s.service} · {fmtDay(s.start, now)}
+                      {s.service} · {fmtDay(s.start, now, zone)}
                     </span>
                   </span>
                   <Amount text={formatAud(due)} tone="waiting" sub="Owing" />

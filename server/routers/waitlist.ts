@@ -1154,6 +1154,8 @@ export const waitlistRouter = router({
           totalEstimateCents: entry.estimateCents,
           depositTotalCents: entry.depositCents,
           sessions: [session],
+          // the zone the offer was made and shown in, kept for the quote, the sitting and reminders
+          scheduling: { timeZone: getBusinessTimezone(settings.timeZone) },
         }),
       });
       await db

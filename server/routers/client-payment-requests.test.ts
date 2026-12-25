@@ -18,6 +18,12 @@ const mocks = vi.hoisted(() => {
     },
   };
   const db = {
+    // the artist's own cancellation policy: they have written none, so the standard one is shown
+    select: () => ({
+      from: () => ({
+        where: () => ({ orderBy: () => ({ limit: async () => [] }) }),
+      }),
+    }),
     query: {
       paymentRequests: {
         findMany: async ({ where }: { where: unknown }) => {
@@ -148,6 +154,9 @@ describe("the client's payment requests", () => {
       expect(row.clientTotalCents).toBe(page.fees.clientTotalCents);
       expect(row.clientTotalCents).toBe(60000 + row.bookingFeeCents);
       expect(row.artistName).toBe(page.artistName);
+      expect(page.cancellationPolicy).toMatchObject({
+        text: "Deposits are non-refundable.",
+      });
       expect(row).toMatchObject({
         amountCents: 60000,
         currency: "aud",

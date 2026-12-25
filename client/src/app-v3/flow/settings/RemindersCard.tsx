@@ -4,6 +4,7 @@ import {
   resolvePaymentTier,
   type PaymentTier,
 } from "@shared/fees";
+import { balanceReminderPush } from "@shared/cardTotalWords";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { Button, Chips, Notif, Toggle } from "../controls";
@@ -14,9 +15,6 @@ import { readStoredServices, serviceQuote, serviceView } from "./servicesEdit";
 import { useSerialSave } from "./useSerialSave";
 import "./settings.css";
 
-/** The amount as the reminder writes it ("$600.00"), the same wording on every channel. */
-const reminderDollars = (cents: number) =>
-  "$" + (cents / 100).toLocaleString("en-AU", { minimumFractionDigits: 2 });
 const EXAMPLE_BALANCE_CENTS = 60000;
 
 /** The hold a quote gets when the artist turns holding on. */
@@ -165,7 +163,7 @@ export function RemindersCard({
   };
 
   const lockWords = on.sendAutomatedReminders
-    ? `Your client’s lock screen at ${hourWords(hour)} on the morning of a sitting, with the balance reminder: Your sitting with ${artistName} is today. ${reminderDollars(balance)} is due on the day. Tap to pay securely.`
+    ? `Your client’s lock screen at ${hourWords(hour)} on the morning of a sitting, with the balance reminder: Your sitting with ${artistName} is today. ${balanceReminderPush(balance, true)}`
     : `Your client’s lock screen at ${hourWords(hour)} on the morning of a sitting. The balance link is off, so no reminder is shown.`;
 
   return (
@@ -195,7 +193,7 @@ export function RemindersCard({
             <div className="tf-set-lock-stack">
               <Notif
                 title={`Your sitting with ${artistName} is today`}
-                body={`${reminderDollars(balance)} is due on the day. Tap to pay securely.`}
+                body={balanceReminderPush(balance, true)}
                 time="now"
               />
             </div>
@@ -245,7 +243,7 @@ export function RemindersCard({
                 first
                   ? ` with your ${first.name.trim() || "first service"} price`
                   : " with an example amount"
-              }.`
+              }, as paid by card. Cash and bank transfer carry no booking fee.`
             : "Off: clients are not sent a link to pay the balance. You can still send one yourself from the sitting."}
         </SwitchRow>
         <SwitchRow

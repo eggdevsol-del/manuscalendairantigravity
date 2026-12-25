@@ -240,6 +240,41 @@
   line-height: 1.45;
   color: var(--ink-2);
 }
+/* the cancellation policy, whole: the artist's plain words keep their own lines */
+.tf-root .tf-pay-policy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  text-align: left;
+  color: var(--ink);
+}
+.tf-root .tf-pay-policy-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+}
+.tf-root .tf-pay-policy-text,
+.tf-root .tf-pay-policy-rights {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.tf-root .tf-pay-policy-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.tf-root .tf-pay-policy-rights {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.tf-root .tf-pay-policy-rights a {
+  color: var(--ink);
+  text-decoration: underline;
+}
 .tf-root .tf-pay-small {
   font-size: 13px;
   line-height: 1.4;

@@ -29,3 +29,22 @@ it("does not trust a success URL and only confirms recorded payment", () => {
   expect(screen.getByText("Order confirmed")).toBeTruthy();
   expect(confirmed).toHaveBeenCalledTimes(1);
 });
+it("says an event's date on the artist's clock, with the clock named", () => {
+  state.data = {
+    id: 1,
+    status: "paid",
+    eventAccess: [
+      {
+        title: "Fine line night",
+        date: "2027-01-08 23:00:00",
+        timeZone: "Australia/Sydney",
+        locationUrl: null,
+        type: "in_person",
+      },
+    ],
+  };
+  render(<OrderConfirmation identity={{ orderId: 1, sessionId: "cs_test" }} />);
+  expect(screen.getByText(/10:00.am, Sydney time/)).toHaveTextContent(
+    /^Sat,? 9 Jan/
+  );
+});

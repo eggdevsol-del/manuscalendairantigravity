@@ -129,7 +129,7 @@ export async function restoreCancelledOfferCredit(db: any, bookingId: number) {
         payloadJson: JSON.stringify({
           targetUserId: b.clientId,
           title: "Voucher credit restored",
-          body: "Credit from your cancelled sitting is available in My Tattoos. Cash refunds follow your booking terms and statutory rights.",
+          body: "Credit from your cancelled sitting is available in My Tattoos. Any cash refund follows your artist's cancellation policy. Your rights under consumer law still apply.",
           url: "/bookings",
         }),
       });

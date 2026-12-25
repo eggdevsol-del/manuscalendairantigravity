@@ -86,6 +86,8 @@ const iso = (h: number, m = 0) => new Date(at(h, m)).toISOString();
 const hana = (o: Record<string, unknown> = {}) =>
   toSitting({
     id: 1,
+    // the samples are written on the device's clock, so the sitting's zone is the device's
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     conversationId: 11,
     clientId: "hana",
     clientName: "Hana Sato",

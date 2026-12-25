@@ -341,7 +341,7 @@ describe("artist list", () => {
       select: (columns: Record<string, unknown>) => {
         selected = columns;
         return {
-          from: () => ({ leftJoin: () => ({ where: async () => [] }) }),
+          from: () => ({ innerJoin: () => ({ where: async () => [] }) }),
         };
       },
     });

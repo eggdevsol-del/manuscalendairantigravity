@@ -52,6 +52,8 @@ vi.mock("@/lib/trpc", () => ({
     }),
   },
 }));
+// the cancellation policy card under it has its own tests
+vi.mock("./PolicyCard", () => ({ PolicyCard: () => null }));
 import { DepositCard } from "./DepositCard";
 
 function mount(props: { scrollIntoViewWhenReady?: boolean } = {}) {

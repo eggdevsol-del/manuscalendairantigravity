@@ -92,9 +92,13 @@ export const pushRouter = router({
           input.body
         );
 
-        if (!result.success || result.results.length === 0) {
-          return { success: false, message: "No subscriptions found for user" };
-        }
+        if (!result.success)
+          return {
+            success: false,
+            message: result.results.some(r => r.status === "failed")
+              ? "The test could not be delivered. Try again in a few minutes."
+              : "No device on this account has notifications turned on. Turn them on here, then try again.",
+          };
 
         return { success: true, results: result.results };
       } catch (error: any) {

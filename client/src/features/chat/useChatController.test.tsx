@@ -206,7 +206,15 @@ describe("useChatController", () => {
       price: 400,
       appointmentIds: [31],
     };
-    act(() => result.current.handleViewProposal(message, metadata));
+    // a discount an earlier version wrote on the quote, which the server never honoured
+    const written = {
+      ...metadata,
+      discountApplied: true,
+      discountAmount: 50,
+      finalAmount: 350,
+      promotionName: "Promotion",
+    };
+    act(() => result.current.handleViewProposal(message, written));
     act(() =>
       result.current.handleClientAcceptProposal(message, {
         id: 5,
@@ -219,18 +227,10 @@ describe("useChatController", () => {
     // always failed: neither is attempted (the promotions router is not mocked).
     expect(updateMetadata).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
-    // What the client sees is unchanged.
+    // The client sees the full price they will pay, never a discount that is not applied.
     expect(result.current.selectedProposal).toEqual({
       message,
-      metadata: {
-        ...metadata,
-        status: "accepted",
-        discountApplied: true,
-        discountAmount: 50,
-        finalAmount: 350,
-        promotionName: "Promotion",
-        appliedPromotion: { id: 5, discountAmount: 50, finalAmount: 350 },
-      },
+      metadata: { ...metadata, status: "accepted" },
     });
   });
 });

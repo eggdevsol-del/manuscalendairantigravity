@@ -1,6 +1,13 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { masterDevRouter } from "./masterDev";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
+import { ledgerNetCents, masterDevRouter } from "./masterDev";
+it("takes only disputes really taken back off net earnings, as the artist's own figure does", () => {
+  const { sql } = new MySqlDialect().sqlToQuery(ledgerNetCents);
+  expect(sql).toContain(
+    "when `payment_ledger`.`ledger_transaction_type` = 'dispute' and `payment_ledger`.`amountCents` < 0 and coalesce(`payment_ledger`.`ledger_payout_status`, '') <> 'held' then `payment_ledger`.`amountCents` else 0"
+  );
+});
 afterEach(() => vi.unstubAllEnvs());
 describe("developer router authorization", () => {
   for (const role of ["client", "artist", "merchant", "admin", "master_dev"])

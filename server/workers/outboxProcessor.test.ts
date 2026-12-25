@@ -5,7 +5,11 @@ vi.mock("../services/pushService", () => ({
   sendPushNotification: mocks.push,
 }));
 vi.mock("../services/email", () => ({ sendEmail: mocks.email }));
-import { deliverOutboxItem } from "./outboxProcessor";
+import {
+  deliverOutboxItem,
+  DISPUTE_CHECK_MS,
+  startOutboxWorker,
+} from "./outboxProcessor";
 const item = (eventType: string, payload: unknown) =>
   ({ id: 42, eventType, payloadJson: JSON.stringify(payload) }) as any;
 beforeEach(() => {
@@ -46,6 +50,16 @@ describe("outbox delivery", () => {
       2,
       JSON.parse(job.payloadJson),
       "outbox-42"
+    );
+  });
+  it("names a push by its job, so a retry is known as the same alert", async () => {
+    await deliverOutboxItem(
+      item("push_message", { targetUserId: "user", body: "Notification" }),
+      {}
+    );
+    expect(mocks.push).toHaveBeenCalledWith(
+      "user",
+      expect.objectContaining({ dedupeKey: "outbox-42" })
     );
   });
   it("propagates provider failure for retry", async () => {
@@ -165,6 +179,30 @@ describe("emailed claim links", () => {
     expect(job.payloadJson).not.toContain(nonce);
   });
 
+  it("says the artist replied or sent a quote when the link goes out with their answer", async () => {
+    const send = async (reason: string, mark: string) => {
+      mocks.email.mockClear();
+      await deliverOutboxItem(
+        item("lead_claim_link", { claimId: 41, reason }),
+        db(row({ nonce: mark + "c".repeat(63) }))
+      );
+      return mocks.email.mock.calls[0][0];
+    };
+    const quote = await send("quote", "q");
+    expect(quote.subject).toBe("Fine Line Rooms sent you a quote");
+    expect(quote.body).toContain("https://app.example.test/claim?t=");
+    expect((await send("reply", "r")).subject).toBe(
+      "Fine Line Rooms replied to your tattoo request"
+    );
+    const reminder = await send("reminder", "m");
+    expect(reminder.subject).toBe("Your quote from Fine Line Rooms is waiting");
+    expect(reminder.body).toContain("Pay it to book the dates.");
+    const lapsed = await send("lapsed", "l");
+    expect(lapsed.subject).toBe("Your quote from Fine Line Rooms has lapsed");
+    expect(lapsed.body).toContain("its dates are free again");
+    expect(lapsed.body).toContain("https://app.example.test/claim?t=");
+  });
+
   it("gives the expiry on the artist's clock", async () => {
     await deliverOutboxItem(job, db(row({ expiresAt: "2027-03-02 00:00:00" })));
     expect(mocks.email.mock.calls[0][0].body).toContain(
@@ -225,6 +263,39 @@ describe("emailed claim links", () => {
     await expect(deliverOutboxItem(job, db(row()))).rejects.toThrow(
       "could not be delivered"
     );
+  });
+});
+const timers = vi.hoisted(() => ({ settle: vi.fn() }));
+vi.mock("../services/disputeRecovery", () => ({
+  settleDueDisputes: timers.settle,
+}));
+vi.mock("../services/projectNaming", () => ({
+  startProjectNamingWorker: () => {},
+}));
+vi.mock("../services/offerDelivery", () => ({
+  processOfferDeliveries: async () => {},
+}));
+describe("the worker's timers", () => {
+  it("looks for due dispute recoveries every ten minutes, once however often it is started, and outlives a failure", async () => {
+    vi.useFakeTimers();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      startOutboxWorker();
+      startOutboxWorker();
+      timers.settle.mockRejectedValueOnce(new Error("no database"));
+      await vi.advanceTimersByTimeAsync(DISPUTE_CHECK_MS - 1);
+      expect(timers.settle).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.dynamicImportSettled();
+      expect(timers.settle).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(DISPUTE_CHECK_MS);
+      await vi.dynamicImportSettled();
+      expect(timers.settle).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      logged.mockRestore();
+    }
   });
 });
 // lane b9-supplier-fulfilment

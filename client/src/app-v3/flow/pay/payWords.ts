@@ -3,6 +3,8 @@
  * anything: every figure is a server amount, or the booking fee the shared rules (shared/fees) put
  * on a later sitting's balance, the same way the server will when that day comes.
  */
+import { getBusinessTimezone } from "@shared/utils/timezone";
+import { POLICY_CHANGED_MESSAGE } from "@shared/cancellationPolicy";
 import { allocateCents } from "@shared/offerRules";
 import {
   MIN_PLATFORM_FEE_CENTS,
@@ -46,6 +48,22 @@ export function depositPercent(
 }
 
 /* ---------------------------------------------------------------- dates */
+/**
+ * The zone a quote's times are said in: the one the artist made it in, which the server fills in from
+ * their settings for a quote saved without one. Never the reader's own.
+ */
+export function planZone(
+  plan: { message?: { metadata?: string | null } | null } | null | undefined
+): string {
+  let zone: unknown;
+  try {
+    const meta = JSON.parse(plan?.message?.metadata || "{}");
+    zone = meta?.scheduling?.timeZone ?? meta?.timeZone;
+  } catch {
+    /* unreadable metadata names no zone */
+  }
+  return getBusinessTimezone(typeof zone === "string" ? zone : null);
+}
 const parts = (date: Date, timeZone?: string) => {
   const out: Record<string, string> = {};
   for (const p of new Intl.DateTimeFormat("en-AU", {
@@ -116,8 +134,8 @@ export function useQuoteDeadline(
 /** "Pay by Sat 26 Dec, 10:00 am to keep these dates", while a held quote is open; else null. */
 export function payByText(
   expiresAt: string | Date | null | undefined,
-  now: number = Date.now(),
-  timeZone?: string
+  now: number,
+  timeZone: string
 ): string | null {
   if (!expiresAt || quoteRanOut(expiresAt, now)) return null;
   return `Pay by ${whenText(expiresAt, timeZone)} to keep these dates`;
@@ -127,7 +145,7 @@ export function payByText(
 export function rangeText(
   value: string | Date,
   minutes: number,
-  timeZone?: string
+  timeZone: string
 ): string {
   const start = instant(value);
   const end = new Date(+start + Math.max(0, minutes) * 60000);
@@ -137,7 +155,7 @@ export function rangeText(
 export function spanText(
   a: string | Date,
   b: string | Date,
-  timeZone?: string
+  timeZone: string
 ): string {
   const x = parts(instant(a), timeZone);
   const y = parts(instant(b), timeZone);
@@ -494,8 +512,12 @@ export function planPaidLines(m: PlanMoney): PayLinesModel {
   return { parts: shownParts(parts), rows };
 }
 
-/** Each sitting as a dated dot, with what is paid when. */
-export function planDots(m: PlanMoney, paid: boolean): PayDot[] {
+/** Each sitting as a dated dot on the artist's clock, with what is paid when. */
+export function planDots(
+  m: PlanMoney,
+  paid: boolean,
+  timeZone: string
+): PayDot[] {
   const n = m.items.length;
   return m.items.map((item, i) => {
     const balance = m.each ? m.each[i] : null;
@@ -522,7 +544,7 @@ export function planDots(m: PlanMoney, paid: boolean): PayDot[] {
                 : `Your voucher covers the deposit, then ${day}`;
     return {
       key: String(item.id),
-      when: rangeText(item.startsAt, item.durationMinutes),
+      when: rangeText(item.startsAt, item.durationMinutes, timeZone),
       index: n > 1 ? `${i + 1} of ${n}` : undefined,
       note,
       state: paid ? "done" : "now",
@@ -531,13 +553,13 @@ export function planDots(m: PlanMoney, paid: boolean): PayDot[] {
 }
 
 /** "Sat 26 Dec, 10:00 am to 2:00 pm" for one sitting, "2 sittings, 26 Dec to 9 Jan" for several. */
-export function dotsSummary(m: PlanMoney): string {
+export function dotsSummary(m: PlanMoney, timeZone: string): string {
   const first = m.items[0];
   const last = m.items[m.items.length - 1];
   if (!first) return "";
   return m.items.length === 1
-    ? rangeText(first.startsAt, first.durationMinutes)
-    : `${m.items.length} sittings, ${spanText(first.startsAt, last.startsAt)}`;
+    ? rangeText(first.startsAt, first.durationMinutes, timeZone)
+    : `${m.items.length} sittings, ${spanText(first.startsAt, last.startsAt, timeZone)}`;
 }
 
 /* ---------------------------------------------------------------- one balance */
@@ -825,6 +847,8 @@ export function requestCheckoutRefusal(code: string): Refusal {
         kind: "changed",
         text: "This payment has just changed. Refresh to see what is still owed. Nothing was charged.",
       };
+    case "policy_changed":
+      return { kind: "changed", text: POLICY_CHANGED_MESSAGE };
     case "payment_confirming":
       return {
         kind: "busy",
@@ -930,8 +954,8 @@ export function bookNowPlan(
 /** "Held for you until 3:15 pm. Pay by then to keep this time." while a book-now hold lasts; else null. */
 export function heldUntilText(
   holdUntil: string | Date | null | undefined,
-  now: number = Date.now(),
-  timeZone?: string
+  now: number,
+  timeZone: string
 ): string | null {
   if (!holdUntil || quoteRanOut(holdUntil, now)) return null;
   const p = parts(instant(holdUntil), timeZone);

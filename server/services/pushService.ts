@@ -2,7 +2,7 @@ import { eq, and } from "drizzle-orm";
 import webpush from "web-push";
 import { pushSubscriptions } from "../../drizzle/schema";
 import { getDb } from "./core";
-import { sendPushNotification as sendOneSignalPush } from "../_core/pushNotification";
+import { sendAppPush } from "../_core/pushNotification";
 
 /**
  * Push Service - SSOT for Push Notification Operations
@@ -30,10 +30,14 @@ export interface PushNotificationPayload {
   icon?: string;
   badge?: string;
   url?: string;
+  /** Names this alert, so a retry never sends it twice to the same app (the outbox row, say). */
+  dedupeKey?: string;
 }
 
 export interface PushResult {
-  id: number;
+  /** The browser's subscription row; null for an iPhone or Android app. */
+  id: number | null;
+  channel: "web" | "app";
   status: "sent" | "failed" | "deleted";
   error?: string;
 }
@@ -176,25 +180,38 @@ export async function hasActiveSubscription(userId: string): Promise<boolean> {
 }
 
 /**
- * Send a push notification to a specific user
+ * The page an alert opens, as a path in the app. The apps run from their own address, so a full link to
+ * our site is cut to its path; a link anywhere else opens the app's first page.
  */
-export async function sendPushNotification(
+export function appPath(url?: string): string {
+  if (!url) return "/";
+  if (url.startsWith("/") && !url.startsWith("//") && !url.includes("\\"))
+    return url;
+  try {
+    const target = new URL(url);
+    const ours = [
+      process.env.APP_URL,
+      process.env.VITE_APP_URL,
+      "https://www.tattoi.app",
+    ].some(site => {
+      try {
+        return !!site && new URL(site).origin === target.origin;
+      } catch {
+        return false;
+      }
+    });
+    return ours ? `${target.pathname}${target.search}${target.hash}` : "/";
+  } catch {
+    return "/";
+  }
+}
+
+/** Send to the browsers the person turned alerts on in. */
+async function sendWebPush(
   userId: string,
   payload: PushNotificationPayload
-): Promise<{ success: boolean; results: PushResult[] }> {
-  const db = await getDb();
-  if (!db) {
-    console.error("[PushService] Database unavailable");
-    throw new Error("Database unavailable");
-  }
-
+): Promise<PushResult[]> {
   const subs = await getUserSubscriptions(userId);
-
-  if (subs.length === 0) {
-    console.warn(`[PushService] No subscriptions found for user ${userId}`);
-    return { success: false, results: [] };
-  }
-
   const results: PushResult[] = [];
 
   for (const sub of subs) {
@@ -220,56 +237,93 @@ export async function sendPushNotification(
       await webpush.sendNotification(pushConfig, notificationPayload, {
         urgency: "high",
       });
-      results.push({ id: sub.id, status: "sent" });
-      console.log(
-        `[PushService] Sent notification to user ${userId}, subscription ${sub.id}`
-      );
+      results.push({ id: sub.id, channel: "web", status: "sent" });
     } catch (error: any) {
+      // the error object itself carries the browser's private push address: log only what went wrong
       console.error(
-        `[PushService] Push failed for subscription ${sub.id}:`,
-        error
+        `[PushService] Push failed for subscription ${sub.id}: ${error?.statusCode ?? error?.code ?? "no answer"}`
       );
 
       // Handle expired/invalid subscriptions
-      if (error.statusCode === 410 || error.statusCode === 404) {
+      if (error?.statusCode === 410 || error?.statusCode === 404) {
         await removeExpiredSubscription(sub.id);
-        results.push({ id: sub.id, status: "deleted" });
+        results.push({ id: sub.id, channel: "web", status: "deleted" });
       } else {
-        results.push({ id: sub.id, status: "failed", error: error.message });
+        results.push({
+          id: sub.id,
+          channel: "web",
+          status: "failed",
+          error: "The browser's push service did not accept it.",
+        });
       }
     }
   }
 
-  return { success: true, results };
+  return results;
+}
+
+/** Send to the person's iPhone and Android apps, as one result a device. */
+async function sendToApps(
+  userId: string,
+  payload: PushNotificationPayload
+): Promise<PushResult[]> {
+  const app = await sendAppPush({
+    userId,
+    title: payload.title,
+    message: payload.body,
+    path: appPath(payload.url),
+    data: payload.data,
+    dedupeKey: payload.dedupeKey,
+  });
+  if (app.status === "sent")
+    return Array.from({ length: app.devices }, () => ({
+      id: null,
+      channel: "app" as const,
+      status: "sent" as const,
+    }));
+  if (app.status === "failed")
+    return [{ id: null, channel: "app", status: "failed", error: app.error }];
+  return []; // not set up, or no app with alerts on
 }
 
 /**
- * Send a test push notification
+ * Send an alert to every device a person turned alerts on for: browsers through web push, the iPhone
+ * and Android apps through OneSignal. The two never share a device, since OneSignal is only asked for
+ * app devices. Success means at least one device's service accepted it.
+ */
+export async function sendPushNotification(
+  userId: string,
+  payload: PushNotificationPayload
+): Promise<{ success: boolean; results: PushResult[] }> {
+  const db = await getDb();
+  if (!db) {
+    console.error("[PushService] Database unavailable");
+    throw new Error("Database unavailable");
+  }
+
+  const [web, app] = await Promise.all([
+    sendWebPush(userId, payload),
+    sendToApps(userId, payload),
+  ]);
+  const results = [...web, ...app];
+  if (results.length === 0)
+    console.warn(`[PushService] No device has alerts on for user ${userId}`);
+  return { success: results.some(r => r.status === "sent"), results };
+}
+
+/**
+ * Send a test push notification, the same way every real alert goes out
  */
 export async function sendTestPush(
   userId: string,
   title?: string,
   body?: string
 ): Promise<{ success: boolean; results: PushResult[] }> {
-  // 1. Fire OneSignal (Hits Native Apps)
-  const oneSignalSuccess = await sendOneSignalPush({
-    userIds: [userId],
-    title: title || "Test Notification",
-    message: body || "This is a test OneSignal push from TOI!",
-  });
-
-  // 2. Fire VAPID Web Push (Hits Chrome/Safari PWAs to trigger Heads-up banners)
-  console.log(`[PushService] Firing VAPID Test Push to ${userId}...`);
-  const webPushResult = await sendPushNotification(userId, {
-    title: title || "Test Notification",
-    body: body || "This is a test web push from TOI!",
+  return sendPushNotification(userId, {
+    title: title || "Test notification",
+    body: body || "Notifications from Tattoi are working on this device.",
     url: "/",
   });
-
-  return {
-    success: webPushResult.success || oneSignalSuccess,
-    results: webPushResult.results,
-  };
 }
 
 /**

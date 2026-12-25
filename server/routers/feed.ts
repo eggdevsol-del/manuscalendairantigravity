@@ -8,11 +8,17 @@ import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { router, publicProcedure, protectedProcedure } from "../_core/trpc";
 import { z } from "zod";
 import * as schema from "../../drizzle/schema";
-import { eq, and, asc, desc, sql, isNotNull, lt } from "drizzle-orm";
+import { eq, and, or, asc, desc, sql, lt } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
 import { findArtistBySlug } from "../services/publicSlug";
-import { shareStudio } from "../services/userService";
+import {
+  discoverableArtist,
+  listedArtist,
+  shareStudio,
+} from "../services/userService";
+import { readCancellationPolicy } from "../services/cancellationPolicy";
+import { takingRequests } from "../services/bookingRequestsOpen";
 import { isWallpaperId, sharedWallpaper } from "../../shared/wallpapers";
 
 const R2_PUBLIC = (process.env.R2_PUBLIC_URL || "").replace(/\/$/, "");
@@ -75,9 +81,8 @@ export const feedRouter = router({
         portfolioLikes: likes,
       } = schema;
       const conditions = [
-        isNotNull(settings.publicSlug),
+        discoverableArtist(),
         eq(p.availabilityState, "available"),
-        eq(u.hasCompletedOnboarding, 1),
       ];
       if (input.cursor) conditions.push(lt(p.id, input.cursor));
       if (input.tag)
@@ -99,6 +104,7 @@ export const feedRouter = router({
             string | null
           >`CASE WHEN ${settings.showCity} = 1 THEN ${u.city} ELSE NULL END`,
           artistSlug: settings.publicSlug,
+          funnelEnabled: settings.funnelEnabled,
           keywords: settings.keywords,
           imageUrl: p.imageUrl,
           description: p.description,
@@ -121,26 +127,30 @@ export const feedRouter = router({
         .where(and(...conditions))
         .orderBy(desc(p.id))
         .limit(input.limit + 1);
-      const cards = rows.slice(0, input.limit).map(row => {
-        let tags: string[] = [];
-        try {
-          const value = JSON.parse(row.tags || "[]");
-          if (Array.isArray(value))
-            tags = value.filter(
-              (tag): tag is string => typeof tag === "string"
-            );
-        } catch {}
-        return {
-          ...row,
-          keywords: (row.keywords || "")
-            .split(",")
-            .map(k => k.trim())
-            .filter(Boolean),
-          tags,
-          isLiked: !!row.isLiked,
-          videoUrl: resolveVideoUrl(row),
-        };
-      });
+      const cards = rows
+        .slice(0, input.limit)
+        .map(({ funnelEnabled, ...row }) => {
+          let tags: string[] = [];
+          try {
+            const value = JSON.parse(row.tags || "[]");
+            if (Array.isArray(value))
+              tags = value.filter(
+                (tag): tag is string => typeof tag === "string"
+              );
+          } catch {}
+          return {
+            ...row,
+            // false while the artist has paused bookings, so Discover says so before anyone asks
+            bookingEnabled: takingRequests({ funnelEnabled }),
+            keywords: (row.keywords || "")
+              .split(",")
+              .map(k => k.trim())
+              .filter(Boolean),
+            tags,
+            isLiked: !!row.isLiked,
+            videoUrl: resolveVideoUrl(row),
+          };
+        });
       return {
         cards,
         nextCursor:
@@ -174,6 +184,7 @@ export const feedRouter = router({
           city: schema.users.city,
           displayName: schema.artistSettings.displayName,
           publicSlug: schema.artistSettings.publicSlug,
+          funnelEnabled: schema.artistSettings.funnelEnabled,
           keywords: schema.artistSettings.keywords,
         })
         .from(schema.users)
@@ -209,6 +220,7 @@ export const feedRouter = router({
         artistAvatar: artist.avatar,
         artistCity: artist.city,
         artistSlug: artist.publicSlug,
+        bookingEnabled: takingRequests(artist),
         keywords: artist.keywords
           ? artist.keywords.split(",").map((k: string) => k.trim())
           : [],
@@ -234,11 +246,12 @@ export const feedRouter = router({
     }),
 
   /**
-   * Get full artist public profile data for the profile overlay.
+   * What Discover needs to open a request, and the contact details the artist chose to show clients.
+   * Only for an artist clients can find (listedArtist); an artist always opens their own.
    */
   getArtistPublicProfile: protectedProcedure
     .input(z.object({ artistId: z.string() }))
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db)
         throw new TRPCError({
@@ -257,6 +270,8 @@ export const feedRouter = router({
           phone: schema.users.phone,
           displayName: schema.artistSettings.displayName,
           publicSlug: schema.artistSettings.publicSlug,
+          funnelEnabled: schema.artistSettings.funnelEnabled,
+          services: schema.artistSettings.services,
           keywords: schema.artistSettings.keywords,
           showEmail: schema.artistSettings.showEmail,
           showPhone: schema.artistSettings.showPhone,
@@ -270,7 +285,12 @@ export const feedRouter = router({
           schema.artistSettings,
           eq(schema.users.id, schema.artistSettings.userId)
         )
-        .where(eq(schema.users.id, input.artistId))
+        .where(
+          and(
+            eq(schema.users.id, input.artistId),
+            or(listedArtist(), eq(schema.users.id, ctx.user.id))
+          )
+        )
         .limit(1);
 
       if (rows.length === 0) {
@@ -332,6 +352,8 @@ export const feedRouter = router({
         phone: artist.showPhone ? artist.phone : null,
         website: artist.showWebsite ? (artist.websiteUrl ?? null) : null,
         showCity: !!artist.showCity,
+        bookingEnabled: takingRequests(artist),
+        services: publicServices(artist.services),
         keywords: keywordsArray,
         portfolio: portfolioItems.map(p => ({
           id: p.id,
@@ -475,6 +497,7 @@ export const feedRouter = router({
         services: publicServices(settings.services),
         depositPercent,
         depositFixed,
+        cancellationPolicy: await readCancellationPolicy(user.id),
         studio,
         wallpaper,
         keywords: keywordsArray,

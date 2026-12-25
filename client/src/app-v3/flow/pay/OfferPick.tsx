@@ -183,12 +183,13 @@ export function useOfferBalance(input: {
     choices: (query.data?.choices ?? []) as Choice[],
     offerId,
     select: setSelected,
-    /** Start the checkout for the chosen offer. */
-    start: () =>
+    /** Start the checkout for the chosen offer, under the cancellation policy on the screen. */
+    start: (policyShown?: string) =>
       create.mutateAsync({
         bookingId: input.bookingId,
         requestId: input.requestId,
         offerId,
+        policyShown,
       }),
     starting: create.isPending,
     cancel: () => cancel.mutate({ bookingId: input.bookingId }),

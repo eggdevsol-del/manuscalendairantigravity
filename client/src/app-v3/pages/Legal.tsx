@@ -215,9 +215,10 @@ export function TermsOfService() {
             sitting.
           </li>
           <li>
-            Each artist sets their own notice period for rescheduling and their
-            cancellation policy, shown to the client before they pay. Deposits
-            may be forfeited under that policy.
+            Each artist sets their own notice period for rescheduling. They can
+            also write their own cancellation policy. When they have not, the
+            standard policy applies: “Deposits are non-refundable.” The policy
+            is shown to the client before they pay.
           </li>
           <li>
             Refunds are decided by the artist under their policy and the

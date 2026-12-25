@@ -5,7 +5,7 @@
  * Shows the same layout clients see (avatar, bio, grid).
  *
  * Features:
- * - Read-only profile view (mirrors ArtistProfileOverlay)
+ * - Read-only profile view
  * - "Edit Profile" toggle → inline editing
  * - ⚙️ gear icon → navigates to /settings
  * - Empty portfolio → Instagram import prompt

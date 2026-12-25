@@ -5,7 +5,7 @@ import {
   waitFor,
   act,
 } from "@testing-library/react";
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   status: {
     connected: false,
@@ -16,7 +16,15 @@ const mocks = vi.hoisted(() => ({
   initialize: vi.fn((options: any) => ({ logout: vi.fn().mockResolvedValue(undefined) })),
   session: vi.fn(),
   refetch: vi.fn(),
+  refresh: vi.fn(),
+  saved: vi.fn(),
+  native: false,
   onboarding: null as any,
+}));
+vi.mock("@/lib/platform", () => ({ isNativeApp: () => mocks.native }));
+vi.mock("@/const", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/const")>()),
+  PUBLIC_WEB_ORIGIN: "https://www.tattoi.example",
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
@@ -36,7 +44,7 @@ vi.mock("@/lib/trpc", () => ({
       connectStripe: { useMutation: () => ({ mutateAsync: mocks.create }) },
       getStripeAccountLink: { useMutation: () => ({ mutate: vi.fn() }) },
       refreshStripeConnectStatus: {
-        useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+        useMutation: () => ({ mutateAsync: mocks.refresh, isPending: false }),
       },
     },
   },
@@ -73,6 +81,8 @@ vi.mock("../design/primitives", () => ({
   Status: ({ children }: any) => <span>{children}</span>,
 }));
 import Bank from "./Bank";
+import { ArtistSetupContext } from "@/features/onboarding/ArtistSetupContext";
+import { PracticeContext } from "@/features/practice/PracticeContext";
 beforeEach(() => {
   mocks.create.mockReset();
   mocks.status = {
@@ -80,7 +90,10 @@ beforeEach(() => {
     statusAvailable: true,
     accountType: "standard",
   };
-  mocks.refetch.mockResolvedValue({});
+  mocks.native = false;
+  mocks.refetch.mockReset().mockResolvedValue({});
+  mocks.refresh.mockReset().mockResolvedValue(undefined);
+  mocks.saved.mockReset().mockResolvedValue(undefined);
   mocks.initialize.mockReset().mockImplementation(() => ({ logout: vi.fn().mockResolvedValue(undefined) }));
   mocks.session.mockResolvedValue({ clientSecret: "session_secret" });
 });
@@ -138,6 +151,78 @@ describe("new artist payment setup", () => {
     await screen.findByText("Stripe setup failed to initialise");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText("Embedded Stripe onboarding");
+  });
+});
+
+describe("payout setup in the iPhone and Android apps", () => {
+  const appShows = (state: "visible" | "hidden") => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  const open = vi.fn();
+  beforeEach(() => {
+    mocks.native = true;
+    open.mockReset();
+    vi.spyOn(window, "open").mockImplementation(open);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    [false, "Set up payouts in your browser"],
+    [true, "Review details in your browser"],
+  ])(
+    "opens the website's payout page and never loads Stripe's embedded setup (connected: %s)",
+    (connected, name) => {
+      mocks.status = { ...mocks.status, connected };
+      render(<Bank />);
+      expect(screen.getByText(/Payout setup opens in your browser/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(open).toHaveBeenCalledWith(
+        "https://www.tattoi.example/bank-payouts",
+        "_blank"
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.initialize).not.toHaveBeenCalled();
+    }
+  );
+  it("checks the status again when the app comes back, and moves setup on", async () => {
+    render(
+      <ArtistSetupContext.Provider
+        value={{ step: "bank", onSaved: mocks.saved }}
+      >
+        <Bank />
+      </ArtistSetupContext.Provider>
+    );
+    act(() => appShows("hidden"));
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    await act(async () => appShows("visible"));
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+    expect(mocks.saved).toHaveBeenCalledTimes(1);
+  });
+  it("stops listening once the page is closed", async () => {
+    render(<Bank />).unmount();
+    await act(async () => appShows("visible"));
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+  it("keeps practice inside the app", async () => {
+    mocks.create.mockResolvedValue({});
+    render(
+      <PracticeContext.Provider value={{ exit: vi.fn(), simulate: vi.fn() }}>
+        <Bank />
+      </PracticeContext.Provider>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Set up payments" }));
+    await screen.findByRole("button", { name: "Complete verification" });
+    expect(open).not.toHaveBeenCalled();
+  });
+  it("leaves the website as it was", async () => {
+    mocks.native = false;
+    render(<Bank />);
+    expect(screen.queryByText(/opens in your browser/)).toBeNull();
+    await act(async () => appShows("visible"));
+    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 });
 

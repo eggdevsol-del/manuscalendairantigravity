@@ -3,11 +3,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   data: null as any,
+  zone: null as string | null,
   resolved: [] as unknown[],
   error: null as { message: string } | null,
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    artistSettings: {
+      get: {
+        useQuery: (_input: unknown, opts?: { enabled?: boolean }) => ({
+          data:
+            opts?.enabled === false || !m.zone
+              ? undefined
+              : { timeZone: m.zone },
+          isLoading: false,
+        }),
+      },
+    },
     reschedules: {
       get: {
         useQuery: () => ({
@@ -65,6 +77,7 @@ const mount = () =>
 beforeEach(() => {
   m.resolved = [];
   m.error = null;
+  m.zone = null;
 });
 
 describe("a client's ask to move", () => {
@@ -85,6 +98,22 @@ describe("a client's ask to move", () => {
       { id: 32, action: "accept" },
       { id: 32, action: "decline" },
     ]);
+  });
+
+  it("is on the artist's saved clock for the artist, and the sitting's own for the client", () => {
+    m.zone = "Australia/Sydney";
+    m.data = ask();
+    const view = mount();
+    expect(screen.getByRole("button", { name: /^Agree/ })).toHaveAccessibleName(
+      /13 Jan.*11:00/
+    );
+    view.unmount();
+    m.data = ask({ isClient: true, canAnswer: false, canWithdraw: true });
+    mount();
+    expect(screen.getByLabelText("Your move request")).toHaveTextContent(
+      /13 Jan.*10:00/
+    );
+    expect(screen.queryByText(/11:00/)).toBeNull();
   });
 
   it("gives the client only Withdraw on their own ask", () => {

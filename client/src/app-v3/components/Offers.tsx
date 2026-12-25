@@ -9,36 +9,47 @@ import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { Action, Feedback, Panel, Section } from "../design/primitives";
 import { money } from "@/features/workspace/bookingPresentation";
 import { whenText } from "../flow/pay/payWords";
+import { ZoneNote } from "../flow/pay/ZoneNote";
+import { useArtistZone } from "../flow/home/useArtistZone";
+import { dayKeyOf, instantFromLocalInput } from "../flow/scheduling";
 import { OFFER_TERMS, type OfferRules, type OfferAudience as AudienceFilters } from "../../../../shared/offerRules";
 import { StageFigure, StageRing, Voucher } from "./DetailStages";
 import { LiveStage } from "../design/live";
 import { useAuth } from "@/_core/hooks/useAuth";
 import "./offers.css";
-const dateLabel = (value: string | null) =>
+const dateLabel = (value: string | null, timeZone?: string) =>
   value
     ? new Date(value).toLocaleDateString(undefined, {
         day: "numeric",
         month: "short",
         year: "numeric",
+        timeZone,
       })
     : "No expiry";
 /**
- * An offer's deadline in the app's own words ("Wed 17 Feb, 9:45 am"), on this device's clock, the same
- * on every screen and in every browser language.
+ * An offer's deadline in the app's own words ("Wed 17 Feb, 9:45 am"), on the artist's clock, the same in
+ * every browser language. Only a caller that has not been told the artist's zone leaves it out, and the
+ * deadline is then on the reader's own clock.
  */
-export function offerDeadline(expiresAt: string | Date): string {
-  return whenText(expiresAt);
+export function offerDeadline(
+  expiresAt: string | Date,
+  timeZone?: string | null
+): string {
+  return whenText(expiresAt, timeZone || undefined);
 }
 
 export function OfferCard({
   rules,
   remaining,
   artist,
+  timeZone,
   children,
 }: {
   rules: OfferRules;
   remaining?: number;
   artist?: string | null;
+  /** The artist's zone, for its dates. */
+  timeZone?: string | null;
   children?: ReactNode;
 }) {
   return (
@@ -76,7 +87,7 @@ export function OfferCard({
             : "New & existing unpaid balances"}{" "}
           ·{" "}
           {rules.expiresAt
-            ? `Confirm by ${offerDeadline(rules.expiresAt)}`
+            ? `Confirm by ${offerDeadline(rules.expiresAt, timeZone)}`
             : rules.availableHours ? `Available for ${rules.availableHours} hours after sending` : rules.funding === "sale" && rules.validityYears !== null
               ? `Valid ${rules.validityYears ?? 3} years after purchase`
               : "No expiry"}
@@ -85,10 +96,14 @@ export function OfferCard({
         {(rules.sittingFrom || rules.sittingUntil) && (
           <small>
             Sittings:{" "}
-            {rules.sittingFrom ? dateLabel(rules.sittingFrom) : "any date"} –{" "}
-            {rules.sittingUntil ? dateLabel(rules.sittingUntil) : "onwards"}
+            {rules.sittingFrom ? dateLabel(rules.sittingFrom, timeZone || undefined) : "any date"} –{" "}
+            {rules.sittingUntil ? dateLabel(rules.sittingUntil, timeZone || undefined) : "onwards"}
           </small>
         )}
+        {timeZone &&
+          (rules.expiresAt || rules.sittingFrom || rules.sittingUntil) && (
+            <ZoneNote timeZone={timeZone} />
+          )}
         {children}
       </div>
     </article>
@@ -108,6 +123,7 @@ const fresh: OfferRules = {
   backgroundImageUrl: "",
 };
 export function PromotionsManager() {
+  const { known: zone } = useArtistZone();
   const query = trpc.offers.list.useQuery();
   const [editing, setEditing] = useState<{
     id?: number;
@@ -168,7 +184,7 @@ export function PromotionsManager() {
         </p>
       )}
       {query.data?.campaigns.map(c => (
-        <OfferCard key={c.id} rules={c.rules}>
+        <OfferCard key={c.id} rules={c.rules} timeZone={zone}>
           <div className="ivory-offer-actions">
             <Action onClick={() => setSending(c.id)}>Choose audience</Action>
             <Action
@@ -219,6 +235,8 @@ function OfferEditor({
   const [uploading, setUploading] = useState(false);
   const { user } = useAuth();
   const settings = trpc.artistSettings.get.useQuery();
+  // dates are days on the artist's own calendar, so none is taken until their zone is known
+  const { known: zone } = useArtistZone();
   const change = <K extends keyof OfferRules>(key: K, value: OfferRules[K]) =>
     set({ ...r, [key]: value });
   const save = trpc.offers.save.useMutation({ onSuccess: onDone });
@@ -230,17 +248,17 @@ function OfferEditor({
       {label}
       <input
         type="date"
-        value={r[key]?.slice(0, 10) || ""}
-        onChange={e =>
-          change(
-            key,
-            e.target.value
-              ? new Date(
-                  `${e.target.value}T${key === "sittingFrom" ? "00:00:00" : "23:59:59"}`
-                ).toISOString()
-              : null
-          )
-        }
+        disabled={!zone}
+        value={r[key] && zone ? dayKeyOf(r[key], zone) : ""}
+        onChange={e => {
+          if (!zone) return;
+          if (!e.target.value) return change(key, null);
+          const at = instantFromLocalInput(
+            `${e.target.value}T${key === "sittingFrom" ? "00:00:00" : "23:59:59"}`,
+            zone
+          );
+          if (Number.isFinite(at)) change(key, new Date(at).toISOString());
+        }}
       />
     </label>
   );
@@ -256,6 +274,7 @@ function OfferEditor({
         rules={r}
         from={settings.data?.displayName || user?.name || "Your studio"}
         foot="Preview of what clients receive"
+        timeZone={zone}
       />
       <label>
         Purpose
@@ -421,6 +440,9 @@ function OfferEditor({
         </p>
       )}
       <p className="v3-muted">{OFFER_TERMS}</p>
+      {settings.error && !zone && (
+        <Feedback error={settings.error} onRetry={() => settings.refetch()} />
+      )}
       {save.error && <p role="alert">{save.error.message}</p>}
       <div className="ivory-offer-actions">
         <Action type="submit" disabled={save.isPending || uploading}>
@@ -438,17 +460,20 @@ export function OfferVoucher({
   rules,
   from,
   foot,
+  timeZone,
 }: {
   rules: OfferRules;
   from: string;
   foot?: string;
+  /** The artist's zone, for the day it ends. */
+  timeZone?: string | null;
 }) {
   const value =
     rules.valueType === "percentage"
       ? `${rules.value || 0}% off`
       : `${money(rules.value || 0, rules.currency).replace(/\.00$/, "")}${rules.kind === "discount" ? " off" : ""}`;
   const valid = rules.expiresAt
-    ? `Until ${new Date(rules.expiresAt).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}`
+    ? `Until ${new Date(rules.expiresAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: timeZone || undefined })}`
     : rules.availableHours
       ? `For ${rules.availableHours} hours after it's sent`
       : rules.funding === "sale" && rules.validityYears
@@ -649,6 +674,7 @@ export function ClientOffers({ index }: { index?: number }) {
           rules={o.rules}
           remaining={o.purchaseRequired ? o.rules.value : o.remainingValue}
           artist={o.artistName}
+          timeZone={o.artistTimeZone}
         >
           <div className="ivory-offer-actions">
             {o.purchaseRequired ? (
@@ -978,7 +1004,11 @@ function VoucherPurchase({ id }: { id: number }) {
           Use your voucher on an eligible booking or transfer it to another
           client.
         </p>
-        <OfferCard rules={offer.rules} remaining={offer.remainingValue} />
+        <OfferCard
+          rules={offer.rules}
+          remaining={offer.remainingValue}
+          timeZone={offer.artistTimeZone}
+        />
       </Panel>
     );
   if (submitted)
@@ -995,7 +1025,9 @@ function VoucherPurchase({ id }: { id: number }) {
   const details = purchase.data;
   return (
     <div className="v3-stack">
-      {offer && <OfferCard rules={offer.rules} />}
+      {offer && (
+        <OfferCard rules={offer.rules} timeZone={offer.artistTimeZone} />
+      )}
       {details && pay ? (
         <DotsCheckout
           clientSecret={details.clientSecret}

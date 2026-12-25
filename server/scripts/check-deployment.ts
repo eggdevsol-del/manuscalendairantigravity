@@ -31,6 +31,9 @@ console.log("Stripe configuration mode:", paymentMode);
 if (paymentMode === "test" && !process.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_test_")) throw new Error("Stripe secret and public keys must both use test mode.");
 if (paymentMode === "live" && !process.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_live_")) throw new Error("Stripe secret and public keys must both use live mode.");
 if (!process.env.VITE_ONESIGNAL_APP_ID) console.warn("OneSignal client app ID is missing; push acceptance is incomplete.");
+if (!process.env.ONESIGNAL_API_KEY) console.warn("ONESIGNAL_API_KEY is missing; alerts to the iPhone and Android apps will not be sent.");
+// Nothing here calls Stripe, so its webhook settings are a reminder, not a check.
+console.log("Check by hand: the Stripe webhook endpoint has every event in docs/release/BEFORE_RELEASE.md, including charge.dispute.funds_withdrawn and charge.dispute.funds_reinstated.");
 if (process.env.REQUIRE_STRIPE_TEST_MODE === "true" && paymentMode !== "test")
   throw new Error("This test deployment requires a Stripe test-mode secret.");
 const db = await mysql.createConnection(process.env.DATABASE_URL!);

@@ -173,6 +173,14 @@ describe("the other person in a conversation", () => {
     ]);
   });
 
+  it("tells a client the artist's zone, and an artist nothing", async () => {
+    mocks.settings.mockResolvedValue({ timeZone: "Pacific/Auckland" });
+    const [row] = await caller("client", "mia").list();
+    expect(row.artistTimeZone).toBe("Pacific/Auckland");
+    const [own] = await caller("artist", "artist").list();
+    expect(own.artistTimeZone).toBeNull();
+  });
+
   it("never carries sign-in details or birthday", async () => {
     mocks.relationships.mockResolvedValue(sets(["mia"], ["mia"]));
     const [row] = await caller("artist", "artist").list();

@@ -7,7 +7,13 @@ const m = vi.hoisted(() => ({
   getPending: vi.fn(),
   confirm: vi.fn(),
   confirmArtistDeposit: vi.fn(),
-  tx: { lockedTx: true },
+  tx: {
+    lockedTx: true,
+    // no request in the conversation is waiting on a reported deposit
+    update: () => ({
+      set: () => ({ where: async () => [{ affectedRows: 0 }] }),
+    }),
+  },
   getMessageById: vi.fn(),
   getAppointment: vi.fn(),
   updateAppointment: vi.fn(),

@@ -126,6 +126,30 @@ describe("an offer card in the thread", () => {
     expect(onChange).toHaveBeenCalled();
   });
 
+  it.each([
+    ["Australia/Sydney", "Thu 10 Sept, 10:00 am", "Sydney"],
+    ["Australia/Perth", "Thu 10 Sept, 8:00 am", "Perth"],
+    ["Pacific/Auckland", "Thu 10 Sept, 12:00 pm", "Auckland"],
+  ])(
+    "says the offered time on the artist's clock in %s",
+    (timeZone, words, place) => {
+      m.rows = [row()];
+      render(
+        <WaitlistOfferCard
+          metadata={meta({ timeZone })}
+          side="client"
+          onChange={() => {}}
+        />
+      );
+      expect(document.body.textContent).toContain(words);
+      const elsewhere =
+        Intl.DateTimeFormat().resolvedOptions().timeZone !== timeZone;
+      expect(!!screen.queryByText(`Times are in ${place} time.`)).toBe(
+        elsewhere
+      );
+    }
+  );
+
   it("shows a last-minute price against the usual one", () => {
     m.rows = [row()];
     render(

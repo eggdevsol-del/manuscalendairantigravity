@@ -22,6 +22,7 @@ import {
 } from "../../drizzle/schema";
 import { getDb } from "./core";
 import { ENV } from "../_core/env";
+import { takingRequests } from "./bookingRequestsOpen";
 
 export async function upsertUser(user: InsertUser): Promise<void> {
   if (!user.id) {
@@ -106,6 +107,17 @@ export async function getUser(id: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
+/**
+ * An artist clients may find: setup finished. The one rule for this list and the profile it opens
+ * (feed.getArtistPublicProfile), so no list offers an artist whose profile will not open. A booking link
+ * is not needed: setup never asks for one. Needs users joined to artistSettings.
+ */
+export const listedArtist = () => eq(users.hasCompletedOnboarding, 1);
+
+/** An artist Discover may show (feed.getDiscoverFeed): their page opens by its link, so they need one. */
+export const discoverableArtist = () =>
+  and(isNotNull(artistSettings.publicSlug), listedArtist());
+
 export async function getArtists() {
   const db = await getDb();
   if (!db) {
@@ -136,21 +148,27 @@ export async function getArtists() {
       lat: artistSettings.lat,
       lng: artistSettings.lng,
       showStudioAddress: artistSettings.showStudioAddress,
+      funnelEnabled: artistSettings.funnelEnabled,
     })
     .from(users)
-    .leftJoin(artistSettings, eq(artistSettings.userId, users.id))
-    .where(eq(users.role, "artist"));
+    .innerJoin(artistSettings, eq(artistSettings.userId, users.id))
+    .where(and(eq(users.role, "artist"), listedArtist()));
 
-  return rows.map(({ showStudioAddress, ...artist }) =>
-    showStudioAddress === 1
+  return rows.map(({ showStudioAddress, funnelEnabled, ...row }) => {
+    // whether they are taking requests, by the rule that refuses one; never the raw switch
+    const artist = {
+      ...row,
+      bookingEnabled: takingRequests({ funnelEnabled }),
+    };
+    return showStudioAddress === 1
       ? artist
       : {
           ...artist,
           businessAddress: null,
           lat: roughCoordinate(artist.lat),
           lng: roughCoordinate(artist.lng),
-        }
-  );
+        };
+  });
 }
 
 /** A coordinate to two decimal places (about a kilometre), as the decimal text the column holds. */

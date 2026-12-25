@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Action as Button } from "@/app-v3/design/primitives";
+import { eventDate } from "@/features/workspace/bookingPresentation";
 export type OrderIdentity = { orderId: number; sessionId: string };
 export function returnedOrder(): OrderIdentity | null {
   const params = new URLSearchParams(window.location.search);
@@ -62,6 +63,7 @@ export function OrderConfirmation({
         query.data?.eventAccess?.map((event, index) => (
           <div key={index}>
             <strong>{event.title}</strong>
+            {event.date && <p>{eventDate(event.date, event.timeZone)}</p>}
             {event.locationUrl &&
               (/^https:\/\//i.test(event.locationUrl) ? (
                 <a

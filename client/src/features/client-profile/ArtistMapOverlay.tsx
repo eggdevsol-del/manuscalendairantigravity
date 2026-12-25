@@ -399,7 +399,7 @@ export function ArtistMapOverlay({
                 }}
                 className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border shadow transition-all ${
                   activeFilter === filter
-                    ? "bg-primary text-white border-primary"
+                    ? "bg-primary text-primary-foreground border-primary"
                     : "bg-card/90 text-foreground border-border hover:border-primary/50"
                 }`}
               >
@@ -421,7 +421,7 @@ export function ArtistMapOverlay({
             >
               <button
                 onClick={handleSearchThisArea}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary text-white font-semibold text-sm shadow-xl"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary text-primary-foreground font-semibold text-sm shadow-xl"
               >
                 <Search className="w-4 h-4" />
                 Search this area
@@ -581,8 +581,8 @@ function DiscoveryArtistPopup({
               className="w-full h-full object-cover"
             />
           ) : (
-            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-primary to-accent">
-              <span className="text-white font-bold text-lg">
+            <div className="w-full h-full flex items-center justify-center bg-primary">
+              <span className="text-primary-foreground font-bold text-lg">
                 {displayName.charAt(0)}
               </span>
             </div>

@@ -789,6 +789,8 @@ export const projectsRouter = router({
         artist: people.find(p => p.id === conversation.artistId),
         client: people.find(p => p.id === conversation.clientId),
         location: settings?.businessAddress || null,
+        // the clock every time in this conversation is said on, for whoever is reading
+        artistTimeZone: getBusinessTimezone(settings?.timeZone),
         sessions: sessions.map(
           ({
             depositPaymentId,

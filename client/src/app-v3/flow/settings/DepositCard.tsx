@@ -17,6 +17,7 @@ import {
   EXAMPLE_SITTING_CENTS,
   depositExample,
 } from "./depositExample";
+import { PolicyCard } from "./PolicyCard";
 import { SavedTick, useSavedTick } from "./SavedTick";
 import "./settings.css";
 
@@ -30,6 +31,8 @@ const POINT_MS = 1200;
  * There is no Save button. A change is held for the Undo window and only then sent, so a slip of the
  * finger never reaches a client's quote; the Saved tick shows once the server has taken it. On a
  * plan with a fixed deposit the bar shows the split and does not move.
+ *
+ * What happens to that deposit if the client cancels is the card straight under it (PolicyCard).
  */
 export function DepositCard({
   className,
@@ -149,6 +152,7 @@ export function DepositCard({
         {head}
         {body}
       </section>
+      <PolicyCard id="settings-policy" className="tf-set-policy-card" />
     </div>
   );
 

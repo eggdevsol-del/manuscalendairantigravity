@@ -31,7 +31,9 @@ vi.mock("@/lib/trpc", () => ({
 import { PaymentRow, PaymentSheet } from "./Payments";
 import { readPayment, type LedgerEntry } from "./moneyData";
 
-const now = new Date(2026, 11, 16, 11, 0).getTime(); // Wed 16 Dec
+// with no settings here, the screens use the business default zone
+const ZONE = "Australia/Brisbane";
+const now = Date.UTC(2026, 11, 16, 1); // Wed 16 Dec, 11 am
 const entry = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
   id: 500,
   type: "deposit",
@@ -49,7 +51,7 @@ const entry = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
 const sheet = (e: LedgerEntry) => {
   render(
     <div className="tf-root">
-      <PaymentSheet payment={readPayment(e, now)} onClose={() => {}} />
+      <PaymentSheet payment={readPayment(e, now, ZONE)} onClose={() => {}} />
     </div>
   );
   return screen.getByLabelText("Payout to your bank");
@@ -62,7 +64,7 @@ describe("a card payment's payout date", () => {
       payoutArrivalDate: "2026-12-18T00:00:00.000Z",
       payoutPaidAt: null,
     });
-    render(<PaymentRow p={readPayment(e, now)!} onOpen={() => {}} />);
+    render(<PaymentRow p={readPayment(e, now, ZONE)!} onOpen={() => {}} />);
     expect(
       screen.getByRole("button", {
         name: /Jack Thompson, Deposit, .*Lands Fri$/,
@@ -95,7 +97,7 @@ describe("a card payment's payout date", () => {
       const { unmount } = render(
         <div className="tf-root">
           <PaymentSheet
-            payment={readPayment(entry(o), now)}
+            payment={readPayment(entry(o), now, ZONE)}
             onClose={() => {}}
           />
         </div>
@@ -114,7 +116,10 @@ describe("a card payment's payout date", () => {
       { type: "store_order" },
     ] as Partial<LedgerEntry>[]) {
       const { unmount } = render(
-        <PaymentSheet payment={readPayment(entry(o), now)} onClose={() => {}} />
+        <PaymentSheet
+          payment={readPayment(entry(o), now, ZONE)}
+          onClose={() => {}}
+        />
       );
       expect(screen.queryByLabelText("Payout to your bank")).toBeNull();
       unmount();

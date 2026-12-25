@@ -14,6 +14,7 @@ const artist = {
   keywords: "Fine Line",
   lat: "-27.47",
   lng: "153.026",
+  bookingEnabled: true,
 };
 const browser = await chromium.launch({
   headless: true,
@@ -128,6 +129,12 @@ try {
           else if (name === "auth.listArtists") value = [artist];
           else if (name === "favourites.list")
             value = favourite ? [artist.id] : [];
+          else if (name === "feed.getArtistPublicProfile")
+            value = {
+              ...base(name, "client"),
+              bookingEnabled: true,
+              services: [],
+            };
           else value = base(name, "client");
           values.push({ result: { data: { json: value } } });
         }
@@ -233,25 +240,27 @@ try {
           exact: true,
         });
         await consultation.click();
-        const hideConsultation = page.getByRole("button", {
-          name: "Hide consultation with Ella Morgan",
+        const request = page.getByRole("dialog", {
+          name: "Request a tattoo",
           exact: true,
         });
+        await request.waitFor();
+        await request.getByLabel(/^Your idea/).waitFor();
         check(
-          "nearby consultation opens independently",
-          (await hideConsultation.getAttribute("aria-expanded")) === "true"
+          "nearby consultation opens the request sheet",
+          await request.isVisible()
         );
         check(
           "consultation does not open portfolio",
           (await portfolio.getAttribute("aria-expanded")) === "false"
         );
-        await hideConsultation.click();
-        await page
-          .getByText("1 · Style & Placement", { exact: true })
-          .waitFor({ state: "hidden" });
+        await request
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+        await request.waitFor({ state: "detached" });
         check(
-          "nearby consultation toggles closed",
-          (await consultation.getAttribute("aria-expanded")) === "false"
+          "closing the request sheet leaves the card as it was",
+          await consultation.isVisible()
         );
         const chatBox = await chat.boundingBox();
         const consultationBox = await consultation.boundingBox();

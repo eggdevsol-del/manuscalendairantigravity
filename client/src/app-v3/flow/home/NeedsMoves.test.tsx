@@ -26,6 +26,7 @@ vi.mock("../sitting/RemindForms", () => ({ RemindForms: () => null }));
 import { NeedsBody, useMoveNeeds } from "./HomeGroups";
 import { needsTally } from "./homeData";
 
+const ZONE = "Australia/Brisbane";
 const H = 3600000;
 const ask = (over: Record<string, unknown> = {}) => ({
   id: 32,
@@ -108,7 +109,7 @@ describe("Needs you: clients asking to move", () => {
     let seen: ReturnType<typeof useMoveNeeds> = [];
     function Home() {
       // as LockHome: read once, count with the other needs, pass to Needs you
-      const moves = useMoveNeeds();
+      const moves = useMoveNeeds(ZONE);
       seen = moves;
       const tally = needsTally([], moves);
       return (
@@ -138,7 +139,7 @@ describe("Needs you: clients asking to move", () => {
     m.rows = [ask()];
     let seen: ReturnType<typeof useMoveNeeds> = [ask() as never];
     function Home() {
-      seen = useMoveNeeds();
+      seen = useMoveNeeds(ZONE);
       return null;
     }
     mount(

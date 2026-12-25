@@ -5,10 +5,12 @@ import { conversationMedia } from "../data/messagePresentation";
 import { projectProgress, type ProjectSitting } from "../data/projectProgress";
 import { ProjectArt } from "../design/LockParts";
 import { aftercareStage } from "../design/landingData";
+import { scheduleZone } from "../flow/scheduling";
 
 /** The top of a project, as in the prototype: the project's picture (the first reference shared in its
  *  conversation, or the client's initials), a dot for each sitting with its date, and, while a finished
- *  sitting heals, the stage from the artist's aftercare guide with a ring for the healing days. */
+ *  sitting heals, the stage from the artist's aftercare guide with a ring for the healing days. Each date is
+ *  in the zone its sitting is passed with, never the device's. */
 export function ProjectHero({
   conversationId,
   title,
@@ -69,7 +71,7 @@ export function ProjectHero({
               {s.startsAt
                 ? formatInTimeZone(
                     new Date(s.startsAt),
-                    s.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+                    scheduleZone(s.timeZone),
                     "d MMM"
                   )
                 : "No date"}

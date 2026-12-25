@@ -11,6 +11,7 @@
 export {
   ArtistPage,
   bookingFeeText,
+  type ArtistContact,
   type PublicArtistProfile,
   type PublicViewer,
 } from "./ArtistPage";

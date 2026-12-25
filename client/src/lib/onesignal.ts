@@ -1,5 +1,7 @@
 import OneSignal from "react-onesignal";
 import { Capacitor } from "@capacitor/core";
+import type { OneSignalPlugin } from "onesignal-cordova-plugin";
+import { navigate } from "wouter/use-browser-location";
 // Re-added react-onesignal ONLY for SMS/Email campaign targeting.
 // Web Push functionality is deliberately bypassed to allow custom VAPID SW to render Android UI.
 
@@ -8,14 +10,64 @@ const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID;
 let isInitialized = false;
 let initialization: Promise<void> | null = null;
 
-// Access the native OneSignal plugin if on Capacitor
-const getNativeOneSignal = () => {
+/** The person this app should be signed in as with OneSignal, kept in case the plugin starts late. */
+let wantedUserId: string | null = null;
+
+/**
+ * The native plugin (onesignal-cordova-plugin 5.3). It puts itself at window.plugins.OneSignal;
+ * window.OneSignal is its whole module, or the web SDK that index.html loads, so each place is checked
+ * for the plugin's own calls before it is used.
+ */
+const getNativeOneSignal = (): OneSignalPlugin | null => {
   if (!Capacitor.isNativePlatform()) return null;
-  const os = (window as any).OneSignal || (window as any).plugins?.OneSignal;
-  if (os) return os;
-  // Fallback for some Capacitor/Cordova environments
-  return (window as any).cordova?.plugins?.OneSignal;
+  const w = window as any;
+  return (
+    [
+      w.plugins?.OneSignal,
+      w.OneSignal?.default,
+      w.OneSignal,
+      w.cordova?.plugins?.OneSignal,
+    ].find(
+      os =>
+        typeof os?.initialize === "function" &&
+        typeof os?.Notifications?.getPermissionAsync === "function"
+    ) ?? null
+  );
 };
+
+/** A plugin call can go unanswered: after this long, carry on with the fallback. */
+function within<T>(call: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    call.catch(() => fallback),
+    new Promise<T>(resolve => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** The page a tapped alert opens, or null to leave the app where it is. */
+export function notificationPath(data: unknown): string | null {
+  const { url, recipientUserId } = (data ?? {}) as Record<string, unknown>;
+  if (
+    typeof url !== "string" ||
+    url === "/" ||
+    !url.startsWith("/") ||
+    url.startsWith("//") ||
+    url.includes("\\")
+  )
+    return null;
+  // an alert for the account signed in here before: its page is not this person's
+  try {
+    const here = JSON.parse(
+      localStorage.getItem("manus-runtime-user-info") || "null"
+    )?.id;
+    if (here && recipientUserId && here !== recipientUserId) return null;
+  } catch {
+    // nothing readable is kept: the page itself checks who may open it
+  }
+  return url;
+}
 
 export function initializeOneSignal(): Promise<void> {
   if (isInitialized || !ONESIGNAL_APP_ID) return Promise.resolve();
@@ -32,7 +84,9 @@ async function initializeOnce() {
   }
 
   // Helper to wait for plugin to be available
-  const waitForPlugin = async (retries = 5): Promise<any> => {
+  const waitForPlugin = async (
+    retries = 5
+  ): Promise<OneSignalPlugin | null> => {
     for (let i = 0; i < retries; i++) {
       const os = getNativeOneSignal();
       if (os) return os;
@@ -46,14 +100,17 @@ async function initializeOnce() {
       console.log("[OneSignal] Initializing Native SDK...");
       const NativeOneSignal = await waitForPlugin();
       if (NativeOneSignal) {
-        if (import.meta.env.DEV) NativeOneSignal.Debug.setLogLevel(4);
         NativeOneSignal.initialize(ONESIGNAL_APP_ID);
-        console.log("[OneSignal] Native SDK initialized successfully");
+        // added once: a tap that started the app is handed over as soon as this is listening
+        NativeOneSignal.Notifications.addEventListener("click", event => {
+          const path = notificationPath(event.notification?.additionalData);
+          if (path) navigate(path);
+        });
+        if (wantedUserId) NativeOneSignal.login(wantedUserId);
       } else {
-        console.warn(
-          "[OneSignal] Native plugin not found. Falling back to CRM Web SDK."
-        );
-        await initWebOneSignal();
+        // left uninitialised, so the next call looks for the plugin again
+        console.warn("[OneSignal] Native plugin not found.");
+        return;
       }
     } else {
       console.log(
@@ -90,32 +147,66 @@ async function initWebOneSignal() {
   }
 }
 
+export interface NativePushState {
+  /** False when this build has no notification service set up. */
+  available: boolean;
+  /** The phone lets Tattoi show notifications. */
+  permission: boolean;
+  /** This device is signed up, so alerts can reach it. */
+  registered: boolean;
+}
+const NO_NATIVE_PUSH: NativePushState = {
+  available: false,
+  permission: false,
+  registered: false,
+};
+
+async function readNativePush(os: OneSignalPlugin): Promise<NativePushState> {
+  const sub = os.User.pushSubscription;
+  const [permission, id, optedIn] = await Promise.all([
+    within(os.Notifications.getPermissionAsync(), 2000, false),
+    within(sub.getIdAsync(), 2000, null),
+    within(sub.getOptedInAsync(), 2000, false),
+  ]);
+  return {
+    available: true,
+    permission,
+    registered: permission && !!id && optedIn,
+  };
+}
+
+/** Whether alerts can reach this iPhone or Android app right now. */
+export async function nativePushState(): Promise<NativePushState> {
+  await initializeOneSignal();
+  const os = isInitialized ? getNativeOneSignal() : null;
+  return os ? readNativePush(os) : NO_NATIVE_PUSH;
+}
+
+/** Ask for permission in the app, then wait a little for the device to be signed up. */
+export async function enableNativePush(): Promise<NativePushState> {
+  await initializeOneSignal();
+  const os = isInitialized ? getNativeOneSignal() : null;
+  if (!os) return NO_NATIVE_PUSH;
+  // long enough to read the phone's question; its own answer is then read back either way
+  await within(os.Notifications.requestPermission(true), 60_000, false);
+  let state = await readNativePush(os);
+  if (!state.permission) return state;
+  if (!state.registered) os.User.pushSubscription.optIn();
+  for (let i = 0; i < 10 && !state.registered; i++) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    state = await readNativePush(os);
+  }
+  return state;
+}
+
 export async function requestNotificationPermission(): Promise<boolean> {
   try {
-    if (Capacitor.isNativePlatform()) {
-      const NativeOneSignal = getNativeOneSignal();
-      if (NativeOneSignal) {
-        // Native methods occasionally hang on Android without returning a promise.
-        // We wrap it in a race to guarantee the UI unlocks.
-        return await Promise.race([
-          NativeOneSignal.Notifications.requestPermission(true),
-          new Promise<boolean>(resolve =>
-            setTimeout(() => {
-              console.warn("[OneSignal] Native requestPermission timed out");
-              resolve(false);
-            }, 3500)
-          ),
-        ]);
-      }
-    }
+    if (Capacitor.isNativePlatform())
+      return (await enableNativePush()).permission;
 
     // Core Web Push / PWA VAPID native prompt:
-    if ("Notification" in window && !Capacitor.isNativePlatform()) {
+    if ("Notification" in window) {
       const nativeWebPerm = await window.Notification.requestPermission();
-      console.log(
-        "[PushManager] Native Browser Web Prompt result:",
-        nativeWebPerm
-      );
       return nativeWebPerm === "granted";
     }
 
@@ -126,69 +217,35 @@ export async function requestNotificationPermission(): Promise<boolean> {
   }
 }
 
-export async function getSubscriptionId(): Promise<string | null> {
-  try {
-    if (Capacitor.isNativePlatform()) {
-      const NativeOneSignal = getNativeOneSignal();
-      if (NativeOneSignal) {
-        return await Promise.race([
-          NativeOneSignal.User.pushSubscription.getPushSubscriptionId(),
-          new Promise<string | null>(resolve =>
-            setTimeout(() => {
-              console.warn(
-                "[OneSignal] Native getPushSubscriptionId timed out"
-              );
-              resolve(null);
-            }, 2000)
-          ),
-        ]);
-      }
-    }
-    // Web SDK doesn't generate OneSignal IDs anymore
-    return null;
-  } catch (error) {
-    console.error("[OneSignal] Failed to get subscription ID:", error);
-    return null;
-  }
-}
-
 export async function setExternalUserId(userId: string) {
   if (!ONESIGNAL_APP_ID) return;
+  wantedUserId = userId;
   await initializeOneSignal();
-  if (!isInitialized) return;
+  // signed out, or in as someone else, while the plugin was starting
+  if (!isInitialized || wantedUserId !== userId) return;
   try {
     if (Capacitor.isNativePlatform()) {
-      const NativeOneSignal = getNativeOneSignal();
-      if (NativeOneSignal) {
-        await Promise.race([
-          NativeOneSignal.login(userId),
-          new Promise<void>(resolve => setTimeout(() => resolve(), 2000)),
-        ]);
-        console.log("[OneSignal] Native external user ID set:", userId);
-        return;
-      }
+      getNativeOneSignal()?.login(userId);
+      return;
     }
 
     // Web: Sync External ID to OneSignal for SMS/Email campaign targeting
     await OneSignal.login(userId);
-    console.log("[OneSignal] CRM Web external user ID set:", userId);
   } catch (error) {
     console.error("[OneSignal] Failed to set external user ID:", error);
   }
 }
 
 export async function removeExternalUserId() {
-  if (!ONESIGNAL_APP_ID || !isInitialized) return;
+  wantedUserId = null;
+  if (!ONESIGNAL_APP_ID) return;
+  // the app keeps its last sign-in between launches, so it must be cleared even if it never started here
+  if (Capacitor.isNativePlatform()) await initializeOneSignal();
+  if (!isInitialized) return;
   try {
     if (Capacitor.isNativePlatform()) {
-      const NativeOneSignal = getNativeOneSignal();
-      if (NativeOneSignal) {
-        await Promise.race([
-          NativeOneSignal.logout(),
-          new Promise<void>(resolve => setTimeout(() => resolve(), 2000)),
-        ]);
-        return;
-      }
+      if (wantedUserId === null) getNativeOneSignal()?.logout();
+      return;
     }
 
     // Web: Unbind External ID from OneSignal session
@@ -201,27 +258,11 @@ export async function removeExternalUserId() {
 
 export async function isSubscribed(): Promise<boolean> {
   try {
-    if (Capacitor.isNativePlatform()) {
-      const NativeOneSignal = getNativeOneSignal();
-      if (NativeOneSignal) {
-        return await Promise.race([
-          NativeOneSignal.Notifications.hasPermission(),
-          new Promise<boolean>(resolve =>
-            setTimeout(() => {
-              console.warn("[OneSignal] Native hasPermission timed out");
-              resolve(false);
-            }, 2000)
-          ),
-        ]);
-      }
-    }
+    if (Capacitor.isNativePlatform())
+      return (await nativePushState()).registered;
 
     // Core Web Push Check
-    if (
-      "serviceWorker" in navigator &&
-      "PushManager" in window &&
-      !Capacitor.isNativePlatform()
-    ) {
+    if ("serviceWorker" in navigator && "PushManager" in window) {
       const registration = await navigator.serviceWorker.ready;
       const sub = await registration.pushManager.getSubscription();
       return !!sub;

@@ -55,7 +55,7 @@ import {
   useOpenSitting,
 } from "./sittingStore";
 import { useSitting, type SittingData } from "./useSitting";
-import { fmtDay } from "../home/homeData";
+import { fmtDay } from "../home/zoneTime";
 import { LinkTracker } from "../thread/SendAgain";
 import "../home/home.css";
 import "./sitting.css";
@@ -168,15 +168,21 @@ function FormsToSign({
   );
 }
 
+type NoteProps = {
+  clientId: string;
+  now: number;
+  /** The artist's zone. */
+  zone: string;
+};
 /** The artist's newest note about the client, read when the sheet opens. Only the artist sees it. */
-function LatestNote({ clientId, now }: { clientId: string; now: number }) {
+function LatestNote(props: NoteProps) {
   // a host that cannot reach the notes API (a test double without it) draws nothing
   const api = (trpc as { clientProfile?: { getClientNotes?: unknown } })
     .clientProfile?.getClientNotes;
-  return api ? <LatestNoteCard clientId={clientId} now={now} /> : null;
+  return api ? <LatestNoteCard {...props} /> : null;
 }
 
-function LatestNoteCard({ clientId, now }: { clientId: string; now: number }) {
+function LatestNoteCard({ clientId, now, zone }: NoteProps) {
   const notes = trpc.clientProfile.getClientNotes.useQuery(
     { clientId },
     // a person who is not one of the artist's clients has no notes to read
@@ -190,7 +196,7 @@ function LatestNoteCard({ clientId, now }: { clientId: string; now: number }) {
       <p className="tf-sit-note-text">{note.text}</p>
       <span className="tf-cap">
         {note.at != null
-          ? `${fmtDay(note.at, now)}. Only you see this.`
+          ? `${fmtDay(note.at, now, zone)}. Only you see this.`
           : "Only you see this."}
       </span>
     </Card>
@@ -632,7 +638,9 @@ export function SittingBody({
       {canRemindForms(shown, now) ? (
         <FormsToSign v={shown} onChanged={data.refresh} />
       ) : null}
-      {clientId ? <LatestNote clientId={clientId} now={now} /> : null}
+      {clientId ? (
+        <LatestNote clientId={clientId} now={now} zone={v.timeZone} />
+      ) : null}
       {s.status === "completed" ? (
         <CheckInStrip appointmentId={v.id} first={first} />
       ) : null}
@@ -641,6 +649,7 @@ export function SittingBody({
         <NowCard
           sitting={s}
           now={now}
+          zone={v.timeZone}
           tier={data.tier}
           header={false}
           extras={nowExtras(v, data)}

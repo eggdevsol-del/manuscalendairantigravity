@@ -60,6 +60,17 @@ describe("reminder switches", () => {
     expect(screen.queryByText(/cannot be turned off/)).toBeNull();
   });
 
+  it("previews the reminder with the full card amount, as the server sends it", () => {
+    render(<RemindersCard />);
+    const words =
+      "Your balance by card is A$620.40, including the A$20.40 booking fee. Tap to pay securely.";
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(lock().getAttribute("aria-label")).toContain(words);
+    expect(
+      screen.getByText(/Cash and bank transfer carry no booking fee\./)
+    ).toBeInTheDocument();
+  });
+
   it("show what is stored", () => {
     mocks.settings = {
       sendAutomatedReminders: 0,
@@ -86,7 +97,7 @@ describe("reminder switches", () => {
     expect(screen.getByText("9:00")).toBeInTheDocument();
     // with the balance link off, the lock screen shows no reminder
     expect(lock()).toHaveAccessibleName(/The balance link is off/);
-    expect(screen.queryByText(/is due on the day/)).toBeNull();
+    expect(screen.queryByText(/balance by card/)).toBeNull();
     expect(
       screen.getByText(/clients are not sent a link to pay the balance/)
     ).toBeInTheDocument();

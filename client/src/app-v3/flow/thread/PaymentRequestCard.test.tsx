@@ -123,11 +123,12 @@ describe("Balance request card", () => {
       }),
     ];
     show();
-    expect(screen.getByText(/asked for/)).toBeTruthy();
     expect(
-      screen.getByText(/of the A\$600\.00 balance, plus the booking fee/)
+      screen.getByText(
+        "including the A$10.20 booking fee. Kai asked for A$300.00 of the A$600.00 balance."
+      )
     ).toBeTruthy();
-    const pay = screen.getByRole("link", { name: "Review and pay A$300.00" });
+    const pay = screen.getByRole("link", { name: "Review and pay A$310.20" });
     expect(pay.getAttribute("href")).toBe("/pay/pr_kai");
     expect(m.infoCalls).toBe(0);
   });
@@ -138,6 +139,7 @@ describe("Balance request card", () => {
     expect(
       screen.getByRole("button", { name: "Review and pay A$620.40" })
     ).toBeTruthy();
+    expect(screen.getByText("including the A$20.40 booking fee")).toBeTruthy();
     expect(screen.queryByText(/asked for/)).toBeNull();
   });
 

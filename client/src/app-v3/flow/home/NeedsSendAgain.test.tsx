@@ -49,6 +49,7 @@ import { NeedsBody } from "./HomeGroups";
 import { needsYou, toSitting } from "./homeData";
 
 const H = 3600000;
+const ZONE = "Australia/Brisbane";
 const NOW = Date.UTC(2026, 11, 17, 2);
 const link = (o: Record<string, unknown> = {}) => ({
   id: 9,
@@ -85,7 +86,7 @@ const mount = (pendingRequest: unknown) =>
       <div className="tf-root">
         <ToastHost />
         <NeedsBody
-          needs={needsYou([owed(pendingRequest)], new Map(), NOW)}
+          needs={needsYou([owed(pendingRequest)], new Map(), NOW, ZONE)}
           moves={[]}
         />
       </div>

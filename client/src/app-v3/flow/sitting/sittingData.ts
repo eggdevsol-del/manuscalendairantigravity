@@ -30,7 +30,7 @@ export interface SittingRef {
   /**
    * Opens Fill this day on the caller's own screen, for a cancelled sitting's free time. Calendar passes
    * it: a link to the calendar it is already on would change the address and nothing else. `dayKey` is
-   * the sitting's day on its own clock. Without it, "Fill this time" links to the calendar.
+   * the sitting's day on the artist's clock. Without it, "Fill this time" links to the calendar.
    */
   onFill?: (start: number, dayKey: string) => void;
   /** Opens straight onto a step: "noshow" asks about the no-show (Home's Now card, once they are late). */
@@ -104,7 +104,7 @@ export interface SittingView {
   home: HomeSitting;
   conversationId: number | null;
   clientAvatar: string | null;
-  /** The zone its times are read and judged in: its own, else the artist's. */
+  /** The zone its times are read and judged in: the artist's saved one, else (until known) its own. */
   timeZone: string;
   phase: SittingPhase;
   /** Forms on this sitting, or null when no query says (no conversation, or not loaded). */
@@ -164,7 +164,7 @@ export function rowRequest(
   };
 }
 
-/** Sent, Seen or Lapsed for the open link, Paid for a paid one, on the sitting's own clock; else null. */
+/** Sent, Seen or Lapsed for the open link, Paid for a paid one, on the artist's clock; else null. */
 export function linkTracker(v: SittingView, now: number): Tracker | null {
   const pending =
     v.pendingRequest && typeof v.pendingRequest.id === "number"
@@ -228,12 +228,16 @@ function rowOfSession(s: SummarySession, summary: SummaryLike): Row {
   };
 }
 
-/** The phase that decides what the sheet offers. */
-export function sittingPhase(s: HomeSitting, now: number): SittingPhase {
+/** The phase that decides what the sheet offers. What counts as today is the day in `zone`. */
+export function sittingPhase(
+  s: HomeSitting,
+  now: number,
+  zone: string
+): SittingPhase {
   if (s.status === "pending") return "pending";
   if (s.status === "cancelled") return "cancelled";
   if (s.status === "no-show") return "noshow";
-  const phase = nowPhase(s, now);
+  const phase = nowPhase(s, now, zone);
   // a status the app does not know is shown as closed, which the sheet draws as a past sitting
   return phase === "closed" ? "paid" : phase;
 }
@@ -247,7 +251,7 @@ export function readSitting(input: {
   id: number;
   row?: Row | null;
   summary?: SummaryLike | null;
-  /** The artist's zone from their settings: used when the sitting has none of its own. */
+  /** The artist's saved zone, once their settings have loaded. Until then the sitting's own stands in. */
   artistZone?: string | null;
   now: number;
 }): SittingView | null {
@@ -275,7 +279,7 @@ export function readSitting(input: {
     home.remainingCents = session.remainingCents;
   }
   const zone = scheduling.scheduleZone(
-    home.timeZone || input.artistZone || null
+    input.artistZone || home.timeZone || null
   );
   const formRows = summary?.forms?.filter(f => f.appointmentId === id);
   const plan = home.sessionPlanId
@@ -289,7 +293,7 @@ export function readSitting(input: {
     conversationId: home.conversationId ?? null,
     clientAvatar: summary?.client?.avatar ?? null,
     timeZone: zone,
-    phase: sittingPhase(home, now),
+    phase: sittingPhase(home, now, zone),
     forms: formRows
       ? {
           total: formRows.length,
@@ -310,7 +314,7 @@ export function readSitting(input: {
 }
 
 /* ---------------------------------------------------------------- words */
-/** "Today, 10:00 am to 2:00 pm", on the sitting's own clock. */
+/** "Today, 10:00 am to 2:00 pm", on the artist's clock. */
 export function whenLine(v: SittingView, now: number): string {
   const s = v.home;
   return `${scheduling.dayLabel(s.start, v.timeZone, now)}, ${scheduling.timeLabel(s.start, v.timeZone)} to ${scheduling.timeLabel(s.end, v.timeZone)}`;

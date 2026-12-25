@@ -573,6 +573,7 @@ describe("the artist list every signed-in person can read", () => {
       lat: "-37.7982345",
       lng: "144.9781234",
       showStudioAddress: 0,
+      funnelEnabled: 0,
     },
     {
       id: "shown",
@@ -583,8 +584,16 @@ describe("the artist list every signed-in person can read", () => {
       lat: "-42.8821377",
       lng: "147.3271949",
       showStudioAddress: 1,
+      funnelEnabled: 1,
     },
-    { id: "new", name: "Ari", lat: null, lng: null, showStudioAddress: null },
+    {
+      id: "new",
+      name: "Ari",
+      lat: null,
+      lng: null,
+      showStudioAddress: null,
+      funnelEnabled: null,
+    },
   ];
   const listDb = () => {
     const statements: string[] = [];
@@ -633,7 +642,25 @@ describe("the artist list every signed-in person can read", () => {
     expect(hidden.city).toBe("Melbourne");
   });
 
-  it("sends the address and exact point for an artist who shows them, and nothing for one with no settings", async () => {
+  it("says who is taking requests, by the rule that refuses one, and never sends the raw switch", async () => {
+    const { database, statements } = listDb();
+    mocks.getDb.mockResolvedValue(database);
+    const list = (await authRouter
+      .createCaller({
+        user: { id: "client", role: "client" },
+        req: {},
+        res: {},
+      } as any)
+      .listArtists()) as Row[];
+    expect(statements[0]).toContain("`funnelEnabled`");
+    expect(Object.fromEntries(list.map(a => [a.id, a.bookingEnabled]))).toEqual(
+      { hidden: false, shown: true, new: false }
+    );
+    for (const artist of list)
+      expect(artist).not.toHaveProperty("funnelEnabled");
+  });
+
+  it("sends the address and exact point for an artist who shows them, and nothing for one who has set no place", async () => {
     const { database } = listDb();
     mocks.getDb.mockResolvedValue(database);
     const list = (await authRouter

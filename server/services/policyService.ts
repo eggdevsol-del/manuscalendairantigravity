@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { policies, InsertPolicy } from "../../drizzle/schema";
 import { getDb } from "./core";
 
@@ -15,9 +15,11 @@ export async function getPolicies(artistId: string) {
 
 export async function getPolicyByType(
   artistId: string,
-  policyType: "deposit" | "design" | "reschedule" | "cancellation"
+  policyType: "deposit" | "design" | "reschedule" | "cancellation",
+  /** The caller's own transaction, when it is inside one. */
+  executor?: unknown
 ) {
-  const db = await getDb();
+  const db = (executor as Awaited<ReturnType<typeof getDb>>) ?? (await getDb());
   if (!db) return undefined;
 
   const result = await db
@@ -26,6 +28,8 @@ export async function getPolicyByType(
     .where(
       and(eq(policies.artistId, artistId), eq(policies.policyType, policyType))
     )
+    // the one an edit changes, should two ever exist
+    .orderBy(asc(policies.id))
     .limit(1);
 
   return result.length > 0 ? result[0] : undefined;

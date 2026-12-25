@@ -9,13 +9,15 @@ import { SplitBar } from "../SplitBar";
 import { Icon, type IconName } from "../icons";
 import { readableError } from "../useConfirmed";
 import { formatAud } from "../money";
-import { fmtDate, fmtDay, fmtTime } from "../home/homeData";
+import { useArtistZone } from "../home/useArtistZone";
+import { fmtDate, fmtDay, fmtTime } from "../home/zoneTime";
 import { openSitting } from "../sitting";
 import {
   bookingFeeWords,
   byDay,
   paymentById,
   planFeeLine,
+  type DisputeView,
   type PaymentView,
   type PayoutLink,
 } from "./moneyData";
@@ -48,15 +50,14 @@ export function PaymentRow({
   p: PaymentView;
   onOpen: (p: PaymentView) => void;
 }) {
+  const shown = formatAud(p.dispute ? p.dispute.cents : p.netCents);
   return (
     <Row
       lead={<AvatarOrb name={p.name} size={40} />}
       title={p.name}
       sub={p.what}
-      trail={
-        <Amount text={formatAud(p.netCents)} tone={p.tone} sub={p.state} />
-      }
-      label={`${p.name}, ${p.what}, ${formatAud(p.netCents)} to you, ${p.state}`}
+      trail={<Amount text={shown} tone={p.tone} sub={p.state} />}
+      label={`${p.name}, ${p.what}, ${p.dispute ? shown : `${shown} to you`}, ${p.state}`}
       onClick={() => onOpen(p)}
     />
   );
@@ -72,9 +73,10 @@ export function PaymentList({
   now: number;
   onOpen: (p: PaymentView) => void;
 }) {
+  const { zone } = useArtistZone();
   return (
     <div className="tf-money-list">
-      {byDay(payments, now).map(g => (
+      {byDay(payments, now, zone).map(g => (
         <div key={g.key} className="tf-money-daygroup">
           <p className="tf-money-day">{g.label}</p>
           {g.payments.map(p => (
@@ -161,9 +163,9 @@ export function PaymentSheet({
 }: {
   payment: PaymentView | null;
   onClose: () => void;
-  /** The payments loaded on the screen: a refund's first payment is found among them. */
+  /** The payments loaded on the screen: the first payment of a refund or a dispute is found among them. */
   payments?: readonly PaymentView[];
-  /** Show another payment in this sheet (a refund's first payment). */
+  /** Show another payment in this sheet (the first payment of a refund or a dispute). */
   onOpenPayment?: (p: PaymentView) => void;
 }) {
   const original =
@@ -177,7 +179,18 @@ export function PaymentSheet({
       title={payment?.name ?? "Payment"}
       className="tf-sheet--money"
     >
-      {payment ? (
+      {payment?.dispute ? (
+        <DisputeBody
+          key={payment.id}
+          p={payment}
+          dispute={payment.dispute}
+          onSeeFirst={
+            original && onOpenPayment
+              ? () => onOpenPayment(original)
+              : undefined
+          }
+        />
+      ) : payment ? (
         <PaymentBody
           key={payment.id}
           p={payment}
@@ -200,6 +213,7 @@ export function PaymentSheet({
  * backfill) keeps its usual status line and gains no card, as no date may ever come for it.
  */
 export function PayoutLine({ link }: { link: PayoutLink }) {
+  const { zone } = useArtistZone();
   return (
     <Card className="tf-money-card" aria-label="Payout to your bank">
       <Row
@@ -208,7 +222,7 @@ export function PayoutLine({ link }: { link: PayoutLink }) {
             <Icon name="wallet" size={20} />
           </span>
         }
-        title={`${link.paid ? "Paid out" : "Lands"} ${fmtDate(link.arrival)}`}
+        title={`${link.paid ? "Paid out" : "Lands"} ${fmtDate(link.arrival, zone)}`}
         sub={
           link.paid
             ? "Stripe paid it into your bank"
@@ -216,6 +230,102 @@ export function PayoutLine({ link }: { link: PayoutLink }) {
         }
       />
     </Card>
+  );
+}
+
+/** What each stage of a dispute means for the artist's money: the line over the figure, and the note. */
+function disputeWords(p: PaymentView, d: DisputeView): [string, string] {
+  const who = p.first.charAt(0).toUpperCase() + p.first.slice(1);
+  switch (d.state) {
+    case "held":
+      return [
+        "Held while the bank decides",
+        `${who} asked their bank for this money back. Nothing has been taken from you. If the bank sides with you, you keep your share. If it sides with ${p.first}, your share is taken back from your Stripe balance.`,
+      ];
+    case "won":
+      return [
+        "Nothing was taken from you",
+        "The dispute is closed and you keep the money from this payment.",
+      ];
+    case "lost":
+      return [
+        "Nothing was taken from you",
+        `The bank sided with ${p.first}. Nothing was taken from you for it.`,
+      ];
+    case "taking":
+      return [
+        "Being taken back",
+        `The bank sided with ${p.first}. Your share is still to be taken from your Stripe balance. If the balance is too low, it is taken when there is enough.`,
+      ];
+    case "taken":
+      return [
+        "Taken back",
+        `The bank sided with ${p.first}, so your share was taken back from your Stripe balance.`,
+      ];
+    case "returning":
+      return [
+        "Being returned to you",
+        "The dispute was won in the end. The money that was taken back is on its way to your Stripe balance.",
+      ];
+  }
+}
+
+/** A disputed payment: where the dispute stands and what it means for the artist's money. */
+function DisputeBody({
+  p,
+  dispute,
+  onSeeFirst,
+}: {
+  p: PaymentView;
+  dispute: DisputeView;
+  /** Opens the payment that was disputed, when it is loaded. */
+  onSeeFirst?: () => void;
+}) {
+  const { zone } = useArtistZone();
+  const [over, note] = disputeWords(p, dispute);
+  const quiet = dispute.state === "won" || dispute.state === "lost";
+  return (
+    <div className="tf-money-pay">
+      <div className="tf-money-pay-head">
+        <p className="tf-sub">
+          {p.what} · {fmtDate(p.at, zone)}, {fmtTime(p.at, zone)}
+        </p>
+        <p className="tf-over">{over}</p>
+        {quiet ? null : (
+          <Figure small as="p">
+            <Money cents={dispute.cents} format={formatAud} />
+          </Figure>
+        )}
+        <p className="tf-money-pay-state">
+          <StatusDot tone={p.tone} />
+          {p.state}
+        </p>
+      </div>
+      <Card className="tf-money-pay-card">
+        {dispute.disputedCents || !quiet ? (
+          <div className="tf-money-pay-lines">
+            {dispute.disputedCents ? (
+              <KV
+                label="Amount disputed"
+                value={formatAud(dispute.disputedCents)}
+              />
+            ) : null}
+            {quiet ? null : (
+              <KV
+                label="Your share, after fees"
+                value={formatAud(Math.abs(dispute.cents))}
+              />
+            )}
+          </div>
+        ) : null}
+        <p className="tf-money-note">{note}</p>
+      </Card>
+      {onSeeFirst ? (
+        <Button block icon="card" onClick={onSeeFirst}>
+          See the payment
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -233,6 +343,7 @@ function PaymentBody({
   onSeeFirst?: () => void;
 }) {
   const now = Date.now();
+  const { zone } = useArtistZone();
   const [asking, setAsking] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const bar = useRef<SlideBarHandle>(null);
@@ -313,9 +424,9 @@ function PaymentBody({
     !!original &&
     original.sittingIds.length > 1;
   const minus = p.isRefund ? "" : "-";
-  const when = `${fmtDate(p.at)}, ${fmtTime(p.at)}`;
+  const when = `${fmtDate(p.at, zone)}, ${fmtTime(p.at, zone)}`;
   const stateText = p.isRefund
-    ? `Refunded to ${p.first} on ${fmtDate(p.at)}`
+    ? `Refunded to ${p.first} on ${fmtDate(p.at, zone)}`
     : p.offPlatform
       ? p.method === "cash"
         ? "Paid in cash, straight to you"
@@ -465,7 +576,9 @@ function PaymentBody({
       <div className="tf-money-pay-head">
         <p className="tf-sub">
           {p.what} ·{" "}
-          {fmtDay(p.at, now) === "Today" ? `Today, ${fmtTime(p.at)}` : when}
+          {fmtDay(p.at, now, zone) === "Today"
+            ? `Today, ${fmtTime(p.at, zone)}`
+            : when}
         </p>
         <p className="tf-over">
           {p.isRefund ? "Came off your payout" : "You received"}

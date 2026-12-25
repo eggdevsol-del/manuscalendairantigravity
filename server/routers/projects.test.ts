@@ -2,6 +2,9 @@
 import { describe, it, expect, vi } from "vitest";
 const read = vi.hoisted(() => vi.fn());
 const tables = vi.hoisted(() => ({ rows: null as null | Map<unknown, any[]> }));
+const settings = vi.hoisted(() => ({
+  row: null as null | { timeZone: string },
+}));
 vi.mock("../services/core", () => ({
   getDb: async () => ({
     query: {
@@ -12,7 +15,7 @@ vi.mock("../services/core", () => ({
           clientId: "client",
         }),
       },
-      artistSettings: { findFirst: async () => null },
+      artistSettings: { findFirst: async () => settings.row },
     },
     select: (fields?: Record<string, unknown>) => {
       read(fields);
@@ -186,6 +189,19 @@ describe("payment link tracking in the summary", () => {
     });
     // shown, never paid from: no token on the latest request
     expect(six.latestRequest).not.toHaveProperty("token");
+  });
+
+  it("says the artist's zone, for whoever is reading", async () => {
+    mount([]);
+    settings.row = { timeZone: "Australia/Perth" };
+    for (const who of ["artist", "client"])
+      expect(
+        (await as(who).summary({ conversationId: 1 })).artistTimeZone
+      ).toBe("Australia/Perth");
+    settings.row = null;
+    expect(
+      (await as("client").summary({ conversationId: 1 })).artistTimeZone
+    ).toBe("Australia/Brisbane");
   });
 
   it("gives the client the link exactly as before, with no tracking", async () => {

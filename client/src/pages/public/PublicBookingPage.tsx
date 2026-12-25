@@ -16,7 +16,7 @@ import { UserAvatar } from "@/components/ui/ssot/UserAvatar";
 import { GoogleLoginButton } from "@/components/auth/GoogleLoginButton";
 import { useGoogleAuthReady } from "@/lib/google-auth";
 
-// ── Constants (SSOT — same as BookingFormModal) ──────────────────────
+// ── Constants ────────────────────────────────────────────────────────
 
 const STYLE_OPTIONS = [
   "Traditional", "Neo-Traditional", "Realism", "Black & Grey",

@@ -88,6 +88,14 @@ const mocks = vi.hoisted(() => {
   };
   return mocks;
 });
+const policy = vi.hoisted(() => ({ row: undefined as any, log: vi.fn() }));
+vi.mock("../services/policyService", () => ({
+  getPolicyByType: async () => policy.row,
+}));
+vi.mock("../services/systemLogService", () => ({
+  sysLogger: { info: policy.log },
+  createLog: async () => {},
+}));
 vi.mock("../db", () => ({ getDb: async () => mocks.db() }));
 vi.mock("../services/core", () => ({
   // the request log has no database here, as in the other router tests
@@ -1438,5 +1446,138 @@ describe("a public photo upload", () => {
         code: "BAD_REQUEST",
       });
     expect(mocks.saveRequestImage).not.toHaveBeenCalled();
+  });
+});
+
+describe("the cancellation policy before a link is paid", () => {
+  const paymentRequest = (token: string) => ({
+    id: 9,
+    appointmentId: 3,
+    artistId: "artist-a",
+    clientId: "client-a",
+    amountCents: 5000,
+    status: "pending",
+    token,
+    expiresAt: "2099-01-01 00:00:00",
+  });
+  const sitting = {
+    id: 3,
+    artistId: "artist-a",
+    clientId: "client-a",
+    status: "confirmed",
+    startTime: "2027-01-10 00:00:00",
+    timeZone: "Australia/Sydney",
+    totalExpectedAmountCents: 20000,
+    totalPaidAmountCents: 5000,
+    remainingBalanceCents: 15000,
+  };
+  const lead = {
+    id: 42,
+    artistId: "artist-a",
+    clientId: "client-a",
+    depositAmount: 5000,
+    status: "deposit_requested",
+  };
+  beforeEach(() => {
+    policy.row = undefined;
+    policy.log.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("is sent with the deposit, the balance and the payment request, the standard one when none is written", async () => {
+    const { createBalanceToken } = await import("../services/depositToken");
+    const request = createPaymentRequestToken(9);
+    mocks.lead.mockResolvedValue(lead);
+    mocks.appointment.mockResolvedValue(sitting);
+    mocks.request.mockResolvedValue(paymentRequest(request));
+    const read = async () => [
+      await caller.getDepositInfo({ token: createDepositToken(42) }),
+      await caller.getBalanceInfo({
+        bookingId: 3,
+        token: createBalanceToken(3),
+      }),
+      await caller.getPaymentRequestInfo({ token: request }),
+    ];
+    for (const info of await read())
+      expect(info).toMatchObject({
+        cancellationPolicy: {
+          text: "Deposits are non-refundable.",
+          custom: false,
+        },
+      });
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    const own = await read();
+    for (const info of own)
+      expect(info).toMatchObject({
+        cancellationPolicy: { text: "A week's notice, please.", custom: true },
+      });
+    // the balance page names the sitting's own clock
+    expect(own[1]).toMatchObject({ sessionTimeZone: "Australia/Sydney" });
+  });
+
+  it("opens no checkout under words the artist has since changed", async () => {
+    const { createBalanceToken } = await import("../services/depositToken");
+    const request = createPaymentRequestToken(9);
+    const old = { policyShown: "Deposits are non-refundable." };
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    mocks.createSession.mockClear();
+    mocks.lead.mockResolvedValue(lead);
+    mocks.appointment.mockResolvedValue(sitting);
+    mocks.request.mockResolvedValue(paymentRequest(request));
+    await expect(
+      caller.createDepositCheckout({ token: createDepositToken(42), ...old })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("policy has just changed"),
+    });
+    await expect(
+      caller.createBalanceCheckout({
+        bookingId: 3,
+        balanceToken: createBalanceToken(3),
+        ...old,
+      })
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("policy has just changed"),
+    });
+    await expect(
+      caller.createPaymentRequestCheckout({ token: request, ...old })
+    ).resolves.toEqual({ error: "policy_changed" });
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(policy.log).not.toHaveBeenCalled();
+  });
+
+  it("keeps the words the client was shown once the checkout is made", async () => {
+    const request = createPaymentRequestToken(9);
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    mocks.request.mockResolvedValue(paymentRequest(request));
+    mocks.appointment.mockResolvedValue(sitting);
+    mocks.settings.mockResolvedValue({
+      subscriptionTier: "free",
+      businessName: "Test artist",
+      stripeConnectAccountId: "acct_1",
+    });
+    mocks.createSession.mockResolvedValue({
+      sessionId: "cs_new",
+      clientSecret: "secret",
+      url: null,
+    });
+    mocks.locked.mockImplementation(async table =>
+      table === schema.appointments ? [sitting] : [paymentRequest(request)]
+    );
+    expect(
+      await caller.createPaymentRequestCheckout({
+        token: request,
+        policyShown: "A week's notice, please.",
+      })
+    ).toMatchObject({ clientSecret: "secret" });
+    expect(policy.log).toHaveBeenCalledWith(
+      "payment:cancellation_policy",
+      expect.any(String),
+      expect.objectContaining({
+        route: "payment_request",
+        requestId: 9,
+        policy: "A week's notice, please.",
+      }),
+      "client-a"
+    );
   });
 });

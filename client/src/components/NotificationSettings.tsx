@@ -10,7 +10,6 @@ import {
   requestNotificationPermission,
   isSubscribed,
   setExternalUserId,
-  getSubscriptionId,
 } from "@/lib/onesignal";
 import { Bell, BellOff } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -47,10 +46,6 @@ export function NotificationSettings({ userId }: NotificationSettingsProps) {
       if (granted) {
         // Set external user ID for targeting
         await setExternalUserId(userId);
-
-        // Get subscription ID for verification
-        const subscriptionId = await getSubscriptionId();
-        console.log("[Notifications] Subscription ID:", subscriptionId);
 
         setSubscribed(true);
         toast.success("Push notifications enabled!");

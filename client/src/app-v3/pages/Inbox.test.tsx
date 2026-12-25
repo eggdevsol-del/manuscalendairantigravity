@@ -24,6 +24,9 @@ const m = vi.hoisted(() => ({
   searched: [] as string[],
   thread: "plain" as "plain" | "folded" | "slow" | "pages" | "absent",
   loadsAsked: 0,
+  zone: "Australia/Brisbane",
+  overviewZone: "",
+  next: null as null | Record<string, unknown>,
 }));
 
 vi.mock("@/_core/hooks/useAuth", () => ({
@@ -58,8 +61,21 @@ vi.mock("@/features/chat/useArtistReferral", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    artistSettings: {
+      get: {
+        useQuery: (_input?: unknown, options?: { enabled?: boolean }) => ({
+          data: options?.enabled === false ? undefined : { timeZone: m.zone },
+          isLoading: false,
+        }),
+      },
+    },
     dashboard: {
-      getArtistOverview: { useQuery: () => ({ data: undefined }) },
+      getArtistOverview: {
+        useQuery: (input: { timeZone: string }) => {
+          m.overviewZone = input.timeZone;
+          return { data: { nextAppointment: m.next } };
+        },
+      },
     },
     funnel: { getLeads: { useQuery: () => ({ data: undefined }) } },
     conversations: {
@@ -337,5 +353,46 @@ describe("the words kept between the list and a match", () => {
     await wait(500);
     expect(box().value).toBe("");
     expect(m.searched).toEqual([]);
+  });
+});
+
+describe("the next sitting on Messages", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2027, 0, 4));
+    // a new account: words kept from an earlier search are not theirs
+    m.user = { id: "artist-z", role: "artist" };
+    m.next = {
+      id: 9,
+      conversationId: 5,
+      title: "Koi",
+      client: { name: "Mia Hart" },
+      // 10 am on Saturday 9 January in Sydney
+      startTime: "2027-01-08T23:00:00.000Z",
+    };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    m.next = null;
+    m.zone = "Australia/Brisbane";
+  });
+  it.each([
+    ["Australia/Sydney", "10:00 am"],
+    ["Australia/Perth", "7:00 am"],
+    ["Pacific/Auckland", "12:00 pm"],
+  ])("is on the artist's saved clock in %s", (zone, time) => {
+    m.zone = zone;
+    const { hook, searchHook } = memoryLocation({ path: "/conversations" });
+    render(
+      <Router hook={hook} searchHook={searchHook}>
+        <Inbox />
+      </Router>
+    );
+    expect(m.overviewZone).toBe(zone);
+    expect(
+      screen.getByRole("button", {
+        name: `Next sitting: Mia Hart, Sat 9 Jan, ${time}`,
+      })
+    ).toBeTruthy();
   });
 });

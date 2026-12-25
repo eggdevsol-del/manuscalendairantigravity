@@ -42,6 +42,7 @@ import {
 } from "../../drizzle/schema";
 import { stripe } from "../services/stripe";
 import { readAllocations } from "../domain/refunds";
+import { isTakenBack, readDisputeMeta } from "../domain/disputes";
 import {
   previewArtistRefund,
   requestArtistRefund,
@@ -62,22 +63,8 @@ export const OFF_PLATFORM_METHODS = ["cash", "bank"];
  */
 export const isSupplyPurchaseSql = sql<number>`((${paymentLedger.transactionType} IN ('store_order', 'refund') AND EXISTS (SELECT 1 FROM ${supplierOrders} WHERE ${supplierOrders.artistId} = ${paymentLedger.artistId} AND ${paymentLedger.stripePaymentId} IN (${supplierOrders.stripePaymentIntentId}, ${supplierOrders.stripeCheckoutSessionId}))) OR (${paymentLedger.transactionType} = 'store_order' AND COALESCE(${paymentLedger.metadata}, '') LIKE ${'%"supplierOrderId"%'}))`;
 
-/**
- * Money a dispute took from the artist: only a lost dispute's closing row, which is written negative. The
- * opening row (positive, held) and a won close (zero) are not counted, so a lost dispute counts once and a
- * won one not at all.
- */
-export function disputesLostCents(
-  rows: readonly { transactionType: string; amountCents: number }[]
-): number {
-  return rows.reduce(
-    (sum, r) =>
-      r.transactionType === "dispute" && Number(r.amountCents) < 0
-        ? sum - Number(r.amountCents)
-        : sum,
-    0
-  );
-}
+/** Money a lost dispute took back from the artist: isTakenBack (domain/disputes) in SQL. */
+const takenBackSql = sql`${paymentLedger.transactionType} = 'dispute' AND ${paymentLedger.amountCents} < 0 AND COALESCE(${paymentLedger.payoutStatus}, '') <> 'held'`;
 
 /**
  * The ledger rows that are this artist's takings through Tattoi: their own rows, not cash or a bank
@@ -143,7 +130,47 @@ type LedgerEntryRow = {
 export type LedgerLinks = {
   originalLedgerId?: number | null;
   bookingIds?: number[];
+  /** On a dispute's opening row: a later row says how it ended. */
+  disputeClosed?: boolean;
 };
+
+/**
+ * Where a dispute stands, from its ledger row:
+ *   held       open: the artist's share waits on the bank, nothing is received or taken
+ *   closed     the opening row of a dispute that has ended (its closing row says how): not listed
+ *   won        the artist keeps the money, or has it back (also an enquiry the bank closed)
+ *   lost       lost, with nothing taken from the artist
+ *   taking     lost, and the artist's share is still to be taken back
+ *   taken      lost, and the artist's share was taken back
+ *   returning  won in the end, and what was taken is on its way back
+ */
+export type DisputeState =
+  | "held"
+  | "closed"
+  | "won"
+  | "lost"
+  | "taking"
+  | "taken"
+  | "returning";
+function disputeView(e: LedgerEntryRow, links: LedgerLinks) {
+  if (e.transactionType !== "dispute") return null;
+  const meta = readDisputeMeta(e.metadata);
+  const taken = isTakenBack(e);
+  let state: DisputeState;
+  if (meta ? !meta.outcome : e.amountCents > 0)
+    state = links.disputeClosed ? "closed" : "held";
+  else if (meta ? meta.outcome !== "lost" : e.amountCents === 0)
+    state = taken ? "returning" : "won";
+  else if (taken) state = "taken";
+  else
+    state = meta?.recovery === "due" && e.amountCents < 0 ? "taking" : "lost";
+  return {
+    state,
+    // the artist's share; a dispute lost before the artist bore it took nothing
+    cents: state === "lost" || state === "won" ? 0 : Math.abs(e.amountCents),
+    disputedCents: meta?.disputedCents ?? null,
+  };
+}
 
 /** The ledger's metadata column as an object; anything that is not a JSON object reads as null. */
 function readMetadata(
@@ -187,7 +214,12 @@ export function ledgerEntryView(e: LedgerEntryRow, links: LedgerLinks = {}) {
     amountCents: e.amountCents,
     platformFeeCents: e.platformFeeCents,
     artistFeeCents: e.artistFeeCents,
-    netCents: e.amountCents - e.artistFeeCents,
+    // what the row changes for the artist: a dispute changes nothing until money is taken back, so the
+    // list adds up to earningsBreakdown's net
+    netCents:
+      e.transactionType === "dispute" && !isTakenBack(e)
+        ? 0
+        : e.amountCents - e.artistFeeCents,
     payoutStatus: e.payoutStatus,
     paymentMethod: e.paymentMethod,
     createdAt: e.createdAt,
@@ -210,9 +242,15 @@ export function ledgerEntryView(e: LedgerEntryRow, links: LedgerLinks = {}) {
     sittingRefunds,
     clientId: e.clientId ?? null,
     tier: e.tier ?? null,
-    metadata: readMetadata(e.metadata),
-    // a refund's original payment (the row with the same Stripe payment), when it is on the ledger
-    originalLedgerId: links.originalLedgerId ?? null,
+    // a dispute's holds why Stripe refused a recovery, which is Tattoi's business
+    metadata: e.transactionType === "dispute" ? null : readMetadata(e.metadata),
+    // the payment a refund gave back or a dispute is about, when it is on the ledger
+    originalLedgerId:
+      links.originalLedgerId ??
+      (e.transactionType === "dispute"
+        ? (readDisputeMeta(e.metadata)?.originalLedgerId ?? null)
+        : null),
+    dispute: disputeView(e, links),
     // the Stripe payout this card payment went out in (payoutReconcile.ts), exact or not at all:
     // arrival is Stripe's bank date at midnight UTC; paidAt is set once Stripe paid the payout
     stripePayoutId: e.stripePayoutId ?? null,
@@ -230,9 +268,10 @@ const REFUNDABLE_TYPES = [
 ] as const;
 
 /**
- * Links each row of a page to the rows it belongs with, in two small queries: a refund to the
+ * Links each row of a page to the rows it belongs with, in small queries: a refund to the
  * payment it gave back (the refund row shares stripePaymentId with it), and a plan deposit, stored
- * without a sitting, to the sittings its plan made (sessionPlans.stripeSessionId is the payment).
+ * without a sitting, to the sittings its plan made (sessionPlans.stripeSessionId is the payment). Only
+ * when the page holds an opened dispute, a third query says whether it has closed.
  */
 export async function ledgerLinks(
   db: Db,
@@ -259,7 +298,13 @@ export async function ledgerLinks(
         .map(r => r.stripePaymentId as string)
     ),
   ];
-  const [originals, paidPlans] = await Promise.all([
+  const openDisputes = rows.filter(
+    r =>
+      r.transactionType === "dispute" &&
+      r.stripePaymentId &&
+      !readDisputeMeta(r.metadata)?.outcome
+  );
+  const [originals, paidPlans, disputeRows] = await Promise.all([
     refunded.length
       ? db
           .select({
@@ -289,7 +334,32 @@ export async function ledgerLinks(
             )
           )
       : Promise.resolve([] as { id: number; stripeSessionId: string | null }[]),
+    openDisputes.length
+      ? db
+          .select({ metadata: paymentLedger.metadata })
+          .from(paymentLedger)
+          .where(
+            and(
+              eq(paymentLedger.artistId, artistId),
+              eq(paymentLedger.transactionType, "dispute"),
+              inArray(paymentLedger.stripePaymentId, [
+                ...new Set(openDisputes.map(r => r.stripePaymentId as string)),
+              ])
+            )
+          )
+      : Promise.resolve([] as { metadata: string | null }[]),
   ]);
+  const closedDisputes = new Set(
+    disputeRows
+      .map(r => readDisputeMeta(r.metadata))
+      .filter(meta => meta?.outcome)
+      .map(meta => meta!.disputeId)
+  );
+  for (const r of openDisputes) {
+    const meta = readDisputeMeta(r.metadata);
+    if (meta && !meta.outcome && closedDisputes.has(meta.disputeId))
+      links.set(r.id, { disputeClosed: true });
+  }
   const planItems = paidPlans.length
     ? await db
         .select({
@@ -510,6 +580,7 @@ export const payoutsRouter = router({
             THEN ${paymentLedger.amountCents} - ${paymentLedger.artistFeeCents}
             WHEN ${paymentLedger.transactionType} = 'refund'
             THEN ${paymentLedger.amountCents} - ${paymentLedger.artistFeeCents}
+            WHEN ${takenBackSql} THEN ${paymentLedger.amountCents}
             ELSE 0 END
           ), 0)`,
         })
@@ -635,17 +706,13 @@ export const payoutsRouter = router({
               amountCents: paymentLedger.amountCents,
               artistFeeCents: paymentLedger.artistFeeCents,
               platformFeeCents: paymentLedger.platformFeeCents,
+              payoutStatus: paymentLedger.payoutStatus,
             })
             .from(paymentLedger)
             .where(and(...conditions))
         : [];
       const result = days
-        ? [
-            {
-              ...sumLedgerEarnings(ledgerRows),
-              disputesCents: disputesLostCents(ledgerRows),
-            },
-          ]
+        ? [sumLedgerEarnings(ledgerRows)]
         : await db
             .select({
               grossCents: sql<number>`COALESCE(SUM(
@@ -664,9 +731,8 @@ export const payoutsRouter = router({
             CASE WHEN ${paymentLedger.transactionType} = 'refund'
             THEN ABS(${paymentLedger.amountCents}) ELSE 0 END
           ), 0)`,
-              // as disputesLostCents: only a lost dispute's (negative) closing row
               disputesCents: sql<number>`COALESCE(SUM(
-            CASE WHEN ${paymentLedger.transactionType} = 'dispute' AND ${paymentLedger.amountCents} < 0
+            CASE WHEN ${takenBackSql}
             THEN ABS(${paymentLedger.amountCents}) ELSE 0 END
           ), 0)`,
               transactionCount: sql<number>`COUNT(
@@ -684,8 +750,9 @@ export const payoutsRouter = router({
       const refundsCents = Number(row?.refundsCents || 0);
       const disputesCents = Number(row?.disputesCents || 0);
 
-      // Net = gross - artist fees - refunds
-      const netCents = grossCents - artistFeeCents - refundsCents;
+      // Net = gross - artist fees - refunds - lost disputes taken back: the netCents of the payments list
+      const netCents =
+        grossCents - artistFeeCents - refundsCents - disputesCents;
 
       const daily = days
         ? dailyEarnings(

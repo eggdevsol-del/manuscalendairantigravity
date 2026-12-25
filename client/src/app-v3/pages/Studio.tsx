@@ -10,6 +10,8 @@ import {
   instant,
   money,
 } from "@/features/workspace/bookingPresentation";
+import { dayStart } from "../flow/home/zoneTime";
+import { useArtistZone } from "../flow/home/useArtistZone";
 import { SubscriptionCheckoutSheet } from "./SubscriptionCheckout";
 import { isNativeApp } from "@/lib/platform";
 import {
@@ -24,6 +26,14 @@ import {
   Status,
   Tabs,
 } from "../design/primitives";
+
+/** "14 Dec" on the given clock. */
+const dayMonth = (date: Date, timeZone: string) =>
+  date.toLocaleDateString("en-AU", {
+    day: "numeric",
+    month: "short",
+    timeZone,
+  });
 
 export default function Studio() {
   const search = useSearch();
@@ -67,18 +77,18 @@ function StudioWorkspace() {
     name: string;
   } | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
+  // the week and its times are on your saved clock, whatever device this is
+  const { zone, ready } = useArtistZone();
   const dates = useMemo(() => {
-    const startDate = new Date();
-    startDate.setHours(0, 0, 0, 0);
-    startDate.setDate(startDate.getDate() + week * 7);
-    const endDate = new Date(startDate);
-    endDate.setDate(endDate.getDate() + 7);
-    endDate.setMilliseconds(-1);
-    return { startDate, endDate };
-  }, [week]);
+    const now = Date.now();
+    return {
+      startDate: new Date(dayStart(now, zone, week * 7)),
+      endDate: new Date(+dayStart(now, zone, week * 7 + 7) - 1),
+    };
+  }, [week, zone]);
   const calendar = trpc.appointments.getStudioCalendar.useQuery(
     { studioId: current?.id || "", ...dates },
-    { enabled: !!current }
+    { enabled: !!current && ready }
   );
   const offer = trpc.billing.studioOffer.useQuery(undefined, {
     enabled: !native,
@@ -253,7 +263,7 @@ function StudioWorkspace() {
               />
               <div className="v3-stack">
                 <Section
-                  title={`${dates.startDate.toLocaleDateString("en-AU", { day: "numeric", month: "short" })} – ${dates.endDate.toLocaleDateString("en-AU", { day: "numeric", month: "short" })}`}
+                  title={`${dayMonth(dates.startDate, zone)} – ${dayMonth(dates.endDate, zone)}`}
                 >
                   {!calendar.isLoading &&
                     !calendar.error &&
@@ -269,7 +279,7 @@ function StudioWorkspace() {
                     <SittingCard
                       key={a.id}
                       title={a.title || a.serviceName || "Tattoo session"}
-                      detail={`${bookingDate(a.startTime, Intl.DateTimeFormat().resolvedOptions().timeZone)} · ${team.data?.find(m => m.user.id === a.artistId)?.user.name || "Artist"} · ${a.clientName || "Client"}`}
+                      detail={`${bookingDate(a.startTime, zone)} · ${team.data?.find(m => m.user.id === a.artistId)?.user.name || "Artist"} · ${a.clientName || "Client"}`}
                       expanded={selected === a.id}
                       onExpandedChange={open => setSelected(open ? a.id : null)}
                     >
@@ -301,11 +311,7 @@ function StudioWorkspace() {
                             <div>
                               <dt>Starts</dt>
                               <dd>
-                                {bookingDate(
-                                  appointment.startTime,
-                                  Intl.DateTimeFormat().resolvedOptions()
-                                    .timeZone
-                                )}
+                                {bookingDate(appointment.startTime, zone)}
                               </dd>
                             </div>
                             <div>

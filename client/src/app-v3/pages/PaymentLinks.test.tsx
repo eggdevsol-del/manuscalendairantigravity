@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   markSeen: vi.fn(async (_input: { token: string }) => ({ ok: true })),
   invalidateMine: vi.fn(async () => {}),
   deposit: null as Record<string, unknown> | null,
+  balance: null as Record<string, unknown> | null,
   claimDeposit: vi.fn(),
 }));
 
@@ -61,7 +62,7 @@ vi.mock("@/lib/trpc", () => ({
         state.createRequest(...a)
       ),
       getDepositInfo: h.query(() => state.deposit),
-      getBalanceInfo: h.query(() => null),
+      getBalanceInfo: h.query(() => state.balance),
       createDepositCheckout: h.mutation(),
       createBalanceCheckout: h.mutation(),
       confirmDeposit: h.mutation((...a) => state.claimDeposit(...a)),
@@ -111,6 +112,7 @@ beforeEach(() => {
   state.request = request();
   state.createRequest = vi.fn();
   state.deposit = null;
+  state.balance = null;
   state.claimDeposit = vi.fn(async () => ({ success: true }));
 });
 
@@ -364,5 +366,92 @@ describe("/deposit/:token", () => {
     expect(
       screen.getByText(/This report does not mark it paid/)
     ).toBeInTheDocument();
+  });
+});
+
+describe("the cancellation policy on a payment link", () => {
+  const cancellationPolicy = { text: "A week's notice, please.", custom: true };
+  const box = () => screen.getByRole("region", { name: "Cancellation policy" });
+  const link = {
+    artistName: "Fine Line Rooms",
+    selectedDate: "2027-01-10T13:30:00.000Z",
+    clientTotalCents: 10500,
+    platformFeeCents: 500,
+    paymentMethods: { stripe: true, paypal: false, bank: false, cash: false },
+  };
+
+  it.each([
+    [
+      "a payment request",
+      () => {
+        state.request = request({ cancellationPolicy });
+        return <PaymentRequestPage />;
+      },
+    ],
+    [
+      "a deposit",
+      () => {
+        state.deposit = {
+          ...link,
+          depositAmount: 10000,
+          status: "deposit_requested",
+          cancellationPolicy,
+        };
+        return <PaymentLinkPage kind="deposit" token="dep_x" />;
+      },
+    ],
+    [
+      "a balance",
+      () => {
+        state.balance = {
+          ...link,
+          remainingBalanceCents: 10000,
+          status: "deposit_paid",
+          sessionTimeZone: "Australia/Sydney",
+          cancellationPolicy,
+        };
+        return <PaymentLinkPage kind="balance" token="bal_x" bookingId={3} />;
+      },
+    ],
+  ])("is shown before %s is paid, with the consumer law line", (_what, ui) => {
+    at("/pay/pr_x", ui());
+    expect(box()).toHaveTextContent("A week's notice, please.");
+    expect(box()).toHaveTextContent(
+      "Your rights under consumer law still apply."
+    );
+    expect(document.body).not.toHaveTextContent(/booking terms/i);
+  });
+
+  it("says when the policy changed under a payment request", async () => {
+    state.request = request({ cancellationPolicy });
+    state.createRequest = vi.fn(async () => ({ error: "policy_changed" }));
+    at("/pay/pr_x", <PaymentRequestPage />);
+    fireEvent.keyDown(screen.getByRole("button", { name: /Press Enter/ }), {
+      key: "Enter",
+    });
+    await flush();
+    expect(state.createRequest).toHaveBeenCalledWith({
+      token: "pr_x",
+      policyShown: "A week's notice, please.",
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The cancellation policy has just changed."
+    );
+    expect(screen.queryByTestId("stripe")).toBeNull();
+  });
+
+  it("reads a balance's day on the sitting's own clock", () => {
+    // half past midnight on Monday 11 January in Sydney, still Sunday in Brisbane
+    state.balance = {
+      ...link,
+      remainingBalanceCents: 10000,
+      status: "deposit_paid",
+      sessionTimeZone: "Australia/Sydney",
+    };
+    at(
+      "/balance/3",
+      <PaymentLinkPage kind="balance" token="bal_x" bookingId={3} />
+    );
+    expect(screen.getByText(/the balance for Mon 11 Jan/)).toBeInTheDocument();
   });
 });

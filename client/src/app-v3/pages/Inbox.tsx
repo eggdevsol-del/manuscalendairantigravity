@@ -19,10 +19,11 @@ import {
   StatusChip,
   TopBar,
 } from "../flow";
+import { useArtistZone } from "../flow/home/useArtistZone";
 import { openSitting } from "../flow/sitting";
 import {
   SEARCH_DEBOUNCE_MS,
-  dayTime,
+  artistTime,
   listFigure,
   listTime,
   messageFromSearch,
@@ -175,9 +176,11 @@ export default function Inbox() {
   const isArtist = user?.role === "artist" || user?.role === "admin";
   const side = isArtist ? "artist" : "client";
   const query = useConversations();
+  // the next sitting is on the artist's saved clock, whatever device this is
+  const { zone, ready } = useArtistZone({ enabled: isArtist });
   const day = trpc.dashboard.getArtistOverview.useQuery(
-    { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
-    { enabled: isArtist }
+    { timeZone: zone },
+    { enabled: isArtist && ready }
   );
   const next = day.data?.nextAppointment;
   const requests = useInboxRequests();
@@ -371,7 +374,7 @@ export default function Inbox() {
               startsAt: next.startTime as unknown as string,
             })
           }
-          aria-label={`Next sitting: ${next.client?.name || next.title}, ${dayTime(nextStart, now)}`}
+          aria-label={`Next sitting: ${next.client?.name || next.title}, ${artistTime(nextStart, now, zone)}`}
         >
           <span className="tf-msgs-next-icon" aria-hidden="true">
             <Icon name="calendar" size={20} />
@@ -379,7 +382,7 @@ export default function Inbox() {
           <span className="tf-grow">
             <span className="tf-over">Next sitting</span>
             <b className="tf-clip">{next.client?.name || next.title}</b>
-            <small>{dayTime(nextStart, now)}</small>
+            <small>{artistTime(nextStart, now, zone)}</small>
           </span>
           <Icon name="forward" size={18} />
         </Card>
@@ -469,7 +472,7 @@ export default function Inbox() {
                     <span className="tf-msgs-sit">
                       <Icon name="calendar" size={14} />
                       <span className="tf-clip">
-                        {dayTime(nextStart!, now)}, next sitting
+                        {artistTime(nextStart!, now, zone)}, next sitting
                       </span>
                     </span>
                   ) : null}

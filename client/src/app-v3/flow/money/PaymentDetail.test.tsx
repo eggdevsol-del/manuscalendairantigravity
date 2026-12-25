@@ -30,7 +30,7 @@ vi.mock("../sitting", () => ({
   openSitting: (ref: unknown) => m.opened.push(ref),
 }));
 
-import { PaymentSheet } from "./Payments";
+import { PaymentRow, PaymentSheet } from "./Payments";
 import { readPayments, type LedgerEntry, type PaymentView } from "./moneyData";
 
 const entry = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
@@ -76,16 +76,20 @@ beforeEach(() => {
 
 describe("Payment detail sheet", () => {
   it("opens a refund's first payment in the same sheet", () => {
-    const payments = readPayments([
-      entry(),
-      entry({
-        id: 501,
-        type: "refund",
-        amountCents: -60000,
-        createdAt: "2026-12-17 04:00:00",
-        originalLedgerId: 500,
-      }),
-    ]);
+    const payments = readPayments(
+      [
+        entry(),
+        entry({
+          id: 501,
+          type: "refund",
+          amountCents: -60000,
+          createdAt: "2026-12-17 04:00:00",
+          originalLedgerId: 500,
+        }),
+      ],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     render(
       <Screen payments={payments} first={payments.find(p => p.isRefund)!} />
     );
@@ -96,14 +100,18 @@ describe("Payment detail sheet", () => {
   });
 
   it("keeps the plain words when the first payment is not loaded", () => {
-    const payments = readPayments([
-      entry({
-        id: 501,
-        type: "refund",
-        amountCents: -60000,
-        originalLedgerId: 400,
-      }),
-    ]);
+    const payments = readPayments(
+      [
+        entry({
+          id: 501,
+          type: "refund",
+          amountCents: -60000,
+          originalLedgerId: 400,
+        }),
+      ],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     render(<Screen payments={payments} first={payments[0]} />);
     expect(
       screen.queryByRole("button", { name: "See the first payment" })
@@ -114,7 +122,7 @@ describe("Payment detail sheet", () => {
   });
 
   it("opens the sitting a payment was for", () => {
-    const payments = readPayments([entry()]);
+    const payments = readPayments([entry()], Date.now(), "Australia/Brisbane");
     render(<Screen payments={payments} first={payments[0]} />);
     fireEvent.click(
       screen.getByRole("button", { name: "What it was for: open the sitting" })
@@ -124,9 +132,11 @@ describe("Payment detail sheet", () => {
   });
 
   it("lists each sitting a plan deposit paid for", () => {
-    const payments = readPayments([
-      entry({ bookingId: null, bookingIds: [41, 42, 43] }),
-    ]);
+    const payments = readPayments(
+      [entry({ bookingId: null, bookingIds: [41, 42, 43] })],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     render(<Screen payments={payments} first={payments[0]} />);
     expect(screen.getByText("What it was for: paid together")).toBeTruthy();
     fireEvent.click(
@@ -138,10 +148,48 @@ describe("Payment detail sheet", () => {
   });
 
   it("says nothing about a sitting for a shop order", () => {
-    const payments = readPayments([
-      entry({ type: "store_order", bookingId: null, bookingIds: [] }),
-    ]);
+    const payments = readPayments(
+      [entry({ type: "store_order", bookingId: null, bookingIds: [] })],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     render(<Screen payments={payments} first={payments[0]} />);
     expect(screen.queryByText(/What it was for/)).toBeNull();
+  });
+
+  it("never says a disputed payment was received, and opens the payment it is about", () => {
+    const dispute = (state: string, amountCents: number) =>
+      entry({
+        id: 502,
+        type: "dispute",
+        amountCents,
+        platformFeeCents: 0,
+        artistFeeCents: 0,
+        netCents: state === "taken" ? amountCents : 0,
+        originalLedgerId: 500,
+        dispute: { state, cents: 58800, disputedCents: 62040 },
+      });
+    for (const [state, amount, words, shown] of [
+      ["held", 58800, "Held while the bank decides", "A$588.00"],
+      ["taken", -58800, "Taken back", "-A$588.00"],
+    ] as const) {
+      const payments = readPayments(
+        [entry(), dispute(state, amount)],
+        Date.now(),
+        "Australia/Brisbane"
+      );
+      const p = payments.find(x => x.dispute)!;
+      const row = render(<PaymentRow p={p} onOpen={() => {}} />);
+      expect(row.container.textContent).toContain(shown);
+      expect(row.container.innerHTML).not.toMatch(/to you|received/i);
+      row.unmount();
+      const view = render(<Screen payments={payments} first={p} />);
+      expect(screen.getAllByText(words).length).toBeGreaterThan(0);
+      expect(screen.queryByText("You received")).toBeNull();
+      expect(screen.getByText("A$620.40")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "See the payment" }));
+      expect(screen.getByTestId("shown").textContent).toBe("Deposit");
+      view.unmount();
+    }
   });
 });

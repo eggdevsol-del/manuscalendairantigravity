@@ -1,143 +1,153 @@
+import { createHash } from "node:crypto";
 import { ENV } from "./env";
 
-const ONESIGNAL_APP_ID = ENV.oneSignalAppId;
-const ONESIGNAL_API_KEY = ENV.oneSignalApiKey;
-const ONESIGNAL_API_URL = "https://onesignal.com/api/v1/notifications";
+const ONESIGNAL_API = "https://api.onesignal.com";
+const TIMEOUT_MS = 8000;
+/**
+ * The subscriptions that belong to the store apps. A browser may also be known to OneSignal, but
+ * browsers get their alerts from web push (services/pushService), so they are never sent to here.
+ */
+const APP_TYPES = new Set([
+  "iOSPush",
+  "AndroidPush",
+  "HuaweiPush",
+  "FireOSPush",
+]);
 
-interface PushNotificationOptions {
-  userIds: string[];
+export interface AppPushOptions {
+  userId: string;
   title: string;
   message: string;
-  url?: string;
-  data?: Record<string, any>;
+  /** The page to open when the alert is tapped, as a path in the app. */
+  path?: string;
+  data?: Record<string, unknown>;
+  /** The same key never sends the same alert twice, however often the send is retried. */
+  dedupeKey?: string;
 }
 
 /**
- * Send push notification to specific users via OneSignal
- * @param options Notification options including user IDs, title, and message
- * @returns Success status
+ * off: OneSignal is not set up here. none: the person has no app with alerts on. failed: OneSignal
+ * could not be reached or refused. sent: accepted for this many devices.
  */
-export async function sendPushNotification(
-  options: PushNotificationOptions
-): Promise<boolean> {
-  if (!ONESIGNAL_APP_ID || !ONESIGNAL_API_KEY) {
-    console.warn("[PushNotification] OneSignal credentials not configured");
-    return false;
-  }
+export interface AppPushResult {
+  status: "sent" | "none" | "failed" | "off";
+  devices: number;
+  error?: string;
+}
 
-  if (!options.userIds || options.userIds.length === 0) {
-    console.warn("[PushNotification] No user IDs provided");
-    return false;
-  }
+/**
+ * A steady UUID for a key: OneSignal answers a repeated one without sending again. It is hashed from
+ * the key but marked version 4, the kind OneSignal is known to take.
+ */
+export function idempotencyUuid(key: string): string {
+  const hex = createHash("sha256").update(key).digest("hex");
+  const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `4${hex.slice(13, 16)}`,
+    `${variant}${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+function headers(apiKey: string): Record<string, string> {
+  return {
+    "Content-Type": "application/json",
+    // keys made since late 2024 use the Key scheme; the older ones still use Basic
+    Authorization: `${apiKey.startsWith("os_v2_") ? "Key" : "Basic"} ${apiKey}`,
+  };
+}
+
+function failed(error: string): AppPushResult {
+  // never the response body: it can carry subscription ids
+  console.error(`[PushNotification] App alert not sent: ${error}`);
+  return { status: "failed", devices: 0, error };
+}
+
+/** The person's own store-app devices with alerts on, each once. */
+async function appSubscriptionIds(
+  appId: string,
+  apiKey: string,
+  userId: string
+): Promise<string[] | { error: string }> {
+  const response = await fetch(
+    `${ONESIGNAL_API}/apps/${encodeURIComponent(appId)}/users/by/external_id/${encodeURIComponent(userId)}`,
+    { headers: headers(apiKey), signal: AbortSignal.timeout(TIMEOUT_MS) }
+  );
+  if (response.status === 404) return []; // never signed in on an app
+  if (!response.ok)
+    return { error: `device lookup answered ${response.status}` };
+  const user = (await response.json()) as {
+    subscriptions?: Array<{
+      id?: string;
+      type?: string;
+      token?: string;
+      enabled?: boolean;
+    }>;
+  };
+  // a reinstalled app can be listed twice with one push token: that is still one device
+  const byDevice = new Map<string, string>();
+  for (const sub of user.subscriptions ?? [])
+    if (sub.id && sub.enabled === true && APP_TYPES.has(sub.type ?? ""))
+      byDevice.set(sub.token || sub.id, sub.id);
+  return [...byDevice.values()];
+}
+
+/** Send one alert to a person's iPhone and Android apps through OneSignal. Never throws. */
+export async function sendAppPush(
+  options: AppPushOptions
+): Promise<AppPushResult> {
+  const appId = ENV.oneSignalAppId;
+  const apiKey = ENV.oneSignalApiKey;
+  if (!appId || !apiKey) return { status: "off", devices: 0 };
 
   try {
-    const payload = {
-      app_id: ONESIGNAL_APP_ID,
-      target_channel: "push",
-      include_aliases: {
-        external_id: options.userIds,
-      },
-      headings: { en: options.title },
-      contents: { en: options.message },
-      ...(options.url && { url: options.url }),
-      ...(options.data && { data: options.data }),
-    };
+    const ids = await appSubscriptionIds(appId, apiKey, options.userId);
+    if (!Array.isArray(ids)) return failed(ids.error);
+    if (!ids.length) return { status: "none", devices: 0 };
 
-    const response = await fetch(ONESIGNAL_API_URL, {
+    const response = await fetch(`${ONESIGNAL_API}/notifications?c=push`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Basic ${ONESIGNAL_API_KEY}`,
-      },
-      body: JSON.stringify(payload),
+      headers: headers(apiKey),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      body: JSON.stringify({
+        app_id: appId,
+        target_channel: "push",
+        include_subscription_ids: ids,
+        headings: { en: options.title },
+        contents: { en: options.message },
+        priority: 10,
+        // the page goes in data, not url: a url would open the phone's browser, not the app
+        data: {
+          ...options.data,
+          url: options.path || "/",
+          recipientUserId: options.userId,
+        },
+        ...(options.dedupeKey && {
+          idempotency_key: idempotencyUuid(
+            `${options.dedupeKey}:${options.userId}`
+          ),
+        }),
+      }),
     });
-
-    if (!response.ok) {
-      const error = await response.text();
-      console.error("[PushNotification] Failed to send notification:", error);
-      return false;
-    }
-
-    const result = await response.json();
-
-    // In OneSignal REST API, returning 200 OK with 0 recipients means the user ID was not found.
-    if (result.errors || result.recipients === 0) {
-      console.error(
-        "[PushNotification] Validation failed or 0 devices matched the User ID:",
-        JSON.stringify(result)
-      );
-      return false;
-    }
-
-    console.log(
-      "[PushNotification] Notification queued successfully by OneSignal:",
-      result
-    );
-    return true;
+    if (!response.ok) return failed(`send answered ${response.status}`);
+    const result = (await response.json()) as {
+      id?: string;
+      errors?: { invalid_player_ids?: string[] } | string[];
+    };
+    // 200 with an empty id means no device was still subscribed
+    if (!result.id) return { status: "none", devices: 0 };
+    const gone =
+      result.errors && !Array.isArray(result.errors)
+        ? (result.errors.invalid_player_ids?.length ?? 0)
+        : 0;
+    return { status: "sent", devices: Math.max(1, ids.length - gone) };
   } catch (error) {
-    console.error("[PushNotification] Error sending notification:", error);
-    return false;
+    return failed(
+      error instanceof Error && error.name === "TimeoutError"
+        ? "OneSignal did not answer in time"
+        : "OneSignal could not be reached"
+    );
   }
-}
-
-/**
- * Send notification about a new message
- */
-export async function notifyNewMessage(
-  recipientUserId: string,
-  senderName: string,
-  messagePreview: string,
-  conversationId: number
-): Promise<boolean> {
-  return sendPushNotification({
-    userIds: [recipientUserId],
-    title: `New message from ${senderName}`,
-    message: messagePreview.substring(0, 100),
-    url: `/chat/${conversationId}`,
-    data: {
-      type: "new_message",
-      conversationId,
-    },
-  });
-}
-
-/**
- * Send notification about appointment confirmation
- */
-export async function notifyAppointmentConfirmed(
-  recipientUserId: string,
-  clientName: string,
-  appointmentDate: string,
-  conversationId: number
-): Promise<boolean> {
-  return sendPushNotification({
-    userIds: [recipientUserId],
-    title: "Appointment Confirmed",
-    message: `${clientName} confirmed an appointment on ${appointmentDate}`,
-    url: `/calendar`,
-    data: {
-      type: "appointment_confirmed",
-      conversationId,
-    },
-  });
-}
-
-/**
- * Send notification about new consultation request
- */
-export async function notifyNewConsultation(
-  artistUserId: string,
-  clientName: string,
-  consultationId: number
-): Promise<boolean> {
-  return sendPushNotification({
-    userIds: [artistUserId],
-    title: "New Consultation Request",
-    message: `${clientName} has requested a consultation`,
-    url: `/conversations`,
-    data: {
-      type: "new_consultation",
-      consultationId,
-    },
-  });
 }

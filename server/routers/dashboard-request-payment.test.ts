@@ -366,7 +366,7 @@ describe("requestPayment's push", () => {
     await caller().requestPayment({ appointmentId: 1, amountCents: 150000 });
     const push = m.writes.find(w => w.table === schema.notificationOutbox);
     expect(JSON.parse(push!.value.payloadJson).body).toBe(
-      "A$1500.00 due for your sitting with Artist"
+      "Pay A$1,551.00, including the A$51.00 booking fee, for your sitting with Artist"
     );
     expect(inserted()[0].value).toMatchObject({ sendCount: 1 });
     expect(inserted()[0].value.lastSentAt).toMatch(
@@ -549,7 +549,7 @@ describe("resendPaymentRequest", () => {
     const payload = JSON.parse(pushes()[0].value.payloadJson);
     expect(payload).toMatchObject({
       targetUserId: "client",
-      body: "A$1500.00 due for your sitting with Artist",
+      body: "Pay A$1,551.00, including the A$51.00 booking fee, for your sitting with Artist",
       url: result.paymentUrl,
     });
   });

@@ -8,6 +8,9 @@ const m = vi.hoisted(() => ({
   answers: {} as Record<string, Answer>,
   native: false,
   monday: 0,
+  /** How far back the finished sittings still owing were asked for. */
+  before: null as Date | null,
+  zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   practice: null as null | { simulate: () => void },
   // payment history: the pages read so far, whether more are left, and what was asked for
   pages: [] as { entries: unknown[]; nextCursor: string | null }[],
@@ -49,13 +52,20 @@ vi.mock("@/lib/trpc", () => {
   });
   return {
     trpc: {
+      artistSettings: {
+        get: {
+          useQuery: () => ({ data: { timeZone: m.zone }, isLoading: false }),
+        },
+      },
       appointments: {
         // the past range is the second call: finished sittings still owing
         getArtistCalendar: {
-          useQuery: (input: { startDate: Date }) =>
-            answer(
-              input.startDate.getTime() < m.monday ? "before" : "calendar"
-            ),
+          useQuery: (input: { startDate: Date }) => {
+            if (input.startDate.getTime() >= m.monday)
+              return answer("calendar");
+            m.before = input.startDate;
+            return answer("before");
+          },
         },
       },
       payouts: {
@@ -122,12 +132,13 @@ vi.mock("@/lib/trpc", () => {
 
 import { resetToasts } from "../Toast";
 import { resetHeld } from "../useConfirmed";
+import { owedSince } from "../home/homeData";
 import { mondayOf } from "./moneyData";
 import { MoneyScreen } from "./MoneyScreen";
 
 // Thursday 17 December 2026, 10 am
 const NOW = new Date(2026, 11, 17, 10).getTime();
-m.monday = mondayOf(NOW);
+m.monday = mondayOf(NOW, m.zone);
 const iso = (d: number, h: number) => new Date(2026, 11, d, h).toISOString();
 const sitting = (o: Record<string, unknown>) => ({
   status: "confirmed",
@@ -288,6 +299,30 @@ describe("Money screen facts", () => {
     expect(
       screen.getByRole("button", { name: /Ava Rossi, Balance, .*In hand/ })
     ).toBeTruthy();
+  });
+
+  it("writes the balance and the next payout in the bank's currency, and takings in Australian dollars", () => {
+    m.answers.payout = {
+      data: {
+        connected: true,
+        availableAmountCents: 34050,
+        pendingAmountCents: 0,
+        nextPayoutAmountCents: 34050,
+        nextPayoutArrivalDate: "2026-12-18T00:00:00.000Z",
+        currency: "nzd",
+      },
+    };
+    mount();
+    expect(document.body.textContent).toMatch(/NZ\$340/);
+    // "NZ$340" also ends in "$340": the Australian form must not appear at all
+    expect(document.body.textContent).not.toMatch(/A\$340/);
+    // what clients owe is still in Australian dollars
+    expect(shows("A$450")).toBe(true);
+  });
+
+  it("looks for money still owed over the same 180 days as Home", () => {
+    mount();
+    expect(m.before?.getTime()).toBe(owedSince(NOW, m.zone));
   });
 
   it("does not say Connect bank or show A$0 while the balance loads or Stripe fails", () => {

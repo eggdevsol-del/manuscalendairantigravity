@@ -1,4 +1,10 @@
-import { render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
@@ -129,6 +135,44 @@ describe("Settings: the deposit card", () => {
     mount("/settings");
     expect(screen.getByRole("slider", { name: "Deposit" })).toBeVisible();
     expect(scroll).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings: the cancellation policy", () => {
+  let scroll: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    mocks.user = { id: "qa-artist", role: "artist" };
+    mocks.queries = {
+      "artistSettings.get": {
+        data: { depositPercentage: 30, subscriptionTier: "pro" },
+      },
+      "billing.subscriptionStatus": { data: undefined, isLoading: true },
+      "policies.list": { data: [] },
+    };
+  });
+  const card = () =>
+    screen.getByRole("region", { name: "Cancellation policy" });
+
+  it("a link to show=policy opens at the card, once the deposit above it is drawn", async () => {
+    const view = mount("/settings?show=policy");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(scroll).not.toHaveBeenCalled();
+    mocks.queries["billing.subscriptionStatus"] = { data: { tier: "pro" } };
+    view.again();
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    expect(scroll.mock.contexts[0]).toBe(card());
+  });
+
+  it("has a chip that jumps to it", () => {
+    mocks.queries["billing.subscriptionStatus"] = { data: { tier: "pro" } };
+    mount("/settings");
+    const chips = screen.getByRole("navigation", { name: "Jump to a card" });
+    fireEvent.click(
+      within(chips).getByRole("button", { name: "Cancellation policy" })
+    );
+    expect(scroll.mock.contexts[0]).toBe(card());
   });
 });
 

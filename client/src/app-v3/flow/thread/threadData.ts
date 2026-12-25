@@ -1,10 +1,12 @@
 /**
  * What the Messages list and the Thread show, worked out from the server's own rows. Pure: no React,
- * no queries. Times are shown on the reader's own clock, as the rest of the app shows messages.
+ * no queries. When a message was sent is shown on the reader's own clock. A sitting's time and a quote's
+ * deadline are the artist's: those take the artist's zone.
  */
 import { instant } from "@/features/workspace/bookingPresentation";
 import { formatAud } from "../money";
 import type { Tone } from "../controls";
+import { dayKeyOf, scheduleZone, whenLabel } from "../scheduling";
 
 export type Side = "artist" | "client";
 
@@ -82,11 +84,16 @@ export function listTime(
   return shortDate(date, now);
 }
 
-/** "Today 10:00 am" or "Sat 19 Dec, 10:00 am": the comma only follows a written date. */
-export function dayTime(date: Date, now: Date): string {
-  const day = dayLabel(date, now);
-  const relative = /^(Today|Tomorrow|Yesterday)$/.test(day);
-  return `${day}${relative ? " " : ", "}${clockTime(date)}`;
+/**
+ * A sitting's time or a quote's deadline on the artist's clock: "Today 10:00 am" or "Sat 19 Dec, 10:00
+ * am", with the year when it is not this year. Today is the artist's today.
+ */
+export function artistTime(date: Date, now: Date, zone: string): string {
+  const words = whenLabel(date, zone, now);
+  const year = dayKeyOf(date, zone).slice(0, 4);
+  return year === dayKeyOf(now, zone).slice(0, 4)
+    ? words
+    : words.replace(", ", ` ${year}, `);
 }
 
 /** The first word of a name, for "Waiting for Mia". */
@@ -379,25 +386,26 @@ export function quoteLapsed(
 export function payByLine(
   expiresAt: string | Date | null | undefined,
   side: Side,
-  now: Date
+  now: Date,
+  /** The artist's zone. */
+  zone: string
 ): string | null {
   const at = when(expiresAt);
   if (!at || at.getTime() <= now.getTime()) return null;
-  const words = dayTime(at, now);
+  const words = artistTime(at, now, zone);
   return side === "client" ? `Pay by ${words}` : `Dates held until ${words}`;
 }
 
 /** The artist's chase line: "Reminded today 10:40 am". Null before any reminder. */
 export function chaseLine(
   nudgedAt: string | Date | null | undefined,
-  now: Date
+  now: Date,
+  /** The artist's zone: only they see it. */
+  zone: string
 ): string | null {
   const at = when(nudgedAt);
   if (!at) return null;
-  const day = dayLabel(at, now);
-  return /^(Today|Yesterday)$/.test(day)
-    ? `Reminded ${day.toLowerCase()} ${clockTime(at)}`
-    : `Reminded ${dayTime(at, now)}`;
+  return `Reminded ${artistTime(at, now, zone).replace(/^(Today|Yesterday)/, d => d.toLowerCase())}`;
 }
 
 /** "Remind now" is open: no reminder in the last 12 hours. */
@@ -504,9 +512,21 @@ export interface PinSession {
   sessionIndex?: number | null;
   sessionTotal?: number | null;
   remainingCents: number;
+  /** The zone the sitting was booked in. */
+  timeZone?: string | null;
   paymentStatus?: string | null;
   pendingRequest?: { amountCents: number } | null;
 }
+/**
+ * The clock a sitting is said on. The artist reads it on their saved zone, as on Home and in Messages,
+ * and on the sitting's own only until that is known. The client always reads the sitting's own.
+ */
+export const sittingZone = (
+  side: Side,
+  own: string | null | undefined,
+  artistZone: string | null | undefined
+) => scheduleZone((side === "artist" && artistZone) || own);
+
 export interface PinPlan {
   id: number;
   status: string;
@@ -541,6 +561,8 @@ export function pinnedLine(input: {
   next: PinSession | null | undefined;
   offerName?: string | null;
   clientName?: string | null;
+  /** The artist's saved zone (projects.summary artistTimeZone). Only the artist's side reads it. */
+  artistZone?: string | null;
   now: Date;
 }): Pin {
   const { side, sessions, plans, next, now } = input;
@@ -581,7 +603,7 @@ export function pinnedLine(input: {
         ? `sitting ${next.sessionIndex || 1} of ${next.sessionTotal}`
         : "next sitting";
     return {
-      text: `${dayTime(start, now)}, ${words}`,
+      text: `${artistTime(start, now, sittingZone(side, next.timeZone, input.artistZone))}, ${words}`,
       tone: null,
       calendar: true,
       sessionId: next.id,
@@ -616,10 +638,13 @@ export function quickReplies(input: {
   next: PinSession | null | undefined;
   pendingQuote: boolean;
   balanceDue: boolean;
+  /** The artist's saved zone (projects.summary artistTimeZone). Only the artist's side reads it. */
+  artistZone?: string | null;
   now: Date;
 }): string[] {
   const start = input.next ? when(input.next.startsAt) : null;
-  const today = !!start && dayDiff(start, input.now) === 0;
+  const zone = sittingZone(input.side, input.next?.timeZone, input.artistZone);
+  const today = !!start && dayKeyOf(start, zone) === dayKeyOf(input.now, zone);
   if (input.side === "artist") {
     if (today)
       return [

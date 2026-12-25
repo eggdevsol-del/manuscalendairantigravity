@@ -80,6 +80,7 @@ describe("the Sent screen for a signed-out request", () => {
       screen.getByText(/We’ve emailed you a link, no password needed/)
     ).toBeTruthy();
     expect(screen.getByText("sam@example.com")).toBeTruthy();
+    expect(screen.getByText(/We’ll email you again when/)).toBeTruthy();
     expect(screen.queryByText(/create (a )?password/i)).toBeNull();
     expect(screen.queryByText(/make an account/i)).toBeNull();
     expect(screen.queryByLabelText(/password/i)).toBeNull();

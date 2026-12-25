@@ -49,6 +49,7 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 import Plans from "./Plans";
+import { PricingPage } from "@/features/pricing/PricingPage";
 import { PlanCard } from "../flow/money/PlanCard";
 import { PAGE_GUIDES } from "@/components/tooltip-tour/pageGuides";
 
@@ -83,6 +84,25 @@ describe("Plans on the web", () => {
     expect(mocks.checkout).toHaveBeenCalledWith({});
     fireEvent.click(screen.getByRole("radio", { name: /^Studio,/ }));
     expect(screen.getByRole("link", { name: "Set up Studio" })).toBeTruthy();
+  });
+
+  it("never sells payment in full, which does not exist", () => {
+    const { container } = render(
+      <>
+        <Plans />
+        <PricingPage
+          status={mocks.status}
+          onUpgradePro={() => {}}
+          onStudio={() => {}}
+          onManageSubscription={() => {}}
+          isLoading={false}
+          proAvailable
+        />
+      </>
+    );
+    expect(container.textContent).toContain("Choose your deposit percentage");
+    expect(container.textContent).toContain("Custom deposit percentage");
+    expect(container.textContent).not.toMatch(/in full|upfront/i);
   });
 
   it("offers the billing portal to a subscriber", () => {

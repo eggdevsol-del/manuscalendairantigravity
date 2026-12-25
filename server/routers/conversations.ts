@@ -17,6 +17,7 @@ import {
 } from "../services/appointmentService";
 import { importedEmailNoteId } from "../services/dataImport";
 import { normalPhone } from "../../shared/importData";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 
 const isArtistRole = (role: string) => role === "artist" || role === "admin";
 
@@ -311,11 +312,14 @@ export const conversationsRouter = router({
             })
           : undefined;
 
+        // for a client: the artist's zone, so times they offer are said on the artist's clock
+        let artistTimeZone: string | null = null;
         if (ctx.user.role === "client" && otherUser) {
           const settings = await db.getArtistSettings(otherUserId);
           if (settings?.displayName) {
             otherUser.name = settings.displayName;
           }
+          artistTimeZone = getBusinessTimezone(settings?.timeZone);
           // Expose funnel banner, slug, and keywords for client profile cards
           (otherUser as any).publicSlug = settings?.publicSlug || null;
           (otherUser as any).funnelBannerUrl =
@@ -332,6 +336,7 @@ export const conversationsRouter = router({
           ...conv,
           otherUser,
           unreadCount,
+          artistTimeZone,
         };
       })
     );

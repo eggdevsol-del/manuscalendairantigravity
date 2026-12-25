@@ -220,7 +220,9 @@ function AccountForm({
           />
         </label>
         <label>
-          Date of birth (optional)
+          {user.role === "client"
+            ? "Date of birth (needed to request a tattoo)"
+            : "Date of birth (optional)"}
           <input
             type="date"
             autoComplete="bday"

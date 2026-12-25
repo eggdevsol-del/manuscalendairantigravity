@@ -23,7 +23,12 @@
  */
 import { getDb } from "./core";
 import { and, asc, eq, gt, gte, isNull, lt, lte, or } from "drizzle-orm";
-import { appointments, artistSettings, users } from "../../drizzle/schema";
+import {
+  appointments,
+  artistSettings,
+  paymentMethodSettings,
+  users,
+} from "../../drizzle/schema";
 import { createBalanceToken } from "./depositToken";
 import { sendEmail } from "./email";
 import {
@@ -32,7 +37,12 @@ import {
   UncertainSmsError,
 } from "./offerDelivery";
 import { sendPushNotification } from "./pushService";
+import { offersEnabled } from "./offerAvailability";
 import { formatLocalTime } from "../../shared/utils/timezone";
+import {
+  balanceDueWords,
+  balanceReminderPush,
+} from "../../shared/cardTotalWords";
 import {
   DEFAULT_REMINDER_HOUR,
   dueOnLocalMorning,
@@ -63,26 +73,29 @@ const instant = (value: string) =>
   new Date(
     /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : value.replace(" ", "T") + "Z"
   );
-const dollars = (cents: number) =>
-  "$" + (cents / 100).toLocaleString("en-AU", { minimumFractionDigits: 2 });
 const changed = (result: unknown) =>
   Number(
     (Array.isArray(result) ? result[0] : (result as any))?.affectedRows ?? 0
   );
 
-/** The reminder wording, shared by every channel. */
+/**
+ * The reminder wording, shared by every channel. By card the amount is the full charge, booking fee
+ * included; an artist who takes no card payments is owed the balance itself.
+ */
 export function balanceReminderMessage(opts: {
   clientName?: string | null;
   artistName: string;
   when: string;
   remainingCents: number;
+  byCard: boolean;
   link: string;
 }) {
   const hi = opts.clientName ? `Hi ${opts.clientName.split(" ")[0]}, ` : "";
+  const due = balanceDueWords(opts.remainingCents, opts.byCard);
   return {
     subject: `Your sitting with ${opts.artistName} is today`,
-    short: `${hi}your sitting with ${opts.artistName} is ${opts.when}. ${dollars(opts.remainingCents)} is due on the day. Pay securely: ${opts.link}`,
-    body: `${hi}your sitting with ${opts.artistName} is ${opts.when}.\n\nThe remaining balance is ${dollars(opts.remainingCents)}. You can pay it securely here before or at your sitting:\n${opts.link}\n\nIf you've already arranged payment with ${opts.artistName}, you can ignore this message.`,
+    short: `${hi}your sitting with ${opts.artistName} is ${opts.when}. ${due} ${opts.byCard ? "Pay securely" : "See how to pay"}: ${opts.link}`,
+    body: `${hi}your sitting with ${opts.artistName} is ${opts.when}.\n\n${due} ${opts.byCard ? "You can pay it securely here before or at your sitting" : "See how to pay here"}:\n${opts.link}\n\nIf you've already arranged payment with ${opts.artistName}, you can ignore this message.`,
   };
 }
 
@@ -144,6 +157,7 @@ export async function sendMorningBalanceReminders(
       remainingBalanceCents: appointments.remainingBalanceCents,
       reminderHour: artistSettings.reminderHour,
       businessName: artistSettings.businessName,
+      stripeConnectAccountId: artistSettings.stripeConnectAccountId,
     })
     .from(appointments)
     .leftJoin(artistSettings, eq(artistSettings.userId, appointments.artistId))
@@ -261,11 +275,21 @@ export async function sendMorningBalanceReminders(
         abandoned = true;
         throw new Error("Nothing is owing any more.");
       }
-      const [client, artist] = await Promise.all([
+      const [client, artist, methods] = await Promise.all([
         db.query.users.findFirst({ where: eq(users.id, booking.clientId) }),
         db.query.users.findFirst({ where: eq(users.id, booking.artistId) }),
+        db.query.paymentMethodSettings.findFirst({
+          where: eq(paymentMethodSettings.artistId, booking.artistId),
+        }),
       ]);
       if (!client) throw new Error("Client not found.");
+      // card is offered on the balance page as funnel.getBalanceInfo and the page decide it, and only
+      // an artist with a Stripe account can be paid by it
+      const byCard =
+        !!booking.stripeConnectAccountId &&
+        (offersEnabled() || methods?.stripeEnabled === 1);
+      // a sitting moved to a new time is a new reminder, not a repeat of the old one
+      const dedupeKey = `balance-reminder-${booking.id}-${booking.startTime.replace(/\D/g, "")}`;
       const link = `${appUrl}/balance/${booking.id}?token=${createBalanceToken(booking.id)}`;
       const message = balanceReminderMessage({
         clientName: client.name,
@@ -277,6 +301,7 @@ export async function sendMorningBalanceReminders(
           "h:mm a"
         )}`,
         remainingCents: remaining,
+        byCard,
         link,
       });
 
@@ -297,8 +322,7 @@ export async function sendMorningBalanceReminders(
         await attempt("email", () =>
           sendEmail(
             { to: client.email!, subject: message.subject, body: message.body },
-            // a sitting moved to a new time is a new reminder, not a repeat of the old one
-            `balance-reminder-${booking.id}-${booking.startTime.replace(/\D/g, "")}`
+            dedupeKey
           )
         );
       if (client.phone && deliveryAvailability().smsAvailable)
@@ -306,8 +330,9 @@ export async function sendMorningBalanceReminders(
       await attempt("push", async () => {
         const push = await sendPushNotification(client.id, {
           title: message.subject,
-          body: `${dollars(remaining)} is due on the day. Tap to pay securely.`,
+          body: balanceReminderPush(remaining, byCard),
           url: link,
+          dedupeKey,
         });
         if (!push.success) throw new Error("no device registered");
       });

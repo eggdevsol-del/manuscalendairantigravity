@@ -32,7 +32,8 @@ import {
 } from "../controls";
 import { cx } from "../cx";
 import { FillBar } from "../FillBar";
-import { fmtAgo, timeOf } from "../home/homeData";
+import { timeOf } from "../home/homeData";
+import { fmtAgo } from "../home/zoneTime";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import { Photo, Postcard } from "../Photo";
@@ -617,7 +618,7 @@ export function QuoteForm({
   );
   const held = useConfirmed<
     Sending,
-    { conversationId: number; marked: boolean }
+    { conversationId: number; marked: boolean; emailed: boolean }
   >({
     run: async sending => {
       let target = sending.conversationId;
@@ -631,7 +632,7 @@ export function QuoteForm({
         target = (made as { id?: number } | null)?.id ?? null;
       }
       if (!target) throw new Error("Could not open the client conversation.");
-      await utils.client.sessionPlans.create.mutate({
+      const made = await utils.client.sessionPlans.create.mutate({
         conversationId: target,
         offerId: sending.input.offerId,
         clientId: sending.clientId ?? undefined,
@@ -641,6 +642,8 @@ export function QuoteForm({
         confirmedOutsideHours: sending.input.confirmedOutsideHours,
         replacesPlanId: sending.input.replacesPlanId,
       });
+      // a client with no account yet is only emailed, and "limit" means no email went out
+      const emailed = !("clientEmail" in made && made.clientEmail === "limit");
       // the quote is with the server now: a failure here must not read as the quote failing
       let marked = true;
       if (sending.leadId && leadAwaitsQuote(sending.leadStatus))
@@ -668,10 +671,11 @@ export function QuoteForm({
           ? utils.offers.conversation.invalidate({ conversationId: target })
           : undefined,
       ]);
-      return { conversationId: target, marked };
+      return { conversationId: target, marked, emailed };
     },
     text: s => `Sending the quote to ${s.first}`,
-    doneText: (s, result) => (result.marked ? `Quote sent to ${s.first}` : ""),
+    doneText: (s, result) =>
+      result.marked && result.emailed ? `Quote sent to ${s.first}` : "",
     undoneText: "Quote not sent",
     onUndo: s => reopen(s.reopen),
     onError: (e, s) => {
@@ -704,7 +708,12 @@ export function QuoteForm({
       );
     },
     onDone: result => {
-      if (!result.marked)
+      if (!result.emailed)
+        toast(
+          "Quote saved, but we could not email them. Contact them yourself.",
+          { tone: "attention", ms: 8000 }
+        );
+      else if (!result.marked)
         toast("Quote sent. The request could not be marked quoted", {
           tone: "attention",
           ms: 5000,
@@ -871,6 +880,7 @@ export function QuoteForm({
         <RequestBlock
           lead={leadRow}
           now={now}
+          zone={zone}
           name={name}
           open={ideaOpen}
           onOpen={setIdeaOpen}
@@ -968,6 +978,7 @@ export function QuoteForm({
               []) as Row[]
           }
           now={now}
+          zone={zone}
           search={search}
           onSearch={setSearch}
           loading={clients.isLoading || leads.isLoading}
@@ -981,6 +992,7 @@ export function QuoteForm({
         <RequestBlock
           lead={leadRow}
           now={now}
+          zone={zone}
           name={name}
           open={ideaOpen}
           onOpen={setIdeaOpen}
@@ -1679,6 +1691,7 @@ function ordinal(n: number) {
 function RequestBlock({
   lead,
   now,
+  zone,
   name,
   open,
   onOpen,
@@ -1686,6 +1699,8 @@ function RequestBlock({
 }: {
   lead: Row;
   now: number;
+  /** The artist's zone. */
+  zone: string;
   name: string;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -1737,7 +1752,7 @@ function RequestBlock({
           <div className="tf-quote-who-name">{who}</div>
           <div className="tf-cap">
             {asked != null
-              ? `Asked ${fmtAgo(asked, now).toLowerCase()}`
+              ? `Asked ${fmtAgo(asked, now, zone).toLowerCase()}`
               : "Booking request"}
           </div>
         </div>
@@ -1786,6 +1801,7 @@ function WhoPicker({
   clients,
   leads,
   now,
+  zone,
   search,
   onSearch,
   loading,
@@ -1795,6 +1811,8 @@ function WhoPicker({
   clients: (Row | null)[];
   leads: Row[];
   now: number;
+  /** The artist's zone. */
+  zone: string;
   search: string;
   onSearch: (value: string) => void;
   loading: boolean;
@@ -1839,7 +1857,7 @@ function WhoPicker({
                 idea={String(l.projectDescription ?? "")}
                 name={first}
                 sub={sub}
-                tag={at != null ? fmtAgo(at, now) : undefined}
+                tag={at != null ? fmtAgo(at, now, zone) : undefined}
                 label={`Quote for ${name}, ${sub.toLowerCase()}`}
                 onClick={() => onLead(Number(l.id))}
               />

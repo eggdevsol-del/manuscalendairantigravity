@@ -363,6 +363,7 @@ export async function processOfferDeliveries() {
             body: rules.name,
             url: "/bookings",
             data: { tag: `offer-${d.offerId}` },
+            dedupeKey: `offer-delivery-${d.id}`,
           });
           const sent = result.results.some(r => r.status === "sent");
           await db

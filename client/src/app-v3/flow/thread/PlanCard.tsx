@@ -14,7 +14,8 @@ import { ProposalPreview } from "../ProposalPreview";
 import { toast } from "../Toast";
 import { openQuote } from "../quote/quoteStore";
 import { useConfirmed } from "../useConfirmed";
-import { planClosedWhy } from "../pay/payWords";
+import { planClosedWhy, planZone } from "../pay/payWords";
+import { ZoneNote } from "../pay/ZoneNote";
 import { savedPlanMoney } from "./planMoney";
 import {
   canRemind,
@@ -23,6 +24,7 @@ import {
   payByLine,
   plural,
   quoteLapsed,
+  sittingZone,
   when,
   type Side,
 } from "./threadData";
@@ -153,7 +155,9 @@ export function PlanCard({
         autoScheduled?: boolean;
       }
     | undefined;
-  const zone = scheduling?.timeZone || undefined;
+  // the artist reads their saved zone; the client the one the quote was made in
+  const artistZone = summary.data?.artistTimeZone;
+  const zone = sittingZone(side, planZone(plan), artistZone);
   const offerSummary = plan.offerSummary;
   const sessions = (summary.data?.sessions || []).filter(
     s =>
@@ -222,9 +226,9 @@ export function PlanCard({
           };
 
   const open = status === "pending" && !booked && !confirming;
-  const payBy = open ? payByLine(plan.expiresAt, side, now) : null;
+  const payBy = open ? payByLine(plan.expiresAt, side, now, zone) : null;
   const chased =
-    open && side === "artist" ? chaseLine(plan.nudgedAt, now) : null;
+    open && side === "artist" ? chaseLine(plan.nudgedAt, now, zone) : null;
   const deadline =
     payBy || chased ? (
       <div className="tf-thr-plan-notes">
@@ -331,7 +335,7 @@ export function PlanCard({
       const days = scheduleGapDays(
         plan.items[i - 1].startsAt,
         item.startsAt,
-        scheduling.timeZone || "UTC"
+        zone
       );
       if (days <= 0) return null;
       return scheduling.completedBy && scheduling.autoScheduled
@@ -340,7 +344,7 @@ export function PlanCard({
     })
     .filter((g): g is string => !!g);
   const completedBy = scheduling?.completedBy
-    ? `Complete by ${new Date(scheduling.completedBy).toLocaleDateString("en-AU", { timeZone: scheduling.timeZone || "UTC" })}`
+    ? `Complete by ${new Date(scheduling.completedBy).toLocaleDateString("en-AU", { timeZone: zone })}`
     : null;
 
   const sheet = checkout ? (
@@ -459,7 +463,10 @@ export function PlanCard({
                     <span>
                       <b className={cx(gone && "tf-strike")}>
                         Sitting {s.sessionIndex || i + 1},{" "}
-                        {bookingDate(s.startsAt, s.timeZone)}
+                        {bookingDate(
+                          s.startsAt,
+                          sittingZone(side, s.timeZone, artistZone)
+                        )}
                       </b>
                       <small>
                         {SITTING_WORDS[s.status] || s.status}
@@ -500,6 +507,7 @@ export function PlanCard({
             </li>
           ) : null}
         </ul>
+        <ZoneNote timeZone={zone} className="tf-thr-fine" />
         {booked && !summary.data && summary.isLoading ? (
           <p className="tf-thr-fine">Loading the sittings…</p>
         ) : null}

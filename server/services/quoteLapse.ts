@@ -14,6 +14,10 @@
 
    Lock order everywhere: plan row, then the artist's users row (as accept and fulfilment take them).
 
+   A quote on a request nobody has claimed is kept under a record with no sign-in (isGuestClientId), so
+   nothing is pushed to it: the reminder and the lapse notice are emailed to the request's address as a
+   claim link instead, within limits of their own (leadClaim.emailAnswer).
+
    A book-now plan (sessionPlans.source 'booknow') is never a quote here: it holds its time by its own
    holdUntil and is released by bookNowHolds.ts, so none of these steps lapse, nudge or remind it. */
 import { TRPCError } from "@trpc/server";
@@ -30,6 +34,12 @@ import {
 } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
 import { getDb, withDatabaseTransaction } from "./core";
+import {
+  emailAnswer,
+  isGuestClientId,
+  unclaimedLead,
+  type AnswerEmail,
+} from "./leadClaim";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { offersEnabled } from "./offerAvailability";
 import { releasePlanOffer } from "./offerCheckout";
@@ -177,6 +187,28 @@ async function markProposal(tx: Tx, messageId: number | null, status: string) {
     .where(eq(s.messages.id, messageId));
 }
 
+/**
+ * Emails the client of an unclaimed request about their quote. "limit" when nothing could be sent: the
+ * address has had its notices for the day, or the request has no address left to write to.
+ */
+async function emailGuest(
+  tx: Tx,
+  plan: Pick<Plan, "artistId" | "conversationId">,
+  reason: "reminder" | "lapsed",
+  now: Date
+): Promise<AnswerEmail> {
+  const lead =
+    plan.conversationId &&
+    (await unclaimedLead(tx, plan.conversationId, plan.artistId));
+  if (!lead) return "limit";
+  return emailAnswer(tx, {
+    leadId: lead.id,
+    email: lead.clientEmail,
+    reason,
+    now,
+  });
+}
+
 /* ---------------------------------------------------------------- lapse */
 
 export type LapseOutcome =
@@ -275,14 +307,17 @@ export async function lapseQuote(
       text: "This quote lapsed and its dates are free again",
       metadata: { type: "session_plan_lapsed", sessionPlanId: plan.id },
     });
-    await queuePush(tx, {
-      toUserId: plan.clientId,
-      fromUserId: plan.artistId,
-      title: "Your quote has lapsed",
-      body: "The deposit was not paid in time, so its dates are free again. Message your artist if you still want them.",
-      url: `/chat/${plan.conversationId}`,
-      data: { type: "session_plan_lapsed", sessionPlanId: plan.id },
-    });
+    if (isGuestClientId(plan.clientId))
+      await emailGuest(tx, plan, "lapsed", now);
+    else
+      await queuePush(tx, {
+        toUserId: plan.clientId,
+        fromUserId: plan.artistId,
+        title: "Your quote has lapsed",
+        body: "The deposit was not paid in time, so its dates are free again. Message your artist if you still want them.",
+        url: `/chat/${plan.conversationId}`,
+        data: { type: "session_plan_lapsed", sessionPlanId: plan.id },
+      });
   }
   return "lapsed";
 }
@@ -297,20 +332,29 @@ const SET_ASIDE_MAX = 500;
  * quote would ever lapse. Per process: another server, or a restart, simply tries them once more.
  */
 const setAside = new Map<number, number>();
+/** The same for quotes whose reminder could not be emailed yet: they stay unreminded and are tried later. */
+const nudgeAside = new Map<number, number>();
 
 /** Forgets every quote set aside, so each is tried on the next run (tests, and nothing else). */
 export function resetLapseRetries() {
   setAside.clear();
+  nudgeAside.clear();
 }
 
-function setQuoteAside(id: number, now: Date) {
-  setAside.delete(id);
-  setAside.set(id, +now + LAPSE_RETRY_MS);
-  while (setAside.size > SET_ASIDE_MAX) {
-    const oldest = setAside.keys().next().value;
+function setQuoteAside(id: number, now: Date, aside = setAside) {
+  aside.delete(id);
+  aside.set(id, +now + LAPSE_RETRY_MS);
+  while (aside.size > SET_ASIDE_MAX) {
+    const oldest = aside.keys().next().value;
     if (oldest === undefined) break;
-    setAside.delete(oldest);
+    aside.delete(oldest);
   }
+}
+
+/** The quotes still to be passed over at `now`. */
+function passedOver(aside: Map<number, number>, now: Date) {
+  for (const [id, retryAt] of aside) if (retryAt <= +now) aside.delete(id);
+  return [...aside.keys()];
 }
 
 /**
@@ -322,9 +366,7 @@ export async function lapseQuotes(now: Date = new Date()) {
   const result = { lapsed: 0, paying: 0, skipped: 0, failed: 0 };
   const database = await getDb();
   if (!database) return result;
-  for (const [id, retryAt] of setAside)
-    if (retryAt <= +now) setAside.delete(id);
-  const passOver = [...setAside.keys()];
+  const passOver = passedOver(setAside, now);
   const due: { id: number }[] = await database
     .select({ id: s.sessionPlans.id })
     .from(s.sessionPlans)
@@ -361,15 +403,32 @@ export async function lapseQuotes(now: Date = new Date()) {
 
 /* ---------------------------------------------------------------- reminders */
 
-/** Writes the reminder line into the thread and queues the push to the client. */
+/** What an artist sees when "Remind now" on an unclaimed request could send no email. */
+export const REMINDER_NOT_SENT =
+  "No reminder was sent: we could not email them again today. Contact them yourself.";
+/** The same, when their request already had a reminder email (it can hold more than one quote). */
+export const REMINDER_ALREADY_SENT =
+  "They were emailed a reminder in the last 12 hours, and its link opens this quote too.";
+
+/**
+ * Queues the push to the client, or the email when nobody has claimed the request, and writes the
+ * reminder line into the thread. Writes nothing when no email went out, and says why: "already" emailed a
+ * reminder about this request, or "limit" (the day's emails are used, or there is no address).
+ */
 async function writeReminder(
   tx: Tx,
   plan: Pick<
     Plan,
     "id" | "artistId" | "clientId" | "conversationId" | "expiresAt"
   >,
-  timeZone: string | null
-) {
+  timeZone: string | null,
+  now: Date
+): Promise<AnswerEmail> {
+  const guest = isGuestClientId(plan.clientId);
+  if (guest) {
+    const email = await emailGuest(tx, plan, "reminder", now);
+    if (email !== "queued") return email;
+  }
   const until = readStamp(plan.expiresAt);
   const by = until ? formatWhen(until, timeZone) : null;
   if (plan.conversationId)
@@ -385,6 +444,7 @@ async function writeReminder(
         expiresAt: until ? until.toISOString() : null,
       },
     });
+  if (guest) return "queued";
   await queuePush(tx, {
     toUserId: plan.clientId,
     fromUserId: plan.artistId,
@@ -395,11 +455,13 @@ async function writeReminder(
     url: plan.conversationId ? `/chat/${plan.conversationId}` : "/bookings",
     data: { type: "quote_reminder", sessionPlanId: plan.id },
   });
+  return "queued";
 }
 
 /**
  * The artist's "Remind now" (sessionPlans.remind). Only the quote's own artist; only a pending quote
  * that has not lapsed; at most once in 12 hours, whether the last reminder was theirs or automatic.
+ * Refused, with nothing recorded, when the client can only be emailed and no email could be sent.
  */
 export async function remindQuote(
   tx: Tx,
@@ -427,23 +489,30 @@ export async function remindQuote(
       code: "TOO_MANY_REQUESTS",
       message: `You reminded them at ${formatWhen(last, timeZone)}`,
     });
+  const sent = await writeReminder(tx, plan, timeZone, now);
+  if (sent !== "queued")
+    throw new TRPCError({
+      code: "TOO_MANY_REQUESTS",
+      message: sent === "already" ? REMINDER_ALREADY_SENT : REMINDER_NOT_SENT,
+    });
   await tx
     .update(s.sessionPlans)
     .set({ nudgedAt: stamp(now) })
     .where(eq(s.sessionPlans.id, plan.id));
-  await writeReminder(tx, plan, timeZone);
   return { nudgedAt: now.toISOString() };
 }
 
 /**
  * The scheduler step: for artists with remindQuote on, one reminder per held quote once half its hold
  * has passed. Each quote is claimed with UPDATE ... WHERE nudgedAt IS NULL; only the claimer writes the
- * reminder, in the same transaction, so two servers or a restart never send it twice.
+ * reminder, in the same transaction, so two servers or a restart never send it twice. One that could not
+ * be emailed (an unclaimed request at its limit) gives its claim back and is tried again later.
  */
 export async function nudgeQuotes(now: Date = new Date()) {
   const result = { nudged: 0, failed: 0 };
   const database = await getDb();
   if (!database) return result;
+  const passOver = passedOver(nudgeAside, now);
   const nowSeconds = Math.floor(+now / 1000);
   // createdAt is a TIMESTAMP (read as an instant); expiresAt a UTC DATETIME (read as written)
   const due: {
@@ -470,7 +539,8 @@ export async function nudgeQuotes(now: Date = new Date()) {
         quotesOnly(),
         isNull(s.sessionPlans.nudgedAt),
         gt(s.sessionPlans.expiresAt, stamp(now)),
-        sql`UNIX_TIMESTAMP(${s.sessionPlans.createdAt}) + TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', ${s.sessionPlans.expiresAt}) <= ${2 * nowSeconds}`
+        sql`UNIX_TIMESTAMP(${s.sessionPlans.createdAt}) + TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', ${s.sessionPlans.expiresAt}) <= ${2 * nowSeconds}`,
+        passOver.length ? notInArray(s.sessionPlans.id, passOver) : undefined
       )
     )
     .orderBy(asc(s.sessionPlans.expiresAt))
@@ -502,8 +572,16 @@ export async function nudgeQuotes(now: Date = new Date()) {
           .where(eq(s.sessionPlans.id, row.id))
           .limit(1);
         if (!plan) return false;
-        await writeReminder(tx, plan, await artistZone(tx, plan.artistId));
-        return true;
+        const timeZone = await artistZone(tx, plan.artistId);
+        if ((await writeReminder(tx, plan, timeZone, now)) === "queued")
+          return true;
+        // no one was reminded, so the quote must not read as reminded
+        await tx
+          .update(s.sessionPlans)
+          .set({ nudgedAt: null })
+          .where(eq(s.sessionPlans.id, row.id));
+        setQuoteAside(row.id, now, nudgeAside);
+        return false;
       });
       if (sent) result.nudged++;
     } catch (error) {

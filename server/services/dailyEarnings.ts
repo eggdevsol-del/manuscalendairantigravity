@@ -1,10 +1,12 @@
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
+import { isTakenBack } from "../domain/disputes";
 type LedgerRow = {
   createdAt: string | null;
   transactionType: string;
   amountCents: number;
   artistFeeCents: number;
   platformFeeCents?: number;
+  payoutStatus?: string | null;
 };
 export function ledgerContribution(row: LedgerRow) {
   const sale = ["deposit", "balance", "store_order", "voucher_sale"].includes(
@@ -16,8 +18,8 @@ export function ledgerContribution(row: LedgerRow) {
     totalPlatformFeeCents: sale ? Number(row.platformFeeCents || 0) : 0,
     totalArtistFeeCents: sale || refund ? Number(row.artistFeeCents) : 0,
     refundsCents: refund ? Math.abs(Number(row.amountCents)) : 0,
-    disputesCents:
-      row.transactionType === "dispute" ? Math.abs(Number(row.amountCents)) : 0,
+    // only money really taken back: never an open dispute, nor a lost one still to be taken
+    disputesCents: isTakenBack(row) ? Math.abs(Number(row.amountCents)) : 0,
     transactionCount: sale ? 1 : 0,
   };
 }
@@ -54,7 +56,10 @@ export function dailyEarnings(
     const key = formatInTimeZone(instant, zone, "yyyy-MM-dd");
     const value = ledgerContribution(row);
     const net =
-      value.grossCents - value.totalArtistFeeCents - value.refundsCents;
+      value.grossCents -
+      value.totalArtistFeeCents -
+      value.refundsCents -
+      value.disputesCents;
     sums.set(key, (sums.get(key) || 0) + net);
   }
   const first = formatInTimeZone(start, zone, "yyyy-MM-dd"),

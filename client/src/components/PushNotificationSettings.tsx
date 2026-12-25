@@ -13,7 +13,6 @@ import {
   requestNotificationPermission,
   isSubscribed,
   setExternalUserId,
-  getSubscriptionId,
 } from "@/lib/onesignal";
 import { Bell, BellOff } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -109,13 +108,6 @@ export default function PushNotificationSettings() {
         if (user?.id) {
           await setExternalUserId(user.id);
         }
-
-        // Get subscription ID for verification
-        const subscriptionId = await getSubscriptionId();
-        console.log(
-          "[Notifications] OneSignal Subscription ID:",
-          subscriptionId
-        );
 
         // --- VAPID Dual-Blast Fallback Registration for Web/PWA Users ---
         if (

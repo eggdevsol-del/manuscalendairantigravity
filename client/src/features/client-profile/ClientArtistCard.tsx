@@ -110,8 +110,8 @@ export function ClientArtistCard({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-primary to-accent">
-                    <span className="text-white font-bold text-lg">
+                  <div className="w-full h-full flex items-center justify-center bg-primary">
+                    <span className="text-primary-foreground font-bold text-lg">
                       {artistName.charAt(0).toUpperCase()}
                     </span>
                   </div>
@@ -205,7 +205,7 @@ export function ClientArtistCard({
                 onClick={openChat}
                 disabled={isOpeningChat}
                 aria-busy={isOpeningChat}
-                className="w-full flex items-center justify-center gap-2 min-h-11 rounded-xl bg-primary text-white font-semibold text-sm disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="w-full flex items-center justify-center gap-2 min-h-11 rounded-xl bg-primary text-primary-foreground font-semibold text-sm disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 {isOpeningChat ? (
                   <Loader2

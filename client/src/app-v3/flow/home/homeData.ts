@@ -7,15 +7,21 @@ import {
   type PaymentTier,
 } from "@shared/fees";
 import { instant } from "@/features/workspace/bookingPresentation";
-import { addDays, startOfDay } from "../../design/calendarDays";
-import {
-  bookedAhead,
-  isExternalEvent,
-  sittingMoney,
-} from "../../design/landingData";
+import { isExternalEvent, sittingMoney } from "../../design/landingData";
 import { projectTitle } from "../../design/lockHome";
 import { formatAud, formatAudShort } from "../money";
 import * as scheduling from "../scheduling";
+import {
+  dayDiff,
+  dayStart,
+  fmtAgo,
+  fmtDate,
+  fmtDay,
+  fmtDayTime,
+  fmtRange,
+  fmtTime,
+  fmtWeekday,
+} from "./zoneTime";
 
 const MIN = 60000;
 const HOUR = 60 * MIN;
@@ -24,60 +30,12 @@ const DAY = 24 * HOUR;
 /* ---------------------------------------------------------------- words for time */
 const ms = (value: string | Date) => instant(value).getTime();
 
-/** "10:00 am". */
-export function fmtTime(t: number): string {
-  return new Date(t)
-    .toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })
-    .replace(/[\u202f\u00a0]/g, " ")
-    .toLowerCase();
-}
 /** "1 h 20 m", "4 h", "20 m". */
 export function fmtDuration(minutes: number): string {
   const whole = Math.max(0, Math.round(minutes));
   const h = Math.floor(whole / 60);
   const m = whole % 60;
   return h && m ? `${h} h ${m} m` : h ? `${h} h` : `${m} m`;
-}
-/** "10:00 am to 2:00 pm". */
-export const fmtRange = (start: number, end: number) =>
-  `${fmtTime(start)} to ${fmtTime(end)}`;
-/** "Fri 11 Dec". */
-export function fmtDate(t: number): string {
-  const d = new Date(t);
-  return `${d.toLocaleDateString("en-AU", { weekday: "short" })} ${d.getDate()} ${d.toLocaleDateString("en-AU", { month: "short" })}`.replace(
-    /\./g,
-    ""
-  );
-}
-/** Whole calendar days from now to t: 0 today, 1 tomorrow, -1 yesterday. */
-export const dayDiff = (t: number, now: number) =>
-  Math.round((startOfDay(t) - startOfDay(now)) / DAY);
-/** "Today", "Tomorrow", "Yesterday", else "Fri 11 Dec". */
-export function fmtDay(t: number, now: number): string {
-  const n = dayDiff(t, now);
-  return n === 0
-    ? "Today"
-    : n === 1
-      ? "Tomorrow"
-      : n === -1
-        ? "Yesterday"
-        : fmtDate(t);
-}
-/** "Today 3:00 pm", "Fri 11 Dec, 3:00 pm". */
-export function fmtDayTime(t: number, now: number): string {
-  const day = fmtDay(t, now);
-  return /^\w+day$|^Tomorrow$/.test(day)
-    ? `${day} ${fmtTime(t)}`
-    : `${day}, ${fmtTime(t)}`;
-}
-/** "Just now", "12 m ago", "2 h ago", "3 d ago", then a date. */
-export function fmtAgo(t: number, now: number): string {
-  const mins = Math.floor((now - t) / MIN);
-  if (mins < 1) return "Just now";
-  if (mins < 60) return `${mins} m ago`;
-  if (mins < 24 * 60) return `${Math.floor(mins / 60)} h ago`;
-  const days = Math.floor(mins / (24 * 60));
-  return days < 7 ? `${days} d ago` : fmtDate(t);
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const firstName = (name?: string | null) =>
@@ -247,19 +205,20 @@ export function readCalendar(rows: Row[]): {
 const live = (s: HomeSitting) =>
   s.status === "confirmed" || s.status === "completed";
 /** Today's sittings that are going ahead or done. */
-export const todays = (sittings: HomeSitting[], now: number) =>
-  sittings.filter(s => live(s) && dayDiff(s.start, now) === 0);
+export const todays = (sittings: HomeSitting[], now: number, zone: string) =>
+  sittings.filter(s => live(s) && dayDiff(s.start, now, zone) === 0);
 /** Who is in the chair right now: arrived and not finished. */
-export const inChair = (sittings: HomeSitting[], now: number) =>
-  todays(sittings, now).find(s => s.status === "confirmed" && s.arrived) ??
-  null;
+export const inChair = (sittings: HomeSitting[], now: number, zone: string) =>
+  todays(sittings, now, zone).find(
+    s => s.status === "confirmed" && s.arrived
+  ) ?? null;
 export const sittingLine = (s: HomeSitting) =>
   s.total > 1 ? `sitting ${s.index} of ${s.total}` : s.service;
-/** The sitting's own page, where it can be moved or cancelled. */
-export const sittingHref = (s: HomeSitting) =>
+/** The sitting's own page, where it can be moved or cancelled. The calendar's day is on the artist's clock. */
+export const sittingHref = (s: HomeSitting, zone: string) =>
   s.conversationId
     ? `/projects/${s.conversationId}?session=${s.id}`
-    : `/calendar?date=${new Date(s.start).toLocaleDateString("en-CA")}T12:00&appointment=${s.id}`;
+    : `/calendar?date=${scheduling.dayKeyOf(s.start, zone)}T12:00&appointment=${s.id}`;
 
 /* ---------------------------------------------------------------- the big figure */
 export interface WhoNext {
@@ -270,15 +229,19 @@ export interface WhoNext {
 }
 
 /** The one figure on Home: time left in the chair, the countdown to the next sitting, or when the day frees up. */
-export function whoNext(sittings: HomeSitting[], now: number): WhoNext {
-  const today = todays(sittings, now);
+export function whoNext(
+  sittings: HomeSitting[],
+  now: number,
+  zone: string
+): WhoNext {
+  const today = todays(sittings, now, zone);
   const collect = today.reduce((sum, s) => sum + s.remainingCents, 0);
   const cap = collect
     ? `${formatAudShort(collect)} to collect today`
     : today.length
       ? "Nothing left to collect today"
       : "Nothing to collect today";
-  const chair = inChair(sittings, now);
+  const chair = inChair(sittings, now, zone);
   if (chair) {
     const left = Math.round((chair.end - now) / MIN);
     return {
@@ -300,20 +263,20 @@ export function whoNext(sittings: HomeSitting[], now: number): WhoNext {
         kind: "due",
         sitting: next,
         figure: `${next.first} is due`,
-        caption: `Booked for ${fmtTime(next.start)}. ${cap}`,
+        caption: `Booked for ${fmtTime(next.start, zone)}. ${cap}`,
       };
     if (mins <= 90)
       return {
         kind: "soon",
         sitting: next,
         figure: fmtDuration(mins),
-        caption: `until ${next.first}, ${fmtRange(next.start, next.end)}. ${cap}`,
+        caption: `until ${next.first}, ${fmtRange(next.start, next.end, zone)}. ${cap}`,
       };
     return {
       kind: "later",
       sitting: next,
-      figure: `${next.first} at ${fmtTime(next.start).replace(/ (am|pm)$/, "")}`,
-      caption: `${next.service}, ${fmtRange(next.start, next.end)}. ${cap}`,
+      figure: `${next.first} at ${fmtTime(next.start, zone).replace(/ (am|pm)$/, "")}`,
+      caption: `${next.service}, ${fmtRange(next.start, next.end, zone)}. ${cap}`,
     };
   }
   const later = sittings.find(s => s.status === "confirmed" && s.start > now);
@@ -325,22 +288,20 @@ export function whoNext(sittings: HomeSitting[], now: number): WhoNext {
       figure: today.length ? "Done for today" : "Nothing booked",
       caption: cap,
     };
-  const n = dayDiff(later.start, now);
+  const n = dayDiff(later.start, now, zone);
   const until =
     n === 0
-      ? fmtTime(later.start)
+      ? fmtTime(later.start, zone)
       : n === 1
         ? "tomorrow"
         : n < 7
-          ? new Date(later.start).toLocaleDateString("en-AU", {
-              weekday: "long",
-            })
-          : fmtDate(later.start);
+          ? fmtWeekday(later.start, zone)
+          : fmtDate(later.start, zone);
   return {
     kind: "free",
     sitting: later,
     figure: `Free until ${until}`,
-    caption: `Next is ${later.first}, ${fmtDayTime(later.start, now)}. ${cap}`,
+    caption: `Next is ${later.first}, ${fmtDayTime(later.start, now, zone)}. ${cap}`,
   };
 }
 
@@ -376,7 +337,7 @@ export function chairRing(
 ): ChairRing {
   let booked = 0;
   let done = 0;
-  for (const s of todays(sittings, now)) {
+  for (const s of todays(sittings, now, timeZone)) {
     booked += s.minutes;
     if (s.status === "completed") done += s.minutes;
     else if (s.arrived)
@@ -405,6 +366,42 @@ export function chairRing(
   };
 }
 
+/** Midnight on the Monday of the artist's week that `now` falls in. */
+export function weekStart(now: number, zone: string): number {
+  const weekday = new Date(scheduling.dayKeyOf(now, zone)).getUTCDay();
+  return dayStart(now, zone, -((weekday + 6) % 7));
+}
+
+/**
+ * Booked ahead: the one rule for Home and Money, in the artist's weeks. Money still to come from
+ * confirmed sittings that start in this week (from Monday) or the eight weeks after it, counting only
+ * what is left to pay on each, after the plan's fee on that payment (shared/fees). A finished sitting
+ * that still owes is money to collect, not money booked ahead, so it is left out.
+ */
+export function bookedAhead(
+  sittings: Pick<HomeSitting, "status" | "start" | "remainingCents">[],
+  now: number,
+  tier: PaymentTier,
+  zone: string
+): number {
+  const monday = weekStart(now, zone);
+  const until = dayStart(monday, zone, 63);
+  return sittings
+    .filter(
+      s =>
+        s.status === "confirmed" &&
+        s.remainingCents > 0 &&
+        s.start >= monday &&
+        s.start < until
+    )
+    .reduce(
+      (sum, s) =>
+        sum +
+        calculateTransactionFees(s.remainingCents, tier).artistPayoutCents,
+      0
+    );
+}
+
 export interface BookedRing {
   cents: number;
   progress: number;
@@ -412,7 +409,7 @@ export interface BookedRing {
 }
 
 /**
- * Booked ahead. The amount is bookedAhead() (one rule, in landingData). The ring is how full the next
+ * Booked ahead. The amount is bookedAhead(). The ring is how full the next
  * eight weeks are: booked minutes against working minutes over the 56 days from today.
  */
 export function bookedRing(
@@ -422,7 +419,7 @@ export function bookedRing(
   now: number,
   timeZone: string
 ): BookedRing {
-  const cents = bookedAhead(sittings, now, tier);
+  const cents = bookedAhead(sittings, now, tier, timeZone);
   const key0 = scheduling.dayKeyOf(now, timeZone);
   let work = 0;
   for (let i = 0; i < 56; i++)
@@ -456,12 +453,19 @@ export type NowPhase =
   | "ahead"
   | "closed";
 
-/** Where a sitting is in its day. Cancelled and unpaid sittings are not sent to Home, so "closed" is only a guard. */
-export function nowPhase(s: HomeSitting, now: number): NowPhase {
+/**
+ * Where a sitting is in its day, on the artist's clock: the zone asked for, else the one the sitting was
+ * booked in. Cancelled and unpaid sittings are not sent to Home, so "closed" is only a guard.
+ */
+export function nowPhase(
+  s: HomeSitting,
+  now: number,
+  zone: string = scheduling.scheduleZone(s.timeZone)
+): NowPhase {
   if (s.status === "completed") return s.remainingCents > 0 ? "owing" : "paid";
   if (s.status !== "confirmed") return "closed";
   if (s.arrived) return "chair";
-  const today = dayDiff(s.start, now) === 0;
+  const today = dayDiff(s.start, now, zone) === 0;
   if (now >= s.start) return today ? "due" : "missed";
   return today ? "today" : "ahead";
 }
@@ -472,11 +476,12 @@ export function nowPhase(s: HomeSitting, now: number): NowPhase {
  */
 export function pickNow(
   sittings: HomeSitting[],
-  now: number
+  now: number,
+  zone: string
 ): HomeSitting | null {
-  const chair = inChair(sittings, now);
+  const chair = inChair(sittings, now, zone);
   if (chair) return chair;
-  const list = todays(sittings, now);
+  const list = todays(sittings, now, zone);
   const next = list.find(s => s.status === "confirmed");
   const done = list.filter(s => s.status === "completed");
   const owing = done.filter(s => s.remainingCents > 0).pop();
@@ -503,11 +508,15 @@ export const canArrive = (s: HomeSitting, now: number) =>
  * the chair the next client gets a card too once their arrival window opens, so an overrunning sitting
  * never hides the next arrival.
  */
-export function nowCards(sittings: HomeSitting[], now: number): NowCards {
-  const s = pickNow(sittings, now);
+export function nowCards(
+  sittings: HomeSitting[],
+  now: number,
+  zone: string
+): NowCards {
+  const s = pickNow(sittings, now, zone);
   if (!s) return { paidLine: null, cards: [] };
   const next =
-    todays(sittings, now).find(
+    todays(sittings, now, zone).find(
       x => x.status === "confirmed" && !x.arrived && x.id !== s.id
     ) ?? null;
   if (s.status === "completed" && next)
@@ -520,7 +529,7 @@ export function nowCards(sittings: HomeSitting[], now: number): NowCards {
 }
 
 /** Time in the chair, for the progress bar. */
-export function chairNumbers(s: HomeSitting, now: number) {
+export function chairNumbers(s: HomeSitting, now: number, zone: string) {
   const total = Math.max(1, s.end - s.start);
   const left = Math.round((s.end - now) / MIN);
   const since =
@@ -531,7 +540,7 @@ export function chairNumbers(s: HomeSitting, now: number) {
     inText: `${fmtDuration(inMinutes)} in the chair`,
     leftText:
       left > 0
-        ? `Ends ${fmtTime(s.end)}`
+        ? `Ends ${fmtTime(s.end, zone)}`
         : left > -1
           ? "Time is up"
           : `${fmtDuration(-left)} over`,
@@ -588,7 +597,8 @@ export interface Need {
 export function needsYou(
   sittings: HomeSitting[],
   unsigned: ReadonlyMap<number, number>,
-  now: number
+  now: number,
+  zone: string
 ): Need[] {
   const out: Need[] = [];
   for (const s of sittings) {
@@ -606,9 +616,9 @@ export function needsYou(
         sitting: s,
         title: `${s.first} has not arrived`,
         detail: `Booked for ${
-          dayDiff(s.start, now) === 0
-            ? fmtTime(s.start)
-            : fmtDayTime(s.start, now).toLowerCase()
+          dayDiff(s.start, now, zone) === 0
+            ? fmtTime(s.start, zone)
+            : fmtDayTime(s.start, now, zone).toLowerCase()
         }`,
         short: `${s.first} has not arrived`,
       });
@@ -624,7 +634,7 @@ export function needsYou(
         tone: "waiting",
         sitting: s,
         title: `${s.first} has not signed the forms`,
-        detail: `${s.service}, ${fmtDayTime(s.start, now)}`,
+        detail: `${s.service}, ${fmtDayTime(s.start, now, zone)}`,
         short: `${own} forms`,
       });
     if (
@@ -638,7 +648,7 @@ export function needsYou(
         tone: "attention",
         sitting: s,
         title: `${s.first} still owes ${formatAud(s.remainingCents)}`,
-        detail: `${s.service}, ${fmtDay(s.start, now)}`,
+        detail: `${s.service}, ${fmtDay(s.start, now, zone)}`,
         short: `${s.first} owes ${formatAudShort(s.remainingCents)}`,
       });
   }
@@ -678,7 +688,8 @@ export interface MoveNeed {
  */
 export function moveNeeds(
   rows: readonly MoveAsk[] | null | undefined,
-  now: number
+  now: number,
+  zone: string
 ): MoveNeed[] {
   return (rows ?? [])
     .filter(
@@ -699,7 +710,7 @@ export function moveNeeds(
         conversationId: r.conversationId,
         tone: "waiting" as const,
         title: `${first} asked to move`,
-        detail: `${from != null ? `From ${fmtDayTime(from, now)} to` : "To"} ${fmtDayTime(to, now)}. Answer by ${fmtDayTime(ms(r.expiresAt), now).replace(/^(Today|Tomorrow)/, w => w.toLowerCase())}`,
+        detail: `${from != null ? `From ${fmtDayTime(from, now, zone)} to` : "To"} ${fmtDayTime(to, now, zone)}. Answer by ${fmtDayTime(ms(r.expiresAt), now, zone).replace(/^(Today|Tomorrow)/, w => w.toLowerCase())}`,
         short: `${first} asked to move`,
       };
     });
@@ -772,7 +783,11 @@ const QUOTE_ORDER: QuotePhase[] = [
  * One card per quote from the board's rows (one row per proposed sitting), most pressing first. No
  * money is named: the words are the same in the app stores' builds.
  */
-export function quoteCards(rows: readonly Row[], now: number): QuoteCard[] {
+export function quoteCards(
+  rows: readonly Row[],
+  now: number,
+  zone: string
+): QuoteCard[] {
   const plans = new Map<number, Row[]>();
   for (const row of rows) {
     if (typeof row.planId !== "number") continue;
@@ -792,7 +807,9 @@ export function quoteCards(rows: readonly Row[], now: number): QuoteCard[] {
     const nudgedAt = timeOf(row.nudgedAt);
     const createdAt = timeOf(row.createdAt);
     const reminded =
-      nudgedAt != null ? `reminded ${fmtAgo(nudgedAt, now).toLowerCase()}` : "";
+      nudgedAt != null
+        ? `reminded ${fmtAgo(nudgedAt, now, zone).toLowerCase()}`
+        : "";
     let phase: QuotePhase;
     if (row.status === "lapsed") phase = row.requoted ? "requoted" : "lapsed";
     else if (expiresAt == null) phase = "waiting";
@@ -813,7 +830,7 @@ export function quoteCards(rows: readonly Row[], now: number): QuoteCard[] {
         title: `${first} has not paid the deposit yet`,
         detail: [
           createdAt != null
-            ? `Quote sent ${fmtAgo(createdAt, now).toLowerCase()}`
+            ? `Quote sent ${fmtAgo(createdAt, now, zone).toLowerCase()}`
             : "Quote sent",
           reminded,
         ]
@@ -824,14 +841,14 @@ export function quoteCards(rows: readonly Row[], now: number): QuoteCard[] {
       held: {
         tone: "waiting",
         title: `${own} dates are held`,
-        detail: [`Until ${fmtDayTime(expiresAt ?? now, now)}`, reminded]
+        detail: [`Until ${fmtDayTime(expiresAt ?? now, now, zone)}`, reminded]
           .filter(Boolean)
           .join(", "),
         short: `${own} quote`,
       },
       ending: {
         tone: "attention",
-        title: `${own} hold ends ${fmtDayTime(expiresAt ?? now, now).replace(/^(Today|Tomorrow)/, d => d.toLowerCase())}`,
+        title: `${own} hold ends ${fmtDayTime(expiresAt ?? now, now, zone).replace(/^(Today|Tomorrow)/, d => d.toLowerCase())}`,
         detail: reminded
           ? `No deposit yet, ${reminded}`
           : "No deposit yet, not reminded",
@@ -872,6 +889,13 @@ export function quoteCards(rows: readonly Row[], now: number): QuoteCard[] {
       a.planId - b.planId
   );
 }
+
+/** How far back Home and Money look for a finished sitting that still owes, in days: one reach for both. */
+export const OWED_DAYS = 180;
+
+/** The first instant of that reach, on the artist's calendar. */
+export const owedSince = (now: number, zone: string) =>
+  dayStart(now, zone, -OWED_DAYS);
 
 /** Finished sittings with something still to pay. */
 export function toCollect(sittings: HomeSitting[]) {
@@ -1030,7 +1054,11 @@ const firstPhoto = (value: unknown): string | null => {
 };
 
 /** New requests as postcards, newest first. */
-export function requestCards(leads: Row[], now: number): RequestCard[] {
+export function requestCards(
+  leads: Row[],
+  now: number,
+  zone: string
+): RequestCard[] {
   return leads
     .filter(l => l && l.status === "new")
     .map(l => {
@@ -1046,7 +1074,7 @@ export function requestCards(leads: Row[], now: number): RequestCard[] {
         tidy(l.projectType) ||
         "Tattoo request";
       const at = timeOf(l.createdAt);
-      const ago = at == null ? "" : fmtAgo(at, now);
+      const ago = at == null ? "" : fmtAgo(at, now, zone);
       return {
         id: Number(l.id),
         name,
@@ -1067,12 +1095,11 @@ export function requestCards(leads: Row[], now: number): RequestCard[] {
 /** Net received since Monday, from the daily earnings (dates are in the artist's own time zone). */
 export function receivedThisWeek(
   daily: { date: string; netCents: number }[],
-  now: number
+  now: number,
+  zone: string
 ) {
-  const today = new Date(startOfDay(now));
-  const monday = addDays(today.getTime(), -((today.getDay() + 6) % 7));
-  const from = new Date(monday).toLocaleDateString("en-CA");
-  const to = today.toLocaleDateString("en-CA");
+  const to = scheduling.dayKeyOf(now, zone);
+  const from = scheduling.dayKeyOf(weekStart(now, zone), zone);
   return daily
     .filter(d => d.date >= from && d.date <= to)
     .reduce((sum, d) => sum + (d.netCents || 0), 0);

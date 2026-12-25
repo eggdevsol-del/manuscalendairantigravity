@@ -13,7 +13,7 @@ import {
 } from "@/features/storefront/OrderConfirmation";
 import { DotsCheckout } from "@/components/ui/ssot/DotsCheckout";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
-import { bookingDate, money } from "@/features/workspace/bookingPresentation";
+import { eventDate, money } from "@/features/workspace/bookingPresentation";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { ShoppingBag } from "lucide-react";
 import { countsStock, type StoreProduct } from "../design/supplyStore";
@@ -499,7 +499,7 @@ export function PublicEvents() {
             {event.type === "virtual" ? "Online event" : "In person"}
           </Status>
           <h2>{event.title}</h2>
-          <p>{bookingDate(event.date)}</p>
+          <p>{eventDate(event.date, event.timeZone)}</p>
           {event.type === "in_person" && event.locationUrl && (
             <p>{event.locationUrl}</p>
           )}

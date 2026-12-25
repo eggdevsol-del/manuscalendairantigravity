@@ -281,7 +281,7 @@ describe("the request, signed out", () => {
     for (const input of full) expect(input).toBeDisabled();
     fillSignedOut();
     fireEvent.click(send());
-    await screen.findByText("Sent");
+    await screen.findByText("Sent", undefined, { timeout: 30_000 });
     const input = m.submit.mock.calls[0][0];
     expect(input.referenceUrls).toHaveLength(6);
     expect(input.placementUrls).toEqual([

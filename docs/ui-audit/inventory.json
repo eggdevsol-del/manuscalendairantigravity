@@ -1332,24 +1332,6 @@
     "routes": []
   },
   {
-    "file": "client/src/features/client-home/ArtistProfileOverlay.tsx",
-    "primitives": [],
-    "headers": 0,
-    "fixed": false,
-    "localSafe": false,
-    "palette": false,
-    "routes": []
-  },
-  {
-    "file": "client/src/features/client-home/BookingFormModal.tsx",
-    "primitives": [],
-    "headers": 0,
-    "fixed": false,
-    "localSafe": false,
-    "palette": false,
-    "routes": []
-  },
-  {
     "file": "client/src/features/client-home/ClientHome.tsx",
     "primitives": [],
     "headers": 1,
@@ -2115,17 +2097,6 @@
     "localSafe": true,
     "palette": true,
     "routes": []
-  },
-  {
-    "file": "client/src/pages/public/PublicArtistProfile.tsx",
-    "primitives": [],
-    "headers": 0,
-    "fixed": true,
-    "localSafe": false,
-    "palette": false,
-    "routes": [
-      "/book/:slug"
-    ]
   },
   {
     "file": "client/src/pages/public/PublicEvents.tsx",

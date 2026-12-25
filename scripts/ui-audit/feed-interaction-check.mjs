@@ -54,20 +54,33 @@ await context.route("**/*", async route => {
                   },
                 },
               };
-            return { result: { data: { json: { id: 45 } } } };
+            return {
+              result: { data: { json: { id: 45, conversationId: 12 } } },
+            };
           }
-          let data = response(
+          let data = response(name, "client");
+          if (
+            name === "feed.getPublicArtistProfile" ||
             name === "feed.getArtistPublicProfile"
-              ? "feed.getPublicArtistProfile"
-              : name,
-            "client"
-          );
+          )
+            data = { ...data, bookingEnabled: true, services: [] };
+          if (name === "offers.list")
+            data = {
+              enabled: true,
+              role: "client",
+              campaigns: [],
+              offers: [],
+              incoming: [],
+            };
           if (name === "feed.getDiscoverFeed")
             data = {
               ...data,
               cards: Array.from({ length: 4 }, (_, i) => ({
                 ...data.cards[0],
                 id: 701 + i,
+                // Discover shows one card per artist
+                artistId: `artist-${i + 1}`,
+                artistSlug: `artist-${i + 1}`,
               })),
             };
           return { result: { data: { json: data } } };
@@ -106,87 +119,89 @@ try {
     .getByRole("button", { name: "View artist", exact: true })
     .nth(1)
     .click();
-  const profile = page.getByRole("dialog", { name: /profile/ });
+  const profile = page.getByRole("region", { name: /’s page$/ });
   await profile.waitFor();
-  await profile
-    .getByRole("button", { name: "Book Consult", exact: true })
-    .click();
-  const booking = page.getByRole("dialog", { name: /Book with/ });
-  await booking.waitFor();
+  const ask = profile.getByRole("button", {
+    name: "Request a tattoo",
+    exact: true,
+  });
+  await ask.click();
+  const request = page.getByRole("dialog", {
+    name: "Request a tattoo",
+    exact: true,
+  });
+  await request.waitFor();
+  await page.waitForTimeout(400);
   await page.keyboard.press("Tab");
   assert(
-    await booking.evaluate(el => el.contains(document.activeElement)),
-    "booking keyboard focus remains inside portalled dialog"
+    await request.evaluate(el => el.contains(document.activeElement)),
+    "request keyboard focus remains inside the sheet"
   );
   await page.keyboard.press("Escape");
-  await booking.waitFor({ state: "detached" });
+  await request.waitFor({ state: "detached" });
+  assert((await profile.count()) === 1, "Escape dismisses only the request");
   assert(
-    (await profile.count()) === 1,
-    "Escape dismisses only the nested booking"
+    await ask.evaluate(el => el === document.activeElement),
+    "closing the request restores focus to its button"
   );
-  await page.waitForTimeout(100);
+  await ask.click();
+  await request.waitFor();
+  const idea = request.getByLabel(/^Your idea/);
+  await idea.fill("An olive branch tattoo on my forearm");
+  const send = request.getByRole("button", { name: /^Send to / });
   assert(
-    await profile
-      .getByRole("button", { name: "Book Consult", exact: true })
-      .evaluate(el => el === document.activeElement),
-    "nested close restores focus to booking trigger"
+    (await send.getAttribute("aria-disabled")) === "true",
+    "an account with no date of birth is asked for one first"
   );
-  await profile
-    .getByRole("button", { name: "Book Consult", exact: true })
-    .click();
-  await booking.waitFor();
-  await booking
-    .getByLabel("Describe your idea *", { exact: true })
-    .fill("An olive branch tattoo on my forearm");
-  await booking.getByRole("button", { name: "Fine Line", exact: true }).click();
-  await booking
-    .getByRole("button", { name: "Send Request", exact: true })
-    .click();
-  await booking.getByRole("alert").waitFor();
+  await request.getByLabel("Day of birth", { exact: true }).fill("04");
+  await request.getByLabel("Month of birth", { exact: true }).fill("07");
+  await request.getByLabel("Year of birth", { exact: true }).fill("1995");
+  await send.click();
+  await request.getByRole("alert").waitFor();
   assert(
-    (await booking
-      .getByLabel("Describe your idea *", { exact: true })
-      .inputValue()) === "An olive branch tattoo on my forearm",
-    "failed booking preserves draft"
+    (await idea.inputValue()) === "An olive branch tattoo on my forearm",
+    "failed request preserves draft"
   );
-  await booking
-    .getByRole("button", { name: "Send Request", exact: true })
-    .click();
-  await booking.getByText("Request sent", { exact: true }).waitFor();
-  const okBounds = await booking
-    .getByRole("button", { name: "OK", exact: true })
+  await send.click();
+  const sent = page.getByRole("dialog", { name: "Request sent", exact: true });
+  await sent.waitFor();
+  const messages = await sent
+    .getByRole("link", { name: "Open your messages", exact: true })
     .boundingBox();
   assert(
-    okBounds && okBounds.y >= 54 && okBounds.y + okBounds.height <= 840,
+    messages && messages.y >= 54 && messages.y + messages.height <= 840,
     "success action fits above the iPhone home indicator"
   );
-  await page.screenshot({ path: out + "/booking-success.png" });
-  await booking.getByRole("button", { name: "OK", exact: true }).click();
-  await booking.waitFor({ state: "detached" });
-  assert(
-    requests === 2,
-    "retry sends one request per attempt and closes on acknowledgement"
-  );
+  await page.screenshot({ path: out + "/request-sent.png" });
+  await sent.getByRole("button", { name: "Close", exact: true }).click();
+  await sent.waitFor({ state: "detached" });
+  assert(requests === 2, "retry sends one request per attempt");
   await profile
-    .getByRole("button", {
-      name: /View .*botanical|View .*portfolio|View .*branch/i,
-    })
+    .getByRole("button", { name: /^Open photo: / })
     .first()
     .click();
-  await profile
-    .getByRole("button", { name: "Like artwork", exact: true })
-    .click();
-  await profile
-    .getByRole("button", { name: "Unlike artwork", exact: true })
-    .waitFor();
-  assert(likes === 1, "profile artwork like calls persistent mutation");
+  const work = page.getByRole("dialog", { name: /’s work$/ });
+  await work.waitFor();
   await page.keyboard.press("Escape");
+  await work.waitFor({ state: "detached" });
   assert(
     (await profile.count()) === 1,
-    "Escape leaves artwork view inside profile"
+    "Escape leaves artwork view inside the artist's page"
   );
-  await profile.getByRole("button", { name: "back", exact: true }).click();
+  await profile.getByRole("button", { name: "Discover", exact: true }).click();
   await profile.waitFor({ state: "detached" });
+  await page
+    .locator(".client-home-content:not([inert])")
+    .getByRole("button", { name: "Like artwork", exact: true })
+    .first()
+    .click();
+  await page
+    .locator(".client-home-content:not([inert])")
+    .getByRole("button", { name: "Unlike artwork", exact: true })
+    .first()
+    .waitFor();
+  await page.waitForTimeout(800);
+  assert(likes === 1, "artwork like calls persistent mutation");
   await page
     .locator(".artist-focus-pill .artist-focus-pill-back")
     .first()
@@ -198,7 +213,7 @@ try {
     .evaluate(el => el.scrollTop);
   assert(
     Math.abs(after - scrollBefore) < 3,
-    "Discover scroll position restored after profile and focus exit"
+    "Discover scroll position restored after the artist's page and focus exit"
   );
   await page
     .locator(".client-home-content")

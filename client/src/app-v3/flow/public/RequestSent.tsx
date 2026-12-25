@@ -145,7 +145,8 @@ export function RequestSent({
             <span>
               We’ve emailed you a link, no password needed. Open it to follow
               your request and see {first}’s reply. It went to{" "}
-              <strong>{sent.email}</strong>.
+              <strong>{sent.email}</strong>. We’ll email you again when {first}{" "}
+              answers.
             </span>
           </p>
           <SendAgain token={sent.leadToken} />

@@ -9,20 +9,21 @@ import {
 } from "../../shared/offerRules";
 import { calculateTransactionFees, resolvePaymentTier } from "../domain/fees";
 import { effectivePaymentTier } from "./paymentEntitlements";
+import { planZone } from "./planZone";
 const iso = (v: string) => (v.includes("T") ? v : v.replace(" ", "T") + "Z");
 const fail = (message: string): never => {
   throw new TRPCError({ code: "BAD_REQUEST", message });
 };
 async function planTimeZone(db: any, plan: any) {
-  if (!plan.messageId) return "UTC";
-  const message = await db.query.messages.findFirst({
-    where: eq(s.messages.id, plan.messageId),
+  const message = plan.messageId
+    ? await db.query.messages.findFirst({
+        where: eq(s.messages.id, plan.messageId),
+      })
+    : null;
+  const settings = await db.query.artistSettings.findFirst({
+    where: eq(s.artistSettings.userId, plan.artistId),
   });
-  try {
-    return JSON.parse(message?.metadata || "{}").scheduling?.timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
+  return planZone(message?.metadata, settings?.timeZone);
 }
 export async function planOfferOptions(
   db: any,

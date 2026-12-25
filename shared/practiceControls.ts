@@ -17,6 +17,7 @@ import {
   queryBusinessControl,
   mutateBusinessControl,
   notesOf,
+  practiceCancellationPolicy,
 } from "./practiceBusinessControls";
 import {
   calculateProjectDates,
@@ -762,6 +763,7 @@ function replacedByOf(s: PracticeState, plan: any): number | null {
 const planDetail = (s: PracticeState, plan: any) => ({
   ...planView(s, plan),
   offerSummary: offerSummaryOf(s, plan),
+  cancellationPolicy: practiceCancellationPolicy(s),
   replacedBy: replacedByOf(s, plan),
   ...unsignedFormsOf(s, plan),
 });

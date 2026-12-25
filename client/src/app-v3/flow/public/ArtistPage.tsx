@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
+import type { CancellationPolicy } from "@shared/cancellationPolicy";
 import { MIN_PLATFORM_FEE_CENTS, PAYMENT_TIERS } from "@shared/fees";
 import type { PublicService } from "@shared/publicServices";
 import { trpc } from "@/lib/trpc";
-import { isNativeApp } from "@/lib/platform";
 import { ReportDialog } from "../../components/ReportDialog";
 import { landingFor } from "../../design/primitives";
 import { useArtistWallpaper, type WallpaperId } from "../../design/wallpaper";
@@ -51,6 +51,8 @@ export interface PublicArtistProfile {
   /** True when the artist's plan fixes that percentage; otherwise it is their usual deposit, since a
    *  quote may set another. Missing reads as usual. */
   depositFixed?: boolean | null;
+  /** The artist's cancellation policy, or the standard one: read before a deposit is paid. */
+  cancellationPolicy?: CancellationPolicy | null;
   /** The studio name and address, sent only when the artist shows them. */
   studio?: { name: string | null; address: string | null } | null;
   keywords: string[];
@@ -68,6 +70,22 @@ export function movedPath(path: string, movedTo: string): string {
   if (last >= parts.length) return `/${encodeURIComponent(movedTo)}`;
   parts[last] = encodeURIComponent(movedTo);
   return parts.join("/");
+}
+
+/** What feed.getArtistPublicProfile adds for a signed-in client: only what the artist chose to show. */
+export interface ArtistContact {
+  email?: string | null;
+  phone?: string | null;
+  website?: string | null;
+}
+
+/** A saved website as a link: with https:// when the artist typed none, or "" when it is not a web address. */
+export function websiteHref(website: string): string {
+  const typed = website.trim();
+  if (/^https?:\/\//i.test(typed)) return typed;
+  return typed && !/^[a-z][a-z\d+.-]*:(?!\d)/i.test(typed)
+    ? `https://${typed}`
+    : "";
 }
 
 export interface PublicViewer {
@@ -209,6 +227,8 @@ export function ArtistPage({
   viewer,
   slug,
   openRequest = false,
+  onBack,
+  contact,
 }: {
   artist: PublicArtistProfile;
   viewer: PublicViewer | null;
@@ -216,6 +236,9 @@ export function ArtistPage({
   slug: string;
   /** /book/:slug and /start/:slug open the request at once. */
   openRequest?: boolean;
+  /** Set when the page is laid over Discover: Back returns there instead of leaving. */
+  onBack?: () => void;
+  contact?: ArtistContact | null;
 }) {
   const [location, navigate] = useLocation();
   const utils = trpc.useUtils();
@@ -224,9 +247,11 @@ export function ArtistPage({
   // an old link name: the address follows the artist to their link now, without a new history entry.
   // The page loaded for the old name is first given to the new one, so the host's query for the new
   // address already has it: the page (and a request sheet already open) stays up, with no reload.
+  // Laid over Discover the address is Discover's own, so it is left alone.
+  const overlay = !!onBack;
   useEffect(() => {
     const movedTo = artist.movedTo;
-    if (!movedTo || !location) return;
+    if (overlay || !movedTo || !location) return;
     const next = movedPath(location, movedTo);
     if (next === location) return;
     const loaded = utils.feed.getPublicArtistProfile.getData({ slug });
@@ -240,7 +265,7 @@ export function ArtistPage({
     navigate(`${next}${window.location.search}${window.location.hash}`, {
       replace: true,
     });
-  }, [artist.movedTo, location, navigate, slug, utils]);
+  }, [artist.movedTo, location, navigate, overlay, slug, utils]);
   const open = artist.bookingEnabled !== false;
   const first = firstName(artist.displayName);
   const handle = artist.slug || slug;
@@ -280,7 +305,8 @@ export function ArtistPage({
   })();
   const anyOpening = artist.services.some(s => nextOpening(s.name));
   // Book now shows only when the artist turned on all three (bookNow, the price, openings), for a
-  // client or a visitor who will sign in as one, and never in the native app (no purchase path there)
+  // client or a visitor who will sign in as one. The iPhone and Android apps offer it too: a tattoo is
+  // a real-world service, paid by card on the same form as a quote's deposit
   const depositPct =
     typeof artist.depositPercent === "number" && artist.depositPercent > 0
       ? artist.depositPercent
@@ -294,8 +320,7 @@ export function ArtistPage({
     open &&
     !!openings.data &&
     viewer?.id !== artist.id &&
-    (!viewer || viewer.role === "client") &&
-    !isNativeApp()
+    (!viewer || viewer.role === "client")
       ? {
           name: service.name,
           priceCents: service.priceCents,
@@ -331,6 +356,37 @@ export function ArtistPage({
   const hint = sizeHint(artist.services);
   const studioLine = !!(artist.studio?.name || artist.studio?.address);
 
+  const website = contact?.website ? websiteHref(contact.website) : "";
+  const contactRows: {
+    icon: IconName;
+    title: string;
+    value: string;
+    href: string;
+    outside?: boolean;
+  }[] = [];
+  if (contact?.email)
+    contactRows.push({
+      icon: "send",
+      title: "Email",
+      value: contact.email,
+      href: `mailto:${contact.email}`,
+    });
+  if (contact?.phone)
+    contactRows.push({
+      icon: "phone",
+      title: "Phone",
+      value: contact.phone,
+      href: `tel:${contact.phone}`,
+    });
+  if (contact?.website && website)
+    contactRows.push({
+      icon: "link",
+      title: "Website",
+      value: contact.website,
+      href: website,
+      outside: true,
+    });
+
   const work = artist.portfolio;
   const hero = work.find(item => !isVideo(item) && item.imageUrl) ?? work[0];
   const isClient = viewer?.role === "client";
@@ -364,6 +420,7 @@ export function ArtistPage({
     <FlowScreen
       name="artist-page"
       className={hero ? "pa-page pa-page--hero" : "pa-page"}
+      restoreScroll={!onBack}
     >
       {hero?.imageUrl ? (
         <div className="pa-hero" aria-hidden="true">
@@ -378,7 +435,11 @@ export function ArtistPage({
       ) : null}
       <TopBar
         left={
-          viewer ? (
+          onBack ? (
+            <Button small icon="back" onClick={onBack} className="pa-glass">
+              Discover
+            </Button>
+          ) : viewer ? (
             <Button
               small
               icon="back"
@@ -604,6 +665,31 @@ export function ArtistPage({
         </section>
       ) : null}
 
+      {contactRows.length ? (
+        <section className="pa-links" aria-label="Contact">
+          <Card className="pa-linkcard">
+            {contactRows.map(row => (
+              <a
+                key={row.title}
+                className="tf-row"
+                href={row.href}
+                {...(row.outside
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
+              >
+                <span className="pa-fact-icon" aria-hidden="true">
+                  <Icon name={row.icon} size={20} />
+                </span>
+                <span className="tf-row-main">
+                  <span className="tf-row-title">{row.title}</span>
+                  <span className="tf-row-sub">{row.value}</span>
+                </span>
+              </a>
+            ))}
+          </Card>
+        </section>
+      ) : null}
+
       <section className="pa-links" aria-label="More">
         {handle ? (
           <Card className="pa-linkcard">
@@ -654,6 +740,7 @@ export function ArtistPage({
           artistAvatar={artist.avatar}
           service={booking.service}
           depositPercent={depositPct}
+          policy={artist.cancellationPolicy}
           viewer={viewer}
           initialStart={booking.start}
           onRequest={() => {

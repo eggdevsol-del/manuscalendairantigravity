@@ -1,11 +1,13 @@
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // An artist's last-minute slot offers come back from waitlist.list as one row per group ("12 people").
 // They are a posted time, shown on the calendar, so the artist's waitlist lists only people who joined.
 const m = vi.hoisted(() => ({
   role: "artist",
+  zone: "Australia/Brisbane",
   rows: [] as unknown[],
+  offer: vi.fn(),
   mutation: () => ({ mutate: () => {}, isPending: false, error: null }),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
@@ -16,16 +18,37 @@ vi.mock("wouter", async original => ({
   useSearch: () => "",
   useLocation: () => ["/waitlist", () => {}],
 }));
+vi.mock("@/components/ui/overlays/sheet-shell", () => ({
+  SheetShell: ({ isOpen, children }: any) =>
+    isOpen ? <div role="dialog">{children}</div> : null,
+}));
 vi.mock("./Checkout", () => ({ SessionPlanCheckoutSheet: () => null }));
 vi.mock("../components/OutsideHoursConfirm", () => ({
   OutsideHoursConfirm: () => null,
-  useOutsideHours: () => ({ refuse: () => false }),
+  useOutsideHours: () => ({
+    refuse: () => false,
+    reset: () => {},
+    pending: [],
+    confirmed: undefined,
+  }),
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({ waitlist: { list: { invalidate: vi.fn() } } }),
     useContext: () => ({ waitlist: { list: { invalidate: vi.fn() } } }),
-    artistSettings: { get: { useQuery: () => ({ data: undefined }) } },
+    artistSettings: {
+      get: { useQuery: () => ({ data: { timeZone: m.zone } }) },
+    },
+    conversations: {
+      list: {
+        useQuery: (_input: unknown, options?: { enabled?: boolean }) => ({
+          data:
+            options?.enabled === false
+              ? undefined
+              : [{ id: 11, artistTimeZone: m.zone }],
+        }),
+      },
+    },
     waitlist: {
       list: {
         useQuery: () => ({
@@ -35,7 +58,14 @@ vi.mock("@/lib/trpc", () => ({
           refetch: vi.fn(),
         }),
       },
-      offer: { useMutation: m.mutation },
+      offer: {
+        useMutation: () => ({
+          mutate: m.offer,
+          reset: () => {},
+          isPending: false,
+          error: null,
+        }),
+      },
       accept: { useMutation: m.mutation },
       leave: { useMutation: m.mutation },
     },
@@ -99,5 +129,71 @@ describe("the artist's waitlist and last-minute slot offers", () => {
     );
     render(<Waitlist />);
     expect(screen.getByText(/No clients have joined yet/)).toBeTruthy();
+  });
+});
+
+// 10 am on Saturday 9 January in Sydney, daylight saving time
+const JANUARY = "2027-01-08 23:00:00";
+describe("offered times are on the artist's clock", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 20));
+    m.offer.mockReset();
+  });
+  afterEach(() => vi.useRealTimers());
+  const offered = () =>
+    row({ status: "offered", startsAt: JANUARY, expiresAt: JANUARY });
+
+  it.each([
+    ["Australia/Sydney", /9 Jan.*10:00 am/, "Times are in Sydney time."],
+    ["Australia/Perth", /9 Jan.*7:00 am/, "Times are in Perth time."],
+    ["Pacific/Auckland", /9 Jan.*12:00 pm/, "Times are in Auckland time."],
+  ])("shows a client the offer in %s and names it", (zone, words, note) => {
+    m.role = "client";
+    m.zone = zone;
+    m.rows = [offered()];
+    render(<Waitlist />);
+    expect(document.body.textContent).toMatch(words);
+    if (Intl.DateTimeFormat().resolvedOptions().timeZone === zone)
+      expect(screen.queryByText(note)).toBeNull();
+    else expect(screen.getByText(note)).toBeTruthy();
+  });
+
+  it("sends the time an artist types as that time in their saved zone", () => {
+    m.zone = "Australia/Sydney";
+    m.rows = [row({})];
+    render(<Waitlist />);
+    fireEvent.click(screen.getByRole("button", { name: /offer/i }));
+    fireEvent.change(document.querySelector('input[type="datetime-local"]')!, {
+      target: { value: "2027-01-09T10:00" },
+    });
+    expect(screen.getByText("Sydney time")).toBeTruthy();
+    const form = document.querySelector("form")!;
+    for (const input of form.querySelectorAll<HTMLInputElement>("input"))
+      if (!input.value) fireEvent.change(input, { target: { value: "100" } });
+    fireEvent.submit(form);
+    expect(m.offer).toHaveBeenCalledWith(
+      expect.objectContaining({ startsAt: "2027-01-08T23:00:00.000Z" })
+    );
+  });
+
+  it("says a five-digit year can't be read, stays open and sends nothing", () => {
+    m.zone = "Australia/Sydney";
+    m.rows = [row({})];
+    render(<Waitlist />);
+    fireEvent.click(screen.getByRole("button", { name: /offer/i }));
+    const when = document.querySelector<HTMLInputElement>(
+      'input[type="datetime-local"]'
+    )!;
+    expect(when.max).toBe("9999-12-31T23:59");
+    fireEvent.change(when, { target: { value: "12027-01-09T10:00" } });
+    expect(when.value).toBe("12027-01-09T10:00");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "use four digits for the year"
+    );
+    fireEvent.submit(document.querySelector("form")!);
+    expect(m.offer).not.toHaveBeenCalled();
+    fireEvent.change(when, { target: { value: "2027-01-09T10:00" } });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

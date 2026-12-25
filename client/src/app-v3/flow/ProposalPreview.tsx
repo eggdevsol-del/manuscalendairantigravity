@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { zoneNote } from "@/features/workspace/bookingPresentation";
 import { getBusinessTimezone } from "@shared/utils/timezone";
 import { Card, StatusLine, type Tone } from "./controls";
 import { cx } from "./cx";
@@ -44,7 +45,7 @@ export interface ProposalPreviewProps {
   status?: { tone: Tone; text: ReactNode };
   /** True while a control is being dragged, so the big figure follows without rolling. */
   live?: boolean;
-  /** The artist's timezone. Dates and times are shown in it. */
+  /** The artist's timezone. Dates and times are shown in it, and it is named for a reader elsewhere. */
   timeZone?: string | null;
   /** "Now", for deciding whether dates need their year. For tests and previews. */
   now?: Date;
@@ -82,6 +83,7 @@ export function ProposalPreview({
   className,
 }: ProposalPreviewProps) {
   const zone = getBusinessTimezone(timeZone);
+  const elsewhere = zoneNote(zone);
   const n = Math.max(1, sittings ?? starts.length);
   const part = (date: Date, options: Intl.DateTimeFormatOptions) =>
     new Intl.DateTimeFormat("en-AU", { timeZone: zone, ...options })
@@ -168,6 +170,9 @@ export function ProposalPreview({
           </li>
         ) : null}
       </ol>
+      {elsewhere && starts.length ? (
+        <p className="tf-cap">{elsewhere}.</p>
+      ) : null}
       <SplitBar
         label="How the price is paid"
         parts={[

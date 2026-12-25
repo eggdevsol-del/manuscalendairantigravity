@@ -104,11 +104,14 @@ export function RequestSheet({
   onClose,
   artist,
   prefill,
+  pausedAction,
 }: {
   open: boolean;
   onClose: () => void;
   artist: RequestArtist;
   prefill?: RequestPrefill | null;
+  /** The paused notice's button, when the sheet was not opened from the artist's page. */
+  pausedAction?: string;
 }) {
   const [sent, setSent] = useState<SentRequest | null>(null);
   const busy = useRef(false);
@@ -133,7 +136,7 @@ export function RequestSheet({
           onDone={onClose}
         />
       ) : !artist.bookingEnabled ? (
-        <Paused artist={artist} onClose={onClose} />
+        <Paused artist={artist} onClose={onClose} action={pausedAction} />
       ) : (
         <RequestForm
           artist={artist}
@@ -149,9 +152,11 @@ export function RequestSheet({
 function Paused({
   artist,
   onClose,
+  action,
 }: {
   artist: RequestArtist;
   onClose: () => void;
+  action?: string;
 }) {
   const first = firstName(artist.displayName);
   return (
@@ -163,7 +168,7 @@ function Paused({
         </p>
       </div>
       <Button block onClick={onClose}>
-        Back to {first}’s page
+        {action ?? `Back to ${first}’s page`}
       </Button>
     </>
   );

@@ -230,3 +230,50 @@ describe("a quote whose hold ran out", () => {
     expect(screen.queryByText(/Nothing was charged/)).toBeNull();
   });
 });
+
+describe("the cancellation policy on a quote's deposit", () => {
+  const box = () => screen.getByRole("region", { name: "Cancellation policy" });
+
+  it("shows the standard policy, the consumer law line and the Terms before paying", () => {
+    show();
+    expect(box()).toHaveTextContent("Deposits are non-refundable.");
+    expect(box()).toHaveTextContent(
+      "Your rights under consumer law still apply."
+    );
+    expect(
+      within(box()).getByRole("link", { name: "Read the Terms" })
+    ).toHaveAttribute("href", "/terms");
+    expect(document.body).not.toHaveTextContent(/booking terms/i);
+  });
+
+  it("shows the artist's own words as plain text and sends them back with the payment", async () => {
+    const text = "<b>A week's notice</b>, please.";
+    m.plan = { ...pending(), cancellationPolicy: { text, custom: true } };
+    m.accept.mockResolvedValue({ clientSecret: null, totalCents: 0 });
+    show();
+    expect(within(box()).getByText(text)).toBeInTheDocument();
+    expect(box()).toHaveTextContent(
+      "Your rights under consumer law still apply."
+    );
+    expect(box()).not.toHaveTextContent("non-refundable");
+    await slideToPay();
+    expect(m.accept).toHaveBeenCalledWith({
+      sessionPlanId: 5,
+      policyShown: text,
+    });
+  });
+
+  it("asks the client to read it again when it changed, and opens no card form", async () => {
+    m.accept.mockRejectedValue({
+      message:
+        "The cancellation policy has just changed. Read it again before you pay. Nothing was charged.",
+      data: { code: "CONFLICT" },
+    });
+    show();
+    await slideToPay();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The cancellation policy has just changed."
+    );
+    expect(m.refetch).toHaveBeenCalled();
+  });
+});

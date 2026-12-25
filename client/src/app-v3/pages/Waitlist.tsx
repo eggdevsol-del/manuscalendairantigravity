@@ -4,7 +4,14 @@ import { useSearch } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { PAYMENT_TIERS, resolvePaymentTier, roundCents } from "@shared/fees";
-import { bookingDate, money } from "@/features/workspace/bookingPresentation";
+import { ZoneNote } from "../flow/pay/ZoneNote";
+import { LATEST_TYPED, UNREADABLE_TIME, typedInstant } from "../flow/typedTime";
+import {
+  bookingDate,
+  money,
+  zoneName,
+} from "@/features/workspace/bookingPresentation";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { SessionPlanCheckoutSheet } from "./Checkout";
 import { LiveStage } from "../design/live";
@@ -21,6 +28,11 @@ import {
   OutsideHoursConfirm,
   useOutsideHours,
 } from "../components/OutsideHoursConfirm";
+/** A time on the artist's clock, or a short wait while that clock is being read. */
+function OfferTime({ at, zone }: { at: string; zone: string | null }) {
+  return <>{zone ? bookingDate(at, zone) : "Checking the time"}</>;
+}
+
 export default function Waitlist() {
   const { user } = useAuth();
   const artist = user?.role === "artist" || user?.role === "admin";
@@ -32,6 +44,18 @@ export default function Waitlist() {
   const query = trpc.waitlist.list.useQuery(undefined, {
     refetchInterval: 30000,
   });
+  // every time here is on the artist's clock: their own saved zone, or for a client the zone of the
+  // artist each offer came from, read with the conversation it is in
+  const conversations = trpc.conversations.list.useQuery(undefined, {
+    enabled: !artist,
+  });
+  const zone = getBusinessTimezone(settings.data?.timeZone);
+  // null until it is known: no time is said on a clock that may be the wrong one
+  const zoneOf = (conversationId: number | null) => {
+    if (artist) return settings.data ? zone : null;
+    const from = conversations.data?.find(c => c.id === conversationId);
+    return from ? getBusinessTimezone(from.artistTimeZone) : null;
+  };
   // the artist's last-minute slot offers are a posted time, not people waiting: the calendar shows
   // them, with their count and discount, so this list shows only who joined the waitlist
   const shown = query.data?.filter(
@@ -92,10 +116,11 @@ export default function Waitlist() {
   const [asked, setAsked] = useState(false);
   const offerError = offer.error && !asked ? offer.error : null;
   const error = offerError || accept.error || leave.error;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const offered = new Date(draft.startsAt);
+  // null while the time is empty or cannot be read: it is never worked out or sent then
+  const startsAt = typedInstant(draft.startsAt, zone);
+  const offered = new Date(startsAt ?? NaN);
   const hours = useOutsideHours(
-    offering !== null && draft.startsAt
+    offering !== null && startsAt
       ? [
           {
             start: offered,
@@ -129,6 +154,10 @@ export default function Waitlist() {
         error={query.error}
         onRetry={() => query.refetch()}
       />
+      <Feedback
+        error={artist ? settings.error : conversations.error}
+        onRetry={() => (artist ? settings : conversations).refetch()}
+      />
       {error && <p role="alert">{error.message}</p>}
       {artist && <WaitingRow rows={shown || []} />}
       {shown?.length === 0 && (
@@ -159,7 +188,8 @@ export default function Waitlist() {
           {row.note && <p>{row.note}</p>}
           {row.startsAt && (
             <p>
-              {bookingDate(row.startsAt, zone)} · {row.durationMinutes} minutes
+              <OfferTime at={row.startsAt} zone={zoneOf(row.conversationId)} />{" "}
+              · {row.durationMinutes} minutes
             </p>
           )}
           {row.estimateCents != null && (
@@ -176,9 +206,17 @@ export default function Waitlist() {
           )}
           {row.status === "offered" && row.expiresAt && (
             <p className="v3-muted">
-              Respond by {bookingDate(row.expiresAt, zone)}. Dates are confirmed
-              after payment and availability is checked again.
+              Respond by{" "}
+              <OfferTime at={row.expiresAt} zone={zoneOf(row.conversationId)} />
+              . Dates are confirmed after payment and availability is checked
+              again.
             </p>
+          )}
+          {row.startsAt && zoneOf(row.conversationId) && (
+            <ZoneNote
+              timeZone={zoneOf(row.conversationId)}
+              className="v3-muted"
+            />
           )}
           <div className="v3-inline">
             {artist &&
@@ -253,6 +291,7 @@ export default function Waitlist() {
             className="v3-form"
             onSubmit={e => {
               e.preventDefault();
+              if (!startsAt) return;
               if (hours.pending.length) {
                 setHeld(true);
                 setHoursAttention(n => n + 1);
@@ -262,7 +301,7 @@ export default function Waitlist() {
                 confirmedOutsideHours: hours.confirmed,
                 timeZone: zone,
                 id: offering,
-                startsAt: new Date(draft.startsAt).toISOString(),
+                startsAt,
                 durationMinutes: Number(draft.duration),
                 estimateCents: Math.round(Number(draft.estimate) * 100),
                 depositCents: config.depositCustomisable
@@ -291,13 +330,17 @@ export default function Waitlist() {
                   aria-label="Offer date and time"
                   type="datetime-local"
                   required
+                  max={LATEST_TYPED}
                   value={draft.startsAt}
                   onChange={e =>
                     setDraft({ ...draft, startsAt: e.target.value })
                   }
                 />
-                <small>{zone}</small>
+                <small>{zoneName(zone)}</small>
               </label>
+              {draft.startsAt && !startsAt && (
+                <p role="alert">{UNREADABLE_TIME}</p>
+              )}
               {(
                 [
                   ["duration", "Duration in minutes", 15, 1440, 1],

@@ -1,14 +1,15 @@
 /* Pure rules for People: who is in which row, their next and last sitting, how far a project has come
    and why someone is due back. Worked out from the client list and the artist's calendar, the rows the
-   server already sends, so it can be tested without the API. */
+   server already sends, so it can be tested without the API. Days and times are on the artist's saved
+   zone (useArtistZone), which every reader here asks for: a sitting's own zone may be an older one. */
+import type { HomeSitting } from "../home/homeData";
 import {
   dayDiff,
   fmtDate,
   fmtDay,
   fmtDayTime,
   fmtTime,
-  type HomeSitting,
-} from "../home/homeData";
+} from "../home/zoneTime";
 
 const DAY = 24 * 3600000;
 
@@ -177,6 +178,8 @@ export function summarise(
   person: PersonInput,
   sittings: HomeSitting[],
   now: number,
+  /** The artist's saved zone. */
+  zone: string,
   /** The calendar has been read. Until then a sitting it does not show says nothing. */
   calendarReady = true
 ): PersonSummary {
@@ -208,8 +211,11 @@ export function summarise(
   if (!booked && !unconfirmed && !comingUp && !person.quoteSent) {
     if (project?.unfinished)
       reason = `${project.name} unfinished, ${project.done} of ${project.total} done`;
-    else if (last && dayDiff(now, last.start) >= DUE_BACK_DAYS)
-      reason = `Last sitting ${Math.floor(dayDiff(now, last.start) / 7)} weeks ago`;
+    else if (last) {
+      const days = dayDiff(now, last.start, zone);
+      if (days >= DUE_BACK_DAYS)
+        reason = `Last sitting ${Math.floor(days / 7)} weeks ago`;
+    }
   }
   return {
     id: person.id,
@@ -240,6 +246,8 @@ export function readPeople(
   clients: (PersonInput | null | undefined)[],
   sittings: HomeSitting[],
   now: number,
+  /** The artist's saved zone. */
+  zone: string,
   justAdded?: string | null,
   calendarReady = true
 ): People {
@@ -255,11 +263,11 @@ export function readPeople(
   let bookedCount = 0;
   for (const person of clients) {
     if (!person?.id || byId.has(person.id)) continue;
-    const s = summarise(person, sittings, now, calendarReady);
+    const s = summarise(person, sittings, now, zone, calendarReady);
     byId.set(s.id, s);
     let key: GroupKey;
     if (s.next) {
-      const n = Math.max(0, dayDiff(s.next.start, now));
+      const n = Math.max(0, dayDiff(s.next.start, now, zone));
       if (n < BOOKED_DAYS) bookedCount++;
       key = n < 7 ? "thisWeek" : n < 31 ? "thisMonth" : "later";
     } else
@@ -366,18 +374,19 @@ export function otherText(s: PersonSummary): string {
 export function orbLines(
   s: PersonSummary,
   group: GroupKey,
-  now: number
+  now: number,
+  zone: string
 ): string[] {
   if (s.next)
     return group === "thisWeek"
-      ? [fmtDay(s.next.start, now), fmtTime(s.next.start)]
-      : [fmtDate(s.next.start)];
+      ? [fmtDay(s.next.start, now, zone), fmtTime(s.next.start, zone)]
+      : [fmtDate(s.next.start, zone)];
   if (group === "dueBack")
     return [
       s.project?.unfinished
         ? `${s.project.done} of ${s.project.total} done`
         : s.last
-          ? `${Math.floor(dayDiff(now, s.last.start) / 7)} weeks ago`
+          ? `${Math.floor(dayDiff(now, s.last.start, zone) / 7)} weeks ago`
           : "Due back",
     ];
   return [otherText(s)];
@@ -387,11 +396,12 @@ export function orbLines(
 export function orbLabel(
   s: PersonSummary,
   group: GroupKey,
-  now: number
+  now: number,
+  zone: string
 ): string {
   const parts = [s.name];
   if (s.project && (s.next || s.last)) parts.push(projectText(s.project));
-  if (s.next) parts.push(`next sitting ${fmtDayTime(s.next.start, now)}`);
+  if (s.next) parts.push(`next sitting ${fmtDayTime(s.next.start, now, zone)}`);
   else if (group === "dueBack" && s.reason) parts.push(`due back: ${s.reason}`);
   else parts.push(otherText(s));
   return parts.join(", ");
@@ -403,7 +413,7 @@ export const peopleFound = (n: number) =>
 export const bookedCaption = (n: number) =>
   `${n === 1 ? "client" : "clients"} booked in the next 8 weeks`;
 
-/** Where the calendar is read from and to: far enough back to see a last sitting, a year ahead. */
+/** Where the calendar is read from and to, from the artist's midnight: far enough back to see a last sitting, a year ahead. */
 export function calendarRange(today0: number) {
   return {
     start: new Date(today0 - 540 * DAY),

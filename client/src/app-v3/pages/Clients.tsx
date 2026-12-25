@@ -11,7 +11,7 @@ import { useLocation, useRouter, useSearch } from "wouter";
 import { useBrowserLocation } from "wouter/use-browser-location";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
-import { startOfDay, useNow } from "../design/LockParts";
+import { useNow } from "../design/LockParts";
 import {
   AvatarOrb,
   Button,
@@ -25,6 +25,8 @@ import {
 } from "../flow";
 import { NavContext } from "../flow/navContext";
 import { readCalendar } from "../flow/home/homeData";
+import { useArtistZone } from "../flow/home/useArtistZone";
+import { dayStart } from "../flow/home/zoneTime";
 import {
   AddPersonSheet,
   ClientCard,
@@ -97,13 +99,15 @@ export default function Clients() {
   const browser = useRouter().hook === useBrowserLocation;
   const { user } = useAuth();
   const now = useNow();
-  const today0 = startOfDay(now);
+  // every day and time here is on the artist's saved clock, so nothing dated shows until it is known
+  const { zone, ready: zoneReady } = useArtistZone();
+  const today0 = dayStart(now, zone);
   const range = useMemo(() => calendarRange(today0), [today0]);
 
   const clients = trpc.conversations.getClients.useQuery();
   const calendar = trpc.appointments.getArtistCalendar.useQuery(
     { artistId: user?.id ?? "", startDate: range.start, endDate: range.end },
-    { enabled: !!user?.id }
+    { enabled: !!user?.id && zoneReady }
   );
   const listed = useMemo(
     () =>
@@ -122,11 +126,19 @@ export default function Clients() {
     [rows]
   );
   const [justAdded, setJustAdded] = useState<string | null>(keptAdded);
-  const calendarReady = calendar.data !== undefined;
+  const calendarReady = zoneReady && calendar.data !== undefined;
   const calendarLoading = !!user?.id && !calendarReady && !calendar.error;
   const people = useMemo(
-    () => readPeople(listed, sittings, now, justAdded, calendarReady),
-    [listed, sittings, now, justAdded, calendarReady]
+    () =>
+      readPeople(
+        listed,
+        calendarReady ? sittings : [],
+        now,
+        zone,
+        justAdded,
+        calendarReady
+      ),
+    [listed, sittings, now, zone, justAdded, calendarReady]
   );
   // once they are booked, or due back, they are no longer new
   const addedRow = justAdded ? people.groupOf.get(justAdded) : undefined;
@@ -288,6 +300,7 @@ export default function Clients() {
                     person={f.person}
                     group={f.group}
                     now={now}
+                    zone={zone}
                     onOpen={openCard}
                   />
                 ))}
@@ -344,6 +357,7 @@ export default function Clients() {
                         person={p}
                         group={G.key}
                         now={now}
+                        zone={zone}
                         onOpen={openCard}
                       />
                     ))}
@@ -405,18 +419,20 @@ function PersonOrb({
   person,
   group,
   now,
+  zone,
   onOpen,
 }: {
   person: PersonSummary;
   group: GroupKey;
   now: number;
+  zone: string;
   onOpen: (id: string) => void;
 }) {
   return (
     <button
       type="button"
       className="tf-ppl-orb"
-      aria-label={orbLabel(person, group, now)}
+      aria-label={orbLabel(person, group, now, zone)}
       onClick={() => onOpen(person.id)}
     >
       <AvatarOrb
@@ -427,7 +443,7 @@ function PersonOrb({
       />
       <span className="tf-ppl-orb-name">{person.first}</span>
       <span className="tf-ppl-orb-sub">
-        {orbLines(person, group, now).map(line => (
+        {orbLines(person, group, now, zone).map(line => (
           <span key={line}>{line}</span>
         ))}
       </span>

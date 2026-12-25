@@ -15,7 +15,12 @@ import {
   startOfferBalance,
   cancelOfferBalance,
 } from "../services/offerBalance";
-import { getArtistSettings } from "../db";
+import { getAppointment, getArtistSettings } from "../db";
+import { POLICY_SHOWN_MAX } from "../../shared/cancellationPolicy";
+import {
+  checkPolicyShown,
+  recordPolicyShown,
+} from "../services/cancellationPolicy";
 import { canAccessFeature } from "../_core/tierPermissions";
 import {
   offersEnabled,
@@ -28,6 +33,7 @@ import { router, protectedProcedure } from "../_core/trpc";
 import { withDatabaseTransaction } from "../services/core";
 import { requireArtist } from "../services/access";
 import * as s from "../../drizzle/schema";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 import {
   offerRulesSchema,
   audienceSchema,
@@ -293,10 +299,22 @@ export const offersRouter = router({
         bookingId: z.number().int().positive(),
         offerId: z.number().int().positive().nullable(),
         requestId: z.number().int().positive().optional(),
+        /** The cancellation policy on the client's screen. A page opened before this sends nothing. */
+        policyShown: z.string().max(POLICY_SHOWN_MAX).optional(),
       })
     )
-    .mutation(({ ctx, input }) =>
-      withDatabaseTransaction(db =>
+    .mutation(async ({ ctx, input }) => {
+      // Read before the transaction, so its first read is still the locked sitting. A sitting that is
+      // not the caller's is refused by startOfferBalance, as before.
+      const booking =
+        input.policyShown === undefined
+          ? undefined
+          : await getAppointment(input.bookingId);
+      const policy =
+        booking && booking.clientId === ctx.user.id
+          ? await checkPolicyShown(booking.artistId, input.policyShown)
+          : null;
+      const result = await withDatabaseTransaction(db =>
         startOfferBalance(
           db,
           input.bookingId,
@@ -304,8 +322,20 @@ export const offersRouter = router({
           input.offerId,
           input.requestId
         )
-      )
-    ),
+      );
+      if (booking)
+        await recordPolicyShown({
+          policy,
+          route: "balance",
+          artistId: booking.artistId,
+          clientId: ctx.user.id,
+          refs: {
+            bookingId: input.bookingId,
+            ...(input.requestId ? { requestId: input.requestId } : {}),
+          },
+        });
+      return result;
+    }),
   cancelBalanceCheckout: offerProcedure
     .input(z.object({ bookingId: z.number().int().positive() }))
     .mutation(({ ctx, input }) =>
@@ -359,9 +389,25 @@ export const offersRouter = router({
             eq(s.clientOffers.transferTo, ctx.user.id)
           )
         );
+      const artistIds = [...new Set(rows.map(r => r.offer.artistId))];
+      const zones = new Map(
+        artistIds.length
+          ? (
+              await db
+                .select({
+                  userId: s.artistSettings.userId,
+                  timeZone: s.artistSettings.timeZone,
+                })
+                .from(s.artistSettings)
+                .where(inArray(s.artistSettings.userId, artistIds))
+            ).map(r => [r.userId, r.timeZone] as const)
+          : []
+      );
       const mapped = rows.map(({ offer, artistName }) => ({
         ...offer,
         artistName,
+        /** The artist's zone: the offer's days and deadline are on their clock. */
+        artistTimeZone: getBusinessTimezone(zones.get(offer.artistId)),
         rules: parse(offer.rulesJson),
       }));
       return {

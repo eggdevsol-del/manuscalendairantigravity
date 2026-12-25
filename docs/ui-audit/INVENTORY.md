@@ -2,7 +2,7 @@
 
 Generated from the App import closure (including nested settings, dialogs and re-exported shared components). Static review coverage is distinct from runtime scenario coverage; shared viewport fixtures exercise geometry, not business data or provider authentication.
 
-Scanned 228 imported JSX files; 95 page/layout/overlay records below.
+Scanned 225 imported JSX files; 94 page/layout/overlay records below.
 
 | Source | Route(s) | Shared UI boundary | Safe-area ownership |
 |---|---|---|---|
@@ -91,7 +91,6 @@ Scanned 228 imported JSX files; 95 page/layout/overlay records below.
 | client/src/pages/PayoutHistory.tsx | /payout-history | PageShell, PageHeader | Inherited shared shell |
 | client/src/pages/profile/ClientProfilePage.tsx | /profile | PageShell, PageHeader | Inherited shared shell |
 | client/src/pages/public/ArtistHub.tsx | Nested/component | Specialised layout | Explicit safe-area contract |
-| client/src/pages/public/PublicArtistProfile.tsx | /book/:slug | Specialised layout | Parent layout; inspect local controls |
 | client/src/pages/public/PublicEvents.tsx | /events/:slug | SheetShell | Explicit safe-area contract |
 | client/src/pages/public/PublicStorefront.tsx | /shop/:slug | Specialised layout | Explicit safe-area contract |
 | client/src/pages/SetPassword.tsx | /set-password | Specialised layout | Parent layout; inspect local controls |

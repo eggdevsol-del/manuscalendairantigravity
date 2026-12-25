@@ -51,6 +51,22 @@ import * as db from "../db";
 import { eq, and, desc, gt, gte, inArray, isNull } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { startPlanDeposit } from "../services/planDeposit";
+import { withPlanZone } from "../services/planZone";
+import {
+  checkPolicyShown,
+  readCancellationPolicy,
+  recordPolicyShown,
+} from "../services/cancellationPolicy";
+import { POLICY_SHOWN_MAX } from "../../shared/cancellationPolicy";
+import {
+  answerNotEmailed,
+  emailAnswer,
+  ensureGuestClient,
+  isGuestClientId,
+  NOBODY_TO_ANSWER,
+  unclaimedLead,
+  type AnswerEmail,
+} from "../services/leadClaim";
 import {
   bookNowStartProblem,
   holdEnded,
@@ -295,6 +311,8 @@ export const bookNowInput = z.object({
   requestId: z.string().uuid(),
   birthdate: z.string().trim().max(20).optional(),
   acceptedTerms: z.literal(true),
+  /** The cancellation policy the pay screen showed. */
+  policyShown: z.string().max(POLICY_SHOWN_MAX).optional(),
 });
 export type BookNowInput = z.infer<typeof bookNowInput>;
 
@@ -821,7 +839,13 @@ export const sessionPlansRouter = router({
         ctx.user.id,
         true
       );
-      if (input.clientId && input.clientId !== access.clientId)
+      // A quote opened from the calendar may name the record an unclaimed request is kept under; the
+      // conversation alone says who it is for, before and after the claim.
+      const namedClient =
+        input.clientId && !isGuestClientId(input.clientId)
+          ? input.clientId
+          : null;
+      if (namedClient && namedClient !== access.clientId)
         throw new TRPCError({ code: "FORBIDDEN" });
       const projectName = null; // Named asynchronously; sending never waits for AI.
       return database.transaction(async dbRef => {
@@ -859,22 +883,23 @@ export const sessionPlansRouter = router({
           ctx.user.id,
           true
         );
-        if (input.clientId && input.clientId !== conversation.clientId)
+        if (namedClient && namedClient !== conversation.clientId)
           throw new TRPCError({ code: "FORBIDDEN" });
 
-        // Resolve clientId from conversation if not explicitly provided
-        let clientId = input.clientId;
-        if (!clientId) {
-          const convo = await dbRef.query.conversations.findFirst({
-            where: eq(schema.conversations.id, input.conversationId),
+        // The conversation's client. A signed-out request has none until its emailed link is opened:
+        // the quote is then kept under a record nobody can sign in to, moved to them by the claim, and
+        // told by email instead of a push.
+        const guestLead = conversation.clientId
+          ? null
+          : await unclaimedLead(dbRef, input.conversationId, artistId);
+        if (!conversation.clientId && !guestLead)
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: NOBODY_TO_ANSWER,
           });
-          if (!convo?.clientId)
-            throw new TRPCError({
-              code: "BAD_REQUEST",
-              message: "Could not determine client from conversation",
-            });
-          clientId = convo.clientId;
-        }
+        const clientId: string = guestLead
+          ? await ensureGuestClient(dbRef, guestLead)
+          : conversation.clientId!;
 
         // Calculate totals
         const totalEstimateCents = input.sessions.reduce(
@@ -1140,6 +1165,8 @@ export const sessionPlansRouter = router({
           });
         }
 
+        // whether a client with no account yet was emailed about this quote; the artist is told when not
+        let clientEmail: AnswerEmail | undefined;
         {
           await dbRef
             .update(schema.conversations)
@@ -1150,7 +1177,13 @@ export const sessionPlansRouter = router({
                 .replace("T", " "),
             })
             .where(eq(schema.conversations.id, input.conversationId));
-          await dbRef.insert(schema.notificationOutbox).values({
+          if (guestLead)
+            clientEmail = await emailAnswer(dbRef, {
+              leadId: guestLead.id,
+              email: guestLead.clientEmail,
+              reason: "quote",
+            });
+          else await dbRef.insert(schema.notificationOutbox).values({
             eventType: "push_message",
             status: "pending",
             payloadJson: JSON.stringify({
@@ -1165,8 +1198,30 @@ export const sessionPlansRouter = router({
         // withdraw does. If Stripe refuses, everything above rolls back and Stripe is unchanged.
         if (oldPayment && oldPayment.status !== "canceled")
           await cancelReplacedCheckout(oldPayment.id);
-        return { sessionPlanId: planId, messageId: msgResult.insertId };
+        return {
+          sessionPlanId: planId,
+          messageId: msgResult.insertId,
+          ...(clientEmail ? { clientEmail } : {}),
+        };
       });
+    }),
+
+  /**
+   * For the artist: whether their latest message or quote to a request nobody has claimed went out with
+   * no email, so the client does not know about it.
+   */
+  clientNotEmailed: artistProcedure
+    .input(z.object({ conversationId: z.number().int().positive() }))
+    .query(async ({ ctx, input }) => {
+      const database = await db.getDb();
+      if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      return {
+        notEmailed: await answerNotEmailed(
+          database,
+          input.conversationId,
+          ctx.user.id
+        ),
+      };
     }),
 
   /**
@@ -1177,10 +1232,13 @@ export const sessionPlansRouter = router({
     .input(
       z.object({
         sessionPlanId: z.number(),
+        /** The cancellation policy the pay screen showed. */
+        policyShown: z.string().max(POLICY_SHOWN_MAX).optional(),
       })
     )
-    .mutation(async ({ ctx, input }) =>
-      withDatabaseTransaction(async dbRef => {
+    .mutation(async ({ ctx, input }) => {
+      const shown = { policy: null as string | null, artistId: "" };
+      const result = await withDatabaseTransaction(async dbRef => {
         const [locked] = await dbRef
           .select({
             id: schema.sessionPlans.id,
@@ -1264,6 +1322,13 @@ export const sessionPlansRouter = router({
             code: "BAD_REQUEST",
             message: "Plan is no longer pending",
           });
+        // never paid under a policy the client did not read
+        shown.policy = await checkPolicyShown(
+          plan.artistId,
+          input.policyShown,
+          dbRef
+        );
+        shown.artistId = plan.artistId;
 
         // Get artist settings for Stripe Connect
         const siblings = await dbRef.query.sessionPlans.findMany({
@@ -1362,8 +1427,16 @@ export const sessionPlansRouter = router({
             startsAt: item.startsAt,
           })),
         };
-      })
-    ),
+      });
+      await recordPolicyShown({
+        policy: shown.policy,
+        route: "quote_deposit",
+        artistId: shown.artistId,
+        clientId: ctx.user.id,
+        refs: { sessionPlanId: input.sessionPlanId },
+      });
+      return result;
+    }),
 
   /**
    * Book now: a signed-in client books one of the artist's services without a quote, at one of their
@@ -1384,6 +1457,7 @@ export const sessionPlansRouter = router({
       const database = await db.getDb();
       if (!database) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
       const { artistId } = await lookUpBookNow(database, ctx.user.id, input);
+      const policy = await checkPolicyShown(artistId, input.policyShown);
       const work: BookNowWork = { intent: null, release: [] };
       let result: BookNowResult;
       try {
@@ -1406,6 +1480,13 @@ export const sessionPlansRouter = router({
       // the client's earlier holds are withdrawn now: their checkouts close (a payment that still
       // lands on one is refunded by its own webhook, plan_closed)
       await cancelCheckouts(work.release);
+      await recordPolicyShown({
+        policy,
+        route: "book_now",
+        artistId,
+        clientId: ctx.user.id,
+        refs: { sessionPlanId: result.sessionPlanId },
+      });
       return result;
     }),
 
@@ -1555,8 +1636,9 @@ export const sessionPlansRouter = router({
     ),
 
   /**
-   * Artist's "Remind now": one reminder line in the thread and a push to the client. Only the quote's
-   * own artist, only while it waits for its deposit, at most once in 12 hours.
+   * Artist's "Remind now": one reminder line in the thread and a push to the client, or an email while
+   * nobody has claimed the request. Only the quote's own artist, only while it waits for its deposit, at
+   * most once in 12 hours. Refused in plain words when no email could be sent.
    */
   remind: protectedProcedure
     .input(z.object({ sessionPlanId: z.number().int().positive() }))
@@ -1892,11 +1974,22 @@ export const sessionPlansRouter = router({
               }
             })?.id ?? null)
           : null;
+      // an older accepted offer saved no zone: its dates read on the artist's clock
+      const artistZone = plan.message
+        ? (
+            await dbRef.query.artistSettings.findFirst({
+              where: eq(schema.artistSettings.userId, plan.artistId),
+              columns: { timeZone: true },
+            })
+          )?.timeZone
+        : null;
       return withDeadline(
         {
           ...plan,
           ...presented.find(p => p.id === plan.id),
+          message: plan.message ? withPlanZone(plan.message, artistZone) : null,
           offerSummary,
+          cancellationPolicy: await readCancellationPolicy(plan.artistId),
           replacedBy,
           unsignedFormCount: unsigned.length,
           unsignedFormAppointmentId,

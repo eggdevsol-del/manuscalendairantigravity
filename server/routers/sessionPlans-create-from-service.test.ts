@@ -19,6 +19,14 @@ const m = vi.hoisted(() => ({
   /** Fail the transaction after its work, as a lost commit would. */
   failCommit: false,
 }));
+const policy = vi.hoisted(() => ({ row: undefined as any, log: vi.fn() }));
+vi.mock("../services/policyService", () => ({
+  getPolicyByType: async () => policy.row,
+}));
+vi.mock("../services/systemLogService", () => ({
+  sysLogger: { info: policy.log },
+  createLog: async () => {},
+}));
 vi.mock("../db", () => ({ getDb: async () => m.mem?.db ?? null }));
 vi.mock("../services/stripe", () => ({
   stripe: {
@@ -905,5 +913,33 @@ describe("sessionPlans.createFromService", () => {
       message:
         "This payment is already processing. Check Bookings for confirmation; do not pay again.",
     });
+  });
+});
+
+describe("book now and the cancellation policy", () => {
+  it("holds nothing under words the artist has since changed, and keeps the ones shown", async () => {
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    policy.log.mockResolvedValue(undefined);
+    world();
+    await expect(
+      book({ policyShown: "Deposits are non-refundable." })
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("policy has just changed"),
+    });
+    expect(m.createIntent).not.toHaveBeenCalled();
+    expect(policy.log).not.toHaveBeenCalled();
+    await book({ policyShown: "A week's notice, please." });
+    expect(policy.log).toHaveBeenCalledWith(
+      "payment:cancellation_policy",
+      expect.any(String),
+      expect.objectContaining({
+        route: "book_now",
+        sessionPlanId: 1,
+        policy: "A week's notice, please.",
+      }),
+      expect.any(String)
+    );
+    policy.row = undefined;
   });
 });

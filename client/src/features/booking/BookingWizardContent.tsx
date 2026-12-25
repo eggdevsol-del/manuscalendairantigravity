@@ -20,7 +20,6 @@ import {
   Check,
   Tag,
   MapPin,
-  ChevronDown,
   MessageCircle,
   FileSignature,
   Upload,
@@ -30,6 +29,10 @@ import {
   CalendarClock,
   UserX,
 } from "lucide-react";
+import {
+  CONSUMER_RIGHTS_LINE,
+  type CancellationPolicy,
+} from "@shared/cancellationPolicy";
 import { Calendar as CalendarPicker } from "@/components/ui/calendar";
 import {
   formatLocalTime,
@@ -38,10 +41,13 @@ import {
 
 import { EditBookingModal } from "@/components/modals/EditBookingModal";
 
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { trpc } from "@/lib/trpc";
 import { format } from "date-fns";
+import { instant, zoneNote } from "@/features/workspace/bookingPresentation";
+import { fmtDate, fmtTime, longDate } from "@/app-v3/flow/home/zoneTime";
+import { sittingZone } from "@/app-v3/flow/thread/threadData";
 import { toast } from "sonner";
 import { Capacitor } from "@capacitor/core";
 import { useLocation } from "wouter";
@@ -74,11 +80,8 @@ interface BookingWizardContentProps {
   selectedProposal?: ProposalData | null;
   selectedAppointmentRaw?: any;
   clientNameOverride?: string;
-  onAcceptProposal?: (appliedPromotion?: {
-    id: number;
-    discountAmount: number;
-    finalAmount: number;
-  }) => void;
+  /** Never with an offer: this sheet cannot apply one. */
+  onAcceptProposal?: (offer?: undefined) => void;
   onRejectProposal?: () => void;
   onEditBooking?: () => void;
   onCancelProposal?: () => void;
@@ -93,63 +96,46 @@ interface BookingWizardContentProps {
   onNoShow?: (appointment: any) => void;
 }
 
-function PolicyDropdown({
-  label,
-  artistId,
-  policyType,
-  depositAmount,
-  totalCost,
+/** The artist's cancellation policy, whole, beside every payment here. Their words are plain text. */
+function PolicyNote({
+  policy,
+  failed,
+  onRetry,
 }: {
-  label: string;
-  artistId: string;
-  policyType: "cancellation" | "deposit";
-  depositAmount?: number | null;
-  totalCost?: number;
+  policy?: CancellationPolicy | null;
+  failed: boolean;
+  onRetry: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const { data: policy } = trpc.policies.getByType.useQuery(
-    { artistId, policyType },
-    { enabled: !!artistId }
-  );
-
-  const fallbackContent =
-    policyType === "cancellation"
-      ? "Deposits are non-refundable. Cancellations made within 48 hours of the appointment may forfeit the deposit. Please contact the artist directly for rescheduling."
-      : depositAmount
-        ? `A deposit of $${depositAmount} is required to secure these dates.${totalCost ? ` The remaining balance of $${totalCost - depositAmount} is due upon completion.` : ""}`
-        : "Contact the artist for deposit requirements.";
-
+  // never the standard words in place of the artist's: nothing can be paid until these are read
+  if (!policy)
+    return failed ? (
+      <p role="alert" className="text-xs text-foreground">
+        The cancellation policy could not be loaded.{" "}
+        <button type="button" className="underline" onClick={onRetry}>
+          Try again
+        </button>
+      </p>
+    ) : (
+      <p role="status" className="text-xs text-muted-foreground">
+        Loading the cancellation policy
+      </p>
+    );
   return (
-    <div className="rounded-[16px] border border-border overflow-hidden">
-      <button
-        type="button"
-        className="flex items-center justify-between w-full px-2.5 py-2 text-[10px] font-semibold text-foreground/80 hover:bg-secondary/50 transition-colors"
-        onClick={() => setOpen(!open)}
-      >
-        {label}
-        <ChevronDown
-          className={cn(
-            "w-3 h-3 transition-transform duration-200",
-            open && "rotate-180"
-          )}
-        />
-      </button>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="overflow-hidden"
-          >
-            <p className="px-2.5 pb-2.5 text-[9px] leading-relaxed text-muted-foreground">
-              {policy?.content || fallbackContent}
-            </p>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <section
+      aria-label="Cancellation policy"
+      className="rounded-[16px] border border-border px-3 py-2.5 space-y-1 text-xs leading-relaxed text-foreground"
+    >
+      <h4 className="font-semibold">Cancellation policy</h4>
+      <p className="whitespace-pre-line [overflow-wrap:anywhere]">
+        {policy.text}
+      </p>
+      <p className="text-muted-foreground">
+        {CONSUMER_RIGHTS_LINE}{" "}
+        <a href="/terms" target="_blank" rel="noreferrer" className="underline">
+          Read the Terms
+        </a>
+      </p>
+    </section>
   );
 }
 
@@ -255,13 +241,6 @@ export function BookingWizardContent({
 
   const [selectedService, setSelectedService] = useState<any>(null);
   const [requiredSittings, setRequiredSittings] = useState<number>(1);
-  const [showVoucherList, setShowVoucherList] = useState(false);
-  const [appliedPromotion, setAppliedPromotion] = useState<{
-    id: number;
-    name: string;
-    discountAmount: number;
-    finalAmount: number;
-  } | null>(null);
   const [frequency, setFrequency] = useState<
     "single" | "consecutive" | "weekly" | "biweekly" | "monthly"
   >("consecutive");
@@ -333,11 +312,22 @@ export function BookingWizardContent({
 
   const [activeForm, setActiveForm] = useState<any>(null);
 
-  const { data: availablePromotions, isLoading: isLoadingPromotions } =
-    trpc.promotions.getAvailableForBooking.useQuery(
-      { artistId: artistId || "" },
-      { enabled: showVoucherList && !!artistId }
-    );
+  // read by the client before each payment on this sheet, and sent back with it
+  const {
+    data: policy,
+    isError: policyFailed,
+    refetch: refetchPolicy,
+  } = trpc.policies.cancellation.useQuery(
+    { artistId: artistId || "" },
+    { enabled: !isArtist && !!artistId }
+  );
+  const policyNote = (
+    <PolicyNote
+      policy={policy}
+      failed={policyFailed}
+      onRetry={() => void refetchPolicy()}
+    />
+  );
 
   const filteredClients = (clients || [])
     .filter(
@@ -672,19 +662,36 @@ export function BookingWizardContent({
         ? proposalMeta.proposedDates
         : []
     : [];
+  // The clock the chat's own card (LegacyBookingCard) says these times on: the artist's saved zone for the
+  // artist, the sitting's own for the client. Never the device's.
+  const { data: project } = trpc.projects.summary.useQuery(
+    { conversationId: initialConversationId || 0 },
+    {
+      enabled:
+        !!initialConversationId && (showProposal || !!selectedAppointmentRaw),
+    }
+  );
+  const proposalIds = (
+    Array.isArray(proposalMeta?.appointmentIds)
+      ? proposalMeta.appointmentIds
+      : [
+          proposalMeta?.appointmentId ||
+            proposalMeta?.bookingId ||
+            proposalMeta?.id,
+        ]
+  ).map(Number);
+  const zone = sittingZone(
+    isArtist ? "artist" : "client",
+    (showProposal
+      ? project?.sessions.find(s => proposalIds.includes(s.id))?.timeZone
+      : selectedAppointmentRaw?.timeZone) || project?.artistTimeZone,
+    project?.artistTimeZone
+  );
+  const zoneWords = zoneNote(zone);
   const proposalTotalMinutes = proposalMeta
     ? (proposalMeta.sittings || 1) * (proposalMeta.serviceDuration || 60)
     : 0;
   const proposalHours = Math.floor(proposalTotalMinutes / 60);
-  const hasStoredDiscount =
-    proposalMeta?.discountApplied && proposalMeta?.finalAmount !== undefined;
-  const hasCurrentDiscount = appliedPromotion !== null;
-  const hasDiscount = hasCurrentDiscount || hasStoredDiscount;
-  const displayTotal = hasCurrentDiscount
-    ? appliedPromotion.finalAmount / 100
-    : hasStoredDiscount
-      ? proposalMeta.finalAmount / 100
-      : proposalMeta?.totalCost || 0;
 
   // Balance payment: include platform fee (3.4%, min $5) in display
   const balanceCents = selectedAppointmentRaw?.remainingBalanceCents || 0;
@@ -722,8 +729,7 @@ export function BookingWizardContent({
       {!isLoadingProposal &&
         showProposal &&
         proposalMeta &&
-        !activeForm &&
-        !showVoucherList && (
+        !activeForm && (
           <>
             <motion.div variants={fab.animation.item}>
               <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-primary/70 mb-0.5">
@@ -745,18 +751,14 @@ export function BookingWizardContent({
               {[
                 {
                   label: "Total",
-                  value: hasDiscount
-                    ? `$${displayTotal}`
-                    : `$${proposalMeta.totalCost}`,
-                  accent: hasDiscount,
+                  value: `$${proposalMeta.totalCost}`,
                 },
-                { label: "Time", value: `${proposalHours}h`, accent: false },
+                { label: "Time", value: `${proposalHours}h` },
                 {
                   label: "Sittings",
                   value: String(proposalMeta.sittings || 1),
-                  accent: false,
                 },
-              ].map(({ label, value, accent }) => (
+              ].map(({ label, value }) => (
                 <div
                   key={label}
                   className="p-2 flex flex-col items-center gap-0.5"
@@ -764,32 +766,12 @@ export function BookingWizardContent({
                   <span className="text-[11px] text-muted-foreground uppercase tracking-wider font-medium">
                     {label}
                   </span>
-                  <span
-                    className={cn(
-                      "text-xs font-bold",
-                      accent ? "text-[var(--color-status-success-text)]" : "text-foreground"
-                    )}
-                  >
+                  <span className="text-xs font-bold text-foreground">
                     {value}
                   </span>
                 </div>
               ))}
             </motion.div>
-            )}
-
-            {hasDiscount && (
-              <motion.div
-                variants={fab.animation.item}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-[16px] bg-[var(--color-status-success-bg)]"
-              >
-                <Tag className="w-3 h-3 text-[var(--color-status-success-text)]" />
-                <span className="text-[9px] font-medium text-[var(--color-status-success-text)]">
-                  {hasCurrentDiscount
-                    ? appliedPromotion.name
-                    : proposalMeta.promotionName || "Promotion"}{" "}
-                  applied
-                </span>
-              </motion.div>
             )}
 
             {proposalDates.length > 0 && !checkoutClientSecret && (
@@ -812,16 +794,19 @@ export function BookingWizardContent({
                       </span>
                       <div className="flex-1 min-w-0">
                         <p className="text-[10px] font-semibold text-foreground truncate">
-                          {format(new Date(dateStr), "EEE, MMM d")}
+                          {fmtDate(+instant(dateStr), zone)}
                         </p>
                         <p className="text-[11px] text-muted-foreground">
-                          {format(new Date(dateStr), "h:mm a")}
+                          {fmtTime(+instant(dateStr), zone)}
                           {proposalMeta.serviceDuration ? ` · ${proposalMeta.serviceDuration}m` : ""}
                         </p>
                       </div>
                     </div>
                   ))}
                 </div>
+                {zoneWords && (
+                  <p className="text-[11px] text-muted-foreground">{zoneWords}.</p>
+                )}
               </motion.div>
             )}
 
@@ -830,42 +815,12 @@ export function BookingWizardContent({
                 variants={fab.animation.item}
                 className="space-y-2 pt-1"
               >
-                {!appliedPromotion && artistId && (
-                  <button
-                    className={cn(
-                      card.base,
-                      card.bg,
-                      card.interactive,
-                      "flex items-center gap-2 p-2 w-full rounded-[16px]"
-                    )}
-                    onClick={() => setShowVoucherList(true)}
-                  >
-                    <div className={cn(fab.itemButton, "shrink-0 !w-7 !h-7")}>
-                      <Tag className="w-3 h-3" />
-                    </div>
-                    <span className="text-[10px] font-semibold text-foreground">
-                      Apply Voucher
-                    </span>
-                  </button>
-                )}
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Have a voucher or an offer? It cannot be used on this older
+                  quote. Ask your artist for a new quote to use it.
+                </p>
 
-                {artistId && (
-                  <PolicyDropdown
-                    label="Cancellation Policy"
-                    artistId={artistId}
-                    policyType="cancellation"
-                  />
-                )}
-
-                {artistId && (
-                  <PolicyDropdown
-                    label="Deposit Information"
-                    artistId={artistId}
-                    policyType="deposit"
-                    depositAmount={artistSettings?.depositAmount}
-                    totalCost={proposalMeta.totalCost}
-                  />
-                )}
+                {policyNote}
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -877,27 +832,18 @@ export function BookingWizardContent({
                   </button>
                   <button
                     onClick={() => {
-                      onAcceptProposal?.(
-                        appliedPromotion
-                          ? {
-                            id: appliedPromotion.id,
-                            discountAmount: appliedPromotion.discountAmount,
-                            finalAmount: appliedPromotion.finalAmount,
-                          }
-                          : undefined
-                      );
+                      onAcceptProposal?.();
                       setIsClientPaying(true);
                       setPaymentMethod(null);
                     }}
-                    disabled={isPendingProposalAction}
+                    disabled={isPendingProposalAction || !policy}
                     className="py-2 rounded-[16px] text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 bg-primary text-primary-foreground hover:bg-primary/90"
                   >
                     {isPendingProposalAction ? "..." : "Accept"}
                   </button>
                 </div>
                 <p className="text-[11px] text-muted-foreground text-center leading-tight">
-                  By accepting, you agree to the cancellation and deposit
-                  policies above.
+                  By accepting, you agree to the cancellation policy above.
                 </p>
               </motion.div>
             )}
@@ -949,6 +895,8 @@ export function BookingWizardContent({
                   })()}
                 </div>
 
+                {!checkoutClientSecret && policyNote}
+
                 {/* ── Payment Method Buttons ── */}
                 {!checkoutClientSecret && (
                   <div className="flex flex-col gap-2 relative z-10">
@@ -988,6 +936,7 @@ export function BookingWizardContent({
                           token,
                           ...(msgId ? { messageId: msgId } : {}),
                           returnUrl: window.location.href,
+                          policyShown: policy?.text,
                         });
                         if (checkoutResult?.clientSecret) {
                           setCheckoutFees(checkoutResult.fees);
@@ -1002,10 +951,11 @@ export function BookingWizardContent({
                       } catch (err: any) {
                         console.error("[Deposit] Stripe checkout error:", err);
                         toast.error(err.message || "Payment temporarily unavailable. Please try again.");
+                        void refetchPolicy();
                         setPaymentMethod(null);
                       }
                     }}
-                    disabled={paymentMethod === "card"}
+                    disabled={paymentMethod === "card" || !policy}
                     className="w-full py-3 rounded-[16px] text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(var(--primary),0.3)] disabled:opacity-70"
                   >
                     {paymentMethod === "card" ? (
@@ -1144,6 +1094,7 @@ export function BookingWizardContent({
                         Deposit Paid & Project Booked!
                       </span>
                     </div>
+                    {!checkoutBalanceClientSecret && policyNote}
                     {!checkoutBalanceClientSecret ? (
                       <button
                         onClick={async () => {
@@ -1153,6 +1104,7 @@ export function BookingWizardContent({
                             const checkoutResult = await utils.client.funnel.createBalanceCheckout.mutate({
                               bookingId: selectedAppointmentRaw.id,
                               returnUrl: window.location.href,
+                              policyShown: policy?.text,
                             });
                             if (checkoutResult?.clientSecret) {
                               setBalanceCheckoutFees(checkoutResult.fees);
@@ -1166,10 +1118,11 @@ export function BookingWizardContent({
                           } catch (err: any) {
                             console.error("[Balance] Stripe checkout error:", err);
                             toast.error(err.message || "Payment temporarily unavailable.");
+                            void refetchPolicy();
                             setIsClientPayingBalance(false);
                           }
                         }}
-                        disabled={isClientPayingBalance}
+                        disabled={isClientPayingBalance || !policy}
                         className="w-full py-2.5 rounded-[16px] text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 bg-[var(--color-success)] text-white hover:bg-[var(--color-success)] flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(var(--primary-rgb),0.15)] disabled:opacity-70"
                       >
                         {isClientPayingBalance ? <Loader2 className="w-4 h-4 animate-spin" /> : <DollarSign className="w-4 h-4" />}
@@ -1390,88 +1343,7 @@ export function BookingWizardContent({
           </>
         )}
 
-      {showVoucherList && (
-        <div className="flex flex-col w-full h-full pt-2 pb-6 px-1">
-          <motion.div variants={fab.animation.item} className={fab.itemRow}>
-            <button
-              onClick={() => setShowVoucherList(false)}
-              className={fab.itemButton}
-            >
-              <ArrowLeft className={fab.itemIconSize} />
-            </button>
-            <span
-              className={cn(
-                fab.itemLabel,
-                "uppercase tracking-widest font-bold flex-1"
-              )}
-            >
-              Available Vouchers
-            </span>
-          </motion.div>
-
-          <div className="flex flex-col flex-1 mt-4 px-1 gap-2 overflow-y-auto no-scrollbar">
-            {isLoadingPromotions && (
-              <div className="flex items-center justify-center py-8">
-                <Loader2 className="w-5 h-5 animate-spin text-primary" />
-              </div>
-            )}
-            {availablePromotions?.map(promo => {
-              const originalCents = (proposalMeta?.totalCost || 0) * 100;
-              let discountAmount = 0;
-              if (promo.valueType === "fixed") discountAmount = promo.value;
-              else if (promo.valueType === "percentage")
-                discountAmount = Math.floor(
-                  originalCents * (promo.value / 100)
-                );
-
-              const finalAmount = Math.max(0, originalCents - discountAmount);
-
-              return (
-                <motion.button
-                  key={promo.id}
-                  variants={fab.animation.item}
-                  className={cn(
-                    card.base,
-                    card.bg,
-                    card.interactive,
-                    "p-3 flex flex-col gap-1 w-full text-left"
-                  )}
-                  onClick={() => {
-                    setAppliedPromotion({
-                      id: promo.id,
-                      name: promo.name,
-                      discountAmount,
-                      finalAmount,
-                    });
-                    setShowVoucherList(false);
-                  }}
-                >
-                  <div className="flex justify-between items-center">
-                    <span className="text-[11px] font-bold text-foreground uppercase tracking-wider">
-                      {promo.name}
-                    </span>
-                    <span className="text-[10px] font-bold text-[var(--color-status-success-text)]">
-                      {promo.valueType === "fixed"
-                        ? `$${promo.value / 100}`
-                        : `${promo.value}% OFF`}
-                    </span>
-                  </div>
-                  <p className="text-[9px] text-muted-foreground line-clamp-2">
-                    Use this voucher on your next booking.
-                  </p>
-                </motion.button>
-              );
-            })}
-            {!isLoadingPromotions && availablePromotions?.length === 0 && (
-              <p className="text-[10px] text-muted-foreground text-center py-8 font-bold uppercase tracking-widest opacity-50">
-                No vouchers available
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {!showVoucherList && activeForm && (
+      {activeForm && (
         <InlineFormSigning
           pendingForms={pendingForms || []}
           initialForm={activeForm}
@@ -1485,7 +1357,7 @@ export function BookingWizardContent({
       )}
 
       {/* ===== STANDALONE / IMPORTED APPOINTMENT VIEW ===== */}
-      {!isLoadingProposal && !showProposal && !activeForm && !showVoucherList && selectedAppointmentRaw && (
+      {!isLoadingProposal && !showProposal && !activeForm && selectedAppointmentRaw && (
         <div className="flex flex-col gap-2 w-full">
           <motion.div variants={fab.animation.item}>
             <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-primary/70 mb-0.5">
@@ -1495,7 +1367,8 @@ export function BookingWizardContent({
               {selectedAppointmentRaw.title}
             </h3>
             <p className="text-[10px] text-muted-foreground mt-1">
-              {format(new Date(selectedAppointmentRaw.startTime), "EEEE, MMMM do, h:mm a")}
+              {longDate(+instant(selectedAppointmentRaw.startTime), zone)}, {fmtTime(+instant(selectedAppointmentRaw.startTime), zone)}
+              {zoneWords ? `. ${zoneWords}.` : ""}
             </p>
           </motion.div>
 
@@ -1614,7 +1487,6 @@ export function BookingWizardContent({
       {!isLoadingProposal &&
         !showProposal &&
         !activeForm &&
-        !showVoucherList &&
         !selectedAppointmentRaw && (
           <div className="flex flex-col gap-2 w-full">
             <motion.div variants={fab.animation.item} className={fab.itemRow}>
@@ -2069,8 +1941,8 @@ export function BookingWizardContent({
                               <div className="text-left">
                                 <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Date & Time</p>
                                 <p className="text-sm font-semibold text-foreground">
-                                  {format(new Date(selectedAppointmentRaw.startTime), "EEEE, MMMM do yyyy")} <br />
-                                  <span className="text-primary">{format(new Date(selectedAppointmentRaw.startTime), "h:mm a")}</span>
+                                  {longDate(+instant(selectedAppointmentRaw.startTime), zone)} <br />
+                                  <span className="text-primary">{fmtTime(+instant(selectedAppointmentRaw.startTime), zone)}</span>
                                 </p>
                               </div>
                             </div>

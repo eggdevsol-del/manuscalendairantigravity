@@ -10,6 +10,7 @@ import {
   within,
   act,
   cleanup,
+  configure,
 } from "@testing-library/react";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { ThemeProvider } from "@/contexts/ThemeContext";
@@ -89,6 +90,8 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
+// these mount whole screens, which can take more than the usual second while every other test is running
+configure({ asyncUtilTimeout: 15_000 });
 describe("isolated artist screen controls", () => {
   it.each(Object.keys(PRACTICE_TOURS))(
     "starts the %s guide at a mounted actual app control",

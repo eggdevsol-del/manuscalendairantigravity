@@ -154,7 +154,11 @@ function database(status = "pending", conflict = false, credit = false) {
       values: async (values: any) => {
         if (table === schema.appointments) state.appointments.push(values);
         state.writes.push(
-          table === schema.appointments ? "appointment" : "ledger"
+          table === schema.appointments
+            ? "appointment"
+            : table === schema.paymentLedger
+              ? "ledger"
+              : "alert"
         );
         return [{ insertId: state.writes.length }];
       },
@@ -449,10 +453,83 @@ describe("first deposit wins", () => {
       amount: 20400,
       amount_refunded: 0,
     }));
-  const systemLines = (m: ReturnType<typeof memoryDb>) =>
+  const isDepositAlert = (type: unknown) => type === "deposit_paid";
+  const allLines = (m: ReturnType<typeof memoryDb>) =>
     (m.tables.messages ?? []).filter(x => x.messageType === "system");
-  const pushes = (m: ReturnType<typeof memoryDb>) =>
+  const allPushes = (m: ReturnType<typeof memoryDb>) =>
     (m.tables.notification_outbox ?? []).map(r => JSON.parse(r.payloadJson));
+  /** What the other people were told. The artist's own deposit alert is read by depositAlerts. */
+  const systemLines = (m: ReturnType<typeof memoryDb>) =>
+    allLines(m).filter(
+      x => !isDepositAlert(JSON.parse(x.metadata || "{}").type)
+    );
+  const pushes = (m: ReturnType<typeof memoryDb>) =>
+    allPushes(m).filter(p => !isDepositAlert(p.data?.type));
+  const depositAlerts = (m: ReturnType<typeof memoryDb>) => ({
+    pushes: allPushes(m).filter(p => isDepositAlert(p.data?.type)),
+    lines: allLines(m).filter(x =>
+      isDepositAlert(JSON.parse(x.metadata || "{}").type)
+    ),
+  });
+
+  it("tells the artist once that a deposit was paid, in a line and a push", async () => {
+    const m = world({
+      users: [{ id: "artist" }, { id: "ana", name: "Ana Reid" }],
+      sessionPlans: [plan(8, "ana")],
+      sessionPlanItems: [item(1, 8)],
+    });
+    await fulfillSessionPlan(m.db, 8, pi("pi_8"));
+    // Stripe repeats the event
+    await fulfillSessionPlan(m.db, 8, pi("pi_8"));
+    const told = depositAlerts(m);
+    expect(told.pushes).toHaveLength(1);
+    expect(told.pushes[0]).toMatchObject({
+      targetUserId: "artist",
+      title: "Deposit paid",
+      url: "/chat/108",
+    });
+    // the deposit, not the deposit and booking fee; 01:00 UTC is 11:00 am in Brisbane
+    expect(told.pushes[0].body).toMatch(
+      /^Ana Reid, Thu 1 Oct.*11:00 am\. A\$200\.00 paid\.$/
+    );
+    expect(told.lines).toHaveLength(1);
+    expect(told.lines[0]).toMatchObject({ conversationId: 108 });
+    expect(told.lines[0].content).toContain("Deposit paid: A$200.00");
+  });
+
+  it("keeps the booking when the alert cannot be written", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const m = world({ sessionPlans: [plan(8, "ana")], sessionPlanItems: [item(1, 8)] });
+    const insert = m.db.insert;
+    m.db.insert = (table: unknown) => {
+      if (table === schema.notificationOutbox) throw new Error("queue is down");
+      return insert(table);
+    };
+    await expect(fulfillSessionPlan(m.db, 8, pi("pi_8"))).resolves.toEqual({
+      alreadyProcessed: false,
+    });
+    expect(m.tables.appointments).toHaveLength(1);
+    expect(m.tables.sessionPlans[0].status).toBe("accepted");
+    expect(errors).toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it("books an older offer that saved no zone on the artist's clock, not Brisbane", async () => {
+    const m = world({
+      artistSettings: [
+        {
+          id: 1,
+          userId: "artist",
+          stripeConnectAccountId: "acct_artist",
+          timeZone: "Pacific/Auckland",
+        },
+      ],
+      sessionPlans: [plan(8, "ana")],
+      sessionPlanItems: [item(1, 8)],
+    });
+    await fulfillSessionPlan(m.db, 8, pi("pi_8"));
+    expect(m.tables.appointments[0].timeZone).toBe("Pacific/Auckland");
+  });
 
   it("refunds a payment for a time that is already booked, and books nothing", async () => {
     const m = world({

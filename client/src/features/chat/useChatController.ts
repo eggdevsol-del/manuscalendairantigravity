@@ -242,14 +242,8 @@ export function useChatController(conversationId: number) {
   ]);
 
   const handleClientAcceptProposal = useCallback(
-    (
-      message: any,
-      appliedPromotion?: {
-        id: number;
-        discountAmount: number;
-        finalAmount: number;
-      }
-    ) => {
+    // The second argument is ignored: the screens still pass it, but an old quote takes no offer.
+    (message: any, _offer?: unknown) => {
       const metadata = selectedProposal?.metadata;
       if (!metadata) return;
 
@@ -262,29 +256,21 @@ export function useChatController(conversationId: number) {
       }
 
       // Nothing is sent to the server here: a client cannot change the artist's
-      // proposal, and offers are applied at checkout where the total is verified.
-      // The stored status stays "pending" until the deposit is paid.
-      const shownMetadata = JSON.stringify({
-        ...metadata,
-        discountApplied: !!appliedPromotion,
-        discountAmount: appliedPromotion?.discountAmount,
-        finalAmount: appliedPromotion?.finalAmount,
-        promotionName: appliedPromotion ? "Promotion" : undefined,
-        appliedPromotion: appliedPromotion
-          ? {
-              id: appliedPromotion.id,
-              discountAmount: appliedPromotion.discountAmount,
-              finalAmount: appliedPromotion.finalAmount,
-            }
-          : undefined,
-      });
+      // proposal. The stored status stays "pending" until the deposit is paid.
+      // An old quote is always paid at its full price, so any discount written on it
+      // by an earlier version is dropped rather than shown.
+      const {
+        discountApplied: _applied,
+        discountAmount: _amount,
+        finalAmount: _final,
+        promotionName: _name,
+        appliedPromotion: _promotion,
+        ...quoted
+      } = metadata;
 
       // LOCALLY update the state to "accepted" so the UI immediately shows the deposit flow.
       // If the user exits before paying, it reverts to "pending" next load.
-      const localMetadata = JSON.stringify({
-        ...JSON.parse(shownMetadata),
-        status: "accepted",
-      });
+      const localMetadata = { ...quoted, status: "accepted" };
 
       // No longer calling bookProjectMutation because pending appointments are already created on send!
       // We will only confirm the appointments when the artist verifies the uploaded receipt.
@@ -295,7 +281,7 @@ export function useChatController(conversationId: number) {
       // We manually update the selectedProposal state in-memory so the UI updates instantly:
       setSelectedProposal({
         message: message || selectedProposal?.message,
-        metadata: JSON.parse(localMetadata),
+        metadata: localMetadata,
       });
     },
     [

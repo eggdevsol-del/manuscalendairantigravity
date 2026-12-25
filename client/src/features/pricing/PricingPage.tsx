@@ -48,7 +48,6 @@ export function PricingPage({
         "Everything in Free",
         "0% Tattoi artist fee",
         "Custom deposit percentage",
-        "Optional payment in full",
       ],
     },
     {

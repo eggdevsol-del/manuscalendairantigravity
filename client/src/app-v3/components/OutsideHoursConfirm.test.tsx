@@ -220,3 +220,40 @@ it("does not carry a confirmation to another sitting given the same time", () =>
   );
   expect(state()).toEqual([2, []]);
 });
+
+function Screen({ timeZone }: { timeZone: string }) {
+  // no hours on this screen: only the server knows, and it judged the sitting in Brisbane
+  const hours = useOutsideHours(sittings.slice(0, 1), undefined, timeZone);
+  return (
+    <>
+      <OutsideHoursConfirm
+        issues={hours.issues}
+        confirmed={hours.confirmed}
+        onToggle={hours.toggle}
+      />
+      <button
+        onClick={() =>
+          hours.refuse(
+            Object.assign(new Error("server said no"), {
+              data: { outsideHours: [issues[0]] },
+            })
+          )
+        }
+      >
+        Refuse
+      </button>
+    </>
+  );
+}
+it("names the clock only when the server judged the sitting on another one than the screen's", () => {
+  const { unmount } = render(<Screen timeZone="Australia/Brisbane" />);
+  fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
+  expect(screen.getByRole("listitem")).toHaveTextContent("4:00 pm – 7:00 pm");
+  expect(screen.getByRole("listitem")).not.toHaveTextContent("Brisbane");
+  unmount();
+  render(<Screen timeZone="Australia/Sydney" />);
+  fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
+  expect(screen.getByRole("listitem")).toHaveTextContent(
+    "4:00 pm – 7:00 pm, Brisbane time"
+  );
+});

@@ -12,6 +12,7 @@ import { useId, useRef, useState, type MutableRefObject } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { parseDateOfBirth } from "@shared/age";
+import type { CancellationPolicy } from "@shared/cancellationPolicy";
 import { LegalConsent } from "../../pages/Legal";
 import { Button, Card, Check, TextField } from "../controls";
 import { formatAud } from "../money";
@@ -31,6 +32,7 @@ import {
   PayLines,
   PayLoading,
   PayNotice,
+  PayPolicy,
   PayRefusal,
   PaySittings,
   PayTerms,
@@ -68,9 +70,11 @@ import {
   bookNowRefusal,
   heldUntilText,
   planTitle,
+  planZone,
   type BookNowPick,
 } from "./payWords";
 import { accountNeedsDob } from "../public/request";
+import { ZoneNote } from "./ZoneNote";
 
 type Step = "review" | "card" | "confirming";
 
@@ -223,6 +227,8 @@ export function PlanPay({
     plan.offerSummary ?? null
   );
   const many = m.items.length > 1;
+  // every date and deadline here is on the artist's clock
+  const zone = planZone(plan);
   const sub = `${planTitle(plan)}, ${
     many
       ? `${m.items.length} sittings`
@@ -280,14 +286,18 @@ export function PlanPay({
           title={many ? "Dates booked" : "Date booked"}
           caption={
             firstSitting
-              ? `${many ? "First sitting " : ""}${whenText(firstSitting.startsAt)}`
+              ? `${many ? "First sitting " : ""}${whenText(firstSitting.startsAt, zone)}`
               : undefined
           }
           next={next}
           onDone={onClose}
         >
           <PayLines model={planPaidLines(m)} label="The price" />
-          <PaySittings dots={planDots(m, true)} summary={dotsSummary(m)} />
+          <PaySittings
+            dots={planDots(m, true, zone)}
+            summary={dotsSummary(m, zone)}
+          />
+          <ZoneNote timeZone={zone} />
         </PayDone>
         {/* mounted only while a sitting has forms to sign, so a paid quote without any reads nothing */}
         {formsSitting ? (
@@ -298,7 +308,7 @@ export function PlanPay({
             artistName={artist}
             sittingLine={
               formsItem
-                ? rangeText(formsItem.startsAt, formsItem.durationMinutes)
+                ? rangeText(formsItem.startsAt, formsItem.durationMinutes, zone)
                 : null
             }
             onSigned={() => void query.refetch()}
@@ -472,13 +482,15 @@ export function PlanPay({
     );
 
   const lines = planDueLines(m);
-  const payBy = bookNow ? heldUntilText(holdUntil) : payByText(plan.expiresAt);
+  const payBy = bookNow
+    ? heldUntilText(holdUntil, Date.now(), zone)
+    : payByText(plan.expiresAt, Date.now(), zone);
   const card = m.todayCents > 0;
   const voucher = m.creditCents > 0;
   const caption = many
     ? `today, to book ${m.items.length === 2 ? "both" : `all ${m.items.length}`} dates`
     : m.items[0]
-      ? `today, to book ${whenText(m.items[0].startsAt)}`
+      ? `today, to book ${whenText(m.items[0].startsAt, zone)}`
       : "today, to book your sitting";
 
   return (
@@ -500,15 +512,20 @@ export function PlanPay({
         />
       ) : null}
       <PayLines model={lines} label="The price" />
-      <PaySittings dots={planDots(m, false)} summary={dotsSummary(m)} />
+      <PaySittings
+        dots={planDots(m, false, zone)}
+        summary={dotsSummary(m, zone)}
+      />
+      <ZoneNote timeZone={zone} />
       <PlanOffers sessionPlanId={sessionPlanId} onChanged={refresh} />
       <PayTerms>
         {payBy ? `${payBy}. ` : ""}
         {card || voucher
-          ? "The deposit comes off your price. Deposits are non-refundable under the booking terms. "
+          ? "The deposit comes off your price. "
           : "Nothing is paid today. "}
         Each sitting’s balance is paid on its day, with its own booking fee.
       </PayTerms>
+      {card || voucher ? <PayPolicy policy={plan.cancellationPolicy} /> : null}
       {declining ? (
         <Card
           className="tf-pay-decline"
@@ -591,7 +608,12 @@ export function PlanPay({
               setRefusal(null);
               onBusy?.(true);
               try {
-                const result = await accept.mutateAsync({ sessionPlanId });
+                const result = await accept.mutateAsync({
+                  sessionPlanId,
+                  // the words on the sheet: refused if the artist has changed them since
+                  policyShown:
+                    card || voucher ? plan.cancellationPolicy?.text : undefined,
+                });
                 prepared.current = result.clientSecret
                   ? { secret: result.clientSecret, total: result.totalCents }
                   : null;
@@ -642,6 +664,8 @@ export interface BookNowPayProps {
   pick: BookNowPick;
   /** The deposit percentage the page shows: the one checkout charges on the artist's plan. */
   depositPercent: number;
+  /** The artist's cancellation policy, as their page has it. */
+  policy?: CancellationPolicy | null;
   /** The artist's zone: the picked time is said on their clock. */
   timeZone: string;
   onClose: () => void;
@@ -664,6 +688,7 @@ export function BookNowPay({
   artistAvatar,
   pick,
   depositPercent,
+  policy,
   timeZone,
   onClose,
   onBusy,
@@ -671,6 +696,7 @@ export function BookNowPay({
   onRequest,
 }: BookNowPayProps) {
   const { user } = useAuth();
+  const utils = trpc.useUtils();
   const create = trpc.sessionPlans.createFromService.useMutation();
   const requestId = usePickRequestId(`${pick.serviceName}|${pick.startsAt}`);
   const termsId = useId();
@@ -743,9 +769,10 @@ export function BookNowPay({
       </Card>
       <PayTerms>
         Sliding holds this time for you for 15 minutes while you pay. The
-        deposit comes off your price. Deposits are non-refundable under the
-        booking terms. The rest is paid on the day, with its own booking fee.
+        deposit comes off your price. The rest is paid on the day, with its own
+        booking fee.
       </PayTerms>
+      <PayPolicy policy={policy} />
       {needsDob ? (
         <TextField
           label="Date of birth"
@@ -798,6 +825,7 @@ export function BookNowPay({
                 requestId,
                 ...(needsDob ? { birthdate: dob } : {}),
                 acceptedTerms: true,
+                policyShown: policy?.text,
               });
               // Stripe's form only ever opens for the amount the client slid to agree to
               if (result.totalCents !== today) {
@@ -814,6 +842,8 @@ export function BookNowPay({
               return { ok: true };
             } catch (e) {
               setRefusal(bookNowRefusal(e, first));
+              // the page's figures and its policy are read again, so the next slide agrees to them
+              void utils.feed.getPublicArtistProfile.invalidate();
               return { ok: false, quiet: true };
             } finally {
               onBusy?.(false);

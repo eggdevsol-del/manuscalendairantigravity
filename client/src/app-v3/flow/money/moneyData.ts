@@ -8,47 +8,28 @@ import {
   type PaymentTier,
 } from "@shared/fees";
 import { instant } from "@/features/workspace/bookingPresentation";
-import { bookedAhead } from "../../design/landingData";
 import {
-  dayDiff,
-  fmtDate,
-  fmtDay,
+  bookedAhead,
   plural,
+  weekStart,
   type HomeSitting,
 } from "../home/homeData";
+import { dayDiff, dayStart, fmtDate, fmtDay, fmtMonth } from "../home/zoneTime";
+import { dayKeyOf, instantAt } from "../scheduling";
 import type { Tone } from "../controls";
 import { formatAudShort } from "../money";
+import { payoutShort } from "./payoutMoney";
 
-const DAY = 86400000;
 export const WEEKS_BACK = 8;
 export const WEEKS_AHEAD = 8;
 
-const midnight = (t: number) => {
-  const d = new Date(t);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-};
-/** Midnight on the Monday of the week that holds t, in local time. */
-export function mondayOf(t: number): number {
-  const d = new Date(midnight(t));
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d.getTime();
-}
-const plusDays = (t: number, days: number) => {
-  const d = new Date(t);
-  d.setDate(d.getDate() + days);
-  return d.getTime();
-};
-const dateKey = (t: number) => new Date(t).toLocaleDateString("en-CA");
+/* Weeks and days are the artist's: midnight to midnight in their saved zone, so a payment or a sitting
+   falls in the same week whatever phone Money is read on. */
+/** Midnight on the Monday of the artist's week that holds t. */
+export const mondayOf = weekStart;
 /** "30 Nov". */
-export function shortDate(t: number): string {
-  const d = new Date(t);
-  return `${d.getDate()} ${d.toLocaleDateString("en-AU", { month: "short" }).replace(/\./g, "")}`;
-}
-export const monthOf = (t: number) =>
-  new Date(t)
-    .toLocaleDateString("en-AU", { month: "short" })
-    .replace(/\./g, "");
+export const shortDate = (t: number, zone: string) =>
+  `${Number(dayKeyOf(t, zone).slice(8))} ${fmtMonth(t, zone)}`;
 
 /** The plan fee words: "after the 2% plan fee" or "with no plan fee on Pro". */
 export function planFeeWords(tier: PaymentTier): string {
@@ -81,8 +62,14 @@ export interface LedgerEntry {
   /** The plan the artist was on when the money came in. */
   tier?: string | null;
   metadata?: Record<string, unknown> | null;
-  /** On a refund: the ledger row of the payment it gave back, when it is on the ledger. */
+  /** On a refund or a dispute: the ledger row of the payment it is about, when it is on the ledger. */
   originalLedgerId?: number | null;
+  /** On a dispute: where it stands and the artist's share of it (payouts.ledgerEntryView). */
+  dispute?: {
+    state: string;
+    cents: number;
+    disputedCents?: number | null;
+  } | null;
   /** The Stripe payout this card payment went out in; null until Stripe says so (never estimated). */
   stripePayoutId?: string | null;
   /** Stripe's bank date for that payout, as midnight UTC of the date (ISO). */
@@ -97,6 +84,21 @@ export interface PayoutLink {
   /** Noon, in the artist's zone, on Stripe's bank date. */
   arrival: number;
   paid: boolean;
+}
+
+export type DisputeState =
+  | "held"
+  | "won"
+  | "lost"
+  | "taking"
+  | "taken"
+  | "returning";
+export interface DisputeView {
+  state: DisputeState;
+  /** The artist's share as the row shows it: held as a plus, taken back or still to be taken as a minus. */
+  cents: number;
+  /** What the client asked their bank for, booking fee included; null on older rows. */
+  disputedCents: number | null;
 }
 
 export interface PaymentView {
@@ -114,7 +116,8 @@ export interface PaymentView {
   clientFeeCents: number;
   /** Tattoi's plan fee taken from the artist. Positive. */
   planFeeCents: number;
-  /** What reached the artist: base less the plan fee. Negative on a refund. */
+  /** What reached the artist: base less the plan fee. Negative on a refund and on a dispute taken back, 0
+   *  on any other dispute. */
   netCents: number;
   /** What the client paid, or got back on a refund. Positive. */
   clientPaidCents: number;
@@ -132,8 +135,10 @@ export interface PaymentView {
   payoutStatus: string;
   /** What it was for: the sittings it paid, oldest id first (none for a shop order or voucher). */
   sittingIds: number[];
-  /** On a refund: the payment it gave back, when that is on the ledger. */
+  /** On a refund or a dispute: the payment it is about, when that is on the ledger. */
   originalLedgerId: number | null;
+  /** On a dispute: where it stands. Null on every other row. */
+  dispute: DisputeView | null;
   /** A card payment to the artist that Stripe pays out to their bank: it can carry a payout date. */
   paysOut: boolean;
   /** The payout it went out in, from Stripe; null while it is in no payout (or its date is unreadable). */
@@ -170,6 +175,39 @@ export const REFUNDABLE_TYPES = [
   "voucher_sale",
 ];
 
+const DISPUTE: Record<DisputeState, [Tone, string]> = {
+  held: ["attention", "Held, disputed"],
+  won: ["paid", "Dispute won"],
+  lost: ["attention", "Dispute lost"],
+  taking: ["attention", "Being taken back"],
+  taken: ["attention", "Taken back"],
+  returning: ["waiting", "Being returned"],
+};
+
+/** Where a dispute stands: the server's word, else read from the row as it is written on the ledger. */
+function disputeOf(e: LedgerEntry): DisputeView {
+  const amount = e.amountCents || 0;
+  const known = e.dispute && e.dispute.state in DISPUTE ? e.dispute : null;
+  const state = known
+    ? (known.state as DisputeState)
+    : amount > 0
+      ? "held"
+      : amount === 0
+        ? "won"
+        : e.payoutStatus === "held"
+          ? "lost"
+          : "taken";
+  const share =
+    state === "won" || state === "lost"
+      ? 0
+      : Math.abs(known ? known.cents : amount);
+  return {
+    state,
+    cents: (state === "held" ? share : -share) || 0,
+    disputedCents: e.dispute?.disputedCents ?? null,
+  };
+}
+
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || "Client";
 
 /** The ledger rows the server links to a payout: a sitting's card deposit or balance. */
@@ -179,58 +217,60 @@ export const PAYOUT_LINKED: readonly string[] = ["deposit", "balance"];
  * Stripe's arrival date is a bank date sent as midnight UTC. It is read as that calendar date, at noon
  * in the artist's zone, so the day never slips by one either side of UTC.
  */
-export function payoutDay(iso: string | null | undefined): number | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T/.exec(iso ?? "");
-  if (!m) return null;
-  const t = new Date(
-    Number(m[1]),
-    Number(m[2]) - 1,
-    Number(m[3]),
-    12
-  ).getTime();
+export function payoutDay(
+  iso: string | null | undefined,
+  zone: string
+): number | null {
+  const day = /^(\d{4}-\d{2}-\d{2})T/.exec(iso ?? "")?.[1];
+  if (!day) return null;
+  const t = instantAt(day, 720, zone);
   return Number.isFinite(t) ? t : null;
 }
 
 /** The payout a row went out in, only when the server linked it and dated it. */
-export function payoutLinkOf(e: LedgerEntry): PayoutLink | null {
+export function payoutLinkOf(e: LedgerEntry, zone: string): PayoutLink | null {
   if (!e.stripePayoutId) return null;
-  const arrival = payoutDay(e.payoutArrivalDate);
+  const arrival = payoutDay(e.payoutArrivalDate, zone);
   if (arrival === null) return null;
   return { id: e.stripePayoutId, arrival, paid: !!e.payoutPaidAt };
 }
 
 /** "today", "tomorrow", "yesterday", "Fri" within a week either way, else "Fri 4 Dec". */
-export function payoutDayWords(t: number, now: number): string {
-  const n = dayDiff(t, now);
+export function payoutDayWords(t: number, now: number, zone: string): string {
+  const n = dayDiff(t, now, zone);
   if (n === 0) return "today";
   if (n === 1) return "tomorrow";
   if (n === -1) return "yesterday";
-  if (Math.abs(n) <= 6)
-    return new Date(t)
-      .toLocaleDateString("en-AU", { weekday: "short" })
-      .replace(/\./g, "");
-  return fmtDate(t);
+  const day = fmtDate(t, zone);
+  return Math.abs(n) <= 6 ? day.split(" ")[0] : day;
 }
 
 /** "Lands Fri", "Due yesterday" (dated but not yet confirmed paid), "Paid out Fri". */
-export function payoutState(link: PayoutLink, now: number): [Tone, string] {
-  const day = payoutDayWords(link.arrival, now);
+export function payoutState(
+  link: PayoutLink,
+  now: number,
+  zone: string
+): [Tone, string] {
+  const day = payoutDayWords(link.arrival, now, zone);
   if (link.paid) return ["paid", `Paid out ${day}`];
   return [
     "waiting",
-    dayDiff(link.arrival, now) < 0 ? `Due ${day}` : `Lands ${day}`,
+    dayDiff(link.arrival, now, zone) < 0 ? `Due ${day}` : `Lands ${day}`,
   ];
 }
 
 /**
  * A ledger row in the words of the Money screen. Payouts to the bank and the artist's own supply purchases
- * are not payments to the artist and give null.
+ * are not payments to the artist and give null, as does the opening row of a dispute that has ended. Payout days are read in the artist's zone.
  */
 export function readPayment(
   e: LedgerEntry,
-  now: number = Date.now()
+  now: number,
+  zone: string
 ): PaymentView | null {
   if (!e || e.type === "payout" || e.isSupplyPurchase) return null;
+  // the opening row of a dispute that has ended: its closing row is listed instead
+  if (e.type === "dispute" && e.dispute?.state === "closed") return null;
   const at = e.createdAt ? instant(e.createdAt).getTime() : NaN;
   if (!Number.isFinite(at)) return null;
   const method = String(e.paymentMethod || "card").toLowerCase();
@@ -239,26 +279,27 @@ export function readPayment(
   const amount = e.amountCents || 0;
   const clientFee = e.platformFeeCents || 0;
   const planFee = e.artistFeeCents || 0;
-  const net = e.netCents ?? amount - planFee;
+  const dispute = e.type === "dispute" ? disputeOf(e) : null;
+  // a dispute changes nothing until money is taken back
+  const net = dispute
+    ? dispute.state === "taken" || dispute.state === "returning"
+      ? dispute.cents
+      : 0
+    : (e.netCents ?? amount - planFee);
   const what = WHAT[e.type] ?? "Payment";
   const name = e.clientName || what;
   const paysOut = !offPlatform && !isRefund && e.type !== "dispute";
   // only a sitting's card payment is linked to its payout; Stripe's hold still comes first
   const payout =
     paysOut && PAYOUT_LINKED.includes(e.type) && e.payoutStatus !== "held"
-      ? payoutLinkOf(e)
+      ? payoutLinkOf(e, zone)
       : null;
   const [tone, state]: [Tone, string] = payout
-    ? payoutState(payout, now)
+    ? payoutState(payout, now, zone)
     : isRefund
       ? ["attention", "Sent back"]
-      : e.type === "dispute"
-        ? // a dispute is written twice: held when it opens, then taken (negative) or released (zero)
-          amount < 0
-          ? ["attention", "Dispute lost"]
-          : amount === 0
-            ? ["paid", "Dispute won"]
-            : ["attention", "Disputed"]
+      : dispute
+        ? DISPUTE[dispute.state]
         : offPlatform
           ? // cash and bank transfers are with the artist already: never waiting for a payout
             ["paid", "In hand"]
@@ -291,9 +332,10 @@ export function readPayment(
     payoutStatus: e.payoutStatus || "pending",
     sittingIds: sittingsOf(e),
     originalLedgerId:
-      isRefund && typeof e.originalLedgerId === "number"
+      (isRefund || dispute) && typeof e.originalLedgerId === "number"
         ? e.originalLedgerId
         : null,
+    dispute,
     paysOut,
     payout,
   };
@@ -318,10 +360,11 @@ export function paymentById(
 
 export function readPayments(
   entries: readonly LedgerEntry[],
-  now: number = Date.now()
+  now: number,
+  zone: string
 ): PaymentView[] {
   return entries
-    .map(e => readPayment(e, now))
+    .map(e => readPayment(e, now, zone))
     .filter((p): p is PaymentView => !!p)
     .sort((a, b) => b.at - a.at);
 }
@@ -347,12 +390,12 @@ export function planFeeLine(p: PaymentView): string {
 
 /**
  * The payment history the Money screen reads: everything up to the end of this week, in the artist's own
- * zone (the device's), sent as an instant. There is no start, so the pages walk back through every
+ * zone, sent as an instant. There is no start, so the pages walk back through every
  * payment: Recent payments lists a quiet artist's last payments however old they are, and the river's
  * weeks are filled from the same pages (a week the pages do not reach yet is shown as partial).
  */
-export function historyRange(now: number): { to: string } {
-  return { to: new Date(plusDays(mondayOf(now), 7)).toISOString() };
+export function historyRange(now: number, zone: string): { to: string } {
+  return { to: new Date(dayStart(mondayOf(now, zone), zone, 7)).toISOString() };
 }
 
 /** Pages of payment history as one list, in page order, each row once (a row can move pages on refresh). */
@@ -371,13 +414,17 @@ export function mergeEntryPages<T extends { id: number }>(
 }
 
 /** Payment rows under small day lines ("Yesterday", "Fri 11 Dec"), newest first. */
-export function byDay(payments: readonly PaymentView[], now: number) {
+export function byDay(
+  payments: readonly PaymentView[],
+  now: number,
+  zone: string
+) {
   const groups: { key: string; label: string; payments: PaymentView[] }[] = [];
   for (const p of payments) {
-    const key = dateKey(p.at);
+    const key = dayKeyOf(p.at, zone);
     const last = groups[groups.length - 1];
     if (last && last.key === key) last.payments.push(p);
-    else groups.push({ key, label: fmtDay(p.at, now), payments: [p] });
+    else groups.push({ key, label: fmtDay(p.at, now, zone), payments: [p] });
   }
   return groups;
 }
@@ -404,11 +451,11 @@ export interface MoneyWeek {
   cashCents: number;
 }
 
-export function weekLabel(offset: number, start: number): string {
+export function weekLabel(offset: number, start: number, zone: string): string {
   if (offset === 0) return "This week";
   if (offset === -1) return "Last week";
   if (offset === 1) return "Next week";
-  return `Week of ${shortDate(start)}`;
+  return `Week of ${shortDate(start, zone)}`;
 }
 
 /**
@@ -421,14 +468,16 @@ export function moneyWeeks(input: {
   payments: readonly PaymentView[];
   tier: PaymentTier;
   now: number;
+  zone: string;
 }): MoneyWeek[] {
-  const monday = mondayOf(input.now);
+  const { zone } = input;
+  const monday = mondayOf(input.now, zone);
   const weeks: MoneyWeek[] = [];
   for (let offset = -WEEKS_BACK; offset <= WEEKS_AHEAD; offset++) {
-    const start = plusDays(monday, offset * 7);
-    const end = plusDays(monday, offset * 7 + 7);
-    const from = dateKey(start);
-    const to = dateKey(end);
+    const start = dayStart(monday, zone, offset * 7);
+    const end = dayStart(monday, zone, offset * 7 + 7);
+    const from = dayKeyOf(start, zone);
+    const to = dayKeyOf(end, zone);
     const coming =
       offset >= 0
         ? input.sittings
@@ -443,7 +492,7 @@ export function moneyWeeks(input: {
       offset,
       start,
       end,
-      label: weekLabel(offset, start),
+      label: weekLabel(offset, start, zone),
       earnedCents:
         offset <= 0
           ? input.daily
@@ -490,13 +539,14 @@ export function weekPayout(
 export function weekPayoutWords(
   w: MoneyWeek,
   now: number,
+  zone: string,
   partial?: boolean
 ): string {
   // a week the pages do not fully reach may hold card payments not loaded yet
   if (partial || w.offset > 0) return "";
   const out = weekPayout(w.payments);
   if (!out) return "";
-  const day = payoutDayWords(out.arrival, now);
+  const day = payoutDayWords(out.arrival, now, zone);
   return out.paid
     ? ` ${out.oneDay ? "Paid out" : "All paid out by"} ${day}.`
     : ` Pays out ${out.oneDay ? "" : "by "}${day}.`;
@@ -506,12 +556,13 @@ export function weekPayoutWords(
 export const bookedAheadCents = (
   sittings: HomeSitting[],
   now: number,
-  tier: PaymentTier
-) => bookedAhead(sittings, now, tier);
+  tier: PaymentTier,
+  zone: string
+) => bookedAhead(sittings, now, tier, zone);
 
 /** "today", "tomorrow" or "on Fri 18 Dec", for the middle of a sentence. */
-function onDay(t: number, now: number): string {
-  const day = fmtDay(t, now);
+function onDay(t: number, now: number, zone: string): string {
+  const day = fmtDay(t, now, zone);
   return day === "Today" || day === "Tomorrow" || day === "Yesterday"
     ? day.toLowerCase()
     : `on ${day}`;
@@ -522,10 +573,12 @@ export function weekWords(
   w: MoneyWeek,
   o: {
     tier: PaymentTier;
-    payout?: { amountCents: number; arrival: number } | null;
+    /** The next payout, in the currency the bank is paid in (not always Australian dollars). */
+    payout?: { amountCents: number; arrival: number; currency?: string } | null;
     /** The payments list may not reach back to the start of this week. */
     partial?: boolean;
     now: number;
+    zone: string;
   }
 ): { over: string; cents: number; caption: string } {
   if (w.offset > 0) {
@@ -542,13 +595,13 @@ export function weekWords(
   const cash = w.cashCents
     ? ` Plus ${formatAudShort(w.cashCents)} in hand.`
     : "";
-  const paysOut = weekPayoutWords(w, o.now, o.partial);
+  const paysOut = weekPayoutWords(w, o.now, o.zone, o.partial);
   if (w.offset === 0) {
     return {
       over: "Received this week, after fees",
       cents: w.earnedCents,
       caption: o.payout
-        ? `${formatAudShort(o.payout.amountCents)} reaches your bank ${onDay(o.payout.arrival, o.now)}.${cash}`
+        ? `${payoutShort(o.payout.amountCents, o.payout.currency)} reaches your bank ${onDay(o.payout.arrival, o.now, o.zone)}.${cash}`
         : w.bookedCents
           ? `${formatAudShort(w.bookedCents)} still to come this week, ${planFeeWords(o.tier)}.${cash}`
           : w.earnedCents || w.cashCents
@@ -596,10 +649,6 @@ export function planCosts(takingsCents: number) {
 export const CROSSOVER_CENTS = Math.ceil(
   PAYMENT_TIERS.pro.subscriptionPriceCents / PAYMENT_TIERS.free.artistFeeRate
 );
-
-/** Days in the last 30 back from now, as a range for the calendar. */
-export const daysBack = (now: number, days: number) =>
-  midnight(now) - days * DAY;
 
 /* ---------------------------------------------------------------- quotes */
 /** A row of sessionPlans.artistBoard: one proposed sitting of a quote still waiting for a deposit. */

@@ -1,7 +1,13 @@
 import { NumericInput } from "@/components/ui/numeric-input";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { bookingDate, money } from "@/features/workspace/bookingPresentation";
+import {
+  eventDate,
+  money,
+  zoneName,
+} from "@/features/workspace/bookingPresentation";
+import { getBusinessTimezone } from "@shared/utils/timezone";
+import { LATEST_TYPED, UNREADABLE_TIME, typedInstant } from "../flow/typedTime";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import {
   Action,
@@ -14,6 +20,8 @@ import {
 export default function Events() {
   const query = trpc.storefront.getSeminars.useQuery();
   const settings = trpc.artistSettings.get.useQuery();
+  // an event is entered and shown on the artist's own clock, whatever device this is
+  const zone = getBusinessTimezone(settings.data?.timeZone);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState({
     title: "",
@@ -24,6 +32,8 @@ export default function Events() {
     capacity: "10",
     price: "",
   });
+  // null while the date is empty or cannot be read: nothing is published then
+  const startsAt = typedInstant(draft.date, zone);
   const create = trpc.storefront.createSeminar.useMutation({
     onSuccess: () => {
       void query.refetch();
@@ -74,7 +84,7 @@ export default function Events() {
         <Panel key={event.id}>
           <Status>{event.type === "virtual" ? "Online" : "In person"}</Status>
           <h2>{event.title}</h2>
-          <p>{bookingDate(event.date)}</p>
+          <p>{eventDate(event.date, event.timeZone ?? zone)}</p>
           <p>{event.description}</p>
           <p>
             {event.ticketsSold} / {event.capacity} places booked ·{" "}
@@ -94,18 +104,19 @@ export default function Events() {
           className="v3-form"
           onSubmit={e => {
             e.preventDefault();
+            if (!settings.data || !startsAt) return;
             create.mutate({
               title: draft.title.trim(),
               description: draft.description.trim(),
               type: draft.type,
-              date: new Date(draft.date).toISOString(),
+              date: startsAt,
               locationUrl: draft.location.trim() || undefined,
               capacity: Number(draft.capacity),
               priceCents: Math.round(Number(draft.price) * 100),
             });
           }}
         >
-          <fieldset disabled={create.isPending}>
+          <fieldset disabled={create.isPending || !settings.data}>
             <label>
               Event name
               <input
@@ -147,11 +158,13 @@ export default function Events() {
               <input
                 required
                 type="datetime-local"
+                max={LATEST_TYPED}
                 value={draft.date}
                 onChange={e => setDraft({ ...draft, date: e.target.value })}
               />
-              <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
+              <small>{zoneName(zone)}</small>
             </label>
+            {draft.date && !startsAt && <p role="alert">{UNREADABLE_TIME}</p>}
             <label>
               {draft.type === "virtual"
                 ? "Event access URL"
@@ -191,6 +204,11 @@ export default function Events() {
               The event is published when you create it. Online access links are
               shown to paid attendees.
             </p>
+            {/* the date is read in the saved zone, so nothing is published until that is known */}
+            <Feedback
+              error={settings.error}
+              onRetry={() => settings.refetch()}
+            />
             {create.error && <p role="alert">{create.error.message}</p>}
             <Action type="submit">
               {create.isPending ? "Publishing…" : "Publish event"}

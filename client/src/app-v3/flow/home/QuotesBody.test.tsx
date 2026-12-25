@@ -10,6 +10,7 @@ vi.mock("../sitting/RemindForms", () => ({ RemindForms: () => null }));
 import { NeedsBody, QuotesBody } from "./HomeGroups";
 import { quoteCards } from "./homeData";
 
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const NOW = Date.now();
 const H = 3600000;
 const iso = (t: number) => new Date(t).toISOString();
@@ -41,7 +42,9 @@ beforeEach(() => m.open.mockReset());
 describe("quote postcards", () => {
   it("offers Send again for a lapsed quote, opening the Quote sheet on that conversation", () => {
     mount(
-      <QuotesBody quotes={quoteCards([row(5, { status: "lapsed" })], NOW)} />
+      <QuotesBody
+        quotes={quoteCards([row(5, { status: "lapsed" })], NOW, ZONE)}
+      />
     );
     expect(screen.getByText("Mia’s quote lapsed")).toBeInTheDocument();
     fireEvent.click(
@@ -53,7 +56,11 @@ describe("quote postcards", () => {
   it("opens the thread of a quote that is still waiting", () => {
     mount(
       <QuotesBody
-        quotes={quoteCards([row(2, { expiresAt: iso(NOW + 38 * H) })], NOW)}
+        quotes={quoteCards(
+          [row(2, { expiresAt: iso(NOW + 38 * H) })],
+          NOW,
+          ZONE
+        )}
       />
     );
     expect(screen.getByText("Mia’s dates are held")).toBeInTheDocument();
@@ -76,7 +83,8 @@ describe("quote postcards", () => {
         row(3, { createdAt: iso(NOW - 30 * H), expiresAt: iso(NOW + 18 * H) }),
         row(5, { status: "lapsed" }),
       ],
-      NOW
+      NOW,
+      ZONE
     );
     const { unmount } = mount(<NeedsBody needs={[]} quotes={quotes} />);
     expect(screen.getByText("Mia’s quote lapsed")).toBeInTheDocument();

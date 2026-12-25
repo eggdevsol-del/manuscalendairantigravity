@@ -774,6 +774,30 @@ const offeredEntry = (p: Record<string, unknown> = {}) => ({
   ...p,
 });
 
+describe("an offered time is on the artist's clock", () => {
+  it.each([
+    // 10 am on 20 December in Sydney, daylight saving time
+    ["Australia/Sydney", /20 Dec.*10:00 am/, "Sydney"],
+    ["Australia/Perth", /20 Dec.*7:00 am/, "Perth"],
+    ["Pacific/Auckland", /20 Dec.*12:00 pm/, "Auckland"],
+  ])("in %s, named for a client elsewhere", (timeZone, words, place) => {
+    given({
+      upcoming: [sitting({ timeZone })],
+      waitlist: [offeredEntry({ startsAt: "2026-12-19T23:00:00.000Z" })],
+    });
+    render(<MyBooking />);
+    const card = screen.getByRole("region", {
+      name: "An earlier time has opened",
+    });
+    expect(card.querySelector(".tf-mb-offer-when")?.textContent).toMatch(words);
+    const elsewhere =
+      Intl.DateTimeFormat().resolvedOptions().timeZone !== timeZone;
+    expect(
+      !!within(card).queryByText(`Times are in ${place} time.`)
+    ).toBe(elsewhere);
+  });
+});
+
 describe("a last-minute time", () => {
   it("shows the reduced price against the usual one and takes it like any offer", () => {
     given({

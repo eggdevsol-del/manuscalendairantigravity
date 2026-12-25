@@ -8,7 +8,11 @@ import {
   type HoursSitting,
   type OutsideHoursIssue,
 } from "@shared/businessHours";
+import { zoneName } from "@/features/workspace/bookingPresentation";
 import { Action } from "../design/primitives";
+
+/** An issue to show. `otherClock`: the server judged it in another zone than the screen's, so it is named. */
+type ShownIssue = OutsideHoursIssue & { otherClock?: boolean };
 
 /**
  * Tracks which sittings run outside business hours and which of those the artist has confirmed.
@@ -37,12 +41,18 @@ export function useOutsideHours(
       : [];
   });
   // The server's verdict wins when hours changed since this screen loaded them.
-  const issues = [
+  const issues: ShownIssue[] = [
     ...local,
     ...refused.flatMap(r => {
       const sitting = current.find(c => c.key === r.key);
       return sitting && !local.some(l => l.key === r.key)
-        ? [{ ...r, sessionIndex: sitting.sessionIndex }]
+        ? [
+            {
+              ...r,
+              sessionIndex: sitting.sessionIndex,
+              otherClock: r.timeZone !== timeZone,
+            },
+          ]
         : [];
     }),
   ];
@@ -92,7 +102,7 @@ export function OutsideHoursConfirm({
   onChangeTime,
   attention = 0,
 }: {
-  issues: OutsideHoursIssue[];
+  issues: ShownIssue[];
   confirmed: string[];
   onToggle: (key: string) => void;
   onChangeTime?: () => void;
@@ -106,7 +116,6 @@ export function OutsideHoursConfirm({
     if (shown && attention) box.current?.focus();
   }, [attention, shown]);
   if (!shown) return null;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const left = issues.filter(i => !confirmed.includes(i.key)).length;
   return (
     <section
@@ -129,7 +138,7 @@ export function OutsideHoursConfirm({
       <ul>
         {issues.map(issue => {
           const done = confirmed.includes(issue.key);
-          const when = `${issues.length > 1 && issue.sessionIndex ? `Sitting ${issue.sessionIndex} · ` : ""}${outsideHoursWhen(issue)}${issue.timeZone === zone ? "" : ` (${issue.timeZone.replaceAll("_", " ")})`}`;
+          const when = `${issues.length > 1 && issue.sessionIndex ? `Sitting ${issue.sessionIndex} · ` : ""}${outsideHoursWhen(issue)}${issue.otherClock ? `, ${zoneName(issue.timeZone)}` : ""}`;
           return (
             <li key={issue.key} data-confirmed={done || undefined}>
               <div>

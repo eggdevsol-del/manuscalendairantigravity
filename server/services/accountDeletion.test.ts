@@ -666,6 +666,7 @@ describe("deleteAccount", () => {
   it("counts only supplier checkouts that can still be paid, so dead ones never block", async () => {
     const before = Date.now();
     await deleteAccount("u1");
+    const after = Date.now();
     const supplier = fixture.counted.filter(
       c => c.table === schema.supplierOrders
     );
@@ -681,8 +682,9 @@ describe("deleteAccount", () => {
     const since = params
       .filter(p => typeof p === "string" && /^\d{4}-\d\d-\d\d /.test(p))
       .map(p => Date.parse(String(p).replace(" ", "T") + "Z"))[0];
-    expect(before - since).toBeGreaterThanOrEqual(24 * 3600_000 - 5);
-    expect(before - since).toBeLessThan(24 * 3600_000 + 60_000);
+    // exactly 24 hours before the moment it was asked, which fell somewhere in the call
+    expect(since).toBeGreaterThanOrEqual(before - 24 * 3600_000);
+    expect(since).toBeLessThanOrEqual(after - 24 * 3600_000);
   });
 
   it("will not run twice on the same account", async () => {

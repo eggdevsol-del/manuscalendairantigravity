@@ -14,7 +14,8 @@ import { formatAud, formatAudShort } from "../money";
 import { AvatarOrb, Ring } from "../Ring";
 import { FlowSheet, SheetFoot } from "../Sheet";
 import { readableError, useConfirmed } from "../useConfirmed";
-import { fmtDate, fmtDay, fmtDayTime } from "../home/homeData";
+import { useArtistZone } from "../home/useArtistZone";
+import { fmtDate, fmtDay } from "../home/zoneTime";
 import { openQuote } from "../quote";
 import { openSitting } from "../sitting";
 import { SavedTick, useSavedTick } from "../settings/SavedTick";
@@ -164,6 +165,7 @@ export function ClientCardBody({
       refetchOnWindowFocus: false,
     }
   );
+  const saved = useArtistZone();
   const conversationSummary =
     (summaryQuery.data as ConversationSummary | null | undefined) ?? null;
   const data = query.data as
@@ -234,11 +236,9 @@ export function ClientCardBody({
   const email = limited ? null : data.client?.email || data.keptEmail || null;
   const phone = limited ? null : data.client?.phone;
   const now = Date.now();
-  // every time on the card on the artist's clock, as the At a glance strip says it; an older server
-  // that sends no glance leaves them on the device's
-  const artistZone = data.glance?.timeZone || null;
-  const dayTime = (at: number) =>
-    artistZone ? whenLabel(at, artistZone, now) : fmtDayTime(at, now);
+  // every time on the card on the artist's clock, as the At a glance strip says it, never the device's
+  const artistZone = data.glance?.timeZone || saved.zone;
+  const dayTime = (at: number) => whenLabel(at, artistZone, now);
   // the calendar is not read yet, or failed, or does not reach their date: their own record still
   // has their sittings
   const ahead =
@@ -328,6 +328,7 @@ export function ClientCardBody({
         summary={summary}
         ahead={ahead}
         now={now}
+        zone={artistZone}
         dayTime={dayTime}
         rowOf={rowOf}
         conversationId={conversationId}
@@ -347,6 +348,7 @@ export function ClientCardBody({
         limited={limited}
         query={query}
         notes={data.notes}
+        zone={artistZone}
       />
 
       <Disclosure
@@ -472,7 +474,8 @@ function NextRow({
   summary,
   ahead,
   now,
-  dayTime = at => fmtDayTime(at, now),
+  zone,
+  dayTime,
   rowOf,
   conversationId,
 }: {
@@ -480,8 +483,9 @@ function NextRow({
   /** The next sitting from their own record, when the calendar cannot say. */
   ahead: Session | null;
   now: number;
-  /** A date and time in words, on the artist's clock when the card knows it. */
-  dayTime?: (at: number) => string;
+  zone: string;
+  /** A date and time in words, on the artist's clock. */
+  dayTime: (at: number) => string;
   rowOf?: (id: number) => Row | null;
   conversationId: number | null;
 }) {
@@ -569,7 +573,7 @@ function NextRow({
     title = <StatusLine tone="waiting">On the waitlist</StatusLine>;
     sub = "They are waiting for an earlier time to open up.";
   } else if (summary?.last) {
-    sub = `Last sitting ${fmtDay(summary.last.start, now) === "Yesterday" ? "yesterday" : fmtDate(summary.last.start)}, ${summary.last.service}.`;
+    sub = `Last sitting ${fmtDay(summary.last.start, now, zone) === "Yesterday" ? "yesterday" : fmtDate(summary.last.start, zone)}, ${summary.last.service}.`;
   } else if (summary?.hasLead) {
     title = <StatusLine tone="waiting">Sent a request</StatusLine>;
     sub = "Book in sends them a quote.";
@@ -779,11 +783,13 @@ function Notes({
   limited,
   query,
   notes,
+  zone,
 }: {
   clientId: string;
   limited: boolean;
   query: { refetch: () => unknown };
   notes: Note[];
+  zone: string;
 }) {
   const [draft, setDraftState] = useState(() => drafts.get(clientId) ?? "");
   const setDraft = (value: string) => {
@@ -886,7 +892,7 @@ function Notes({
                 <p className="tf-ppl-note-text">{n.note}</p>
                 {n.createdAt ? (
                   <p className="tf-cap">
-                    {fmtDay(instant(n.createdAt).getTime(), now)}
+                    {fmtDay(instant(n.createdAt).getTime(), now, zone)}
                   </p>
                 ) : null}
               </div>

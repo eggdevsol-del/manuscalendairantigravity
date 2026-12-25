@@ -9,6 +9,14 @@ import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { assertTakingRequests } from "../services/bookingRequestsOpen";
 import { checkRequestPhotos } from "../services/requestPhotos";
 import { issueClaimLink } from "../services/leadClaim";
+import { tellPaymentReported } from "../services/paymentAlerts";
+import {
+  checkPolicyShown,
+  policyStillShown,
+  readCancellationPolicy,
+  recordPolicyShown,
+} from "../services/cancellationPolicy";
+import { POLICY_SHOWN_MAX } from "../../shared/cancellationPolicy";
 import {
   currentOpening,
   openingStillFree,
@@ -49,6 +57,9 @@ import {
   getPriorityTier,
   estimateLeadValue,
 } from "../services/tagDerivationEngine";
+
+/** The cancellation policy the pay screen showed, sent back when the client starts to pay. */
+const policyShown = z.string().max(POLICY_SHOWN_MAX).optional();
 
 /**
  * A public request's picked time, checked against the artist's openings outside any transaction (the
@@ -327,6 +338,7 @@ export const funnelRouter = router({
 
       return {
         proposalId: lead.id,
+        cancellationPolicy: await readCancellationPolicy(lead.artistId),
         artistName:
           artistSettingsRow?.businessName ||
           artistSettingsRow?.displayName ||
@@ -374,6 +386,7 @@ export const funnelRouter = router({
         token: z.string(),
         messageId: z.number().optional(),
         returnUrl: z.string().optional(),
+        policyShown,
       })
     )
     .mutation(async ({ input }) => {
@@ -407,6 +420,8 @@ export const funnelRouter = router({
           message: "This deposit has already been paid.",
         });
       }
+
+      const policy = await checkPolicyShown(lead.artistId, input.policyShown);
 
       // Get artist settings for Connect routing and tier (SSOT)
       const artistSettingsRow = await db.query.artistSettings.findFirst({
@@ -493,6 +508,13 @@ export const funnelRouter = router({
         appointmentIds: sittingIds,
         idempotencyKey: `lead-${lead.id}-deposit-${fees.clientTotalCents}-${checkoutSittingKey(sittingIds)}`,
       });
+      await recordPolicyShown({
+        policy,
+        route: "deposit_link",
+        artistId: lead.artistId,
+        clientId: lead.clientId,
+        refs: { leadId: lead.id },
+      });
 
       return {
         url: null as string | null,
@@ -562,6 +584,11 @@ export const funnelRouter = router({
 
       return {
         bookingId: booking.id,
+        cancellationPolicy: await readCancellationPolicy(booking.artistId),
+        // the sitting's clock, or the artist's for an older sitting that saved none
+        sessionTimeZone: getBusinessTimezone(
+          booking.timeZone || artistSettingsRow?.timeZone
+        ),
         artistName:
           artistSettingsRow?.businessName ||
           artistSettingsRow?.displayName ||
@@ -616,6 +643,7 @@ export const funnelRouter = router({
         bookingId: z.number(),
         balanceToken: z.string().optional(),
         returnUrl: z.string().optional(),
+        policyShown,
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -649,8 +677,22 @@ export const funnelRouter = router({
         }
       }
 
+      const policy = await checkPolicyShown(
+        booking.artistId,
+        input.policyShown
+      );
+      const notePolicy = () =>
+        recordPolicyShown({
+          policy,
+          route: "balance",
+          artistId: booking.artistId,
+          clientId: booking.clientId,
+          refs: { bookingId: booking.id },
+        });
+
       if (offersEnabled()) {
         const result = await withDatabaseTransaction(tx => startOfferBalance(tx, booking.id, booking.clientId, null));
+        await notePolicy();
         return {url:null as string|null,clientSecret:result.clientSecret as string,fees:{...result,clientTotalCents:result.totalCents},remainingBalanceCents:result.cashCents,paymentMethods:{stripe:true,bank:false,cash:false}};
       }
 
@@ -771,6 +813,7 @@ export const funnelRouter = router({
           code: "CONFLICT",
           message: "This balance has just changed. Refresh before paying.",
         });
+      await notePolicy();
 
       return {
         url: null as string | null,
@@ -791,6 +834,7 @@ export const funnelRouter = router({
         bookingId: z.number().int().positive(),
         token: z.string().optional(),
         paymentMethod: z.enum(["bank", "cash"]),
+        policyShown,
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -834,7 +878,7 @@ export const funnelRouter = router({
           code: "BAD_REQUEST",
           message: "This payment method is not offered by your artist.",
         });
-      return database.transaction(async tx => {
+      const reported = await database.transaction(async tx => {
         const [locked] = await tx
           .select()
           .from(schema.appointments)
@@ -851,20 +895,28 @@ export const funnelRouter = router({
           .update(schema.appointments)
           .set({ paymentProof: claim })
           .where(eq(schema.appointments.id, booking.id));
-        if (booking.conversationId)
-          await tx.insert(schema.messages).values({
-            conversationId: booking.conversationId,
-            senderId: booking.clientId,
-            messageType: "system",
-            content: `Client reports balance payment by ${input.paymentMethod}. Artist verification required.`,
-            metadata: JSON.stringify({
-              type: "balance_claim",
-              appointmentId: booking.id,
-              paymentMethod: input.paymentMethod,
-            }),
-          });
+        await tellPaymentReported(tx, {
+          kind: "balance",
+          artistId: booking.artistId,
+          clientId: booking.clientId,
+          conversationId: booking.conversationId ?? null,
+          amountCents: locked.remainingBalanceCents || 0,
+          method: input.paymentMethod,
+          url: booking.conversationId
+            ? `/projects/${booking.conversationId}?session=${booking.id}`
+            : "/calendar",
+          data: { appointmentId: booking.id },
+        });
         return { success: true };
       });
+      await recordPolicyShown({
+        policy: await policyStillShown(booking.artistId, input.policyShown),
+        route: "balance_reported",
+        artistId: booking.artistId,
+        clientId: booking.clientId,
+        refs: { bookingId: booking.id },
+      });
+      return reported;
     }),
 
   confirmDeposit: publicProcedure
@@ -873,6 +925,7 @@ export const funnelRouter = router({
         token: z.string(),
         paymentMethod: z.enum(["bank", "cash"]),
         proofUrl: z.string().optional(),
+        policyShown,
       })
     )
     .mutation(async ({ input }) => {
@@ -909,34 +962,61 @@ export const funnelRouter = router({
           code: "BAD_REQUEST",
           message: "This payment method is not offered by your artist.",
         });
-      const now = formatDateForMySQL(new Date());
-
-      if (input.paymentMethod === "bank") {
-        // Bank transfer: mark as pending (artist verifies manually)
-        await db
-          .update(schema.leads)
-          .set({
-            depositMethod: "bank_transfer" as any,
-            depositClaimedAt: now,
-            depositProof: input.proofUrl || null,
-            status: "deposit_pending" as any,
-            updatedAt: now,
-          })
-          .where(eq(schema.leads.id, result.leadId));
-      } else if (input.paymentMethod === "cash") {
-        // Cash: mark as pending (artist confirms in person)
-        await db
-          .update(schema.leads)
-          .set({
-            depositMethod: "cash" as any,
-            depositClaimedAt: now,
-            status: "deposit_pending" as any,
-            updatedAt: now,
-          })
-          .where(eq(schema.leads.id, result.leadId));
-      }
-
-      return { success: true };
+      const method =
+        input.paymentMethod === "bank" ? "bank_transfer" : "cash";
+      const reported = await db.transaction(async tx => {
+        // Judged on the locked request, so a double tap or a payment landing now is told once.
+        const [locked] = await tx
+          .select()
+          .from(schema.leads)
+          .where(eq(schema.leads.id, result.leadId))
+          .for("update");
+        if (!locked || locked.depositVerifiedAt)
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "This deposit is no longer awaiting payment.",
+          });
+        const repeated =
+          locked.status === "deposit_pending" &&
+          locked.depositMethod === method &&
+          !!locked.depositClaimedAt;
+        const now = formatDateForMySQL(new Date());
+        // Marked as waiting: the artist checks their account, or takes the cash, and confirms it.
+        if (!repeated || input.proofUrl)
+          await tx
+            .update(schema.leads)
+            .set({
+              depositMethod: method,
+              depositClaimedAt: now,
+              ...(input.paymentMethod === "bank"
+                ? { depositProof: input.proofUrl || null }
+                : {}),
+              status: "deposit_pending",
+              updatedAt: now,
+            })
+            .where(eq(schema.leads.id, locked.id));
+        if (!repeated)
+          await tellPaymentReported(tx, {
+            kind: "deposit",
+            artistId: locked.artistId,
+            clientId: locked.clientId,
+            clientName: locked.clientName,
+            conversationId: locked.conversationId,
+            amountCents: locked.depositAmount || 0,
+            method: input.paymentMethod,
+            url: `/lead/${locked.id}`,
+            data: { leadId: locked.id },
+          });
+        return { success: true };
+      });
+      await recordPolicyShown({
+        policy: await policyStillShown(lead.artistId, input.policyShown),
+        route: "deposit_reported",
+        artistId: lead.artistId,
+        clientId: lead.clientId,
+        refs: { leadId: lead.id },
+      });
+      return reported;
     }),
 
   /**
@@ -2040,6 +2120,7 @@ export const funnelRouter = router({
       );
       return {
         fees,
+        cancellationPolicy: await readCancellationPolicy(request.artistId),
         requestId: request.id,
         appointmentId: appointment.id,
         amountCents: request.amountCents,
@@ -2067,7 +2148,7 @@ export const funnelRouter = router({
    * PUBLIC — auth is via HMAC-signed token.
    */
   createPaymentRequestCheckout: publicProcedure
-    .input(z.object({ token: z.string() }))
+    .input(z.object({ token: z.string(), policyShown }))
     .mutation(async ({ input }) => {
       const { verifyPaymentRequestToken } =
         await import("../services/paymentRequestToken");
@@ -2090,6 +2171,22 @@ export const funnelRouter = router({
         return { error: "invalid_request" };
       }
       if (paymentRequestLapsed(request)) return { error: "expired" };
+      let policy: string | null;
+      try {
+        policy = await checkPolicyShown(request.artistId, input.policyShown);
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === "CONFLICT")
+          return { error: "policy_changed" };
+        throw error;
+      }
+      const notePolicy = () =>
+        recordPolicyShown({
+          policy,
+          route: "payment_request",
+          artistId: request.artistId,
+          clientId: request.clientId,
+          refs: { requestId: request.id, bookingId: request.appointmentId },
+        });
 
       if (offersEnabled()) {
         const result = await withDatabaseTransaction(async tx => {
@@ -2114,6 +2211,7 @@ export const funnelRouter = router({
           return startOfferBalance(tx, request.appointmentId, request.clientId, null, request.id);
         });
         if (!result) return { error: "expired" };
+        await notePolicy();
         return {clientSecret:result.clientSecret as string,url:null as string|null,fees:publicOfferFees(result)};
       }
 
@@ -2170,12 +2268,14 @@ export const funnelRouter = router({
         if (
           existing.status === "open" &&
           existing.amount_total === fees.clientTotalCents
-        )
+        ) {
+          await notePolicy();
           return {
             clientSecret: existing.client_secret,
             url: existing.url,
             fees: publicFees(fees),
           };
+        }
         if (existing.status === "open")
           await stripe.checkout.sessions.expire(existing.id);
       }
@@ -2262,6 +2362,7 @@ export const funnelRouter = router({
         const other = await stripe.checkout.sessions.retrieve(kept);
         if (other.status === "complete") return { error: "payment_confirming" };
         if (other.status !== "open") return { error: "booking_changed" };
+        await notePolicy();
         return {
           fees: publicFees(fees),
           clientSecret: other.client_secret,
@@ -2277,6 +2378,7 @@ export const funnelRouter = router({
         }
         return { error: "booking_changed" };
       }
+      await notePolicy();
 
       return {
         fees: publicFees(fees),

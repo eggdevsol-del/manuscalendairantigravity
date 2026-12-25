@@ -5,6 +5,8 @@ import { ArrowLeft, CalendarDays, Check, Gift, Heart } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { Action } from "../design/primitives";
 import { OfferCard } from "./Offers";
+import { useArtistZone } from "../flow/home/useArtistZone";
+import { dayKeyOf, instantFromLocalInput } from "../flow/scheduling";
 import { OFFER_TERMS, offerRulesSchema, type OfferRules } from "../../../../shared/offerRules";
 import "./offers.css";
 
@@ -27,7 +29,15 @@ export function ClientPromotion({ clientId, clientName, onDone }: {
   const issue = trpc.offers.issue.useMutation();
   const busy = save.isPending || issue.isPending;
   const change = <K extends keyof OfferRules>(key: K, value: OfferRules[K]) => setRules(r => ({ ...r, [key]: value }));
-  const dateField = (key: "expiresAt" | "sittingFrom" | "sittingUntil", label: string) => <label>{label}<input type="date" value={rules[key]?.slice(0, 10) || ""} onChange={e => change(key, e.target.value ? new Date(`${e.target.value}T${key === "sittingFrom" ? "00:00:00" : "23:59:59"}`).toISOString() : null)} /></label>;
+  // dates are days on the artist's own calendar, so none is taken until their zone is known
+  const { known: zone } = useArtistZone();
+  const dateField = (key: "expiresAt" | "sittingFrom" | "sittingUntil", label: string) => <label>{label}<input type="date" disabled={!zone} value={rules[key] && zone ? dayKeyOf(rules[key], zone) : ""} onChange={e => {
+    if (!zone) return;
+    if (!e.target.value) return change(key, null);
+    // a year typed with five digits is not a day yet: it changes nothing
+    const at = instantFromLocalInput(`${e.target.value}T${key === "sittingFrom" ? "00:00:00" : "23:59:59"}`, zone);
+    if (Number.isFinite(at)) change(key, new Date(at).toISOString());
+  }} /></label>;
   async function send() {
     if (sending.current) return;
     sending.current = true;
@@ -72,7 +82,7 @@ export function ClientPromotion({ clientId, clientName, onDone }: {
     </form>}
     {step === "review" && <>
       <div><h2>Ready for {clientName}.</h2><p className="v3-muted">This is the card they’ll receive.</p></div>
-      <OfferCard rules={rules} />
+      <OfferCard rules={rules} timeZone={zone} />
       <p>{rules.funding === "sale" ? "Your client checks out securely before this gift card can be used or transferred. Any fees appear before payment." : "The offer will be available in their account as soon as you send it."}</p>
       {(rules.sittingFrom || rules.sittingUntil) && <p className="v3-muted">Only sittings within the dates shown qualify.</p>}
       <p className="v3-muted">{rules.allowStacking ? "Prior credit or discount allowed; two discounts cannot combine." : "Cannot combine with prior credit or discounts."}</p>

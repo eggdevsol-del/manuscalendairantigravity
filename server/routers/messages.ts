@@ -5,6 +5,13 @@ import {
 } from "../services/businessHoursGuard";
 import { requireConversationAccess } from "../services/access";
 import { messagingBlocked } from "../services/safety";
+import {
+  emailAnswer,
+  NOBODY_TO_ANSWER,
+  unclaimedLead,
+  type AnswerEmail,
+} from "../services/leadClaim";
+import { cardTotalWords } from "../../shared/cardTotalWords";
 import { MESSAGING_BLOCKED } from "../../shared/safety";
 import { messages } from "../../drizzle/schema";
 import { declineLegacyProposal } from "../services/declineLegacyProposal";
@@ -238,6 +245,28 @@ export const messagesRouter = router({
             });
         }
 
+        // The client sent a request but has not opened their emailed link: the artist may write
+        // straight away. The words wait in the conversation, which only the link opens, and the
+        // address the request came from gets a link saying there is a reply.
+        let lead: Awaited<ReturnType<typeof unclaimedLead>> = null;
+        if (!otherPartyId) {
+          const leadDb = await db.getDb();
+          if (!leadDb) throw new Error("Database connection failed");
+          lead = await unclaimedLead(
+            leadDb,
+            conversation.id,
+            conversation.artistId
+          );
+          // dates sent the old way need a client account to hold them; a quote does not
+          if (!lead || !["text", "image", "system"].includes(input.messageType))
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message: lead
+                ? "They have not opened their link yet. Send a quote instead."
+                : NOBODY_TO_ANSWER,
+            });
+        }
+
         // Proposals create appointments with a price and deposit, and system
         // types render as payment or confirmation cards, so only the artist
         // may send them. A client sends plain text and images.
@@ -401,6 +430,8 @@ export const messagesRouter = router({
             ? conversation.clientId
             : conversation.artistId;
 
+        // whether a client with no account yet was emailed about this; the artist is told when not
+        let clientEmail: AnswerEmail | undefined;
         let structured: any = null;
         try {
           structured = JSON.parse(input.content);
@@ -436,7 +467,11 @@ export const messagesRouter = router({
               );
               const pendingForClient = allConsults.filter(
                 (c: any) =>
-                  c.clientId === conversation.clientId && c.status === "pending"
+                  c.status === "pending" &&
+                  // with no client yet, only this conversation's own request is answered
+                  (conversation.clientId
+                    ? c.clientId === conversation.clientId
+                    : c.conversationId === conversation.id)
               );
 
               for (const consult of pendingForClient) {
@@ -453,22 +488,29 @@ export const messagesRouter = router({
           }
 
           const dbInst = await db.getDb();
-          if (!dbInst || !recipientId)
+          if (!dbInst || (!recipientId && !lead))
             throw new Error("Cannot queue message notification.");
-          await dbInst.insert(notificationOutbox).values({
-            eventType: "message.created",
-            status: "pending",
-            payloadJson: JSON.stringify({
-              targetUserId: recipientId,
-              title: ctx.user.name || "New message",
-              body: messagePreview,
-              url: `/chat/${input.conversationId}`,
-              data: {
-                conversationId: input.conversationId,
-                messageId: message?.id,
-              },
-            }),
-          });
+          if (lead)
+            clientEmail = await emailAnswer(dbInst, {
+              leadId: lead.id,
+              email: lead.clientEmail,
+              reason: "reply",
+            });
+          if (recipientId)
+            await dbInst.insert(notificationOutbox).values({
+              eventType: "message.created",
+              status: "pending",
+              payloadJson: JSON.stringify({
+                targetUserId: recipientId,
+                title: ctx.user.name || "New message",
+                body: messagePreview,
+                url: `/chat/${input.conversationId}`,
+                data: {
+                  conversationId: input.conversationId,
+                  messageId: message?.id,
+                },
+              }),
+            });
         }
 
         // Send appointment confirmation notification
@@ -501,7 +543,7 @@ export const messagesRouter = router({
           }
         }
 
-        return message;
+        return message && { ...message, clientEmail };
       })
     ),
   updateMetadata: protectedProcedure
@@ -739,7 +781,7 @@ export const messagesRouter = router({
       await db.createMessage({
         conversationId: input.conversationId,
         senderId: ctx.user.id,
-        content: `Payment Request: Final balance of $${(effectiveBalance / 100).toFixed(2)} for ${nextSitting.title || "your sitting"}.`,
+        content: `Payment request: ${cardTotalWords(effectiveBalance)}, to pay the balance for ${nextSitting.title || "your sitting"} by card.`,
         messageType: "system",
         metadata: JSON.stringify({
           type: "payment_request",
@@ -851,7 +893,7 @@ export const messagesRouter = router({
       await db.createMessage({
         conversationId: input.conversationId,
         senderId: ctx.user.id,
-        content: `Additional Charge: $${input.amountDollars.toFixed(2)} for ${input.description}.`,
+        content: `Additional charge: ${cardTotalWords(amountCents)}, to pay for ${input.description} by card.`,
         messageType: "system",
         metadata: JSON.stringify({
           type: "payment_request",

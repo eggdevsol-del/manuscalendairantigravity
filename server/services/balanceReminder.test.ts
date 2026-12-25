@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   /** The run's "now" as the database writes it, for the retry condition. */
   now: "",
   client: null as any,
+  /** The artist's payment_method_settings row. */
+  methods: null as any,
   email: vi.fn(),
   sms: vi.fn(),
   push: vi.fn(),
@@ -59,6 +61,7 @@ vi.mock("./core", () => ({
       users: {
         findFirst: async () => mocks.client,
       },
+      paymentMethodSettings: { findFirst: async () => mocks.methods },
     },
     update: () => ({
       set: (value: {
@@ -122,6 +125,7 @@ const booking = {
   remainingBalanceCents: 150000,
   reminderHour: 7,
   businessName: "Rory Vale Tattoo",
+  stripeConnectAccountId: "acct_1" as string | null,
 };
 /** 7:00 am Brisbane on the day */
 const MORNING = new Date("2026-11-30T21:00:00Z");
@@ -162,6 +166,8 @@ beforeEach(() => {
     phone: "+61412345678",
   };
   mocks.smsAvailable = true;
+  mocks.methods = { stripeEnabled: 1 };
+  delete process.env.IVORY_OFFERS_ENABLED;
   mocks.email.mockResolvedValue(undefined);
   mocks.sms.mockResolvedValue(undefined);
   mocks.push.mockResolvedValue({ success: true, results: [] });
@@ -176,7 +182,15 @@ describe("balance reminders", () => {
     const mail = mocks.email.mock.calls[0][0];
     expect(mail.to).toBe("mia@example.test");
     expect(mail.body).toContain("https://app.example.test/balance/9?token=tok");
-    expect(mail.body).toContain("$1,500.00");
+    // the full card charge on every channel, never the balance without its fee
+    const full = "A$1,551.00, including the A$51.00 booking fee";
+    expect(mail.body).toContain(full);
+    expect(mocks.sms.mock.calls[0][1]).toContain(full);
+    expect(mocks.push.mock.calls[0][1]).toMatchObject({
+      body: `Your balance by card is ${full}. Tap to pay securely.`,
+      // a retry never reaches the same phone twice
+      dedupeKey: "balance-reminder-9-20261201000000",
+    });
     expect(mail.body).toContain("10:00 AM");
     expect(mail.subject).toBe("Your sitting with Rory Vale Tattoo is today");
     // the key carries the start, so a sitting moved to a new time is a new email
@@ -218,7 +232,7 @@ describe("balance reminders", () => {
     mocks.rows.get(9)!.remaining = 40000;
     const [r] = await sendMorningBalanceReminders(MORNING);
     expect(r.remainingBalanceCents).toBe(40000);
-    expect(mocks.email.mock.calls[0][0].body).toContain("$400.00");
+    expect(mocks.email.mock.calls[0][0].body).toContain("A$413.60");
   });
 
   it("words the message with the first name, amount and link", () => {
@@ -227,11 +241,45 @@ describe("balance reminders", () => {
       artistName: "Rory",
       when: "today at 10:00 AM",
       remainingCents: 5000,
+      byCard: true,
       link: "https://x.test/b",
     });
     expect(m.short).toBe(
-      "Hi Mia, your sitting with Rory is today at 10:00 AM. $50.00 is due on the day. Pay securely: https://x.test/b"
+      "Hi Mia, your sitting with Rory is today at 10:00 AM. Your balance by card is A$55.00, including the A$5.00 booking fee. Pay securely: https://x.test/b"
     );
+  });
+});
+
+describe("an artist who takes no card payments", () => {
+  const texts = () => [
+    mocks.email.mock.calls[0][0].body,
+    mocks.sms.mock.calls[0][1],
+    mocks.push.mock.calls[0][1].body,
+  ];
+
+  it.each([
+    ["card is switched off", { stripeEnabled: 0, cashEnabled: 1 }, "acct_1"],
+    ["no payment settings are saved", undefined, "acct_1"],
+    ["no Stripe account is connected", { stripeEnabled: 1 }, null],
+  ])(
+    "names the balance with no booking fee when %s",
+    async (_why, methods, account) => {
+      setSitting({ stripeConnectAccountId: account });
+      mocks.methods = methods;
+      await sendMorningBalanceReminders(MORNING);
+      for (const text of texts()) {
+        expect(text).toContain("A$1,500.00 is due on the day.");
+        expect(text).not.toMatch(/booking fee|by card/);
+      }
+    }
+  );
+
+  it("offers card whenever offers are on, as the balance page does", async () => {
+    process.env.IVORY_OFFERS_ENABLED = "true";
+    mocks.methods = undefined;
+    await sendMorningBalanceReminders(MORNING);
+    delete process.env.IVORY_OFFERS_ENABLED;
+    for (const text of texts()) expect(text).toContain("A$1,551.00");
   });
 });
 

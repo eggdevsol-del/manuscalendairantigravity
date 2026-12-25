@@ -7,6 +7,8 @@ const state = vi.hoisted(() => ({
   accept: vi.fn(),
   balance: null as Record<string, unknown> | null,
   createBalance: vi.fn(),
+  offerCheckout: vi.fn(),
+  readBalance: vi.fn(),
   offersOn: false,
   quote: { data: undefined } as Record<string, unknown>,
 }));
@@ -59,7 +61,7 @@ vi.mock("@/lib/trpc", () => ({
           ...state.quote,
         }),
       },
-      balanceCheckout: { useMutation: () => mutation() },
+      balanceCheckout: { useMutation: () => mutation(state.offerCheckout) },
       cancelBalanceCheckout: { useMutation: () => mutation() },
     },
     funnel: {
@@ -68,7 +70,7 @@ vi.mock("@/lib/trpc", () => ({
           data: state.balance,
           isLoading: false,
           isFetching: false,
-          refetch: vi.fn(),
+          refetch: state.readBalance,
         }),
       },
     },
@@ -132,6 +134,8 @@ beforeEach(() => {
   state.accept = vi.fn();
   state.balance = null;
   state.createBalance = vi.fn();
+  state.offerCheckout = vi.fn();
+  state.readBalance = vi.fn();
 });
 
 describe("the deposit sheet", () => {
@@ -301,6 +305,18 @@ describe("the balance sheet", () => {
     );
   });
 
+  it("shows the artist's cancellation policy before the balance is paid", () => {
+    state.balance = balance({
+      cancellationPolicy: { text: "A week's notice, please.", custom: true },
+    });
+    open();
+    const box = screen.getByRole("region", { name: "Cancellation policy" });
+    expect(box).toHaveTextContent("A week's notice, please.");
+    expect(box).toHaveTextContent(
+      "Your rights under consumer law still apply."
+    );
+  });
+
   it("a balance that has just changed asks for a refresh", async () => {
     state.balance = balance();
     state.createBalance = vi.fn(async () => {
@@ -424,6 +440,57 @@ describe("the balance sheet", () => {
     await flush();
     expect(state.createBalance).toHaveBeenCalledWith({ appointmentId: 501 });
   });
+
+  const policyChanged = {
+    message:
+      "The cancellation policy has just changed. Read it again before you pay. Nothing was charged.",
+    data: { code: "CONFLICT" },
+  };
+
+  it.each([
+    ["without offers", false],
+    ["with an offer", true],
+  ])(
+    "%s, a policy that has just changed is shown again and can then be paid under",
+    async (_how, offersOn) => {
+      state.offersOn = offersOn;
+      state.quote = {
+        data: { quote: { ...quote, offerId: null }, choices, active: false },
+      };
+      state.balance = balance({
+        cancellationPolicy: { text: "Full refund with a week.", custom: true },
+      });
+      const pay = vi.fn(async (_input: unknown): Promise<unknown> => {
+        throw policyChanged;
+      });
+      state.createBalance = pay;
+      state.offerCheckout = pay;
+      // reading the balance again brings the artist's new words
+      state.readBalance = vi.fn(() => {
+        state.balance = balance({
+          cancellationPolicy: { text: "No refunds.", custom: true },
+        });
+      });
+      open();
+      fireEvent.keyDown(thumb(), { key: "Enter" });
+      await flush();
+      expect(pay).toHaveBeenLastCalledWith(
+        expect.objectContaining({ policyShown: "Full refund with a week." })
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The cancellation policy has just changed."
+      );
+      expect(
+        screen.getByRole("region", { name: "Cancellation policy" })
+      ).toHaveTextContent("No refunds.");
+      expect(screen.queryByTestId("stripe")).toBeNull();
+      fireEvent.keyDown(thumb(), { key: "Enter" });
+      await flush();
+      expect(pay).toHaveBeenLastCalledWith(
+        expect.objectContaining({ policyShown: "No refunds." })
+      );
+    }
+  );
 
   it("paid in full only when the server says so", () => {
     state.balance = balance({ status: "fully_paid", remainingBalanceCents: 0 });

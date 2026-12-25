@@ -71,7 +71,10 @@ const mount = (e: LedgerEntry) =>
   render(
     <div className="tf-root">
       <ToastHost />
-      <PaymentSheet payment={readPayment(e)} onClose={() => {}} />
+      <PaymentSheet
+        payment={readPayment(e, Date.now(), "Australia/Brisbane")}
+        onClose={() => {}}
+      />
     </div>
   );
 const settle = async () => {

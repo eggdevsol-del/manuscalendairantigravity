@@ -9,6 +9,8 @@ const m = vi.hoisted(() => ({
   // per-test changes to the project: the sitting's status and the forms waiting to be signed
   status: "confirmed",
   pending: [] as unknown[],
+  request: null as null | { token: string; amountCents: number },
+  plans: [] as unknown[],
   formsSheet: vi.fn(),
   aftercare: vi.fn(),
 }));
@@ -54,11 +56,11 @@ vi.mock("@/lib/trpc", () => {
               estimateCents: 80000,
               paidCents: 20000,
               remainingCents: 60000,
-              pendingRequest: null,
+              pendingRequest: m.request,
               rescheduled: false,
             },
           ],
-          plans: [],
+          plans: m.plans,
           forms: [
             { id: 3, appointmentId: 1, title: "Consent", status: "pending" },
           ],
@@ -127,6 +129,8 @@ beforeEach(() => {
   m.aftercare.mockClear();
   m.status = "confirmed";
   m.pending = [];
+  m.request = null;
+  m.plans = [];
 });
 
 describe("Booking for the artist", () => {
@@ -180,6 +184,26 @@ describe("Booking for the client", () => {
     expect(
       screen.getByRole("link", { name: /Message Mara Vale/ })
     ).toBeTruthy();
+  });
+
+  it("names the full card amount on the balance button", () => {
+    mount();
+    expect(
+      screen.getByRole("button", {
+        name: "Review balance: A$620.40, including the A$20.40 booking fee",
+      })
+    ).toBeTruthy();
+  });
+
+  it("names the full card amount on every link to a payment request", () => {
+    m.request = { token: "pr_x", amountCents: 30000 };
+    mount();
+    const links = screen.getAllByRole("link", {
+      name: /review request.* A\$310\.20, including the A\$10\.20 booking fee$/i,
+    });
+    expect(links).toHaveLength(2);
+    for (const link of links)
+      expect(link.getAttribute("href")).toBe("/pay/pr_x");
   });
 
   it("opens the Flow Forms sheet from ?action=forms for that sitting", () => {

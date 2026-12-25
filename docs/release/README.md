@@ -1,5 +1,7 @@
 # Release gates
 
+The steps done by hand for this release (Stripe events, OneSignal keys, phone payment tests) are in [Before release](BEFORE_RELEASE.md).
+
 These checks reduce recurrence; they do not promise a defect-free app.
 
 1. `pnpm install --frozen-lockfile` and `pnpm exec playwright install chromium` prepare a clean runner.

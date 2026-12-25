@@ -13,6 +13,8 @@ import {
 } from "./peopleData";
 
 const DAY = 86400000;
+// the samples below are written on this device's clock, so it stands in for the artist's saved zone
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const now = new Date(2026, 11, 17, 9, 0).getTime();
 const at = (days: number, hour = 10) => {
   const d = new Date(now + days * DAY);
@@ -63,7 +65,8 @@ describe("readPeople", () => {
           endTime: at(70, 14),
         }),
       ]),
-      now
+      now,
+      ZONE
     );
     expect(people.groups.thisWeek.map(p => p.id)).toEqual(["c1"]);
     expect(people.groups.thisMonth.map(p => p.id)).toEqual(["c2"]);
@@ -92,7 +95,8 @@ describe("readPeople", () => {
           endTime: at(3, 14),
         }),
       ]),
-      now
+      now,
+      ZONE
     );
     const hana = people.byId.get("c1")!;
     expect(hana.next?.id).toBe(2);
@@ -102,7 +106,7 @@ describe("readPeople", () => {
       unfinished: false,
     });
     expect(projectText(hana.project)).toBe("Half sleeve, 1 of 4 sittings done");
-    expect(orbLabel(hana, "thisWeek", now)).toMatch(
+    expect(orbLabel(hana, "thisWeek", now, ZONE)).toMatch(
       /^Hana Sato, Half sleeve, 1 of 4 sittings done, next sitting /
     );
   });
@@ -139,13 +143,14 @@ describe("readPeople", () => {
           endTime: at(-20, 14),
         }),
       ]),
-      now
+      now,
+      ZONE
     );
     expect(people.groups.dueBack.map(p => p.id)).toEqual(["c2", "c1"]);
     expect(people.byId.get("c1")!.reason).toBe(
       "Half sleeve unfinished, 2 of 4 done"
     );
-    expect(orbLines(people.byId.get("c2")!, "dueBack", now)).toEqual([
+    expect(orbLines(people.byId.get("c2")!, "dueBack", now, ZONE)).toEqual([
       "14 weeks ago",
     ]);
     expect(people.groups.other.map(p => p.id)).toEqual(["c3"]);
@@ -163,13 +168,14 @@ describe("readPeople", () => {
           endTime: at(-100, 14),
         }),
       ]),
-      now
+      now,
+      ZONE
     );
     expect(people.groups.other[0]).toMatchObject({
       id: "c2",
       unconfirmed: true,
     });
-    expect(orbLines(people.groups.other[0], "other", now)).toEqual([
+    expect(orbLines(people.groups.other[0], "other", now, ZONE)).toEqual([
       "Not confirmed yet",
     ]);
   });
@@ -179,6 +185,7 @@ describe("readPeople", () => {
       [{ id: "c2", name: "Kenji Mori", hasUpcoming: true }],
       [],
       now,
+      ZONE,
       null,
       false
     );
@@ -187,7 +194,7 @@ describe("readPeople", () => {
       comingUp: true,
       reason: null,
     });
-    expect(orbLines(people.groups.other[0], "other", now)).toEqual([
+    expect(orbLines(people.groups.other[0], "other", now, ZONE)).toEqual([
       "Has a sitting coming up",
     ]);
   });
@@ -196,7 +203,8 @@ describe("readPeople", () => {
     const people = readPeople(
       [{ id: "c2", name: "Kenji Mori", hasUpcoming: true }],
       [],
-      now
+      now,
+      ZONE
     );
     expect(people.groups.other).toEqual([]);
     expect(people.groups.later[0]).toMatchObject({
@@ -209,6 +217,7 @@ describe("readPeople", () => {
       [{ id: "c2", name: "Kenji Mori", hasPendingBooking: true }],
       [],
       now,
+      ZONE,
       null,
       false
     );
@@ -224,7 +233,8 @@ describe("readPeople", () => {
         { id: "mid", name: "Cal Cole", addedAt: "2026-06-01T00:00:00.000Z" },
       ],
       [],
-      now
+      now,
+      ZONE
     );
     expect(people.groups.other.map(p => p.id)).toEqual([
       "new",
@@ -263,7 +273,8 @@ describe("readPeople", () => {
           endTime: at(4, 14),
         }),
       ]),
-      now
+      now,
+      ZONE
     );
     expect(people.byId.get("c1")!.project).toEqual({
       name: "Half sleeve",
@@ -280,7 +291,7 @@ describe("readPeople", () => {
     });
     expect(people.groups.dueBack.map(p => p.id)).toEqual(["c2"]);
     expect(kenji.reason).toBe("Koi unfinished, 1 of 3 done");
-    expect(orbLines(kenji, "dueBack", now)).toEqual(["1 of 3 done"]);
+    expect(orbLines(kenji, "dueBack", now, ZONE)).toEqual(["1 of 3 done"]);
   });
 
   it("keeps someone booked past the calendar's range out of Due back", () => {
@@ -295,7 +306,8 @@ describe("readPeople", () => {
         },
       ],
       [],
-      now
+      now,
+      ZONE
     );
     const kenji = people.byId.get("c2")!;
     expect(people.groups.dueBack).toEqual([]);
@@ -313,12 +325,13 @@ describe("readPeople", () => {
       total: 3,
       unfinished: false,
     });
-    expect(orbLines(kenji, "later", now)).toEqual(["Has a sitting coming up"]);
+    expect(orbLines(kenji, "later", now, ZONE)).toEqual(["Has a sitting coming up"]);
     // a sitting in the calendar is the next one, not one beyond it
     const shown = readPeople(
       [{ id: "c1", name: "Hana Sato", hasUpcoming: true }],
       read([sitting({ id: 1, clientId: "c1" })]),
-      now
+      now,
+      ZONE
     );
     expect(shown.byId.get("c1")!.bookedBeyond).toBe(false);
   });
@@ -337,15 +350,16 @@ describe("readPeople", () => {
         { id: "l", name: "Lee Lead", hasLead: true },
       ],
       [],
-      now
+      now,
+      ZONE
     );
     expect(people.groups.dueBack).toEqual([]);
     const lines = (id: string) =>
-      orbLines(people.byId.get(id)!, people.groupOf.get(id)!, now);
+      orbLines(people.byId.get(id)!, people.groupOf.get(id)!, now, ZONE);
     expect(lines("q")).toEqual(["Quote sent"]);
     expect(lines("w")).toEqual(["On the waitlist"]);
     expect(lines("l")).toEqual(["Sent a request"]);
-    expect(orbLabel(people.byId.get("q")!, "other", now)).toBe(
+    expect(orbLabel(people.byId.get("q")!, "other", now, ZONE)).toBe(
       "Quinn Quote, Quote sent"
     );
   });
@@ -358,6 +372,7 @@ describe("readPeople", () => {
       ],
       [],
       now,
+      ZONE,
       "z"
     );
     expect(people.groups.other.map(p => p.id)).toEqual(["z", "a"]);
@@ -372,7 +387,8 @@ describe("searchPeople", () => {
         { id: "c2", name: "Theo Grant" },
       ],
       [],
-      now
+      now,
+      ZONE
     );
     expect(searchPeople(people, " hana sato").map(f => f.person.id)).toEqual([
       "c1",
@@ -390,7 +406,8 @@ describe("tags", () => {
         { id: "c3", name: "Ivy Moss", tags: null },
       ],
       [],
-      now
+      now,
+      ZONE
     );
     expect(people.byId.get("c1")?.tags).toEqual(["Latex allergy"]);
     expect(people.byId.get("c2")?.tags).toEqual([]);
@@ -405,7 +422,8 @@ describe("tags", () => {
         { id: "c3", name: "Latoya Ng" },
       ],
       [],
-      now
+      now,
+      ZONE
     );
     expect(searchPeople(people, "LATEX").map(f => f.person.id)).toEqual([
       "c1",

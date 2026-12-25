@@ -20,6 +20,7 @@ import {
   takeAsMove,
   waitlistList,
 } from "./practiceTwins";
+import { cancellationPolicyOf } from "./cancellationPolicy";
 import { normalisePublicSlug, slugProblem } from "./publicSlug";
 import { supplierRecommendations } from "./reorderDue";
 export const BUSINESS_QUERIES = [
@@ -72,6 +73,7 @@ export const BUSINESS_QUERIES = [
   "offers.deliveries",
   "messages.references",
   "policies.getByType",
+  "policies.cancellation",
   "booking.getCalendarIndicators",
   "aftercare.getForBooking",
   // batch 9: the practice client never checks in and the practice artist has made no reports
@@ -499,6 +501,13 @@ function requireManager(s: PracticeState) {
       "Only a practice studio owner or manager can manage the team."
     );
 }
+/** The practice artist's cancellation policy as a client reads it: their own words, or the standard. */
+export const practiceCancellationPolicy = (s: PracticeState) =>
+  cancellationPolicyOf(
+    ((s.sandbox?.policies ?? []) as any[]).find(
+      p => p.policyType === "cancellation"
+    )
+  );
 /** One client's notes, newest first, as the server orders them. */
 export const notesOf = (s: PracticeState, clientId: string) =>
   ((s.sandbox?.notes ?? []) as any[])
@@ -672,6 +681,8 @@ export function queryBusinessControl(
           depositPercentage: 25,
         }
       );
+    case "policies.cancellation":
+      return practiceCancellationPolicy(s);
     case "booking.getCalendarIndicators":
       return [];
     case "aftercare.getForBooking":
@@ -1685,7 +1696,24 @@ export function mutateBusinessControl(
     case "aftercare.updateTemplate":
       b.aftercare = raw.template ?? raw.content;
       return { success: true };
-    case "policies.upsert":
+    case "policies.upsert": {
+      // one row of each kind, as the server keeps them
+      const rows = b.policies ?? [];
+      const kept = rows.find((p: any) => p.policyType === raw.policyType);
+      const row = entity(rows, {
+        ...raw,
+        enabled: raw.enabled === false ? 0 : 1,
+        ...(kept ? { id: kept.id } : {}),
+      });
+      b.policies = [...rows.filter((p: any) => p.id !== row.id), row];
+      return row;
+    }
+    case "policies.delete":
+      // the id is the whole input, as the server takes it
+      b.policies = (b.policies ?? []).filter(
+        (p: any) => p.id !== (raw?.id ?? raw)
+      );
+      return true;
     case "quickActions.create":
     case "quickActions.update":
     case "notifications.create":
@@ -1698,23 +1726,18 @@ export function mutateBusinessControl(
         ? "quickActions"
         : path.startsWith("consultations")
           ? "consultations"
-          : path.startsWith("policies")
-            ? "policies"
-            : "notificationTemplates";
+          : "notificationTemplates";
       const rows = b[key] ?? [];
       const row = entity(rows, raw);
       b[key] = [...rows.filter((r: any) => r.id !== row.id), row];
       return row;
     }
-    case "policies.delete":
     case "quickActions.delete":
     case "notifications.delete":
     case "notificationTemplates.delete": {
       const key = path.startsWith("quickActions")
         ? "quickActions"
-        : path.startsWith("policies")
-          ? "policies"
-          : "notificationTemplates";
+        : "notificationTemplates";
       b[key] = (b[key] ?? []).filter((r: any) => r.id !== raw.id);
       return { success: true };
     }

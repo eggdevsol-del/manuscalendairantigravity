@@ -4,18 +4,20 @@ import {
   bookingTime,
   statusLabel,
 } from "@/features/workspace/bookingPresentation";
+import { useArtistZone } from "../flow/home/useArtistZone";
 import { Feedback, Panel, Row, Section } from "./primitives";
 
 export function WeekAgenda() {
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // the seven days and every time are on the artist's saved clock
+  const { zone, ready } = useArtistZone();
   const query = trpc.dashboard.getUpcomingWeek.useQuery(
     { timeZone: zone },
-    { refetchInterval: 60000 }
+    { refetchInterval: 60000, enabled: ready }
   );
   return (
     <Section title="Next 7 days">
       <Feedback
-        loading={query.isLoading}
+        loading={query.isLoading || !ready}
         error={query.error}
         onRetry={() => query.refetch()}
       />

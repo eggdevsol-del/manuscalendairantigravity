@@ -17,10 +17,9 @@ import { Compass, Home } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 
 // Discovery feed (reused)
-import DiscoverFeedContent from "./DiscoverFeedContent";
+import DiscoverFeedContent, { type DiscoverCard } from "./DiscoverFeedContent";
 import ArtistPortfolioFeed from "./ArtistPortfolioFeed";
-import ArtistProfileOverlay from "./ArtistProfileOverlay";
-import { FeedCardData } from "../feed/FeedCard";
+import DiscoverArtistPage from "./DiscoverArtistPage";
 
 // Home view components (reused from client-profile)
 import { MyArtistsSection } from "@/features/client-profile/MyArtistsSection";
@@ -38,6 +37,8 @@ interface FocusedArtist {
   name: string;
   avatar: string | null;
   slug: string | null;
+  /** The artist has paused bookings: said beside their name. */
+  paused: boolean;
   tappedImageId: number;
 }
 
@@ -68,7 +69,7 @@ export default function ClientHome() {
 
   // Enter artist focus mode
   const handleImageTap = useCallback(
-    (card: FeedCardData) => {
+    (card: DiscoverCard) => {
       // Save scroll position
       if (scrollRef.current) {
         mainFeedScrollPos.current = scrollRef.current.scrollTop;
@@ -78,6 +79,7 @@ export default function ClientHome() {
         name: card.artistName,
         avatar: card.artistAvatar,
         slug: card.artistSlug,
+        paused: card.bookingEnabled === false,
         tappedImageId: card.id,
       });
       // Hide header, show immersive view
@@ -89,7 +91,7 @@ export default function ClientHome() {
 
   // Open artist profile directly (from tapping artist name/avatar in feed)
   const handleArtistProfileTap = useCallback(
-    (card: FeedCardData) => {
+    (card: DiscoverCard) => {
       if (scrollRef.current)
         mainFeedScrollPos.current = scrollRef.current.scrollTop;
       setFocusedArtist({
@@ -97,6 +99,7 @@ export default function ClientHome() {
         name: card.artistName,
         avatar: card.artistAvatar,
         slug: card.artistSlug,
+        paused: card.bookingEnabled === false,
         tappedImageId: card.id,
       });
       setShowProfile(true);
@@ -175,15 +178,15 @@ export default function ClientHome() {
   const initials = (user?.name || "?").charAt(0).toUpperCase();
 
   // Pill is visible when in focus mode AND header is hidden
-  const showPill = focusedArtist !== null && headerHidden;
+  const showPill = focusedArtist !== null && headerHidden && !showProfile;
 
   return (
     <div data-tour-surface={focusedArtist ? "Artist artwork" : view === "discovery" ? "Discover" : "Your artists and bookings"} className="tour-discover-surface">
       {/* ── Auto-hide Header ── */}
       <header
         className={`client-home-header ${headerHidden ? "header-hidden" : ""}`}
-        inert={headerHidden}
-        aria-hidden={headerHidden}
+        inert={headerHidden || showProfile}
+        aria-hidden={headerHidden || showProfile}
       >
         {focusedArtist ? (
           /* Focus mode header — mirrors the pill layout */
@@ -201,7 +204,12 @@ export default function ClientHome() {
                 <span>{focusedArtist.name.charAt(0).toUpperCase()}</span>
               )}
             </div>
-            <span className="artist-focus-pill-name">{focusedArtist.name}</span>
+            <span className="artist-focus-pill-name">
+              {focusedArtist.name}
+              {focusedArtist.paused && (
+                <span className="artist-focus-pill-paused">Bookings are paused</span>
+              )}
+            </span>
             <TourHelp />
             <button
               className="artist-focus-pill-book"
@@ -274,7 +282,12 @@ export default function ClientHome() {
                 <span>{focusedArtist.name.charAt(0).toUpperCase()}</span>
               )}
             </div>
-            <span className="artist-focus-pill-name">{focusedArtist.name}</span>
+            <span className="artist-focus-pill-name">
+              {focusedArtist.name}
+              {focusedArtist.paused && (
+                <span className="artist-focus-pill-paused">Bookings are paused</span>
+              )}
+            </span>
             <TourHelp />
             <button
               className="artist-focus-pill-book"
@@ -325,6 +338,7 @@ export default function ClientHome() {
           <motion.div
             key="artist-focus-overlay"
             className="client-home-content snap-scroll"
+            inert={showProfile}
             onScroll={handleScroll}
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
@@ -345,14 +359,14 @@ export default function ClientHome() {
         )}
       </AnimatePresence>
 
-      {/* ── Full-screen Artist Profile Overlay (slides in on top of focus) ── */}
+      {/* ── The artist's page, laid over the focus view so Discover stays where it was left ── */}
       <AnimatePresence>
         {showProfile && focusedArtist && (
-          <ArtistProfileOverlay
+          <DiscoverArtistPage
+            key="artist-page"
             artistId={focusedArtist.id}
             artistName={focusedArtist.name}
-            artistAvatar={focusedArtist.avatar}
-            artistSlug={focusedArtist.slug}
+            slug={focusedArtist.slug}
             onClose={() => setShowProfile(false)}
           />
         )}

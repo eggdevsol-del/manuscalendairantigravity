@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   calls: [] as { path: string; input: any }[],
   plan: null as any,
   sessions: [] as any[],
+  refuse: "",
 }));
 vi.mock("@/lib/trpc", () => {
   const mutation = (path: string) => ({
@@ -14,6 +15,7 @@ vi.mock("@/lib/trpc", () => {
       isPending: false,
       mutateAsync: async (input: any) => {
         m.calls.push({ path, input });
+        if (m.refuse) throw new Error(m.refuse);
         return { success: true };
       },
     }),
@@ -103,6 +105,7 @@ function show(side: "client" | "artist" = "client") {
 beforeEach(() => {
   m.calls = [];
   m.sessions = [];
+  m.refuse = "";
   m.plan = pending();
 });
 afterEach(() => {
@@ -296,6 +299,20 @@ describe("a quote that holds its dates", () => {
     expect(screen.getByText("Reminder sent to Sam")).toBeInTheDocument();
   });
 
+  it("says no reminder was sent, never that one was, when the server could email nobody", async () => {
+    m.plan = { ...pending(), expiresAt: soon(20) };
+    m.refuse =
+      "No reminder was sent: we could not email them again today. Contact them yourself.";
+    show("artist");
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remind Sam to pay the deposit" })
+      );
+    });
+    expect(screen.getByText(m.refuse)).toBeInTheDocument();
+    expect(screen.queryByText(/Reminder sent/)).toBeNull();
+  });
+
   it("keeps Remind now closed within 12 hours of the last reminder", () => {
     m.plan = {
       ...pending(),
@@ -452,7 +469,9 @@ describe("when two people paid for the same time", () => {
     });
     show("artist");
     expect(
-      screen.getByText("Nothing was booked. Sam’s deposit is being refunded in full.")
+      screen.getByText(
+        "Nothing was booked. Sam’s deposit is being refunded in full."
+      )
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remind now" })).toBeNull();
   });

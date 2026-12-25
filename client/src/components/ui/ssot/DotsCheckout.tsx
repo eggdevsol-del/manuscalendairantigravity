@@ -29,6 +29,8 @@ import {
 import { Loader2, Lock } from "lucide-react";
 
 import { getStripePromise } from "@/lib/stripe";
+import { isNativeApp } from "@/lib/platform";
+import { PUBLIC_WEB_ORIGIN } from "@/const";
 import {
   CheckoutElementsProvider,
   useCheckoutElements,
@@ -261,6 +263,18 @@ export function DotsCheckout({
 export const CONNECTION_LOST =
   "The connection dropped before Stripe answered. Check your booking before you pay again, so you aren’t charged twice.";
 
+/**
+ * Where a bank's full-page check sends the client back to. In a browser it is this page. The packaged
+ * app's own address (capacitor://localhost, https://localhost) means nothing to a bank, so there it is
+ * the same page on the public website.
+ */
+export const checkoutReturnUrl = () => {
+  const { href, pathname, search, hash } = window.location;
+  return isNativeApp()
+    ? `${PUBLIC_WEB_ORIGIN}${pathname}${search}${hash}`
+    : href;
+};
+
 // ── Inner Checkout Form ──────────────────────────────────────────────────────
 function CheckoutForm({
   amountCents,
@@ -292,8 +306,8 @@ function CheckoutForm({
         const { error } = await stripe.confirmPayment({
           elements,
           confirmParams: {
-            // Authentication redirects return to this app; ordinary card payments complete inline.
-            return_url: window.location.href,
+            // Authentication redirects return to this page; ordinary card payments complete inline.
+            return_url: checkoutReturnUrl(),
           },
           redirect: "if_required",
         });

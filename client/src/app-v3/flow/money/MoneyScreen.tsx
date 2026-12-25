@@ -13,24 +13,24 @@ import { Figure, Money } from "../Figure";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import {
-  fmtDate,
-  fmtDay,
-  fmtTime,
+  owedSince,
   plural,
   readCalendar,
   toCollect,
   type HomeSitting,
 } from "../home/homeData";
+import { useArtistZone } from "../home/useArtistZone";
+import { dayStart, fmtDate, fmtDay, fmtTime } from "../home/zoneTime";
 import { openSitting } from "../sitting";
 import {
   bookedAheadCents,
-  daysBack,
   historyRange,
   mergeEntryPages,
   mondayOf,
   moneyWeeks,
   planFeeWords,
   planLabel,
+  payoutDay,
   readPayments,
   quotesWaiting,
   type BoardItem,
@@ -41,6 +41,7 @@ import {
   type PaymentView,
 } from "./moneyData";
 import { Amount, PaymentList, PaymentSheet } from "./Payments";
+import { payoutMoney, payoutShort } from "./payoutMoney";
 import { PlanCard } from "./PlanCard";
 import { StillToCollect } from "./StillToCollect";
 import "./money.css";
@@ -52,8 +53,6 @@ const PAGE = 50;
 const PRACTICE_LIMIT = 40;
 const SHOWN = 6;
 const WEEK_LIMIT = 4;
-/** How far back finished sittings are looked at for what is still to collect. */
-const OWED_DAYS = 180;
 
 type Payout = {
   connected?: boolean;
@@ -62,16 +61,26 @@ type Payout = {
   pendingAmountCents?: number;
   nextPayoutAmountCents?: number | null;
   nextPayoutArrivalDate?: string | null;
+  /** What Stripe holds and pays out in, from the artist's bank account ("nzd" in New Zealand). */
+  currency?: string | null;
 };
 
-function SittingRow({ s, now }: { s: HomeSitting; now: number }) {
+function SittingRow({
+  s,
+  now,
+  zone,
+}: {
+  s: HomeSitting;
+  now: number;
+  zone: string;
+}) {
   const late = s.end < now;
-  const day = fmtDay(s.start, now);
+  const day = fmtDay(s.start, now, zone);
   const what =
     s.total > 1 ? `${s.service}, ${s.index} of ${s.total}` : s.service;
   const when = late
     ? "Ready to finish"
-    : `${day}${day === "Today" || day === "Tomorrow" ? " " : ", "}${fmtTime(s.start)}`;
+    : `${day}${day === "Today" || day === "Tomorrow" ? " " : ", "}${fmtTime(s.start, zone)}`;
   return (
     <Row
       lead={<AvatarOrb name={s.name} size={44} />}
@@ -132,6 +141,7 @@ function PayoutFact({
   ledgerCents,
   cashLeftOut,
   payout,
+  zone,
 }: {
   query: {
     data?: unknown;
@@ -142,6 +152,7 @@ function PayoutFact({
   ledgerCents: number;
   cashLeftOut: boolean;
   payout: { amountCents: number; arrival: number } | null;
+  zone: string;
 }) {
   const b = query.data as Payout | undefined;
   if (query.isLoading)
@@ -186,18 +197,22 @@ function PayoutFact({
     <Fact
       label="Ready to pay out"
       value={
-        <Money cents={b.availableAmountCents ?? 0} short format={formatAud} />
+        <Money
+          cents={b.availableAmountCents ?? 0}
+          short
+          format={cents => payoutMoney(cents, b.currency)}
+        />
       }
       sub={
         payout ? (
           <>
             <StatusDot tone="paid" />
-            Next {fmtDate(payout.arrival)}
+            Next {fmtDate(payout.arrival, zone)}
           </>
         ) : b.pendingAmountCents ? (
           <>
             <StatusDot tone="waiting" />
-            {formatAudShort(b.pendingAmountCents)} pending
+            {payoutShort(b.pendingAmountCents, b.currency)} pending
           </>
         ) : (
           "Nothing waiting"
@@ -210,34 +225,35 @@ function PayoutFact({
 export function MoneyScreen() {
   const { user } = useAuth();
   const now = useNow();
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const monday = mondayOf(now);
-  const day0 = daysBack(now, 0);
+  // weeks, days and times are the artist's own; nothing is asked for or shown until their zone is known
+  const { zone, ready } = useArtistZone();
+  const monday = mondayOf(now, zone);
+  const reach = owedSince(now, zone);
   const ahead = useMemo(
     () => ({
       start: new Date(monday),
-      end: new Date(monday + (WEEKS_AHEAD + 1) * 7 * 86400000),
+      end: new Date(dayStart(monday, zone, (WEEKS_AHEAD + 1) * 7)),
     }),
-    [monday]
+    [monday, zone]
   );
   const past = useMemo(
     () => ({
-      start: new Date(daysBack(day0, OWED_DAYS)),
+      start: new Date(reach),
       end: new Date(monday),
     }),
-    [day0, monday]
+    [reach, monday]
   );
-  const daily = trpc.payouts.earningsBreakdown.useQuery({
-    period: "90d",
-    timeZone: zone,
-  });
+  const daily = trpc.payouts.earningsBreakdown.useQuery(
+    { period: "90d", timeZone: zone },
+    { enabled: ready }
+  );
   const balance = trpc.payouts.nextPayout.useQuery();
   const practice = usePractice();
-  const range = useMemo(() => historyRange(monday), [monday]);
+  const range = useMemo(() => historyRange(monday, zone), [monday, zone]);
   const ledger = trpc.payouts.ledgerHistory.useInfiniteQuery(
     { ...range, limit: PAGE },
     {
-      enabled: !practice,
+      enabled: ready && !practice,
       getNextPageParam: last => last.nextCursor ?? undefined,
     }
   );
@@ -250,15 +266,15 @@ export function MoneyScreen() {
   // quotes waiting for their deposit: counted beside Booked ahead, never added to it
   const board = trpc.sessionPlans.artistBoard.useQuery(
     { from: ahead.start, to: ahead.end },
-    { enabled: !!user?.id }
+    { enabled: ready && !!user?.id }
   );
   const calendar = trpc.appointments.getArtistCalendar.useQuery(
     { artistId: user?.id ?? "", startDate: ahead.start, endDate: ahead.end },
-    { enabled: !!user?.id }
+    { enabled: ready && !!user?.id }
   );
   const before = trpc.appointments.getArtistCalendar.useQuery(
     { artistId: user?.id ?? "", startDate: past.start, endDate: past.end },
-    { enabled: !!user?.id }
+    { enabled: ready && !!user?.id }
   );
   const [week, setWeek] = useState(0);
   const [openWeek, setOpenWeek] = useState(false);
@@ -293,7 +309,10 @@ export function MoneyScreen() {
     [practice, sampleData?.entries, ledger.data?.pages]
   );
   const historyError = practice ? sampleData?.error : undefined;
-  const payments = useMemo(() => readPayments(entries as never[]), [entries]);
+  const payments = useMemo(
+    () => readPayments(entries as never[], Date.now(), zone),
+    [entries, zone]
+  );
   // older payments are still to be read: a week before the oldest one read may be cut short
   const hasMore = practice
     ? entries.length >= PRACTICE_LIMIT
@@ -311,35 +330,42 @@ export function MoneyScreen() {
     payments,
     tier,
     now,
+    zone,
   });
   const chosen = weeks.find(w => w.offset === week) ?? weeks[WEEKS_AHEAD];
   const b = balance.data as Payout | undefined;
   const live = b && !b.error ? b : null;
+  const arrival = payoutDay(live?.nextPayoutArrivalDate, zone);
   const payout =
-    live?.connected && live.nextPayoutAmountCents && live.nextPayoutArrivalDate
+    live?.connected && live.nextPayoutAmountCents && arrival != null
       ? {
           amountCents: live.nextPayoutAmountCents,
-          arrival: new Date(live.nextPayoutArrivalDate).getTime(),
+          arrival,
+          currency: live.currency ?? undefined,
         }
       : null;
   const partial = hasMore && (oldest == null || oldest > chosen.start);
-  const words = weekWords(chosen, { tier, payout, partial, now });
+  const words = weekWords(chosen, { tier, payout, partial, now, zone });
   const usesBooked =
     chosen.offset > 0 ||
     (chosen.offset === 0 && !payout && !!chosen.bookedCents);
   const collect = toCollect(sittings);
   const owed = collect.list.filter(s => !hidden.has(s.id));
   const owedCents = owed.reduce((sum, s) => sum + s.remainingCents, 0);
-  const owedLoading = before.isLoading || calendar.isLoading;
+  const owedLoading = !ready || before.isLoading || calendar.isLoading;
   const owedError = !!(before.error || calendar.error);
-  const aheadCents = bookedAheadCents(upcoming, now, tier);
+  const aheadCents = bookedAheadCents(upcoming, now, tier, zone);
   const onQuote = quotesWaiting(
     (board.data as { items?: BoardItem[] } | undefined)?.items,
     now
   );
   const feeRate = PAYMENT_TIERS[tier].artistFeeRate;
-  const aheadTo = fmtDate(weeks[weeks.length - 1].end - 86400000).slice(4);
-  const loading = daily.isLoading || calendar.isLoading || status.isLoading;
+  const aheadTo = fmtDate(
+    dayStart(weeks[weeks.length - 1].end, zone, -1),
+    zone
+  ).slice(4);
+  const loading =
+    !ready || daily.isLoading || calendar.isLoading || status.isLoading;
   const failed = daily.error || calendar.error || before.error || status.error;
   // the server leaves cash and bank transfers out of what is not paid out yet; say so when some are listed
   const inHand = payments.some(p => p.offPlatform && !p.isRefund);
@@ -436,6 +462,7 @@ export function MoneyScreen() {
           }
           cashLeftOut={inHand}
           payout={payout}
+          zone={zone}
         />
         {owedError ? (
           <Fact label="Still to collect" value="–" sub="Could not check" wrap />
@@ -489,6 +516,7 @@ export function MoneyScreen() {
       <WeekSection
         w={chosen}
         now={now}
+        zone={zone}
         tier={tier}
         open={openWeek}
         onToggle={() => setOpenWeek(v => !v)}
@@ -518,7 +546,7 @@ export function MoneyScreen() {
       <section className="tf-money-section">
         <SectionLabel>Recent payments</SectionLabel>
         <Card className="tf-money-card">
-          {history.isLoading ? (
+          {!ready || history.isLoading ? (
             <p className="tf-sub" role="status">
               Loading your payments
             </p>
@@ -540,7 +568,8 @@ export function MoneyScreen() {
               onOpen={setPayment}
             />
           )}
-          {!history.isLoading &&
+          {ready &&
+          !history.isLoading &&
           !history.error &&
           (payments.length > SHOWN || (more && hasMore && !practice)) ? (
             <div className="tf-money-more">
@@ -619,6 +648,7 @@ export function MoneyScreen() {
 function WeekSection({
   w,
   now,
+  zone,
   tier,
   open,
   onToggle,
@@ -630,6 +660,7 @@ function WeekSection({
 }: {
   w: MoneyWeek;
   now: number;
+  zone: string;
   tier: ReturnType<typeof resolvePaymentTier>;
   open: boolean;
   onToggle: () => void;
@@ -715,7 +746,7 @@ function WeekSection({
           <>
             <div className="tf-money-list">
               {(open ? w.coming : w.coming.slice(0, WEEK_LIMIT)).map(s => (
-                <SittingRow key={s.id} s={s} now={now} />
+                <SittingRow key={s.id} s={s} now={now} zone={zone} />
               ))}
             </div>
             {showAll(w.coming.length)}

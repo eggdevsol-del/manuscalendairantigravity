@@ -5,12 +5,12 @@ import { cx } from "../cx";
 import { Icon, type IconName } from "../icons";
 import { AvatarOrb, Ring, type RingTone } from "../Ring";
 import {
-  fmtDate,
   plural,
   type BookedRing,
   type ChairRing,
   type WhoNext,
 } from "./homeData";
+import { fmtDate, longDate } from "./zoneTime";
 
 /** What a part of Home knows about its data: still loading, failed, or there. */
 export type Load = "loading" | "error" | "ready";
@@ -26,26 +26,22 @@ export function nb(text: string): string {
 /* ---------------------------------------------------------------- top line */
 export function HomeTopLine({
   now,
+  zone,
   unread,
   name,
   avatar,
 }: {
   now: number;
+  /** The artist's zone: today's date is theirs, not the device's. */
+  zone: string;
   unread: number;
   name?: string | null;
   avatar?: string | null;
 }) {
-  const [dow, ...rest] = fmtDate(now).split(" ");
+  const [dow, ...rest] = fmtDate(now, zone).split(" ");
   return (
     <header className="tf-home-top">
-      <p
-        className="tf-home-date"
-        aria-label={new Date(now).toLocaleDateString("en-AU", {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        })}
-      >
+      <p className="tf-home-date" aria-label={longDate(now, zone)}>
         <b>{dow}</b> {rest.join(" ")}
       </p>
       <div className="tf-home-top-side">

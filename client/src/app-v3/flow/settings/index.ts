@@ -1,6 +1,7 @@
 /** Tattoi Flow settings cards: a control beside its live preview, saved as it is touched. */
 export { AppearanceCard } from "./AppearanceCard";
 export { DepositCard } from "./DepositCard";
+export { PolicyCard } from "./PolicyCard";
 export { DepositBar, type DepositBarProps } from "./DepositBar";
 export {
   DEPOSIT_RANGE,

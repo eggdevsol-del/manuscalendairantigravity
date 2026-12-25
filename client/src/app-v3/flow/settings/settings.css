@@ -51,6 +51,31 @@
   color: var(--ink-2);
 }
 
+/* ---------------------------------------------------------------- the cancellation policy */
+.tf-root .tf-set-policy-card {
+  margin-top: 14px;
+}
+.tf-root .tf-set-policy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--well);
+  box-shadow: 0 0 0 1px var(--hair) inset;
+}
+.tf-root .tf-set-policy-text,
+.tf-root .tf-set-policy-rights {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.tf-root .tf-set-policy-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 /* ---------------------------------------------------------------- the quiet Saved tick */
 /* it floats over the head so the title and its line keep the full width */
 .tf-root .tf-set-saved {

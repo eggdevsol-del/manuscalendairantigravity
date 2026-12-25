@@ -33,7 +33,7 @@ import { localToUTC, getBusinessTimezone } from "../../shared/utils/timezone";
 import { artistTimezone } from "../services/artistTimezone";
 import { notificationOutbox } from "../../drizzle/schema";
 import { getBankDetailLabels } from "../../shared/utils/bankDetails";
-import { eq, sql, and, or, gte, lte, inArray, not } from "drizzle-orm";
+import { eq, sql, and, or, gte, lte, inArray, isNull, not } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { canAccessFeature, getFeatureLimit } from "../_core/tierPermissions";
 import { withProjectImages } from "../services/projectImages";
@@ -45,7 +45,19 @@ import {
   cancelSittingWithRefund,
 } from "../services/sittingCancellation";
 import { dayKeyOf } from "../../shared/freeTime";
-import { formatWhen, queuePush, toInstant } from "../services/notify";
+import { cardTotalWords } from "../../shared/cardTotalWords";
+import { POLICY_SHOWN_MAX } from "../../shared/cancellationPolicy";
+import {
+  checkPolicyShown,
+  recordPolicyShown,
+} from "../services/cancellationPolicy";
+import { audText } from "../services/paymentAlerts";
+import {
+  formatWhen,
+  postSystemMessage,
+  queuePush,
+  toInstant,
+} from "../services/notify";
 import {
   busyRanges,
   conflictMessage,
@@ -213,6 +225,32 @@ function applyArrival(
     +now - +arrivedAt <= ARRIVAL_UNDO_MS
   )
     updates.actualStartTime = null;
+}
+
+/**
+ * Marks paid the deposits a client reported by bank or in cash in this conversation, once the artist has
+ * confirmed them, so the payment page and the request stop saying they are waiting. A card deposit held
+ * for review is not touched. Returns how many requests changed.
+ */
+async function settleReportedDeposits(
+  tx: any,
+  conversationId: number,
+  artistId: string
+): Promise<number> {
+  const now = new Date().toISOString().slice(0, 19).replace("T", " ");
+  const [result] = await tx
+    .update(schema.leads)
+    .set({ status: "deposit_verified", depositVerifiedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(schema.leads.conversationId, conversationId),
+        eq(schema.leads.artistId, artistId),
+        eq(schema.leads.status, "deposit_pending"),
+        inArray(schema.leads.depositMethod, ["bank_transfer", "cash"]),
+        isNull(schema.leads.depositVerifiedAt)
+      )
+    );
+  return Number(result?.affectedRows ?? 0);
 }
 
 export const appointmentsRouter = router({
@@ -727,7 +765,11 @@ export const appointmentsRouter = router({
       const processedUpdates: any = { ...updates };
       if (updates.startTime || updates.endTime) {
         const timezone =
-          updates.timeZone || appointment.timeZone || getBusinessTimezone();
+          updates.timeZone ||
+          appointment.timeZone ||
+          getBusinessTimezone(
+            (await db.getArtistSettings(appointment.artistId))?.timeZone
+          );
 
         // A string that names its own offset is already an instant; reading it as wall-clock time
         // in the appointment's zone would move it by the server's own offset.
@@ -844,6 +886,11 @@ export const appointmentsRouter = router({
           // 'Add an hour' and other end-only changes: the client learns the new end, on the sitting's
           // clock. A retry with the same end changes nothing and sends nothing.
           const endOnly = !startMoved && locked.status === "confirmed";
+          // a new start is told the way the move sheet's reschedule tells it, whichever window sent it.
+          // The status is judged as saved: a sitting closed in the same change is not a move.
+          const moved =
+            startMoved &&
+            ["pending", "confirmed"].includes(updates.status ?? locked.status);
           // the artist's own change answers any move request still waiting, and frees its held time.
           // Told once: in the end-time push when there is one, else in the request's own line.
           const movesClosed = await closePendingMoveRequests(
@@ -851,10 +898,43 @@ export const appointmentsRouter = router({
             id,
             ctx.user.id,
             undefined,
-            { quiet: endOnly }
+            { quiet: endOnly || moved }
           );
+          // the clock the client is told the time on, always named as reschedule names it
+          const zone =
+            moved || endOnly
+              ? getBusinessTimezone(
+                  processedUpdates.timeZone ||
+                    locked.timeZone ||
+                    (await db.getArtistSettings(locked.artistId))?.timeZone
+                )
+              : "";
+          if (moved) {
+            const body = `Sitting ${locked.sessionIndex || 1} moved from ${formatWhen(was.start, zone)} to ${formatWhen(next.start, zone)} (${zone}).${movesClosed ? ` ${MOVE_CLOSED_CLAUSE}` : ""}`;
+            const data = {
+              type: "appointment_rescheduled",
+              appointmentId: id,
+              conversationId: locked.conversationId ?? null,
+            };
+            if (locked.conversationId)
+              await postSystemMessage(tx, {
+                conversationId: locked.conversationId,
+                senderId: ctx.user.id,
+                text: body,
+                metadata: data,
+              });
+            await queuePush(tx, {
+              toUserId: locked.clientId,
+              fromUserId: locked.artistId,
+              title: "Sitting rescheduled",
+              body,
+              url: locked.conversationId
+                ? `/projects/${locked.conversationId}?session=${id}`
+                : "/bookings",
+              data,
+            });
+          }
           if (endOnly) {
-            const zone = locked.timeZone;
             const sameDay =
               formatWhen(next.end, zone, "day") ===
               formatWhen(new Date(), zone, "day");
@@ -865,8 +945,8 @@ export const appointmentsRouter = router({
               title: "Sitting time changed",
               body: `${
                 sameDay
-                  ? `Your sitting now ends at ${ends}.`
-                  : `Your sitting on ${formatWhen(next.start, zone, "day")} now ends at ${ends}.`
+                  ? `Your sitting now ends at ${ends} (${zone}).`
+                  : `Your sitting on ${formatWhen(next.start, zone, "day")} now ends at ${ends} (${zone}).`
               }${movesClosed ? ` ${MOVE_CLOSED_CLAUSE}` : ""}`,
               url: locked.conversationId
                 ? `/projects/${locked.conversationId}?session=${id}`
@@ -967,7 +1047,11 @@ export const appointmentsRouter = router({
               "Choose a future time and keep the sitting duration unchanged.",
           });
         const settings = await db.getArtistSettings(current.artistId);
-        const timeZone = current.timeZone || getBusinessTimezone();
+        const timeZone =
+          current.timeZone ||
+          getBusinessTimezone(
+            (await db.getArtistSettings(current.artistId))?.timeZone
+          );
         // The artist confirms here, before any client approval request is sent for this time.
         requireHoursConfirmed(
           settings,
@@ -1223,45 +1307,52 @@ export const appointmentsRouter = router({
         true
       );
       // Get all pending appointments for this conversation
-      const pendingAppointments = await db.getPendingAppointmentsByConversation(
-        input.conversationId
-      );
+      const pendingAppointments =
+        (await db.getPendingAppointmentsByConversation(input.conversationId)) ??
+        [];
 
       // The whole conversation is confirmed, so every pending row must be the caller's (asked here at
       // once, and again under the lock).
-      if (pendingAppointments?.some(a => a.artistId !== ctx.user.id))
+      if (pendingAppointments.some(a => a.artistId !== ctx.user.id))
         throw new TRPCError({
           code: "FORBIDDEN",
           message: "Not your appointments",
         });
 
-      if (!pendingAppointments || pendingAppointments.length === 0) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "No pending appointments found",
-        });
-      }
-
       // Confirm all pending appointments, decided again on the locked rows. The money columns are a card
       // deposit's (depositConfirmationSet): the deposit comes off the balance once and the payment
       // state follows it.
-      const confirmed = await priceTransaction(tx =>
-        confirmArtistDeposit(tx, {
+      const { confirmed, reports } = await priceTransaction(async tx => {
+        const confirmed = await confirmArtistDeposit(tx, {
           conversationId: input.conversationId,
           artistId: ctx.user.id,
           paymentProof: input.paymentProof,
-        })
-      );
+        });
+        return {
+          confirmed,
+          reports:
+            confirmed.outcome === "not_yours"
+              ? 0
+              : await settleReportedDeposits(
+                  tx,
+                  input.conversationId,
+                  ctx.user.id
+                ),
+        };
+      });
       if (confirmed.outcome === "not_yours")
         throw new TRPCError({
           code: "FORBIDDEN",
           message: "Not your appointments",
         });
-      if (confirmed.outcome === "nothing_pending")
+      if (confirmed.outcome === "nothing_pending") {
+        // a deposit reported on a request that has no dates yet is still marked paid
+        if (reports) return { success: true, count: 0 };
         throw new TRPCError({
           code: "NOT_FOUND",
           message: "No pending appointments found",
         });
+      }
 
       return { success: true, count: confirmed.appointmentIds.length };
     }),
@@ -1861,7 +1952,13 @@ export const appointmentsRouter = router({
    * Used by "Pay Early" and "Pay Now" buttons on the client Bookings page.
    */
   createBalancePaymentIntent: protectedProcedure
-    .input(z.object({ appointmentId: z.number() }))
+    .input(
+      z.object({
+        appointmentId: z.number(),
+        /** The cancellation policy on the client's screen. A page opened before this sends nothing. */
+        policyShown: z.string().max(POLICY_SHOWN_MAX).optional(),
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       const dbRef = await db.getDb();
       if (!dbRef) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
@@ -1889,10 +1986,24 @@ export const appointmentsRouter = router({
               : "This booking cannot accept a card payment yet.",
         });
 
+      const policy = await checkPolicyShown(
+        appointment.artistId,
+        input.policyShown
+      );
+      const notePolicy = () =>
+        recordPolicyShown({
+          policy,
+          route: "balance",
+          artistId: appointment.artistId,
+          clientId: ctx.user.id,
+          refs: { bookingId: appointment.id },
+        });
+
       if (offersEnabled()) {
         const result = await priceTransaction(tx =>
           startOfferBalance(tx, appointment.id, ctx.user.id, null)
         );
+        await notePolicy();
         return {
           clientSecret: result.clientSecret as string,
           balanceAmountCents: result.cashCents,
@@ -1984,6 +2095,7 @@ export const appointmentsRouter = router({
           message:
             "This balance has just changed. Refresh to see what is still owed.",
         });
+      await notePolicy();
 
       return {
         clientSecret: paymentResult.clientSecret,
@@ -2380,10 +2492,29 @@ async function sendDepositMessage(
       "https://www.tattoi.app";
     const depositUrl = `${baseUrl}/deposit/${token}`;
 
+    // Only the ways to pay this artist has turned on, as the link's own page shows them. A card
+    // payment adds the booking fee, so its total is named beside the deposit.
+    const [ways] = await database
+      .select()
+      .from(schema.paymentMethodSettings)
+      .where(eq(schema.paymentMethodSettings.artistId, artistId))
+      .limit(1);
+    const byCard = ways?.stripeEnabled === 1;
+    const others = [
+      ways?.bankEnabled === 1 ? "bank transfer" : "",
+      ways?.cashEnabled === 1 ? "cash" : "",
+    ].filter(Boolean);
+    const depositCents = artistSettings.depositAmount * 100;
+
     const content =
-      `To secure your booking, please pay the deposit of **$${artistSettings.depositAmount}** using the link below:\n\n` +
+      `To secure your booking, please pay the deposit of **${audText(depositCents)}** using the link below.\n\n` +
+      (byCard
+        ? `By card you pay ${cardTotalWords(depositCents)}.${others.length ? ` There is no booking fee by ${others.join(" or ")}.` : ""}\n\n`
+        : others.length
+          ? `You can pay by ${others.join(" or ")}.\n\n`
+          : "") +
       `💳 **Pay Deposit:** ${depositUrl}\n\n` +
-      `This link expires in 48 hours. You can pay by card, bank transfer, or cash.`;
+      `This link expires in 48 hours.`;
 
     await db.createMessage({
       conversationId,

@@ -5,6 +5,11 @@
  */
 import { useId, useState, type ReactNode } from "react";
 import { DotsCheckout } from "@/components/ui/ssot/DotsCheckout";
+import {
+  CONSUMER_RIGHTS_LINE,
+  cancellationPolicyOf,
+  type CancellationPolicy,
+} from "@shared/cancellationPolicy";
 import { Button, Card, KV, StatusDot, type Tone } from "../controls";
 import { cx } from "../cx";
 import { Figure, Money } from "../Figure";
@@ -204,6 +209,35 @@ export function PaySittings({
 /** One quiet line of terms. */
 export function PayTerms({ children }: { children: ReactNode }) {
   return <p className="tf-pay-terms">{children}</p>;
+}
+
+/**
+ * The artist's cancellation policy, read before every payment: their own words as plain text, or the
+ * standard line, then always the client's rights under consumer law, which no artist can take out.
+ */
+export function PayPolicy({
+  policy,
+}: {
+  /** What the server sent; nothing reads as the standard policy. */
+  policy?: CancellationPolicy | null;
+}) {
+  const titleId = useId();
+  return (
+    <section className="tf-card tf-pay-policy" aria-labelledby={titleId}>
+      <h2 id={titleId} className="tf-pay-policy-title">
+        Cancellation policy
+      </h2>
+      <p className="tf-pay-policy-text">
+        {policy?.text || cancellationPolicyOf(null).text}
+      </p>
+      <p className="tf-pay-policy-rights">
+        {CONSUMER_RIGHTS_LINE}{" "}
+        <a href="/terms" target="_blank" rel="noreferrer">
+          Read the Terms
+        </a>
+      </p>
+    </section>
+  );
 }
 
 /**

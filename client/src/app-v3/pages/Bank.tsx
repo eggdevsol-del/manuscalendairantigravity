@@ -13,6 +13,12 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { money } from "@/features/workspace/bookingPresentation";
 import {
+  PAYOUT_SETUP_NOTE,
+  openPayoutSetup,
+  useAppReturn,
+} from "@/features/stripe/payoutSetupInBrowser";
+import { isNativeApp } from "@/lib/platform";
+import {
   Action,
   ActionLink,
   Feedback,
@@ -27,6 +33,9 @@ import { payoutDates } from "../design/liveDisplays";
 
 export default function Bank() {
   const artistSetup = useArtistSetup();
+  // practice never leaves the app: its setup is a simulation
+  const practice = usePractice();
+  const inBrowser = isNativeApp() && !practice;
   const status = trpc.artistSettings.getStripeConnectStatus.useQuery(
     undefined,
     { refetchInterval: 10000 }
@@ -45,6 +54,9 @@ export default function Bank() {
       );
     }
   }
+  useAppReturn(inBrowser, () => {
+    void refreshStatus().then(() => artistSetup?.onSaved());
+  });
   const [setup, setSetup] = useState(false);
   const [error, setError] = useState("");
   const data = status.data;
@@ -142,6 +154,7 @@ export default function Bank() {
                 </li>
               </ol>
             )}
+            {inBrowser && <p>{PAYOUT_SETUP_NOTE}</p>}
             <div className="v3-inline">
               <Action
                 disabled={
@@ -149,13 +162,17 @@ export default function Bank() {
                   status.isLoading ||
                   (data.connected && !data.statusAvailable)
                 }
-                onClick={start}
+                onClick={inBrowser ? openPayoutSetup : start}
               >
                 {busy
                   ? "Opening…"
                   : data.connected
-                    ? "Review account details"
-                    : "Set up payments"}
+                    ? inBrowser
+                      ? "Review details in your browser"
+                      : "Review account details"
+                    : inBrowser
+                      ? "Set up payouts in your browser"
+                      : "Set up payments"}
               </Action>
               <Action
                 tone="secondary"

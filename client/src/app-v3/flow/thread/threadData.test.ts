@@ -142,7 +142,7 @@ import { isOwnMessage, isWritten, kindOf } from "./messageKind";
 import { savedPlanMoney } from "./planMoney";
 import {
   clockTime,
-  dayTime,
+  artistTime,
   layoutStream,
   listFigure,
   listTime,
@@ -152,6 +152,7 @@ import {
   messageSearchRows,
   messageSearchTerm,
   moveRequestView,
+  payByLine,
   pillTone,
   pinnedLine,
   quickReplies,
@@ -159,6 +160,8 @@ import {
   rowPreview,
 } from "./threadData";
 
+// the samples are written on the device's clock, so the artist's zone is the device's here
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const now = new Date(2026, 11, 18, 15, 0);
 const local = (d: number, h: number, m = 0) =>
   new Date(2026, 11, 18 + d, h, m).toISOString();
@@ -174,14 +177,38 @@ describe("times", () => {
     expect(listTime(null, now)).toBe("");
   });
   it("puts a comma only after a written date", () => {
-    expect(dayTime(new Date(2026, 11, 19, 10), now)).toBe("Tomorrow 10:00 am");
-    expect(dayTime(new Date(2026, 11, 24, 12, 30), now)).toBe(
+    expect(artistTime(new Date(2026, 11, 19, 10), now, ZONE)).toBe(
+      "Tomorrow 10:00 am"
+    );
+    expect(artistTime(new Date(2026, 11, 24, 12, 30), now, ZONE)).toBe(
       "Thu 24 Dec, 12:30 pm"
     );
     expect(clockTime(new Date(2026, 0, 1, 0, 5))).toBe("12:05 am");
   });
+  it.each([
+    ["Australia/Sydney", "Tomorrow 10:00 am"],
+    ["Australia/Perth", "Sat 9 Jan, 7:00 am"],
+    ["Pacific/Auckland", "Tomorrow 12:00 pm"],
+  ])("says a sitting on the artist's clock in %s", (zone, words) => {
+    // 10 am on Saturday 9 January in Sydney, read at 2 am there the day before (11 pm on the 7th in Perth)
+    const sitting = new Date(Date.UTC(2027, 0, 8, 23));
+    const read = new Date(Date.UTC(2027, 0, 7, 15));
+    expect(artistTime(sitting, read, zone)).toBe(words);
+    expect(payByLine(sitting, "client", read, zone).toLowerCase()).toContain(
+      words.toLowerCase()
+    );
+  });
+  it("says the year of a sitting when it is not this year", () => {
+    expect(
+      artistTime(
+        new Date(Date.UTC(2027, 0, 8, 23)),
+        new Date(Date.UTC(2026, 11, 18)),
+        "Australia/Sydney"
+      )
+    ).toBe("Sat 9 Jan 2027, 10:00 am");
+  });
   it("reads the server's UTC strings", () => {
-    const at = listTime("2026-12-18 03:00:00", now);
+    const at = listTime(now.toISOString().slice(0, 19).replace("T", " "), now);
     expect(at).toMatch(/am|pm/);
   });
 });
@@ -557,6 +584,7 @@ describe("the pinned line", () => {
   const base = { side: "client" as const, plans: [], next: null, now };
   const sitting = {
     id: 9,
+    timeZone: ZONE,
     status: "confirmed",
     startsAt: new Date(2026, 11, 24, 10).toISOString(),
     sessionIndex: 1,
@@ -610,6 +638,46 @@ describe("the pinned line", () => {
     expect(pinnedLine({ ...base, sessions: [] }).text).toBe(
       "No sitting booked"
     );
+  });
+});
+
+describe("an older sitting once the artist corrects their zone", () => {
+  // 11:30 pm on 18 December in Brisbane, 12:30 am on the 19th in Sydney
+  const at = new Date("2026-12-18T13:30:00Z");
+  const next = {
+    id: 9,
+    timeZone: "Australia/Brisbane",
+    status: "confirmed",
+    startsAt: "2026-12-19T00:00:00Z",
+    sessionIndex: 1,
+    sessionTotal: 1,
+    remainingCents: 60000,
+    pendingRequest: null,
+  };
+  const pin = (side: "artist" | "client", artistZone?: string) =>
+    pinnedLine({ side, sessions: [next], plans: [], next, artistZone, now: at })
+      .text;
+  const words = (side: "artist" | "client", artistZone?: string) =>
+    quickReplies({
+      side,
+      next,
+      pendingQuote: false,
+      balanceDue: false,
+      artistZone,
+      now: at,
+    })[0];
+  it("is read by the artist on their saved zone, like Home and Messages", () => {
+    expect(pin("artist", "Australia/Sydney")).toBe(
+      "Today 11:00 am, next sitting"
+    );
+    expect(words("artist", "Australia/Sydney")).toBe("Running 10 minutes late");
+    expect(pin("artist")).toBe("Tomorrow 10:00 am, next sitting");
+  });
+  it("stays on the sitting's own zone for the client", () => {
+    expect(pin("client", "Australia/Sydney")).toBe(
+      "Tomorrow 10:00 am, next sitting"
+    );
+    expect(words("client", "Australia/Sydney")).toBe("Thanks");
   });
 });
 

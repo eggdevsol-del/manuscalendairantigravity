@@ -162,6 +162,7 @@ export function Thread({
             setConfirmOfferDecline(true);
             setOfferSheet(offer);
           }}
+          timeZone={artistZone}
         />
       </CardFrame>
     );
@@ -172,6 +173,8 @@ export function Thread({
     { conversationId: id },
     { enabled: id > 0 && !!c.user && !merchant }
   );
+  /** The artist's saved zone: their own clock here, and an offer's deadline for both people. */
+  const artistZone = project.data?.artistTimeZone;
   const sessions = project.data?.sessions || [];
   const plans = project.data?.plans || [];
   const next = nextProjectSitting(sessions);
@@ -183,6 +186,7 @@ export function Thread({
     next,
     offerName: activeOffer?.rules.name,
     clientName: name,
+    artistZone,
     now: nowDate,
   });
 
@@ -269,6 +273,22 @@ export function Thread({
 
   /* ---------------------------------------------------------------- the stream */
   const messages = c.messages || [];
+  // a signed-out request nobody has claimed yet: replies are emailed as a link, not pushed
+  const linkUnopened =
+    c.isArtist &&
+    !!c.conversation &&
+    !c.conversation.clientId &&
+    !!c.conversation.leadId;
+  const told = trpc.sessionPlans.clientNotEmailed.useQuery(
+    { conversationId: id },
+    { enabled: id > 0 && linkUnopened, retry: false }
+  );
+  // asked again once anything new is saved here: a message, a photo, a quote or a reminder
+  const lastSaved = messages.reduce((last, m) => Math.max(last, m.id), 0);
+  const refetchTold = told.refetch;
+  useEffect(() => {
+    if (linkUnopened && lastSaved > 0) void refetchTold();
+  }, [linkUnopened, lastSaved, refetchTold]);
   const kinds = useMemo(
     () => new Map(messages.map(m => [m.id, kindOf(m)] as const)),
     [messages]
@@ -293,6 +313,7 @@ export function Thread({
           p => p.status === "pending" && p.requiresDeposit
         ),
         balanceDue: pin.text.startsWith("Balance due"),
+        artistZone,
         now: nowDate,
       });
 
@@ -334,6 +355,7 @@ export function Thread({
           <LegacyBookingCard
             conversationId={id}
             metadata={metadata}
+            side={side}
             onReview={() => {
               c.handleViewProposal(m, metadata);
               setBooking(true);
@@ -712,9 +734,12 @@ export function Thread({
     sendError && !messagingBlocked
       ? sendError.message === MESSAGING_BLOCKED
         ? MESSAGING_BLOCKED
-        : c.sendMessageMutation.variables?.messageType === "image"
-          ? "Couldn’t send the photo. Choose it again to retry."
-          : "Couldn’t send. Your message is still here, try again."
+        : (sendError.data as { code?: string } | null | undefined)?.code ===
+            "PRECONDITION_FAILED"
+          ? sendError.message
+          : c.sendMessageMutation.variables?.messageType === "image"
+            ? "Couldn’t send the photo. Choose it again to retry."
+            : "Couldn’t send. Your message is still here, try again."
       : null;
 
   return (
@@ -725,6 +750,27 @@ export function Thread({
       <div className="tf-thr-main">
         {head}
         {stream}
+        {linkUnopened ? (
+          <p
+            className="tf-thr-fine"
+            role="note"
+            style={{ padding: "8px 16px 0" }}
+          >
+            {told.data?.notEmailed ? (
+              <>
+                Your last message or quote is saved, but we could not email them
+                about it: their address has had all the emails we send it in a
+                day. Contact them yourself.
+              </>
+            ) : (
+              <>
+                {first === "them" ? "They haven’t" : `${first} hasn’t`} opened
+                their link yet. You can still reply or send a quote, and we’ll
+                email them a link to read it.
+              </>
+            )}
+          </p>
+        ) : null}
         <Composer
           id={id}
           name={first === "them" ? name : first}
@@ -817,11 +863,8 @@ export function Thread({
               refresh();
               setBooking(false);
             }}
-            onAcceptProposal={promotion =>
-              c.handleClientAcceptProposal(
-                c.selectedProposal?.message,
-                promotion
-              )
+            onAcceptProposal={() =>
+              c.handleClientAcceptProposal(c.selectedProposal?.message)
             }
             onCancelProposal={() =>
               c.selectedProposal &&

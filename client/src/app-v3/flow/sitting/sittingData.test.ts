@@ -14,6 +14,7 @@ import {
   readSitting,
   readiness,
   timeIsFree,
+  whenLine,
   type SummaryLike,
 } from "./sittingData";
 
@@ -120,6 +121,22 @@ describe("reading one sitting", () => {
     expect(v.conversationId).toBe(11);
     expect(v.home.name).toBe("Hana Sato");
     expect(v.home.paidCents).toBe(20000);
+  });
+
+  it("reads an older sitting on the artist's saved zone, like Home, and its own only until that is known", () => {
+    // booked while the zone was still Brisbane, then Business details was corrected to Sydney
+    const now = bne(3, 23, 30);
+    const input = { id: 1, row: row(), summary: summary(), now };
+    const v = readSitting({ ...input, artistZone: "Australia/Sydney" })!;
+    expect(v.timeZone).toBe("Australia/Sydney");
+    // half past midnight in Sydney: the sitting is today there, still tomorrow in Brisbane
+    expect(whenLine(v, now)).toBe("Today, 11:00 am to 3:00 pm");
+    expect(v.phase).toBe("today");
+    expect(v.home.start).toBe(bne(4, 10));
+    const waiting = readSitting(input)!;
+    expect(waiting.timeZone).toBe(zone);
+    expect(whenLine(waiting, now)).toBe("Tomorrow, 10:00 am to 2:00 pm");
+    expect(waiting.phase).toBe("ahead");
   });
 
   it("says nothing about forms when no query does", () => {
@@ -425,20 +442,19 @@ describe("the calendar row's payment link and zone", () => {
     expect(later.pendingRequest).toBeNull();
   });
 
-  it("reads times on the row's own zone, and the tracker counts days on it", () => {
+  it("reads times on the artist's saved zone, and the tracker counts days on it", () => {
     // 4 Feb 10:00 am in Brisbane is 8:00 am in Perth
     const v = readSitting({
       id: 1,
       row: row({
         status: "completed",
-        timeZone: "Australia/Perth",
         pendingRequest: link({ seenAt: "2027-02-04T15:30:00Z" }),
       }),
-      artistZone: zone,
+      artistZone: "Australia/Perth",
       now: bne(5, 9),
     })!;
     expect(v.timeZone).toBe("Australia/Perth");
-    // seen at 11:30 pm on 4 Feb in Perth (already 5 Feb in Brisbane): yesterday on the sitting's clock
+    // seen at 11:30 pm on 4 Feb in Perth (already 5 Feb in Brisbane): yesterday on the artist's clock
     expect(linkTracker(v, Date.UTC(2027, 1, 5, 2, 0))).toMatchObject({
       state: "seen",
       step: 2,

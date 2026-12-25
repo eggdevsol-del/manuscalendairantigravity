@@ -294,3 +294,22 @@
 .client-home-content-inner {
   padding-top: calc(var(--app-safe-top) + 62px);
 }
+.artist-focus-pill-paused {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The artist's page over Discover: its own wallpaper behind it, so the feed never shows through. */
+.discover-artist-page {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  background: var(--wall-base);
+}
+.discover-artist-page:focus {
+  outline: none;
+}

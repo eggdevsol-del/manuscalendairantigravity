@@ -42,6 +42,7 @@ import { ClientCardBody, resetNoteDrafts } from "./ClientCard";
 import { readPeople } from "./peopleData";
 
 const NOW = new Date(2026, 11, 18, 9, 0).getTime();
+const ZONE = "Australia/Brisbane";
 const workspace = {
   client: { id: "c1", name: "Mara Lind", email: null, phone: null },
   conversationId: 7,
@@ -51,7 +52,7 @@ const workspace = {
 };
 
 function mount(listed: Record<string, unknown>) {
-  const people = readPeople([{ id: "c1", ...listed }], [], NOW);
+  const people = readPeople([{ id: "c1", ...listed }], [], NOW, ZONE);
   const location = memoryLocation({ path: "/clients" });
   render(
     <Router hook={location.hook} searchHook={location.searchHook}>

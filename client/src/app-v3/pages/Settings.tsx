@@ -41,6 +41,8 @@ const ARTIST_CARDS = [
   ["hours", "Hours"],
   ["services", "Services"],
   ["deposit", "Deposit"],
+  // drawn straight under the deposit, by DepositCard
+  ["policy", "Cancellation policy"],
   ["reminders", "Reminders"],
   ["wallpaper", "Wallpaper"],
   ["plan", "Your plan"],
@@ -110,8 +112,14 @@ function SettingsCards({
   };
   // a link to another card than the deposit (which brings itself into view once drawn) scrolls once
   const shown = useRef(false);
+  // the policy sits under the deposit, which grows as these arrive and would push it down the page
+  const forPolicy = { enabled: artist && show === "policy" };
+  const settings = trpc.artistSettings.get.useQuery(undefined, forPolicy);
+  const plan = trpc.billing.subscriptionStatus.useQuery(undefined, forPolicy);
+  const settling = forPolicy.enabled && (settings.isLoading || plan.isLoading);
   useEffect(() => {
     if (!user || shown.current || !show || show === "deposit") return;
+    if (settling) return;
     if (!cards.some(([key]) => key === show)) return;
     shown.current = true;
     const frame = requestAnimationFrame(() =>
@@ -120,7 +128,7 @@ function SettingsCards({
         ?.scrollIntoView?.({ block: "start" })
     );
     return () => cancelAnimationFrame(frame);
-  }, [user, show, cards]);
+  }, [user, show, cards, settling]);
   return (
     <FlowScreen name="settings" tourTitle="Settings">
       <TopBar

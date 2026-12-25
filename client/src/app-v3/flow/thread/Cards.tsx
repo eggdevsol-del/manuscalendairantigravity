@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { trpc } from "@/lib/trpc";
 import { bookingDate } from "@/features/workspace/bookingPresentation";
+import { cardTotal, includingFee } from "@shared/cardTotalWords";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 import { hasReadMessage } from "@/features/chat/readReceipt";
 import { BalanceCheckoutSheet } from "../../pages/Checkout";
 import { Button, Card, KV, Steps, StatusDot, StatusLine } from "../controls";
@@ -9,6 +11,9 @@ import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import { Postcard } from "../Photo";
 import { movableSitting, type ClientSitting } from "../client/bookingView";
+import { whenText } from "../pay/payWords";
+import { ZoneNote } from "../pay/ZoneNote";
+import { useArtistZone } from "../home/useArtistZone";
 import { trackRequest } from "./requestTracker";
 import { LinkTracker, SendAgain } from "./SendAgain";
 import {
@@ -16,6 +21,7 @@ import {
   moveRequestView,
   pillTone,
   plural,
+  sittingZone,
   when,
   type MoveAction,
   type RequestSummary,
@@ -24,7 +30,7 @@ import {
 
 type Meta = Record<string, any>;
 
-/** "Thu 24 Dec", on the sitting's own clock. */
+/** "Thu 24 Dec", on the clock of `timeZone`. */
 function sittingDay(value: string, timeZone?: string | null): string {
   const date = when(value);
   if (!date) return "";
@@ -213,10 +219,13 @@ export function RequestCard({
 export function LegacyBookingCard({
   conversationId,
   metadata,
+  side = "client",
   onReview,
 }: {
   conversationId: number;
   metadata: Meta;
+  /** Who is reading: the artist reads sittings on their saved zone, the client on each sitting's own. */
+  side?: Side;
   onReview: () => void;
 }) {
   const query = trpc.projects.summary.useQuery({ conversationId });
@@ -290,7 +299,10 @@ export function LegacyBookingCard({
             <span>
               <b>
                 Sitting {s.sessionIndex || i + 1},{" "}
-                {bookingDate(s.startsAt, s.timeZone)}
+                {bookingDate(
+                  s.startsAt,
+                  sittingZone(side, s.timeZone, query.data?.artistTimeZone)
+                )}
               </b>
               <small>
                 {SITTING_WORDS[s.status] || s.status}
@@ -313,7 +325,7 @@ export function LegacyBookingCard({
                 <i aria-hidden="true" />
                 <span>
                   <b className={cx(closed && "tf-strike")}>
-                    {bookingDate(date)}
+                    {bookingDate(date, query.data?.artistTimeZone)}
                   </b>
                   <small>
                     Originally proposed
@@ -326,6 +338,16 @@ export function LegacyBookingCard({
             ))
           : null}
       </ul>
+      {sessions.length || dates.length ? (
+        <ZoneNote
+          timeZone={sittingZone(
+            side,
+            sessions[0]?.timeZone || query.data?.artistTimeZone,
+            query.data?.artistTimeZone
+          )}
+          className="tf-thr-fine"
+        />
+      ) : null}
       {!sessions.length ? (
         <StatusLine
           tone={
@@ -421,6 +443,11 @@ export function PaymentRequestCard({
     { enabled: conversationId > 0 }
   );
   const session = summary.data?.sessions.find(s => s.id === bookingId);
+  const zone = sittingZone(
+    side,
+    session?.timeZone,
+    summary.data?.artistTimeZone
+  );
   const paid =
     !!session &&
     (session.paymentStatus === "fully_paid" || session.remainingCents <= 0);
@@ -447,7 +474,7 @@ export function PaymentRequestCard({
   // balance is still owed and payable here while the sitting is not paid.
   const tracker =
     side === "artist" && session && !paid
-      ? trackRequest({ pending: session.pendingRequest })
+      ? trackRequest({ pending: session.pendingRequest }, new Date(), zone)
       : null;
   const seen = hasReadMessage(readBy, clientId) || tracker?.state === "seen";
   const step = paid ? 3 : seen ? 2 : 1;
@@ -475,9 +502,7 @@ export function PaymentRequestCard({
         </div>
         <div className="tf-thr-card-price">
           <span className="tf-num">{formatAud(amount)}</span>
-          {session ? (
-            <small>{sittingDay(session.startsAt, session.timeZone)}</small>
-          ) : null}
+          {session ? <small>{sittingDay(session.startsAt, zone)}</small> : null}
         </div>
       </div>
       <Steps
@@ -503,12 +528,16 @@ export function PaymentRequestCard({
         current && request ? (
           <>
             <p className="tf-thr-pays">
-              {firstName(otherName)} asked for{" "}
-              <b className="tf-num">{formatAud(request.amountCents)}</b>
+              You pay{" "}
+              <b className="tf-num">
+                {formatAud(cardTotal(request.amountCents).totalCents)}
+              </b>
               <small>
-                {request.amountCents < owed
-                  ? `of the ${formatAud(owed)} balance, plus the booking fee`
-                  : "plus the booking fee"}
+                {`${includingFee(request.amountCents)}. ${other} asked for ${
+                  request.amountCents < owed
+                    ? `${formatAud(request.amountCents)} of the ${formatAud(owed)} balance`
+                    : `the ${formatAud(request.amountCents)} balance`
+                }.`}
               </small>
             </p>
             <Button
@@ -518,7 +547,7 @@ export function PaymentRequestCard({
               icon="wallet"
               href={`/pay/${request.token}`}
             >
-              {`Review and pay ${formatAud(request.amountCents)}`}
+              {`Review and pay ${formatAud(cardTotal(request.amountCents).totalCents)}`}
             </Button>
           </>
         ) : current ? (
@@ -530,8 +559,8 @@ export function PaymentRequestCard({
                   {formatAud(info.data.clientTotalCents)}
                 </b>
                 <small>
-                  {formatAud(info.data.remainingBalanceCents)} balance plus the{" "}
-                  {formatAud(info.data.platformFeeCents)} booking fee
+                  including the {formatAud(info.data.platformFeeCents)} booking
+                  fee
                 </small>
               </p>
             ) : info.isLoading ? (
@@ -642,6 +671,7 @@ export function RescheduleCard({
   });
   const data = q.data;
   const t = data?.terms;
+  const artist = useArtistZone({ enabled: !!data && !data.isClient });
   if (q.isLoading)
     return (
       <Card className="tf-thr-card" aria-busy="true">
@@ -665,9 +695,10 @@ export function RescheduleCard({
     canAnswer: data.canAnswer,
     canWithdraw: data.canWithdraw,
   });
-  const old = bookingDate(t.oldStart, t.timeZone);
-  const next = bookingDate(t.newStart, t.timeZone);
-  const until = bookingDate(data.expiresAt, t.timeZone);
+  const zone = artist.known ?? t.timeZone;
+  const old = bookingDate(t.oldStart, zone);
+  const next = bookingDate(t.newStart, zone);
+  const until = bookingDate(data.expiresAt, zone);
   const act = (action: MoveAction) => resolve.mutate({ id, action });
   return (
     <Card strong className="tf-thr-card" aria-label={view.over}>
@@ -689,6 +720,7 @@ export function RescheduleCard({
           <b className={cx(view.struck === "to" && "tf-strike")}>{next}</b>
         </span>
       </div>
+      <ZoneNote timeZone={zone} className="tf-thr-fine" />
       {byClient ? (
         <p className="tf-thr-fine">
           Only the time changes. The price and payments stay as they are.
@@ -845,20 +877,10 @@ export function CardFrame({
   );
 }
 
-/** "Thu 24 Dec, 10:00 am" on the reader's own clock. */
-function localWhen(value: unknown): string {
+/** "Thu 24 Dec, 10:00 am" on the artist's clock. */
+function offerWhen(value: unknown, timeZone: string): string {
   const date = typeof value === "string" ? when(value) : null;
-  if (!date) return "";
-  return new Intl.DateTimeFormat("en-AU", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  })
-    .format(date)
-    .replace(",", "")
-    .replace(/\s?(am|pm)$/i, m => ` ${m.trim().toLowerCase()}`);
+  return date ? whenText(date, timeZone) : "";
 }
 
 /** One entry of waitlist.list as the card reads it (client view). */
@@ -991,7 +1013,7 @@ function OfferTakeButtons({
 /**
  * A time offered to the client, from the waitlist or as a last-minute slot (metadata written by the
  * server: entryId, startsAt, durationMinutes, estimateCents, listEstimateCents, depositCents, expiresAt).
- * Times are drawn on the reader's own clock. The client can take it here as a new booking: the quote
+ * Times are on the artist's clock, the zone named when the reader is elsewhere. The client can take it here as a new booking: the quote
  * then appears below in the thread with its deposit. When they already have a booked sitting with this
  * artist that the time could replace (later, the same length), they can instead take it as a move of
  * that sitting (waitlist.takeAsMove): it keeps its payments and no new deposit is asked. The artist
@@ -1017,6 +1039,13 @@ export function WaitlistOfferCard({
   const usual = Number(metadata.listEstimateCents) || 0;
   const deposit = Number(metadata.depositCents) || 0;
   const minutes = Number(metadata.durationMinutes) || 0;
+  // the artist reads their own saved clock; the client the one the offer was sent on
+  const artist = useArtistZone({ enabled: side === "artist" });
+  const zone =
+    artist.known ??
+    getBusinessTimezone(
+      typeof metadata.timeZone === "string" ? metadata.timeZone : null
+    );
   const expires = when(metadata.expiresAt);
   const lapsed = !!expires && +expires <= Date.now();
   const open =
@@ -1050,7 +1079,9 @@ export function WaitlistOfferCard({
       <div className="tf-over">
         {slot ? "A last-minute time" : "An earlier time"}
       </div>
-      <h3 className="tf-thr-card-title">{localWhen(metadata.startsAt)}</h3>
+      <h3 className="tf-thr-card-title">
+        {offerWhen(metadata.startsAt, zone)}
+      </h3>
       <div className="tf-thr-card-text">
         {metadata.serviceName ? (
           <KV label="Service" value={String(metadata.serviceName)} />
@@ -1081,9 +1112,10 @@ export function WaitlistOfferCard({
         ) : null}
         {/* while it can still be taken: once moved, accepted or closed, the client sees its state */}
         {expires && !lapsed && (side === "artist" || open) ? (
-          <KV label="Open until" value={localWhen(metadata.expiresAt)} />
+          <KV label="Open until" value={offerWhen(metadata.expiresAt, zone)} />
         ) : null}
       </div>
+      <ZoneNote timeZone={zone} className="tf-thr-fine" />
       {state ? <StatusLine tone={state.tone}>{state.text}</StatusLine> : null}
       {open ? (
         <OfferTake

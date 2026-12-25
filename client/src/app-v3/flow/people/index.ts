@@ -1,7 +1,7 @@
 /**
  * People: the client list as orbs in calm rows, the client card and Add someone.
  *
- *   readPeople(clients, sittings, now)   who is in which row, from conversations.getClients and the calendar:
+ *   readPeople(clients, sittings, now, zone)   who is in which row, from conversations.getClients and the calendar:
  *                                         the list adds when each person first wrote (addedAt, newest
  *                                         first among those not booked), their latest project's count
  *                                         (the ring and the unfinished-project due-back reason), a quote

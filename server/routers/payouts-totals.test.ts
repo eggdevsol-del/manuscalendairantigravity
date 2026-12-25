@@ -49,11 +49,15 @@ const row = (o: Record<string, unknown>) => ({
   ...o,
 });
 
-/** The two rows charge.dispute.created and charge.dispute.closed write for one dispute. */
+/**
+ * The two rows the webhook writes for one dispute. "lost" is one whose money was taken back from the
+ * artist; "old" one lost before the artist bore disputes (nothing was taken, no recovery on it); "due" one
+ * still to be taken back.
+ */
 const dispute = (
   chargeId: string,
   amountCents: number,
-  outcome: "won" | "lost",
+  outcome: "won" | "lost" | "old" | "due",
   artistId = "me"
 ) => [
   row({
@@ -73,12 +77,14 @@ const dispute = (
     transactionType: "dispute",
     amountCents: outcome === "won" ? 0 : -amountCents,
     paymentMethod: null,
-    payoutStatus: outcome === "won" ? "paid" : "held",
+    payoutStatus: outcome === "won" || outcome === "lost" ? "paid" : "held",
     stripePaymentId: chargeId,
     metadata: JSON.stringify({
       disputeId: `dp_${chargeId}`,
-      outcome,
-      status: outcome,
+      outcome: outcome === "won" ? "won" : "lost",
+      ...(outcome === "old"
+        ? {}
+        : { recovery: outcome === "due" ? "due" : "done" }),
     }),
   }),
 ];
@@ -245,6 +251,16 @@ describe("Not paid out yet, with no bank connected", () => {
   });
 });
 
+it("takes a lost dispute off what is owed to an artist who had no Stripe account", async () => {
+  ledger = [
+    row({ amountCents: 10000, artistFeeCents: 200, stripePaymentId: "pi_1" }),
+    dispute("ch_1", 9800, "lost")[0],
+    { ...dispute("ch_1", 9800, "lost")[1], payoutStatus: "pending" },
+  ];
+  mount();
+  expect((await caller().nextPayout()).pendingAmountCents).toBe(0);
+});
+
 describe("a refunded supply purchase", () => {
   // charge.refunded writes the refund on the buying artist, with the purchase's payment intent and method
   const supplyRefund = () =>
@@ -339,7 +355,8 @@ describe("Earnings breakdown", () => {
         artistFeeCents: 200 - 60,
         refundsCents: 3000,
         disputesCents: 4000,
-        netCents: 23000 - 140 - 3000,
+        // as the payments list: the refund and the lost dispute both came off
+        netCents: 23000 - 140 - 3000 - 4000,
         transactionCount: 3,
       });
     });
@@ -364,6 +381,57 @@ describe("Earnings breakdown", () => {
       const out = await caller().earningsBreakdown({ period, timeZone: "UTC" });
       expect(out.disputesCents).toBe(0);
     }
+  });
+
+  it("counts nothing for a lost dispute until it is taken back, nor for one lost under the old rule", async () => {
+    ledger = [
+      ...dispute("ch_due", 4000, "due"),
+      ...dispute("ch_old", 3000, "old"),
+    ];
+    mount();
+    for (const period of ["30d", "all"] as const) {
+      const out = await caller().earningsBreakdown({ period, timeZone: "UTC" });
+      expect([out.disputesCents, out.netCents]).toEqual([0, 0]);
+    }
+  });
+
+  it("agrees with the payments list, however each dispute stands", async () => {
+    ledger = [
+      row({
+        bookingId: 7,
+        amountCents: 20000,
+        artistFeeCents: 400,
+        stripePaymentId: "pi_1",
+      }),
+      dispute("ch_open", 5000, "lost")[0],
+      ...dispute("ch_lost", 4000, "lost"),
+      ...dispute("ch_due", 3000, "due"),
+      ...dispute("ch_old", 2000, "old"),
+      ...dispute("ch_won", 1000, "won"),
+    ];
+    mount();
+    const page = await caller().ledgerHistory({});
+    const listed = page.entries.reduce((sum, e) => sum + e.netCents, 0);
+    expect(listed).toBe(19600 - 4000);
+    for (const period of ["30d", "all"] as const) {
+      const out = await caller().earningsBreakdown({ period, timeZone: "UTC" });
+      expect(out.netCents).toBe(listed);
+    }
+    expect(
+      page.entries
+        .filter(e => e.type === "dispute" && e.dispute!.state !== "closed")
+        .map(e => [e.stripePaymentId, e.dispute!.state, e.dispute!.cents])
+        .sort()
+    ).toEqual([
+      ["ch_due", "taking", 3000],
+      ["ch_lost", "taken", 4000],
+      ["ch_old", "lost", 0],
+      ["ch_open", "held", 5000],
+      ["ch_won", "won", 0],
+    ]);
+    expect(
+      page.entries.filter(e => e.dispute?.state === "closed")
+    ).toHaveLength(4);
   });
 
   it("never counts another artist's dispute", async () => {

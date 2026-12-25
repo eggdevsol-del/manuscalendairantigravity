@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
   release: vi.fn(),
   push: vi.fn(),
   message: vi.fn(),
+  lead: vi.fn(),
+  email: vi.fn(),
 }));
 vi.mock("./stripe", () => ({ stripe: m.stripe }));
 vi.mock("./offerAvailability", () => ({ offersEnabled: () => m.offersOn }));
@@ -24,6 +26,11 @@ vi.mock("./notify", async original => ({
   ...(await original<typeof import("./notify")>()),
   queuePush: m.push,
   postSystemMessage: m.message,
+}));
+vi.mock("./leadClaim", async original => ({
+  ...(await original<typeof import("./leadClaim")>()),
+  unclaimedLead: m.lead,
+  emailAnswer: m.email,
 }));
 vi.mock("./core", () => ({
   getDb: async () => m.world?.db ?? null,
@@ -239,6 +246,8 @@ beforeEach(() => {
   m.offersOn = false;
   m.push.mockResolvedValue(true);
   m.message.mockResolvedValue(77);
+  m.lead.mockResolvedValue({ id: 7, clientEmail: "sam@example.com" });
+  m.email.mockResolvedValue("queued");
   m.stripe.paymentIntents.retrieve.mockReset();
   m.stripe.paymentIntents.cancel.mockReset().mockResolvedValue({});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -732,6 +741,59 @@ describe("remindQuote (Remind now)", () => {
       });
     }
     expect(m.message).not.toHaveBeenCalled();
+  });
+});
+
+describe("a quote on a request nobody has claimed", () => {
+  const guest = (over: Plan = {}) =>
+    plan(1, { clientId: "client_lead_7", ...over });
+  const due = {
+    expiresAt: hoursFromNow(18),
+    createdAtUnix: Math.floor(+NOW / 1000) - 30 * 3600,
+  };
+  const emailed = (reason: string) =>
+    expect(m.email).toHaveBeenCalledWith(expect.anything(), {
+      leadId: 7,
+      email: "sam@example.com",
+      reason,
+      now: expect.any(Date),
+    });
+
+  it("emails that it lapsed, and lapses the same when no email can go out", async () => {
+    world([guest()]);
+    expect(await lapseQuotes(NOW)).toMatchObject({ lapsed: 1 });
+    expect(m.lead).toHaveBeenCalledWith(expect.anything(), 101, "artist");
+    emailed("lapsed");
+    m.email.mockResolvedValue("limit");
+    const w = world([guest()]);
+    expect(await lapseQuotes(NOW)).toMatchObject({ lapsed: 1 });
+    expect(w.rows.plans[0].status).toBe("lapsed");
+    expect(m.push).not.toHaveBeenCalled();
+  });
+
+  it("emails the half-way reminder", async () => {
+    const w = world([guest(due)], { remind: true });
+    expect(await nudgeQuotes(NOW)).toEqual({ nudged: 1, failed: 0 });
+    emailed("reminder");
+    expect(w.rows.plans[0].nudgedAt).toBe(stamp(NOW));
+    expect(m.message).toHaveBeenCalledTimes(1);
+    expect(m.push).not.toHaveBeenCalled();
+  });
+
+  it("never reads as reminded when no email went out, and is tried again later", async () => {
+    const w = world([guest(due)], { remind: true });
+    m.email.mockResolvedValue("limit");
+    expect(await nudgeQuotes(NOW)).toEqual({ nudged: 0, failed: 0 });
+    expect(w.rows.plans[0].nudgedAt).toBeNull();
+    expect(m.message).not.toHaveBeenCalled();
+    // passed over by the next run's scan, so it cannot hold up the others
+    await nudgeQuotes(new Date(+NOW + 5 * 60000));
+    expect(
+      w.queries.filter((q: any) => q.sql.includes("remindQuote")).at(-1).sql
+    ).toContain("`sessionPlans`.`id` not in (?)");
+    m.email.mockResolvedValue("queued");
+    const later = new Date(+NOW + LAPSE_RETRY_MS);
+    expect(await nudgeQuotes(later)).toEqual({ nudged: 1, failed: 0 });
   });
 });
 

@@ -24,6 +24,13 @@ import {
   systemLogs,
 } from "../../drizzle/schema";
 
+/** Money a lost dispute really took back from an artist: isTakenBack (domain/disputes) in SQL. */
+const takenBack = sql`${paymentLedger.transactionType} = 'dispute' and ${paymentLedger.amountCents} < 0 and coalesce(${paymentLedger.payoutStatus}, '') <> 'held'`;
+/** What a ledger row adds to an artist's net earnings. */
+export const ledgerNetCents = sql`case when ${paymentLedger.transactionType} in ('deposit','balance','store_order','refund') then ${paymentLedger.amountCents}-${paymentLedger.artistFeeCents} when ${takenBack} then ${paymentLedger.amountCents} else 0 end`;
+/** A dispute that is open, won or not yet taken back moved no money; every other row is its amount. */
+const ledgerAmountCents = sql`case when ${paymentLedger.transactionType} <> 'dispute' or (${takenBack}) then ${paymentLedger.amountCents} else 0 end`;
+
 const dev = protectedProcedure.use(({ ctx, next }) => {
   if (!masterDevSession(ctx.user, ctx.req.headers.authorization))
     throw new TRPCError({
@@ -134,7 +141,7 @@ export const masterDevRouter = router({
           .select({
             country: artistSettings.businessCountry,
             amountCents:
-              sql<number>`coalesce(sum(case when ${paymentLedger.transactionType} in ('deposit','balance','store_order','refund') then ${paymentLedger.amountCents}-${paymentLedger.artistFeeCents} else 0 end),0)`.mapWith(
+              sql<number>`coalesce(sum(${ledgerNetCents}),0)`.mapWith(
                 Number
               ),
             artists:
@@ -343,7 +350,7 @@ export const masterDevRouter = router({
           .select({
             type: paymentLedger.transactionType,
             country: artistSettings.businessCountry,
-            amountCents: sql<number>`sum(${paymentLedger.amountCents})`.mapWith(
+            amountCents: sql<number>`sum(${ledgerAmountCents})`.mapWith(
               Number
             ),
             feeCents: sql<number>`sum(${paymentLedger.artistFeeCents})`.mapWith(

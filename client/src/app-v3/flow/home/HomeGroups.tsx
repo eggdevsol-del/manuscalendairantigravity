@@ -17,7 +17,6 @@ import { prefersReducedMotion } from "../motion";
 import { AvatarOrb, hueOf } from "../Ring";
 import {
   MINI_PX_PER_MINUTE,
-  fmtDate,
   fmtDuration,
   sittingHref,
   liveRequest,
@@ -29,6 +28,9 @@ import {
   type Need,
   type QuoteCard,
 } from "./homeData";
+import { fmtDate } from "./zoneTime";
+import { scheduleZone } from "../scheduling";
+import { payoutMoney } from "../money/payoutMoney";
 import { openQuote } from "../quote";
 import { nb, type Load } from "./HomeTop";
 import { RemindForms } from "../sitting/RemindForms";
@@ -229,6 +231,8 @@ interface NeedsBodyProps {
    * Needs you reads reschedules.list itself; pass it when the group's count should include them.
    */
   moves?: MoveNeed[];
+  /** The artist's saved zone. Left out, a sitting is read on the zone it was booked in. */
+  zone?: string;
 }
 
 /** Whether this build's API has the move list (it always does; a stand-in API in a test may not). */
@@ -243,13 +247,13 @@ export function NeedsBody(props: NeedsBodyProps) {
 }
 
 /** reschedules.list read for Home, once a minute; never in practice, which has no live requests. */
-function useMoveList(): MoveNeed[] {
+function useMoveList(zone: string): MoveNeed[] {
   const practice = usePractice();
   const list = trpc.reschedules.list.useQuery(undefined, {
     enabled: !practice,
     refetchInterval: 60000,
   });
-  return moveNeeds(list.data as MoveAsk[] | undefined, Date.now());
+  return moveNeeds(list.data as MoveAsk[] | undefined, Date.now(), zone);
 }
 const noMoves = (): MoveNeed[] => [];
 
@@ -259,13 +263,13 @@ const noMoves = (): MoveNeed[] => [];
  * group's count, summary and tone and in the ring, so a waiting client never shows as "All clear".
  * Without the move list in this build's API (a stand-in API in a test) it is always empty.
  */
-export const useMoveNeeds: () => MoveNeed[] = canListMoves()
+export const useMoveNeeds: (zone: string) => MoveNeed[] = canListMoves()
   ? useMoveList
   : noMoves;
 
 /** Needs you with the clients' move requests read here. Practice has no live requests to read. */
 function NeedsWithMoves(props: NeedsBodyProps) {
-  const moves = useMoveList();
+  const moves = useMoveList(scheduleZone(props.zone));
   return <NeedsList {...props} moves={moves} />;
 }
 
@@ -275,6 +279,7 @@ function NeedsList({
   onOpen,
   quotes,
   moves,
+  zone,
 }: NeedsBodyProps & { moves: MoveNeed[] }) {
   const pressing = (quotes ?? []).filter(
     q => q.phase === "lapsed" || q.phase === "ending"
@@ -288,6 +293,7 @@ function NeedsList({
             checkedProjects={checkedProjects}
             onOpen={onOpen}
             moves={moves}
+            zone={zone}
           />
         ) : null}
         <QuotesBody quotes={pressing} />
@@ -318,7 +324,7 @@ function NeedsList({
             <span className="tf-home-need-detail">{nb(need.detail)}</span>
             {need.kind === "unpaid" ? (
               <LinkTracker
-                tracker={needTracker(need)}
+                tracker={needTracker(need, zone)}
                 className="tf-home-need-detail"
               />
             ) : null}
@@ -326,13 +332,13 @@ function NeedsList({
           {/* the server reminds only before the sitting starts */}
           {need.kind === "forms" && need.sitting.start > Date.now() ? (
             <div className="tf-need-acts">
-              <OpenNeed need={need} onOpen={onOpen} />
+              <OpenNeed need={need} onOpen={onOpen} zone={zone} />
               <NeedRemind need={need} />
             </div>
           ) : need.kind === "unpaid" && needTracker(need)?.canSendAgain ? (
-            <NeedLink need={need} onOpen={onOpen} />
+            <NeedLink need={need} onOpen={onOpen} zone={zone} />
           ) : (
-            <OpenNeed need={need} onOpen={onOpen} />
+            <OpenNeed need={need} onOpen={onOpen} zone={zone} />
           )}
         </li>
       ))}
@@ -425,13 +431,13 @@ function NeedRemind({ need }: { need: Need }) {
  * Where the balance link of an owed sitting stands (sent, seen), read from its calendar row, so no
  * project is asked for it. Null when no live link is out.
  */
-function needTracker(need: Need) {
+function needTracker(need: Need, zone?: string) {
   const link = liveRequest(need.sitting, Date.now());
   return link
     ? trackRequest(
         { pending: link },
         new Date(),
-        need.sitting.timeZone ?? undefined
+        zone ?? scheduleZone(need.sitting.timeZone)
       )
     : null;
 }
@@ -440,16 +446,18 @@ function needTracker(need: Need) {
 function NeedLink({
   need,
   onOpen,
+  zone,
 }: {
   need: Need;
   onOpen?: (sitting: HomeSitting) => void;
+  zone?: string;
 }) {
   const utils = trpc.useUtils();
   return (
     <div className="tf-need-acts">
-      <OpenNeed need={need} onOpen={onOpen} />
+      <OpenNeed need={need} onOpen={onOpen} zone={zone} />
       <SendAgain
-        tracker={needTracker(need)}
+        tracker={needTracker(need, zone)}
         first={need.sitting.first}
         noteClassName="tf-cap"
         onSent={() => void utils.appointments.getArtistCalendar.invalidate()}
@@ -461,16 +469,23 @@ function NeedLink({
 function OpenNeed({
   need,
   onOpen,
+  zone,
 }: {
   need: Need;
   onOpen?: (sitting: HomeSitting) => void;
+  zone?: string;
 }) {
   return (
     <Button
       small
       {...(onOpen
         ? { onClick: () => onOpen(need.sitting) }
-        : { href: sittingHref(need.sitting) })}
+        : {
+            href: sittingHref(
+              need.sitting,
+              zone ?? scheduleZone(need.sitting.timeZone)
+            ),
+          })}
       aria-label={`Open: ${need.title}`}
     >
       Open
@@ -535,7 +550,8 @@ export function MiniCalendar({
       style={{ "--mini-h": `${height}px` } as CSSProperties}
     >
       {days.map(d => {
-        const date = new Date(d.day);
+        // the day itself, whatever the device's zone: its key is already on the artist's calendar
+        const date = new Date(`${d.key}T12:00`);
         const long = date.toLocaleDateString("en-AU", {
           weekday: "long",
           day: "numeric",
@@ -695,13 +711,20 @@ export interface MoneyFacts {
   weekCents: number | null;
   weekLoad: Load;
   /** The next payout, when one is on its way. */
-  payout: { cents: number; arrives: number | null } | null;
+  payout: {
+    cents: number;
+    arrives: number | null;
+    /** What the bank is paid in: Stripe pays a New Zealand account in NZ dollars. */
+    currency?: string | null;
+  } | null;
   /** Payouts are not set up yet. */
   payoutsOff: boolean;
   payoutLoad: Load;
   collectCents: number;
   /** "from Ava", "from 2 clients". */
   collectFrom: string;
+  /** The artist's saved zone, for the day a payout arrives. */
+  zone: string;
 }
 
 const waitingWords = (load: Load) =>
@@ -729,7 +752,10 @@ export function MoneyBody({ facts }: { facts: MoneyFacts }) {
           facts.payoutLoad !== "ready" ? (
             waitingWords(facts.payoutLoad)
           ) : facts.payout ? (
-            <Money cents={facts.payout.cents} format={formatAud} />
+            <Money
+              cents={facts.payout.cents}
+              format={cents => payoutMoney(cents, facts.payout?.currency)}
+            />
           ) : facts.payoutsOff ? (
             <Link href="/bank-payouts">Set up payouts</Link>
           ) : (
@@ -738,7 +764,7 @@ export function MoneyBody({ facts }: { facts: MoneyFacts }) {
         }
         sub={
           facts.payoutLoad === "ready" && facts.payout?.arrives != null
-            ? `arrives ${fmtDate(facts.payout.arrives)}`
+            ? `arrives ${fmtDate(facts.payout.arrives, facts.zone)}`
             : null
         }
       />

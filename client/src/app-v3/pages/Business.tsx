@@ -15,15 +15,18 @@ import { trpc } from "@/lib/trpc";
 import { money } from "@/features/workspace/bookingPresentation";
 import { Feedback, Panel, Row, Screen } from "../design/primitives";
 import { MoneyScreen } from "../flow/money/MoneyScreen";
+import { useArtistZone } from "../flow/home/useArtistZone";
 export default function Business() {
-  const earnings = trpc.payouts.earningsBreakdown.useQuery({
-    period: "30d",
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-  });
+  // days are the artist's own, as on Money, so nothing is asked for until their zone is known
+  const { zone, ready } = useArtistZone();
+  const earnings = trpc.payouts.earningsBreakdown.useQuery(
+    { period: "30d", timeZone: zone },
+    { enabled: ready }
+  );
   return (
     <Screen title="Business" subtitle="Your studio, at a glance">
       <Feedback
-        loading={earnings.isLoading}
+        loading={!ready || earnings.isLoading}
         error={earnings.error}
         onRetry={() => earnings.refetch()}
       />
@@ -36,7 +39,7 @@ export default function Business() {
           <p>Net earnings</p>
           <EarningsChart
             daily={earnings.data.daily || []}
-            timeZone={earnings.data.timeZone || "UTC"}
+            timeZone={earnings.data.timeZone || zone}
           />
           <Row title="Income & payouts" href="/money" />
         </Panel>

@@ -27,6 +27,7 @@ import { sittingFinancials } from "../services/sittingFinancials";
 import { upcomingWeekWindow, upcomingSittings } from "../services/upcomingWeek";
 import { currencyForCountry } from "../services/exchangeRate";
 import { withProjectImages } from "../services/projectImages";
+import { cardTotalWords } from "../../shared/cardTotalWords";
 
 export const dashboardRouter = router({
   getUpcomingWeek: protectedProcedure
@@ -752,8 +753,11 @@ function tokenExpiry(token: string, sentAt: Date): Date {
     : new Date(sentAt.getTime() + LINK_LIFE_MS);
 }
 
-/** The push body for a payment link: "A$150.00 due for your sitting with Sam". */
+/**
+ * The push body for a payment link, which is paid by card: "Pay A$155.10, including the A$5.10
+ * booking fee, for your sitting with Sam".
+ */
 function dueWords(amountCents: number, artistName: string | null | undefined): string {
-  return `A$${(amountCents / 100).toFixed(2)} due for your sitting with ${artistName || "your artist"}`;
+  return `Pay ${cardTotalWords(amountCents)}, for your sitting with ${artistName || "your artist"}`;
 }
 

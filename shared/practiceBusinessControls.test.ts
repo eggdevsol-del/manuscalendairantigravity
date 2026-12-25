@@ -1818,3 +1818,24 @@ describe("the practice artist overview", () => {
     ).toBeNull();
   });
 });
+
+describe("the practice cancellation policy", () => {
+  it("is the standard one until written, keeps one row, and goes back on delete", () => {
+    let state = seedPractice();
+    const read = () => query(state, "policies.cancellation", { artistId: "x" });
+    const standard = { text: "Deposits are non-refundable.", custom: false };
+    expect(read()).toEqual(standard);
+    for (const content of ["First words.", "A week's notice."])
+      state = mutate(state, "policies.upsert", {
+        policyType: "cancellation",
+        title: "Cancellation policy",
+        content,
+        enabled: true,
+      }).state;
+    const rows = query(state, "policies.list", undefined);
+    expect(rows).toHaveLength(1);
+    expect(read()).toEqual({ text: "A week's notice.", custom: true });
+    state = mutate(state, "policies.delete", rows[0].id).state;
+    expect(read()).toEqual(standard);
+  });
+});

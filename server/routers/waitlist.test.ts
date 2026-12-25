@@ -187,6 +187,16 @@ describe("waitlist acceptance", () => {
     expect(mocks.insert.mock.calls).toHaveLength(3);
     expect(mocks.insert.mock.calls[0][0]).not.toHaveProperty("depositPaid");
   });
+  it("keeps the artist's zone with the accepted offer", async () => {
+    Object.assign(mocks.settings, { timeZone: "Pacific/Auckland" });
+    await caller().accept({ id: 1 });
+    const message = mocks.insert.mock.calls
+      .map(call => call[0])
+      .find(row => typeof row.metadata === "string");
+    expect(JSON.parse(message.metadata).scheduling).toEqual({
+      timeZone: "Pacific/Auckland",
+    });
+  });
   it("does not let clients issue offers", async () => {
     await expect(
       caller().offer({

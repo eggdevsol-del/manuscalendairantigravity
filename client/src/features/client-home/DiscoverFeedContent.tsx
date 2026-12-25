@@ -14,9 +14,12 @@ import { useLocation } from "wouter";
 import { Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 
+/** A feed card, and whether its artist is taking requests (feed.getDiscoverFeed). */
+export type DiscoverCard = FeedCardData & { bookingEnabled?: boolean };
+
 interface DiscoverFeedContentProps {
-  onImageTap?: (card: FeedCardData) => void;
-  onArtistProfileTap?: (card: FeedCardData) => void;
+  onImageTap?: (card: DiscoverCard) => void;
+  onArtistProfileTap?: (card: DiscoverCard) => void;
 }
 
 export default function DiscoverFeedContent({

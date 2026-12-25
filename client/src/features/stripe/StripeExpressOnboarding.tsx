@@ -4,9 +4,8 @@
  * Renders the Stripe Connect embedded onboarding component for Custom accounts.
  * Uses @stripe/connect-js + @stripe/react-connect-js.
  *
- * This component is only rendered on desktop browsers where the embedded iframe
- * works reliably. Mobile/PWA uses redirect-based Account Links instead
- * (handled by BankPayoutsPage).
+ * Browsers only: Stripe does not support it inside the iPhone and Android apps,
+ * which open the website's payout page in the phone's browser instead.
  */
 
 import { useState } from "react";
@@ -17,6 +16,13 @@ import {
 import { loadConnectAndInitialize } from "@stripe/connect-js";
 import { trpcVanilla } from "@/lib/trpcVanilla";
 import { trpc } from "@/lib/trpc";
+import { isNativeApp } from "@/lib/platform";
+import { Button } from "@/components/ui/button";
+import {
+    PAYOUT_SETUP_NOTE,
+    openPayoutSetup,
+    useAppReturn,
+} from "./payoutSetupInBrowser";
 import { Loader2, CheckCircle2 } from "lucide-react";
 
 interface StripeExpressOnboardingProps {
@@ -24,7 +30,30 @@ interface StripeExpressOnboardingProps {
     isResuming?: boolean;
 }
 
-export function StripeExpressOnboarding({
+export function StripeExpressOnboarding(props: StripeExpressOnboardingProps) {
+    return isNativeApp() ? <BrowserOnboarding /> : <EmbeddedOnboarding {...props} />;
+}
+
+function BrowserOnboarding() {
+    const utils = trpc.useUtils();
+    const refresh = trpc.artistSettings.refreshStripeConnectStatus.useMutation({
+        onSettled: () => {
+            void utils.artistSettings.get.invalidate();
+            void utils.artistSettings.getStripeConnectStatus.invalidate();
+        },
+    });
+    useAppReturn(true, () => refresh.mutate());
+    return (
+        <div className="text-center p-6 space-y-4">
+            <p className="text-sm text-muted-foreground">{PAYOUT_SETUP_NOTE}</p>
+            <Button onClick={openPayoutSetup} className="w-full">
+                Set up payouts in your browser
+            </Button>
+        </div>
+    );
+}
+
+function EmbeddedOnboarding({
     onComplete,
     isResuming = false,
 }: StripeExpressOnboardingProps) {

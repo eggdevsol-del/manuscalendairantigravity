@@ -125,6 +125,31 @@ describe("a quote for a request", () => {
     expect(screen.getByText("Rory pays today")).toBeTruthy();
   });
 
+  it("says so when a client with no account could not be emailed about the quote", async () => {
+    m.lead = { ...rory(), clientId: null };
+    m.conversation = {
+      id: 21,
+      clientId: null,
+      otherUser: { name: "Rory Bennett" },
+    };
+    m.create.mockResolvedValue({
+      sessionPlanId: 70,
+      messageId: 3,
+      clientEmail: "limit",
+    });
+    const onSent = vi.fn();
+    mount({ leadId: 12, onSent });
+    slide();
+    await hold();
+    expect(
+      screen.getByText(
+        "Quote saved, but we could not email them. Contact them yourself."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/Quote sent/)).toBeNull();
+    expect(onSent).toHaveBeenCalledWith(21);
+  });
+
   it("sends nothing for 8 seconds, then the composer's own inputs, and marks the request quoted", async () => {
     m.lead = rory();
     m.conversation = {

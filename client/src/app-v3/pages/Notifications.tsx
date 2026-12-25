@@ -5,6 +5,7 @@ import type { AppRouter } from "../../../../server/routers";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useWebPush } from "@/hooks/useWebPush";
 import { trpc } from "@/lib/trpc";
+import { isNativeApp } from "@/lib/platform";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import {
   Action,
@@ -59,13 +60,15 @@ function DeviceNotifications() {
         <p>Booking updates and messages, even when you’re away from the app.</p>
         {push.status === "denied" ? (
           <p>
-            Notifications are blocked. Allow them in your browser or device
-            settings, then reopen the app.
+            Notifications are blocked. Allow them in your{" "}
+            {isNativeApp() ? "phone’s" : "browser or device"} settings, then
+            reopen the app.
           </p>
         ) : push.status === "unsupported" ? (
           <p>
-            This browser doesn’t support push notifications. On iPhone or iPad,
-            open Tattoi from your Home Screen to check availability.
+            {isNativeApp()
+              ? "Notifications aren’t available in this version of the app yet."
+              : "This browser doesn’t support push notifications. On iPhone or iPad, open Tattoi from your Home Screen to check availability."}
           </p>
         ) : !active ? (
           <Action

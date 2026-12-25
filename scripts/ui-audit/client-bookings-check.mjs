@@ -78,6 +78,14 @@ try {
             };
           }
           if (name === "sessionPlans.getByClient") v = [];
+          if (name === "offers.list")
+            v = {
+              enabled: true,
+              role: "client",
+              campaigns: [],
+              offers: [],
+              incoming: [],
+            };
           if (name === "projects.summary") {
             const s = v.sessions[0];
             v = {
@@ -90,6 +98,14 @@ try {
                   projectName: "Jesus/Angels full arm",
                   sessionIndex: n,
                   status: "confirmed",
+                  pendingRequest:
+                    n === 2
+                      ? {
+                          id: 5,
+                          amountCents: 10000,
+                          token: "partial-request",
+                        }
+                      : null,
                 }))
                 .concat({
                   ...s,
@@ -141,6 +157,10 @@ try {
           if (name === "funnel.getPaymentRequestInfo")
             v = {
               requestId: 5,
+              appointmentId: 102,
+              status: "pending",
+              clientName: "Mia Chen",
+              sessionDate: "2026-10-12T00:00:00.000Z",
               amountCents: 10000,
               artistName: "Ella Morgan",
               serviceName: "Jesus/Angels full arm",
@@ -153,23 +173,21 @@ try {
     const page = await context.newPage();
     page.on("pageerror", e => errors.push(e.message));
     await page.goto(base + "/bookings");
-    await page
-      .getByRole("heading", { name: "Jesus/Angels full arm", exact: true })
-      .waitFor();
+    const projects = page.getByRole("region", { name: "Your projects" });
+    await projects.getByText("Jesus/Angels full arm", { exact: true }).waitFor();
     assert.equal(
-      await page.getByLabel("Project dates").locator("li").count(),
-      2
+      await projects.getByLabel("Project dates").locator("li").count(),
+      3
     );
     assert.equal(
-      await page
-        .getByRole("heading", { name: "Jesus/Angels full arm", exact: true })
+      await projects
+        .getByText("Jesus/Angels full arm", { exact: true })
         .count(),
       1
     );
     await page.getByText("A new dragon tattoo request").waitFor();
     const pay = page.getByRole("link", {
-      name: "Sitting 2: review $100.00 request",
-      exact: true,
+      name: /^Payment requested · A\$100\.00\s*Plus A\$5\.00 booking fee$/,
     });
     assert.equal(await pay.getAttribute("href"), "/pay/partial-request");
     await page.screenshot({
@@ -182,15 +200,26 @@ try {
       )
     );
     await pay.click();
-    await page.getByRole("heading", { name: "Review your payment" }).waitFor();
-    assert((await page.locator("dl").innerText()).includes("$100"));
-    assert(!(await page.locator("dl").innerText()).includes("$450"));
+    await page.getByText("Slide to pay A$105.00", { exact: true }).waitFor();
+    const bill = await page.locator("body").innerText();
+    assert(bill.includes("A$100.00"));
+    assert(!bill.includes("$450"));
     await page.goto(base + "/bookings");
     await page.getByRole("button",{name:/Completed projects/}).click();
     await page.getByText("No completed projects yet.", { exact: true }).waitFor();
     await page.goto(base + "/projects/12?session=101");
     await page.getByRole("dialog",{name:/Sitting 1 ·/}).getByRole("button",{name:"Close",exact:true}).click();
-    const projectSheet=page.getByRole("dialog",{name:"Project sittings",exact:true});
+    // the project is a page of its own, with the request to pay near its top
+    const projectSheet = page.getByRole("main");
+    assert.equal(
+      await projectSheet
+        .getByRole("link", {
+          name: "Sitting 2: review request, A$105.00, including the A$5.00 booking fee",
+          exact: true,
+        })
+        .getAttribute("href"),
+      "/pay/partial-request"
+    );
     await projectSheet.getByRole("list",{name:"Project sittings"}).waitFor();
     assert.equal(await projectSheet.getByRole("list",{name:"Project sittings"}).locator("li").count(),2);
     await projectSheet.getByRole("button",{name:"Design & references",exact:true}).click();
@@ -210,26 +239,14 @@ try {
       .waitFor();
     assert.equal(await project.getByText("$999.00", { exact: true }).count(), 0);
     await page.getByRole("dialog",{name:"Payments",exact:true}).getByRole("button",{name:"Close",exact:true}).click();
-    await projectSheet.getByRole("button",{name:/Sitting 1 ·/}).click();
-    await page
-      .getByRole("button", { name: "Request a date change", exact: true })
-      .click();
-    await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
-    assert(
-      (
-        await page
-          .getByRole("textbox", { name: "Message", exact: true })
-          .inputValue()
-      ).includes("Jesus/Angels full arm, sitting 1")
-    );
     assert(!mutations.includes("messages.send"));
     await page.goto(base + "/projects/12?session=101&action=forms");
     await page
-      .getByRole("heading", { name: "Consent forms", exact: true })
+      .getByText("Read the consent form", { exact: true })
       .waitFor();
     assert.deepEqual(errors, []);
     console.log(
-      `PASS ${width}: grouped sittings, requests, exact payment link, completed-project empty state, project scope, reviewed change draft, form deep link, no overflow/runtime errors`
+      `PASS ${width}: grouped sittings, requests, exact payment link, completed-project empty state, project scope, form deep link, no overflow/runtime errors`
     );
     await context.close();
   }

@@ -494,7 +494,7 @@ describe("appointments.update times", () => {
       {
         targetUserId: "client",
         title: "Sitting time changed",
-        body: "Your sitting now ends at 12:00 pm. The move request is closed.",
+        body: "Your sitting now ends at 12:00 pm (Australia/Brisbane). The move request is closed.",
         url: "/projects/12?session=5",
         data: {
           type: "appointment_retimed",
@@ -510,7 +510,7 @@ describe("appointments.update times", () => {
     at("2026-11-08T00:00:00Z");
     await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
     expect(pushes().at(-1).body).toBe(
-      "Your sitting on Tue 10 Nov now ends at 12:00 pm. The move request is closed."
+      "Your sitting on Tue 10 Nov now ends at 12:00 pm (Australia/Brisbane). The move request is closed."
     );
   });
 
@@ -519,7 +519,7 @@ describe("appointments.update times", () => {
     m.fake!.tables.reschedule_requests.length = 0;
     await caller().update({ id: 5, endTime: "2026-11-10T02:00:00.000Z" });
     expect(pushes().map(p => p.body)).toEqual([
-      "Your sitting now ends at 12:00 pm.",
+      "Your sitting now ends at 12:00 pm (Australia/Brisbane).",
     ]);
   });
 
@@ -571,7 +571,7 @@ describe("appointments.update times", () => {
     expect(stored().endTime).toBe("2026-11-10T08:00:00.000Z");
   });
 
-  it("a moved start closes the waiting request but sends no end-time push", async () => {
+  it("a moved start closes the waiting request and tells the client the new time once", async () => {
     today();
     await caller().update({
       id: 5,
@@ -579,7 +579,46 @@ describe("appointments.update times", () => {
       endTime: "2026-11-17T01:00:00.000Z",
     });
     expect(m.fake!.tables.reschedule_requests[0].status).toBe("withdrawn");
-    expect(pushes().map(p => p.title)).toEqual(["Move request closed"]);
+    // one push about the move, which also says the request closed, not one for each
+    expect(pushes()).toHaveLength(1);
+    expect(pushes()[0]).toMatchObject({
+      targetUserId: "client",
+      title: "Sitting rescheduled",
+    });
+    expect(pushes()[0].body).toMatch(
+      /to Tue 17 Nov.*9:00 am \(Australia\/Brisbane\)\./
+    );
+    expect(pushes()[0].body).toContain("The move request is closed.");
+    // the same save sent again tells nobody
+    await caller().update({
+      id: 5,
+      startTime: "2026-11-16T23:00:00.000Z",
+      endTime: "2026-11-17T01:00:00.000Z",
+    });
+    expect(pushes()).toHaveLength(1);
+  });
+
+  it("names the clock it tells the time on: the sitting's own", async () => {
+    today([
+      row({
+        timeZone: "Australia/Perth",
+        startTime: "2026-11-09T23:00:00.000Z",
+        endTime: "2026-11-10T01:00:00.000Z",
+      }),
+    ]);
+    m.fake!.tables.reschedule_requests.length = 0;
+    const startTime = "2026-11-17T01:00:00.000Z";
+    const endTime = "2026-11-17T03:00:00.000Z";
+    await caller().update({
+      id: 5,
+      startTime,
+      endTime,
+      confirmedOutsideHours: [`${startTime}/${endTime}`],
+    });
+    const { body } = pushes()[0];
+    expect(body).toMatch(/to Tue 17 Nov.*9:00 am \(Australia\/Perth\)\.$/);
+    // the line in the thread says the same
+    expect(m.fake!.tables.messages.map(x => x.content)).toEqual([body]);
   });
 
   it("a personal reminder has nobody to tell", async () => {

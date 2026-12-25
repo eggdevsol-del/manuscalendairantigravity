@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
-import { bookingDate, money } from "@/features/workspace/bookingPresentation";
+import {
+  bookingDate,
+  eventDate,
+  money,
+} from "@/features/workspace/bookingPresentation";
 import {
   Action,
   Feedback,
@@ -101,7 +105,12 @@ export default function Purchases() {
               .map(item => (
                 <Panel key={`access-${item.id}`}>
                   <h2>{item.eventAccess!.title}</h2>
-                  <p>{bookingDate(item.eventAccess!.date)}</p>
+                  <p>
+                    {eventDate(
+                      item.eventAccess!.date,
+                      item.eventAccess!.timeZone
+                    )}
+                  </p>
                   {item.eventAccess!.locationUrl &&
                     (/^https:\/\//i.test(item.eventAccess!.locationUrl) ? (
                       <a

@@ -127,7 +127,7 @@ export function PortfolioExpand({
         {showMessageCTA && onMessage && (
           <button
             onClick={onMessage}
-            className="mt-4 w-full flex items-center justify-center gap-2 h-10 rounded-xl bg-primary text-white font-semibold text-sm"
+            className="mt-4 w-full flex items-center justify-center gap-2 h-10 rounded-xl bg-primary text-primary-foreground font-semibold text-sm"
           >
             <MessageCircle className="w-4 h-4" />
             Message {artistName}

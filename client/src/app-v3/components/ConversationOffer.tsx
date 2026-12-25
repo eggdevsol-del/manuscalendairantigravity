@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { Gift } from "lucide-react";
 import { OfferCard, offerDeadline } from "./Offers";
 import { Action } from "../design/primitives";
-import { money } from "@/features/workspace/bookingPresentation";
+import {
+  money,
+  readerElsewhere,
+  zoneName,
+} from "@/features/workspace/bookingPresentation";
 import type { OfferRules } from "@shared/offerRules";
 export type ThreadOffer = {
   id: number;
@@ -55,6 +59,7 @@ export function ConversationOfferCard({
   onReview,
   onDecline,
   busy = false,
+  timeZone,
 }: {
   offer: ThreadOffer;
   now: number;
@@ -63,11 +68,17 @@ export function ConversationOfferCard({
   onReview: () => void;
   onDecline: () => void;
   busy?: boolean;
+  /** The artist's zone: the deadline is on it for both people, and named when the reader is elsewhere. */
+  timeZone?: string | null;
 }) {
   const status = offerThreadStatus(offer, now);
   const active = ["discussing", "awaiting_deposit"].includes(status);
   return (
-    <OfferCard rules={offer.rules} remaining={offer.remainingValue}>
+    <OfferCard
+      rules={offer.rules}
+      remaining={offer.remainingValue}
+      timeZone={timeZone}
+    >
       <strong role="status">{offerStatusLabel(status)}</strong>
       {/* the deadline is on the card already ("Confirm by ..."): not said twice */}
       {status === "discussing" && !isArtist && (
@@ -101,11 +112,16 @@ export function ConversationOfferStrip({
   offer,
   now,
   onOpen,
+  timeZone,
 }: {
   offer: ThreadOffer;
   now: number;
   onOpen: () => void;
+  /** The artist's zone, for the deadline. */
+  timeZone?: string | null;
 }) {
+  const zone =
+    timeZone && readerElsewhere(timeZone) ? `, ${zoneName(timeZone)}` : "";
   return (
     <button
       className="ivory-thread-offer-strip"
@@ -123,7 +139,7 @@ export function ConversationOfferStrip({
         <small>
           {offerStatusLabel(offerThreadStatus(offer, now))}
           {offer.rules.expiresAt
-            ? ` · Expires ${offerDeadline(offer.rules.expiresAt)}`
+            ? ` · Expires ${offerDeadline(offer.rules.expiresAt, timeZone)}${zone}`
             : ""}
         </small>
       </span>

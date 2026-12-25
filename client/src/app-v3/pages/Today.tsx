@@ -10,6 +10,8 @@ import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useBusinessTasks } from "@/features/dashboard/useBusinessTasks";
 import { money } from "@/features/workspace/bookingPresentation";
+import { longDate } from "../flow/home/zoneTime";
+import { useArtistZone } from "../flow/home/useArtistZone";
 import { orderState } from "../flow/supplies/supplyData";
 import {
   Action,
@@ -23,6 +25,7 @@ import {
 
 export default function Today() {
   const tasks = useBusinessTasks();
+  const { zone } = useArtistZone();
   const [, go] = useLocation();
   // The landing page's Offers group links here with ?promotions=1 to open the promotions manager.
   const search = useSearch();
@@ -31,15 +34,7 @@ export default function Today() {
   );
   const [actionError, setActionError] = useState("");
   return (
-    <Screen
-      title="Today"
-      subtitle={new Date().toLocaleDateString("en-AU", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      })}
-      wide
-    >
+    <Screen title="Today" subtitle={longDate(Date.now(), zone)} wide>
       <div className="v3-home-workspace">
         <div className="v3-home-main">
           <Section

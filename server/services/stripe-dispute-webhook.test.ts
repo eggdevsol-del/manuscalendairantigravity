@@ -19,7 +19,7 @@ import { handleStripeWebhook, stripe } from "./stripe";
 const dialect = new MySqlDialect();
 
 /** The disputed payment's ledger row and the artist's supplier orders; records every insert and lookup. */
-function database(original: any, supplyOrder: any = null) {
+function database(original: any, supplyOrder: any = null, refunds: any[] = []) {
   const inserts: { table: unknown; values: any }[] = [];
   const lookups: { params: unknown[] }[] = [];
   state.db = {
@@ -30,6 +30,7 @@ function database(original: any, supplyOrder: any = null) {
             lookups.push({ params: dialect.sqlToQuery(where).params });
             return original;
           },
+          findMany: async () => refunds,
         },
         supplierOrders: { findFirst: async () => supplyOrder },
       } as Record<string, unknown>,
@@ -44,6 +45,17 @@ function database(original: any, supplyOrder: any = null) {
     insert: (table: unknown) => ({
       values: async (values: any) => void inserts.push({ table, values }),
     }),
+    // no earlier rows of the dispute; the whole life of one is in disputeRecovery.test.ts
+    select: () => {
+      const rows: any = {
+        from: () => rows,
+        where: () => rows,
+        limit: () => rows,
+        for: () => rows,
+        then: (resolve: any) => Promise.resolve([]).then(resolve),
+      };
+      return rows;
+    },
   };
   return { inserts, lookups };
 }
@@ -133,6 +145,20 @@ describe("dispute webhooks", () => {
     );
     // the dispute names its payment, so Stripe is not asked again
     expect(retrieveCharge).not.toHaveBeenCalled();
+  });
+
+  it("holds the artist's share of the dispute, not the fees or what was refunded", async () => {
+    const fees = { amountCents: 20000, platformFeeCents: 680 };
+    let db = database(deposit({ ...fees, artistFeeCents: 400 }));
+    await deliver(disputeEvent("charge.dispute.created", { amount: 20680 }));
+    expect(disputeRows(db.inserts)[0].amountCents).toBe(19600);
+
+    // half was refunded before: only the other half is still the artist's to hold
+    db = database(deposit({ ...fees, artistFeeCents: 400 }), null, [
+      { amountCents: -10000, platformFeeCents: -340, artistFeeCents: -200 },
+    ]);
+    await deliver(disputeEvent("charge.dispute.created", { amount: 20680 }));
+    expect(disputeRows(db.inserts)[0].amountCents).toBe(9800);
   });
 
   it("writes a lost dispute on the same artist, taken off once", async () => {

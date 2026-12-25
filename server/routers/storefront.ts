@@ -10,10 +10,32 @@ import {
   changeOrderInventory,
   releaseExpiredStoreOrder,
 } from "../services/storeInventory";
-import { eq, desc, and, ne } from "drizzle-orm";
+import { eq, desc, and, inArray, ne } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { calculateTransactionFees, resolvePaymentTier } from "../domain/fees";
 import { createStorefrontCheckoutSession, stripe } from "../services/stripe";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
+
+/**
+ * The zone each event's date is said in: its artist's saved one. The date itself is an instant, so this
+ * only says which clock to read it on.
+ */
+async function eventZones(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  events: ({ artistId?: string | null } | null | undefined)[]
+) {
+  const ids = [
+    ...new Set(events.map(e => e?.artistId).filter((id): id is string => !!id)),
+  ];
+  const rows = ids.length
+    ? await db.query.artistSettings.findMany({
+        where: inArray(schema.artistSettings.userId, ids),
+        columns: { userId: true, timeZone: true },
+      })
+    : [];
+  return (artistId?: string | null) =>
+    getBusinessTimezone(rows.find(r => r.userId === artistId)?.timeZone);
+}
 
 export const storefrontRouter = router({
   /**
@@ -43,13 +65,15 @@ export const storefrontRouter = router({
     const db = await getDb();
     if (!db) throw new Error("Database connection failed");
 
-    return db.query.seminars.findMany({
+    const seminars = await db.query.seminars.findMany({
       where: and(
         eq(schema.seminars.artistId, ctx.user.id),
         eq(schema.seminars.isActive, 1)
       ),
       orderBy: [desc(schema.seminars.createdAt)],
     });
+    const zoneOf = await eventZones(db, seminars);
+    return seminars.map(s => ({ ...s, timeZone: zoneOf(s.artistId) }));
   }),
 
   /**
@@ -576,6 +600,10 @@ export const storefrontRouter = router({
       limit: 100,
       with: { items: { with: { product: true, seminar: true } } },
     });
+    const zoneOf = await eventZones(
+      db,
+      found.flatMap(order => order.items.map(item => item.seminar))
+    );
     return found.map(order => ({
       id: order.id,
       status: order.status,
@@ -600,6 +628,7 @@ export const storefrontRouter = router({
             ? {
                 title: item.seminar.title,
                 date: item.seminar.date,
+                timeZone: zoneOf(item.seminar.artistId),
                 locationUrl: item.seminar.locationUrl,
                 type: item.seminar.type,
               }
@@ -635,6 +664,10 @@ export const storefrontRouter = router({
             with: { seminar: true },
           })
         : [];
+      const zoneOf = await eventZones(
+        db,
+        items.map(item => item.seminar)
+      );
       return {
         eventAccess: items.flatMap(item =>
           item.seminar
@@ -642,6 +675,7 @@ export const storefrontRouter = router({
                 {
                   title: item.seminar.title,
                   date: item.seminar.date,
+                  timeZone: zoneOf(item.seminar.artistId),
                   locationUrl: item.seminar.locationUrl,
                   type: item.seminar.type,
                 },
@@ -803,6 +837,7 @@ export const storefrontRouter = router({
         .filter(s => new Date(s.date) > now)
         .map(s => ({
           ...s,
+          timeZone: getBusinessTimezone(settings.timeZone),
           locationUrl: s.type === "virtual" ? null : s.locationUrl,
         }));
     }),

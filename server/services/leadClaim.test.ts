@@ -3,22 +3,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import * as schema from "../../drizzle/schema";
 import {
+  ANSWER_LINKS_PER_DAY,
   CLAIM_BUSY,
   CLAIM_LINKS_PER_DAY,
   CLAIM_LINK_SUBJECT,
-  claimLinksBefore,
+  claimLinkAllowed,
   claimLinkEmail,
   claimLinkUrl,
   claimLinkUsable,
   claimToken,
   claimTokenId,
+  emailAnswer,
   issueClaimLink,
   linkLeadToUser,
   lockClaimLinks,
   mysqlDateTime,
   retryClaimOnDeadlock,
+  unclaimedLead,
   verifyClaimToken,
 } from "./leadClaim";
+import { memoryDb } from "./testing/memoryDb";
 
 const nonce = "a".repeat(64);
 const now = new Date("2026-12-19T00:00:00.000Z");
@@ -229,6 +233,52 @@ describe("issueClaimLink", () => {
   });
 });
 
+describe("answering a request nobody has claimed", () => {
+  const options = { artistName: "Jo\nBcc: x", expiresLabel: "Saturday" };
+  const row = { ...link(), email: "sam@example.com" };
+  it("says in the email that the artist replied or sent a quote", () => {
+    vi.stubEnv("APP_URL", "https://app.example.test");
+    const reply = claimLinkEmail(row, { ...options, reason: "reply" });
+    expect(reply.subject).toBe("Jo Bcc: x replied to your tattoo request");
+    expect(reply.body).toContain(claimLinkUrl(claimToken(41, nonce)));
+    expect(claimLinkEmail(row, { ...options, reason: "quote" }).subject).toBe(
+      "Jo Bcc: x sent you a quote"
+    );
+  });
+  it("names the reason in the outbox, and never a usable link", async () => {
+    const { db, record } = fakeDb(0);
+    await emailAnswer(db, {
+      leadId: 7,
+      email: "a@b.co",
+      now,
+      reason: "quote",
+    });
+    // the row says what it was for, so the outbox holds it to the right limit
+    expect(record.inserts[0].value.nonce).toMatch(/^q[0-9a-f]{63}$/);
+    expect(JSON.parse(record.inserts[1].value.payloadJson)).toEqual({
+      claimId: 501,
+      reason: "quote",
+    });
+  });
+  it("finds only this artist's request that has an address and no client", async () => {
+    const lead = (over: object) => ({
+      id: 7,
+      conversationId: 101,
+      artistId: "artist",
+      clientId: null,
+      clientEmail: "sam@example.com",
+      ...over,
+    });
+    const found = async (over: object) =>
+      (await unclaimedLead(memoryDb({ leads: [lead(over)] }).db, 101, "artist"))
+        ?.id ?? null;
+    expect(await found({})).toBe(7);
+    expect(await found({ clientId: "user_1" })).toBeNull();
+    expect(await found({ artistId: "other" })).toBeNull();
+    expect(await found({ clientEmail: "" })).toBeNull();
+  });
+});
+
 describe("linkLeadToUser", () => {
   it("moves the lead, its conversation and its consultation to the client", async () => {
     const { db, record } = fakeDb(0);
@@ -245,6 +295,12 @@ describe("linkLeadToUser", () => {
         params: [101],
       },
       { table: schema.consultations, set: { clientId: "user_1" }, params: [9] },
+      // a quote sent before the claim, kept under this request's own record until now
+      {
+        table: schema.sessionPlans,
+        set: { clientId: "user_1" },
+        params: [101, "client_lead_7"],
+      },
     ]);
   });
 
@@ -305,6 +361,7 @@ describe("linkLeadToUser", () => {
       schema.leads,
       schema.conversations,
       schema.consultations,
+      schema.sessionPlans,
       schema.messages,
     ]);
   });
@@ -439,29 +496,105 @@ describe("lockClaimLinks", () => {
   });
 });
 
-describe("claimLinksBefore", () => {
-  it("counts the address's earlier rows from the 24 hours before this row, by id", async () => {
-    let where: unknown;
+describe("claimLinkAllowed", () => {
+  /** Answers a count with the rows' number and a list with the rows, as MySQL does. */
+  const store = (rows: { leadId?: number; nonce: string }[]) => {
+    const wheres: unknown[] = [];
     const db = {
-      select: () => ({
+      select: (fields: object) => ({
         from: () => ({
           where: async (condition: unknown) => {
-            where = condition;
-            return [{ n: "2" }];
+            wheres.push(condition);
+            return "n" in fields
+              ? [{ n: String(rows.length) }]
+              : rows.map(r => ({ createdAt: "2026-12-19 08:00:00", ...r }));
           },
         }),
       }),
     };
-    await expect(
-      claimLinksBefore(db as never, {
-        id: 44,
-        email: "sam@example.com",
-        createdAt: "2026-12-19 09:00:00",
-      })
-    ).resolves.toBe(2);
-    const { sql, params } = new MySqlDialect().sqlToQuery(where as never);
+    return { db: db as never, wheres };
+  };
+  const row = (nonce: string) => ({
+    id: 44,
+    leadId: 7,
+    email: "sam@example.com",
+    createdAt: "2026-12-19 09:00:00",
+    nonce,
+  });
+  const publicRows = [{ nonce: "a1" }, { nonce: "b2" }, { nonce: "c3" }];
+
+  it("counts the address's earlier rows from the 24 hours before this row, by id", async () => {
+    const { db, wheres } = store(publicRows);
+    await expect(claimLinkAllowed(db, row("d4"))).resolves.toBe(false);
+    const { sql, params } = new MySqlDialect().sqlToQuery(wheres[0] as never);
     expect(sql).toContain("`lead_claim_links`.`id` < ?");
     expect(params).toEqual(["sam@example.com", 44, "2026-12-18 09:00:00"]);
+  });
+
+  it("holds answers and public links each to their own limit", async () => {
+    // three public links do not stop a reply, and answers do not use up the public three
+    await expect(
+      claimLinkAllowed(store(publicRows).db, row("r1"))
+    ).resolves.toBe(true);
+    const answers = [1, 2, 3].map(leadId => ({ leadId, nonce: "q1" }));
+    await expect(claimLinkAllowed(store(answers).db, row("d4"))).resolves.toBe(
+      true
+    );
+    // one of each kind per request
+    const own = store([{ leadId: 7, nonce: "r1" }]).db;
+    await expect(claimLinkAllowed(own, row("r2"))).resolves.toBe(false);
+    await expect(claimLinkAllowed(own, row("q2"))).resolves.toBe(true);
+    // and an address never gets more than the answers' own cap, whoever sends them
+    const many = Array.from({ length: ANSWER_LINKS_PER_DAY }, (_, i) => ({
+      leadId: 100 + i,
+      nonce: "r1",
+    }));
+    await expect(claimLinkAllowed(store(many).db, row("r2"))).resolves.toBe(
+      false
+    );
+  });
+});
+
+describe("reminders and lapse notices about a quote", () => {
+  const store = (
+    rows: { leadId: number; nonce: string; createdAt: string }[]
+  ) =>
+    ({
+      select: () => ({ from: () => ({ where: async () => rows }) }),
+    }) as never;
+  const row = (nonce: string) => ({
+    id: 44,
+    leadId: 7,
+    email: "sam@example.com",
+    createdAt: "2026-12-19 20:00:00",
+    nonce,
+  });
+  const other = (leadId: number, nonce: string, createdAt: string) => ({
+    leadId,
+    nonce,
+    createdAt,
+  });
+  it("have their own daily limit, apart from replies and quotes", async () => {
+    const at = "2026-12-19 08:00:00";
+    const answers = [1, 2, 3, 4, 5, 6].map(id => other(id, "q1", at));
+    const notices = [1, 2, 3].map(id => other(id, id % 2 ? "m1" : "l1", at));
+    for (const [rows, nonce, allowed] of [
+      [answers, "m2", true],
+      [answers, "l2", true],
+      [notices, "m2", false],
+      [notices, "l2", false],
+      [notices, "r2", true],
+    ] as const)
+      await expect(
+        claimLinkAllowed(store([...rows]), row(nonce)),
+        nonce
+      ).resolves.toBe(allowed);
+  });
+  it("allow another reminder about one request after 12 hours, not before", async () => {
+    const after = (createdAt: string) =>
+      claimLinkAllowed(store([other(7, "m1", createdAt)]), row("m2"));
+    await expect(after("2026-12-19 08:00:01")).resolves.toBe(false);
+    await expect(after("2026-12-19 08:00:00")).resolves.toBe(true);
   });
 });
 

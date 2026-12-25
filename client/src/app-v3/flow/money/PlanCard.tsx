@@ -14,7 +14,8 @@ import { Icon } from "../icons";
 import { toast, undoPill } from "../Toast";
 import { readableError } from "../useConfirmed";
 import { formatAud, formatAudShort } from "../money";
-import { fmtDate } from "../home/homeData";
+import { useArtistZone } from "../home/useArtistZone";
+import { fmtDate } from "../home/zoneTime";
 import { CROSSOVER_CENTS, PLAN_IDS, planCosts, planLabel } from "./moneyData";
 
 /** What each plan includes, in the words the plan pages use. */
@@ -29,7 +30,6 @@ export const PLAN_FEATURES: Record<PaymentTier, readonly string[]> = {
     "Everything in Free",
     "No Tattoi artist fee on new payments",
     "Choose your deposit percentage",
-    "Offer payment in full",
   ],
   top: [
     "Pro benefits for up to 10 active artists",
@@ -83,6 +83,7 @@ function PlanSwitch({
 }) {
   const practice = usePractice();
   const change = trpc.billing.changeArtistPlan.useMutation();
+  const { zone } = useArtistZone();
   const [error, setError] = useState<string | null>(null);
   const run = async () => {
     setError(null);
@@ -103,7 +104,9 @@ function PlanSwitch({
         toast("Pro renews as before", { tone: "paid" });
         return;
       }
-      const ends = r.endsAt ? fmtDate(new Date(r.endsAt).getTime()) : null;
+      const ends = r.endsAt
+        ? fmtDate(new Date(r.endsAt).getTime(), zone)
+        : null;
       undoPill(
         ends ? `Pro until ${ends}, then Free` : "Free starts after this month",
         () => {
@@ -153,13 +156,14 @@ export function PlanCard({ heading = true }: { heading?: boolean }) {
   );
 }
 
-function renewal(s: Status) {
+function renewal(s: Status, zone: string) {
   return s.renewalDate
-    ? `${s.cancelAtPeriodEnd ? "Access ends" : "Renews"} ${fmtDate(new Date(s.renewalDate).getTime())}`
+    ? `${s.cancelAtPeriodEnd ? "Access ends" : "Renews"} ${fmtDate(new Date(s.renewalDate).getTime(), zone)}`
     : null;
 }
 
 function NativePlanCard({ heading }: { heading: boolean }) {
+  const { zone } = useArtistZone();
   const status = trpc.billing.subscriptionStatus.useQuery();
   const s = status.data as Status | undefined;
   if (status.error)
@@ -198,7 +202,7 @@ function NativePlanCard({ heading }: { heading: boolean }) {
           </>
         )}
       </div>
-      {renewal(s) ? <p className="tf-sub">{renewal(s)}</p> : null}
+      {renewal(s, zone) ? <p className="tf-sub">{renewal(s, zone)}</p> : null}
       <ul className="tf-money-plan-features">
         {PLAN_FEATURES[tier].map(f => (
           <li key={f}>
@@ -213,15 +217,16 @@ function NativePlanCard({ heading }: { heading: boolean }) {
 
 function WebPlanCard({ heading }: { heading: boolean }) {
   const practice = usePractice();
+  const { zone, ready } = useArtistZone();
   const [secret, setSecret] = useState<string | null>(null);
   // while a checkout is open, the webhook that switches the plan may take a while: keep asking
   const status = trpc.billing.subscriptionStatus.useQuery(undefined, {
     refetchInterval: secret ? 5000 : false,
   });
-  const earnings = trpc.payouts.earningsBreakdown.useQuery({
-    period: "30d",
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-  });
+  const earnings = trpc.payouts.earningsBreakdown.useQuery(
+    { period: "30d", timeZone: zone },
+    { enabled: ready }
+  );
   const offer = trpc.billing.artistOffer.useQuery();
   const checkout = trpc.billing.createArtistCheckoutSession.useMutation({
     onSuccess: data => setSecret(data.clientSecret),
@@ -325,7 +330,9 @@ function WebPlanCard({ heading }: { heading: boolean }) {
             ? ", the plan that costs least here."
             : "."}
         </StatusLine>
-        {renewal(s) ? <p className="tf-money-plan-hint">{renewal(s)}</p> : null}
+        {renewal(s, zone) ? (
+          <p className="tf-money-plan-hint">{renewal(s, zone)}</p>
+        ) : null}
         {keepPro}
         {s.stripeSubscriptionId ? (
           <Button disabled={busy} onClick={() => portal.mutate()}>
@@ -405,7 +412,7 @@ function WebPlanCard({ heading }: { heading: boolean }) {
           <p className="tf-money-plan-hint">
             Your {planLabel(current)} renewal is cancelled.
             {s.renewalDate
-              ? ` Free starts ${fmtDate(new Date(s.renewalDate).getTime())}.`
+              ? ` Free starts ${fmtDate(new Date(s.renewalDate).getTime(), zone)}.`
               : ""}
           </p>
           {keepPro}

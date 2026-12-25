@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { CancellationPolicy } from "@shared/cancellationPolicy";
 import { trpc } from "@/lib/trpc";
 import { Button, Chips, StatusLine } from "../controls";
 import { formatAud } from "../money";
@@ -51,6 +52,7 @@ export function PickTime({
   artistAvatar,
   service,
   depositPercent,
+  policy,
   viewer,
   initialStart,
   onRequest,
@@ -64,6 +66,8 @@ export function PickTime({
   service: BookNowService;
   /** The deposit percentage the page shows (feed.getPublicArtistProfile depositPercent). */
   depositPercent: number;
+  /** The artist's cancellation policy, shown before the deposit is paid. */
+  policy?: CancellationPolicy | null;
   viewer: PublicViewer | null;
   /** A time picked before signing in. */
   initialStart?: string | null;
@@ -137,6 +141,7 @@ export function PickTime({
           startsAt: start,
         }}
         depositPercent={depositPercent}
+        policy={policy}
         timeZone={zone}
         onClose={onClose}
         onBusy={on => (busy.current = on)}

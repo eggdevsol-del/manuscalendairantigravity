@@ -4,9 +4,9 @@ import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { Capacitor } from "@capacitor/core";
 import {
-  isSubscribed,
-  requestNotificationPermission,
-  getSubscriptionId,
+  enableNativePush,
+  nativePushState,
+  type NativePushState,
 } from "@/lib/onesignal";
 
 // Helper to convert VAPID key
@@ -41,6 +41,9 @@ export type WebPushStatus =
   | "unsupported"
   | "loading";
 
+/** Stands in for a browser subscription when OneSignal looks after this device (the native app). */
+const NATIVE_SUBSCRIPTION = { endpoint: "onesignal" } as PushSubscription;
+
 export function useWebPush() {
   const practice = usePractice();
   const [status, setStatus] = useState<WebPushStatus>("loading");
@@ -58,47 +61,47 @@ export function useWebPush() {
     staleTime: Infinity,
   });
 
+  const applyNative = useCallback((state: NativePushState) => {
+    setSubscription(state.registered ? NATIVE_SUBSCRIPTION : null);
+    setStatus(current =>
+      !state.available
+        ? "unsupported"
+        : state.permission
+          ? "granted"
+          : current === "denied"
+            ? "denied"
+            : "default"
+    );
+  }, []);
+
   // Check support and current status
   useEffect(() => {
     if (practice) {
       setStatus("default");
       return;
     }
-    const checkStatus = async () => {
-      const platform = Capacitor.getPlatform();
-      // Force native mode if platform is android/ios OR if Capacitor says it is native
-      const isNative =
-        platform === "android" ||
-        platform === "ios" ||
-        Capacitor.isNativePlatform();
-
-      if (isNative) {
-        console.log("[useWebPush] Detected Native Platform:", platform);
-        try {
-          const subscribed = await isSubscribed();
-          const subId = await getSubscriptionId();
-
-          console.log("[useWebPush] Native status check:", {
-            subscribed,
-            subId,
+    if (Capacitor.isNativePlatform()) {
+      let gone = false;
+      const check = () =>
+        void nativePushState()
+          .then(state => {
+            if (!gone) applyNative(state);
+          })
+          .catch(() => {
+            if (!gone) setStatus("default");
           });
-
-          // If we have a subscription ID, it's definitely granted
-          setStatus(subscribed || subId ? "granted" : "default");
-
-          if (subId) {
-            setSubscription({ endpoint: "onesignal", subId } as any);
-          } else {
-            setSubscription(null);
-          }
-        } catch (err) {
-          console.error("[useWebPush] Native status check failed:", err);
-          setStatus("default");
-        }
-        return;
-      }
-
-      console.log("[useWebPush] Running in web mode");
+      // back from the phone's settings: read what was chosen there
+      const onVisible = () => {
+        if (document.visibilityState === "visible") check();
+      };
+      check();
+      document.addEventListener("visibilitychange", onVisible);
+      return () => {
+        gone = true;
+        document.removeEventListener("visibilitychange", onVisible);
+      };
+    }
+    const checkStatus = async () => {
       if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
         setStatus("unsupported");
         return;
@@ -120,7 +123,7 @@ export function useWebPush() {
     };
 
     checkStatus();
-  }, [practice]);
+  }, [practice, applyNative]);
 
   const subscribe = useCallback(async () => {
     if (practice) {
@@ -136,18 +139,20 @@ export function useWebPush() {
     setIsSubscribing(true);
     try {
       if (Capacitor.isNativePlatform()) {
-        const granted = await requestNotificationPermission();
-        if (granted) {
-          const subId = await getSubscriptionId();
-          setStatus("granted");
-          if (subId) {
-            setSubscription({ endpoint: "onesignal", subId } as any);
-          }
-          toast.success("Notifications enabled!");
-        } else {
+        const state = await enableNativePush();
+        applyNative(state);
+        if (!state.available)
+          toast.error("Notifications are not set up in this app yet.");
+        else if (!state.permission) {
           setStatus("denied");
-          toast.error("Permission denied");
-        }
+          toast.error(
+            "Notifications are blocked. Allow them in your phone’s settings."
+          );
+        } else if (state.registered) toast.success("Notifications enabled!");
+        else
+          toast.info(
+            "Notifications are allowed, but this phone is not connected yet. Try again in a minute."
+          );
         return;
       }
 
@@ -195,7 +200,7 @@ export function useWebPush() {
     } finally {
       setIsSubscribing(false);
     }
-  }, [practice, status, publicKeyQuery, subscribeMutation]);
+  }, [practice, status, publicKeyQuery, subscribeMutation, applyNative]);
 
   const sendTestPush = useCallback(
     // The server only ever pushes a test to the caller's own devices.
@@ -235,7 +240,7 @@ export function useWebPush() {
             toast.info("No active subscriptions found on your devices.");
           }
         } else {
-          toast.error("Failed to send test push: " + result.message);
+          toast.error(result.message || "The test could not be sent.");
         }
       } catch (error: any) {
         toast.error("Test push error: " + error.message);

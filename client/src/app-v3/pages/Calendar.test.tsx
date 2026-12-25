@@ -348,10 +348,18 @@ describe("the calendar river", () => {
 
   it("keeps the booking inspector when no Sitting sheet host is on the page", () => {
     m.host = false;
+    // booked in another zone than the artist's saved one: read on the saved one, as the days are
+    m.appointments = m.appointments.map(a => ({
+      ...a,
+      timeZone: "Pacific/Auckland",
+    }));
     render(<Calendar />);
     fireEvent.click(screen.getByRole("button", { name: /Alex Moreno/ }));
     expect(m.openSitting).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog", { name: "Booking" })).toBeTruthy();
+    const start = new Date(m.appointments.find(a => a.id === 1).startTime);
+    expect(screen.getByRole("dialog", { name: "Booking" })).toHaveTextContent(
+      `${String(start.getHours()).padStart(2, "0")}:00–`
+    );
   });
 
   it("opens on the day a link asks for, and opens the linked booking", () => {

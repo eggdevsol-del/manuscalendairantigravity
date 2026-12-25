@@ -8,9 +8,15 @@ import { FlowScreen, TopBar } from "../flow/FlowScreen";
 import { Button, Card, Row, SectionLabel } from "../flow/controls";
 import { Icon } from "../flow/icons";
 import { formatAud } from "../flow/money";
-import { fmtDate, plural } from "../flow/home/homeData";
+import { plural } from "../flow/home/homeData";
+import { useArtistZone } from "../flow/home/useArtistZone";
+import { fmtDate } from "../flow/home/zoneTime";
 import { Amount, PaymentList, PaymentSheet } from "../flow/money/Payments";
-import { readPayments, type PaymentView } from "../flow/money/moneyData";
+import {
+  payoutDay,
+  readPayments,
+  type PaymentView,
+} from "../flow/money/moneyData";
 import "../flow/money/money.css";
 
 const PAGE = 20;
@@ -30,18 +36,22 @@ const PAYOUT_STATE: Record<string, ["paid" | "waiting" | "attention", string]> =
 export default function PayoutHistory() {
   const history = trpc.payouts.payoutHistory.useQuery({ limit: 100 });
   const now = useNow();
+  // days are on the artist's saved clock, as on Money, so the lists wait until it is known
+  const { zone, ready } = useArtistZone();
   const [shown, setShown] = useState(PAGE);
   const [payment, setPayment] = useState<PaymentView | null>(null);
   const data = history.data;
   const failed = history.error || (data && "error" in data ? data.error : null);
   const payments = readPayments(
-    ((data && !("error" in data) ? data.entries : []) ?? []) as never[]
+    ((data && !("error" in data) ? data.entries : []) ?? []) as never[],
+    now,
+    zone
   );
   const payouts = data && !("error" in data) ? data.payouts : [];
   return (
     <FlowScreen name="payout-history" tourTitle="Payment history">
       <TopBar back="/money" title="Payment history" align="left" />
-      {history.isLoading ? (
+      {history.isLoading || !ready ? (
         <p className="tf-sub" role="status">
           Loading your payments
         </p>
@@ -105,7 +115,7 @@ export default function PayoutHistory() {
                       "waiting",
                       payout.status,
                     ];
-                    const arrives = new Date(payout.arrivalDate).getTime();
+                    const arrives = payoutDay(payout.arrivalDate, zone);
                     return (
                       <Row
                         key={payout.id}
@@ -114,7 +124,11 @@ export default function PayoutHistory() {
                             <Icon name="wallet" size={20} />
                           </span>
                         }
-                        title={fmtDate(arrives)}
+                        title={
+                          arrives === null
+                            ? "Bank transfer"
+                            : fmtDate(arrives, zone)
+                        }
                         sub={
                           payout.bankLast4
                             ? `Bank ending ${payout.bankLast4}`
@@ -140,7 +154,12 @@ export default function PayoutHistory() {
           </section>
         </>
       )}
-      <PaymentSheet payment={payment} onClose={() => setPayment(null)} />
+      <PaymentSheet
+        payment={payment}
+        onClose={() => setPayment(null)}
+        payments={payments}
+        onOpenPayment={setPayment}
+      />
     </FlowScreen>
   );
 }

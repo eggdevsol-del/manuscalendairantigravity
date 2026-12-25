@@ -20,6 +20,14 @@ const fakeDb = {
     }),
   }),
 };
+const policy = vi.hoisted(() => ({ row: undefined as any, log: vi.fn() }));
+vi.mock("../services/policyService", () => ({
+  getPolicyByType: async () => policy.row,
+}));
+vi.mock("../services/systemLogService", () => ({
+  sysLogger: { info: policy.log },
+  createLog: async () => {},
+}));
 vi.mock("../db", () => ({ getDb: async () => fakeDb }));
 vi.mock("../services/publicSlug", () => ({ findArtistBySlug: mocks.found }));
 vi.mock("../services/paymentEntitlements", () => ({
@@ -74,6 +82,22 @@ beforeEach(() => {
     { id: "artist", name: "Mia R", avatar: null, city: "Melbourne", bio: "" },
   ];
   mocks.portfolio = [];
+});
+
+describe("the public artist page: the cancellation policy", () => {
+  it("sends the artist's own words, or the standard line, for Book now", async () => {
+    policy.row = undefined;
+    expect((await open()).cancellationPolicy).toEqual({
+      text: "Deposits are non-refundable.",
+      custom: false,
+    });
+    policy.row = { content: "A week's notice, please.", enabled: 1 };
+    expect((await open()).cancellationPolicy).toEqual({
+      text: "A week's notice, please.",
+      custom: true,
+    });
+    policy.row = undefined;
+  });
 });
 
 describe("the public artist page: prices and studio", () => {

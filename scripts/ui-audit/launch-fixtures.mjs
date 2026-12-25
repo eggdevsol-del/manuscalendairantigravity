@@ -190,6 +190,17 @@ function response(name, role) {
     };
   if (name === "sessionPlans.create") return { id: 13 };
   if (name === "projects.summary") return summary;
+  // the lists are always sent, empty or not, as offers.list does
+  if (name === "offers.list")
+    return {
+      enabled: true,
+      role: role === "client" ? "client" : "artist",
+      campaigns: [],
+      offers: [],
+      incoming: [],
+      terms:
+        "Vouchers are non-refundable except where required by applicable law.",
+    };
   if (name === "dashboard.getArtistOverview")
     return {
       stats: { appointmentsToday: 2, pendingRequests: 0, totalRevenue: 600 },

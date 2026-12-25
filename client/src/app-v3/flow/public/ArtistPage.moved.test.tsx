@@ -50,7 +50,11 @@ const artist: PublicArtistProfile = {
   portfolio: [],
 };
 
-function mount(path: string, profile: PublicArtistProfile) {
+function mount(
+  path: string,
+  profile: PublicArtistProfile,
+  onBack?: () => void
+) {
   const location = memoryLocation({ path, record: true });
   render(
     <Router hook={location.hook}>
@@ -58,6 +62,7 @@ function mount(path: string, profile: PublicArtistProfile) {
         artist={profile}
         viewer={null}
         slug={path.split("/").pop()!}
+        onBack={onBack}
       />
     </Router>
   );
@@ -79,6 +84,16 @@ describe("a page opened by an old link name", () => {
       movedTo: "mia-tattoo",
     });
     expect(location.history).toEqual(["/book/mia-tattoo"]);
+    expect(screen.getByRole("heading", { name: "Mia Rossi" })).toBeVisible();
+  });
+
+  it("leaves the address alone when the page is laid over Discover", () => {
+    const location = mount(
+      "/discover",
+      { ...artist, movedTo: "mia-tattoo" },
+      () => {}
+    );
+    expect(location.history).toEqual(["/discover"]);
     expect(screen.getByRole("heading", { name: "Mia Rossi" })).toBeVisible();
   });
 

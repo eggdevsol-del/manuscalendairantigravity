@@ -73,7 +73,11 @@ const sheet = (shown: PaymentView, payments: PaymentView[]) =>
 
 describe("partial refunds per sitting", () => {
   it("shows on the deposit which sitting was refunded, and how much", () => {
-    const payments = readPayments([deposit(), refund()]);
+    const payments = readPayments(
+      [deposit(), refund()],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     sheet(payments.find(p => !p.isRefund)!, payments);
     expect(
       screen.getByRole("button", {
@@ -88,7 +92,11 @@ describe("partial refunds per sitting", () => {
   });
 
   it("shows on the refund that it was only this sitting's share", () => {
-    const payments = readPayments([deposit(), refund()]);
+    const payments = readPayments(
+      [deposit(), refund()],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     sheet(payments.find(p => p.isRefund)!, payments);
     const row = screen.getByRole("button", {
       name: "What it was for: open the sitting, A$60.00 back for this sitting",
@@ -98,10 +106,11 @@ describe("partial refunds per sitting", () => {
   });
 
   it("does not guess a split it was not given", () => {
-    const payments = readPayments([
-      deposit(),
-      refund({ amountCents: -5000, bookingIds: [5, 6] }),
-    ]);
+    const payments = readPayments(
+      [deposit(), refund({ amountCents: -5000, bookingIds: [5, 6] })],
+      Date.now(),
+      "Australia/Brisbane"
+    );
     expect(
       refundedBySitting(payments.find(p => !p.isRefund)!, payments).size
     ).toBe(0);
