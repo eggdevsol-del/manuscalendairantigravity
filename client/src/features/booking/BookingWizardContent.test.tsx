@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   link: vi.fn(),
   checkout: vi.fn(),
   refetch: vi.fn(),
+  calls: [] as { path: string; input: any }[],
 }));
 vi.mock("@/lib/trpc", () => {
   const node = (path: string[]): any =>
@@ -33,9 +34,19 @@ vi.mock("@/lib/trpc", () => {
             refetch: m.refetch,
           });
         if (key === "useMutation")
-          return () => ({ mutate: vi.fn(), mutateAsync: vi.fn() });
+          return () => {
+            const send = (input: unknown) => {
+              m.calls.push({ path: name, input });
+            };
+            return { mutate: send, mutateAsync: async (i: unknown) => send(i) };
+          };
         if (key === "useUtils")
           return () => ({
+            messages: { list: { invalidate: vi.fn() } },
+            appointments: {
+              getByConversation: { invalidate: vi.fn() },
+              getArtistCalendar: { invalidate: vi.fn() },
+            },
             client: {
               funnel: {
                 getClientDepositLink: { mutate: m.link },
@@ -75,7 +86,8 @@ const quote = (over: object = {}) => ({
 const show = (
   over: object = {},
   onAcceptProposal = vi.fn(),
-  isArtist = false
+  isArtist = false,
+  appointment?: object
 ) => {
   render(
     <BookingWizardContent
@@ -84,6 +96,7 @@ const show = (
       isArtist={isArtist}
       artistId="mia"
       selectedProposal={quote(over)}
+      selectedAppointmentRaw={appointment}
       onAcceptProposal={onAcceptProposal}
       onBookingSuccess={vi.fn()}
       onClose={vi.fn()}
@@ -93,6 +106,7 @@ const show = (
 };
 
 beforeEach(() => {
+  m.calls = [];
   m.policy = { text: "A week's notice, please.", custom: true };
   m.policyFailed = false;
   m.summary = undefined;
@@ -166,5 +180,88 @@ describe("an old quote on the older sheet", () => {
     ).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(m.refetch).toHaveBeenCalled();
+  });
+});
+
+describe("the artist's money buttons on the older sheet", () => {
+  const sitting = (over: object = {}) => ({
+    id: 5,
+    status: "confirmed",
+    paymentStatus: "deposit_paid",
+    remainingBalanceCents: 30000,
+    startTime: "2027-01-05T00:00:00Z",
+    endTime: "2027-01-05T02:00:00Z",
+    timeZone: "Australia/Sydney",
+    ...over,
+  });
+
+  it("asks for the open sitting's balance with the request Money uses", () => {
+    show({ status: "confirmed" }, vi.fn(), true, sitting());
+    fireEvent.click(
+      screen.getByRole("button", { name: "Request Final Balance" })
+    );
+    expect(m.calls).toEqual([
+      {
+        path: "dashboard.requestPayment",
+        input: { appointmentId: 5, amountCents: 30000 },
+      },
+    ]);
+  });
+
+  it.each([
+    ["one sitting id", { appointmentId: 5 }],
+    ["a list of sittings", { appointmentIds: [5] }],
+  ])("asks for what an older quote with %s still owes", (_label, ids) => {
+    m.summary = {
+      artistTimeZone: "Australia/Sydney",
+      sessions: [
+        { id: 4, status: "confirmed", remainingCents: 9000 },
+        { id: 5, status: "confirmed", remainingCents: 30000 },
+      ],
+    };
+    show({ status: "confirmed", ...ids }, vi.fn(), true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Request Final Balance" })
+    );
+    expect(m.calls).toEqual([
+      {
+        path: "dashboard.requestPayment",
+        input: { appointmentId: 5, amountCents: 30000 },
+      },
+    ]);
+  });
+
+  it.each(["no-show", "cancelled"])("asks nothing for a %s", status => {
+    show({ status: "confirmed" }, vi.fn(), true, sitting({ status }));
+    expect(
+      screen.queryByRole("button", { name: /Request (Final|Additional)/ })
+    ).toBeNull();
+  });
+
+  it("confirms a bank deposit through the action that records the money", async () => {
+    show(
+      {
+        status: "remittance_uploaded",
+        receiptUrl: "https://x.test/receipt.png",
+        appointmentIds: [5, 6],
+      },
+      vi.fn(),
+      true
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Deposit" }));
+    });
+    expect(m.calls[0]).toEqual({
+      path: "appointments.confirmDeposit",
+      input: {
+        conversationId: 1,
+        messageId: 7,
+        paymentProof: "https://x.test/receipt.png",
+      },
+    });
+    expect(m.calls.map(c => c.path)).toEqual([
+      "appointments.confirmDeposit",
+      "messages.send",
+    ]);
   });
 });

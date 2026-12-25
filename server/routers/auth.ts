@@ -6,6 +6,8 @@ import { authRouter as coreAuthRouter } from "../_core/auth-router";
 import { getSessionCookieOptions } from "../_core/cookies";
 import { protectedProcedure, publicProcedure, router } from "../_core/trpc";
 import * as db from "../db";
+import { KEEP_DATE_OF_BIRTH } from "../../shared/age";
+import { storedDateOfBirth } from "../services/clientAge";
 import { deleteAccount } from "../services/accountDeletion";
 import { exportAccountData } from "../services/dataExport";
 
@@ -40,15 +42,30 @@ export const authRouter = router({
         address: z.string().max(300).optional(),
         city: z.string().max(100).optional(),
         country: z.string().max(100).optional(),
+        /** "" removes it, except from a client who has given one: the 18+ rule rests on it. */
         birthday: z.string().max(20).optional(),
         gender: z
           .enum(["male", "female", "other", "prefer_not_to_say"])
+          // "" removes it
+          .or(z.literal(""))
           .optional(),
         instagramUsername: z.string().max(60).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const user = await db.updateUserProfile(ctx.user.id, input);
+      if (
+        input.birthday?.trim() === "" &&
+        ctx.user.role === "client" &&
+        storedDateOfBirth(ctx.user.birthday)
+      )
+        throw new TRPCError({ code: "BAD_REQUEST", message: KEEP_DATE_OF_BIRTH });
+      const { birthday, gender, ...rest } = input;
+      const user = await db.updateUserProfile(ctx.user.id, {
+        ...rest,
+        // left out means unchanged; empty means remove it
+        ...(birthday === undefined ? {} : { birthday: birthday.trim() || null }),
+        ...(gender === undefined ? {} : { gender: gender || null }),
+      });
       return user ? safeProfile(user) : null;
     }),
   setRole: protectedProcedure

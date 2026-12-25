@@ -97,7 +97,7 @@ export default function Profile() {
             href="/bookings"
           />
           <Row title="Purchases" href="/purchases" />
-          <Row title="Cancellation offers" href="/waitlist" />
+          <Row title="Earlier-time offers" href="/waitlist" />
           <Row
             title="Account & settings"
             href="/settings"

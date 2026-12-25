@@ -77,6 +77,12 @@ function parseWhere(
   };
   const comparison = (): Test => {
     skip();
+    const empty = /^(?:`\w+`\.)?`(\w+)` is null/.exec(sql.slice(at));
+    if (empty) {
+      at += empty[0].length;
+      const key = keys.get(empty[1]) ?? camel(empty[1]);
+      return row => (key in row ? row[key] : row[empty[1]]) == null;
+    }
     const match = COMPARISON.exec(sql.slice(at));
     if (!match) return fail();
     at += match[0].length;

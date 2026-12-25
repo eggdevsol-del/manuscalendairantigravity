@@ -113,6 +113,10 @@ describe("sendTestPush", () => {
     const result = await sendTestPush("u");
     expect(m.app).toHaveBeenCalledTimes(1);
     expect(result.results.filter(r => r.status === "sent")).toHaveLength(2);
+    expect(JSON.stringify(m.app.mock.calls[0])).toContain(
+      "Notifications are working on this device."
+    );
+    expect(JSON.stringify(m.app.mock.calls[0])).not.toMatch(/TOI/);
   });
 });
 

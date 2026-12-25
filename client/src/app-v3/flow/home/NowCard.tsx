@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link } from "wouter";
 import type { PaymentTier } from "@shared/fees";
+import { reachOf, requestedWords } from "@shared/paymentLinkReach";
 import { getAssetUrl } from "@/lib/assets";
 import { trpc } from "@/lib/trpc";
 import { SessionActions } from "../../pages/SessionActions";
@@ -381,7 +382,7 @@ export function NowCard({
           ? "" // said below, as a warning
           : nothingSent(result)
             ? "Sitting finished. Nothing was left to pay"
-            : `${formatAud(v.paysCents)} requested from ${s.first}`,
+            : requestedWords(formatAud(v.paysCents), s.first, reachOf(result)),
     undoneText: "Not finished. Nothing was sent",
     onUndo: () => finishBar.current?.reset(),
     onError: () => finishBar.current?.reset(),
@@ -411,7 +412,7 @@ export function NowCard({
         ? "" // shown on the card instead
         : nothingSent(result)
           ? "Nothing was left to pay"
-          : `${formatAud(v.paysCents)} requested from ${s.first}`,
+          : requestedWords(formatAud(v.paysCents), s.first, reachOf(result)),
     undoneText: "Nothing was sent",
     onUndo: () => requestBar.current?.reset(),
     onError: error => {

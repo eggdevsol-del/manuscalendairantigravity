@@ -9,6 +9,7 @@ import {
   proposeReschedule,
 } from "../services/rescheduleApproval";
 import { markNoShow } from "../services/noShow";
+import { isGuestClientId } from "../services/leadClaim";
 import { offerEligibility, offerRulesSchema } from "../../shared/offerRules";
 import { offersEnabled } from "../services/offerAvailability";
 import {
@@ -31,7 +32,6 @@ import { eventBus } from "../_core/eventBus";
 import * as db from "../db";
 import { localToUTC, getBusinessTimezone } from "../../shared/utils/timezone";
 import { artistTimezone } from "../services/artistTimezone";
-import { notificationOutbox } from "../../drizzle/schema";
 import { getBankDetailLabels } from "../../shared/utils/bankDetails";
 import { eq, sql, and, or, gte, lte, inArray, isNull, not } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
@@ -161,19 +161,65 @@ interface GuardedRow {
   actualStartTime?: string | null;
   startTime: string;
   timeZone?: string | null;
+  depositAmount?: number | null;
+  depositPaid?: number | boolean | null;
+  totalPaidAmountCents?: number | null;
 }
 
 /** Deposits are recorded with their money (Take payment, or confirming a bank transfer), never by
  *  flipping the flag here, which would leave no ledger row and the client's deposit payment open. */
 export const DEPOSIT_FLAG_REFUSAL = "Record the deposit with Take payment.";
 
+/** A sitting waiting for its deposit is confirmed only once that deposit is recorded. Recording a payment
+ *  (Take payment) does not confirm it by itself, so the words ask for both. */
+export const DEPOSIT_FIRST_REFUSAL =
+  "This sitting is waiting for its deposit. Record the deposit, then confirm the sitting.";
+
+/** True while a sitting asks for a deposit that has not been recorded. */
+const depositOwed = (row: GuardedRow) =>
+  Number(row.depositAmount || 0) > 0 &&
+  Number(row.depositPaid ?? 0) !== 1 &&
+  Number(row.totalPaidAmountCents || 0) < Number(row.depositAmount) * 100;
+
+/**
+ * True when the client uploaded a bank-transfer receipt on the quote this sitting belongs to. The
+ * Confirm Deposit button in older apps marks that quote confirmed, then sends status "confirmed" for
+ * each of its sittings through update: that is the artist confirming the money, so it is recorded.
+ */
+async function receiptUploaded(
+  tx: any,
+  row: { id: number; conversationId: number | null; artistId: string }
+): Promise<boolean> {
+  if (!row.conversationId) return false;
+  const quotes: { metadata: string | null }[] = await tx
+    .select({ metadata: schema.messages.metadata })
+    .from(schema.messages)
+    .where(
+      and(
+        eq(schema.messages.conversationId, row.conversationId),
+        eq(schema.messages.senderId, row.artistId),
+        eq(schema.messages.messageType, "appointment_request")
+      )
+    );
+  return quotes.some(quote => {
+    try {
+      const meta = JSON.parse(quote.metadata || "{}");
+      return (
+        !!meta?.receiptUrl &&
+        ["remittance_uploaded", "confirmed"].includes(meta.status) &&
+        Array.isArray(meta.appointmentIds) &&
+        meta.appointmentIds.some((id: unknown) => Number(id) === row.id)
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 /**
  * The refusal for a status the artist sends through update, or null when it may go ahead. Cancelling
- * has its own guarded path (cancelSession); a cancelled sitting is not brought back here.
- *
- * A pending sitting confirmed here is not yet held to its deposit: the bank-transfer confirm in the
- * booking thread still confirms its sittings this way, and refusing it would leave its proposal
- * confirmed with every sitting pending.
+ * has its own guarded path (cancelSession); a cancelled sitting is not brought back here, and one
+ * still owing its deposit is confirmed only by recording the deposit.
  */
 function statusChangeRefusal(
   row: GuardedRow,
@@ -183,6 +229,8 @@ function statusChangeRefusal(
   if (next === "cancelled") return "Use Cancel sitting.";
   if (row.status === "cancelled")
     return "This sitting is cancelled. Book a new sitting instead.";
+  if (next === "confirmed" && row.status === "pending" && depositOwed(row))
+    return DEPOSIT_FIRST_REFUSAL;
   return null;
 }
 
@@ -606,8 +654,7 @@ export const appointmentsRouter = router({
       requireHoursConfirmed(
         artistSettings,
         [{ start: startTimeUTC, end: endTimeUTC }],
-        input.confirmedOutsideHours,
-        timezone
+        input.confirmedOutsideHours
       );
 
       // Check for overlap using UTC times
@@ -812,8 +859,7 @@ export const appointmentsRouter = router({
           requireHoursConfirmed(
             await db.getArtistSettings(appointment.artistId),
             [{ start, end }],
-            confirmedOutsideHours,
-            updates.timeZone || appointment.timeZone
+            confirmedOutsideHours
           );
         if (
           await db.checkAppointmentOverlap(appointment.artistId, start, end, id)
@@ -853,7 +899,22 @@ export const appointmentsRouter = router({
           });
         if (isArtist) {
           const refusal = statusChangeRefusal(locked, updates.status);
-          if (refusal)
+          if (
+            refusal === DEPOSIT_FIRST_REFUSAL &&
+            locked.conversationId &&
+            (await receiptUploaded(tx, locked))
+          ) {
+            await confirmArtistDeposit(tx, {
+              conversationId: locked.conversationId,
+              artistId: ctx.user.id,
+              appointmentId: id,
+            });
+            await settleReportedDeposits(
+              tx,
+              locked.conversationId,
+              ctx.user.id
+            );
+          } else if (refusal)
             throw new TRPCError({ code: "BAD_REQUEST", message: refusal });
         }
         if (arriving !== undefined)
@@ -1056,8 +1117,7 @@ export const appointmentsRouter = router({
         requireHoursConfirmed(
           settings,
           [{ start, end, sessionIndex: current.sessionIndex || undefined }],
-          input.confirmedOutsideHours,
-          timeZone
+          input.confirmedOutsideHours
         );
         let overridden = false;
         if (current.sessionPlanId) {
@@ -1148,20 +1208,17 @@ export const appointmentsRouter = router({
             content: body,
             messageType: "system" as any,
           });
-        await tx.insert(notificationOutbox).values({
-          eventType: "push_message",
-          status: "pending",
-          payloadJson: JSON.stringify({
-            targetUserId: current.clientId,
-            title: "Sitting rescheduled",
-            body,
-            url: `/projects/${current.conversationId}?session=${current.id}`,
-            data: {
-              type: "appointment_rescheduled",
-              appointmentId: current.id,
-              conversationId: current.conversationId,
-            },
-          }),
+        await queuePush(tx, {
+          toUserId: current.clientId,
+          fromUserId: ctx.user.id,
+          title: "Sitting rescheduled",
+          body,
+          url: `/projects/${current.conversationId}?session=${current.id}`,
+          data: {
+            type: "appointment_rescheduled",
+            appointmentId: current.id,
+            conversationId: current.conversationId,
+          },
         });
         return {
           success: true,
@@ -1297,6 +1354,8 @@ export const appointmentsRouter = router({
       z.object({
         conversationId: z.number(),
         paymentProof: z.string().optional(),
+        /** The quote whose deposit this is: only its sittings are confirmed, and it is marked confirmed. */
+        messageId: z.number().int().positive().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -1327,11 +1386,13 @@ export const appointmentsRouter = router({
           conversationId: input.conversationId,
           artistId: ctx.user.id,
           paymentProof: input.paymentProof,
+          ...(input.messageId ? { messageId: input.messageId } : {}),
         });
         return {
           confirmed,
           reports:
-            confirmed.outcome === "not_yours"
+            confirmed.outcome === "not_yours" ||
+            (input.messageId && confirmed.outcome === "nothing_pending")
               ? 0
               : await settleReportedDeposits(
                   tx,
@@ -1345,6 +1406,8 @@ export const appointmentsRouter = router({
           code: "FORBIDDEN",
           message: "Not your appointments",
         });
+      if (confirmed.outcome === "already_confirmed")
+        return { success: true, count: 0 };
       if (confirmed.outcome === "nothing_pending") {
         // a deposit reported on a request that has no dates yet is still marked paid
         if (reports) return { success: true, count: 0 };
@@ -1561,7 +1624,7 @@ export const appointmentsRouter = router({
         throw new TRPCError({
           code: "FORBIDDEN",
           message:
-            "Only the artist can book sittings in this conversation. Accept your artist's proposal or ask them to confirm the dates.",
+            "Only the artist can book sittings in this conversation. Accept your artist's quote or ask them to confirm the dates.",
         });
       }
       if (!conversation.clientId)
@@ -1579,8 +1642,7 @@ export const appointmentsRouter = router({
           start: appt.startTime,
           end: appt.endTime,
         })),
-        input.confirmedOutsideHours,
-        timezone
+        input.confirmedOutsideHours
       );
 
       let createdCount = 0;
@@ -1640,23 +1702,24 @@ export const appointmentsRouter = router({
       }
 
       if (createdCount > 0) {
-        // Publish proposal accepted event for push notification via outbox
+        // tell the client, unless one of the two has blocked the other; the booking shows either way
         const dbInst = await db.getDb();
         if (dbInst) {
           try {
-            await dbInst.insert(notificationOutbox).values({
-              eventType: "proposal.accepted",
-              payloadJson: JSON.stringify({
-                clientId: conversation.clientId,
-                artistId: conversation.artistId,
+            await queuePush(dbInst, {
+              toUserId: conversation.clientId,
+              fromUserId: conversation.artistId,
+              title: "Booking confirmed",
+              body: "Review your booking and required forms in Tattoi.",
+              url: `/chat/${input.conversationId}`,
+              data: {
                 conversationId: input.conversationId,
                 appointmentId: appointmentIds[0],
-              }),
-              status: "pending",
+              },
             });
           } catch (err) {
             console.error(
-              "[Outbox] Failed to insert proposal.accepted event:",
+              "[Outbox] Failed to queue the booking alert:",
               err
             );
           }
@@ -1683,101 +1746,159 @@ export const appointmentsRouter = router({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const message = await db.getMessageById(input.messageId);
-      if (!message) {
+      const found = await db.getMessageById(input.messageId);
+      if (!found) {
         throw new TRPCError({
           code: "NOT_FOUND",
           message: "Message not found",
         });
       }
 
-      await requireConversationAccess(
+      const conversation = await requireConversationAccess(
         await db.getDb(),
-        message.conversationId,
+        found.conversationId,
         ctx.user.id,
         true
       );
 
-      // Parse metadata
-      let metadata: any = {};
-      try {
-        metadata = message.metadata ? JSON.parse(message.metadata) : {};
-      } catch (e) {}
-      if (!metadata || typeof metadata !== "object") metadata = {};
-
-      // Only the artist's own proposal can be revoked, never a client's message.
-      if (
-        message.senderId !== ctx.user.id ||
-        (message.messageType !== "appointment_request" &&
-          metadata.type !== "project_proposal")
-      ) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This message is not a proposal you sent.",
-        });
-      }
-
-      const singleApptId = metadata.appointmentId || metadata.id;
-      const appointmentIds: unknown[] = Array.isArray(metadata.appointmentIds)
-        ? metadata.appointmentIds
-        : singleApptId
-          ? [singleApptId]
-          : [];
-
-      let cancelledCount = 0;
-      if (appointmentIds.length > 0) {
-        for (const rawId of appointmentIds) {
-          // Older messages may hold ids as strings.
-          const appId = Number(rawId);
-          // Message metadata is not trusted: only the caller's own sittings in this conversation are cancelled.
-          const appointment =
-            Number.isInteger(appId) && appId > 0
-              ? await db.getAppointment(appId)
-              : null;
-          if (
-            !appointment ||
-            appointment.artistId !== ctx.user.id ||
-            appointment.conversationId !== message.conversationId
-          )
-            continue;
-
-          // Cancel the appointment
-          await db.updateAppointment(
-            appId,
-            { status: "cancelled" },
-            ctx.user.id
-          );
-
-          // Log special action
-          await db.logAppointmentAction({
-            appointmentId: appId,
-            action: "proposal_revoked",
-            performedBy: ctx.user.id,
-            newValue: JSON.stringify({ messageId: input.messageId }),
+      // One withdrawal at a time, judged on the locked quote and saved whole, so the client is told once.
+      return priceTransaction(async tx => {
+        await tx
+          .select({ id: schema.users.id })
+          .from(schema.users)
+          .where(eq(schema.users.id, ctx.user.id))
+          .for("update");
+        const [message] = await tx
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.id, input.messageId))
+          .for("update");
+        if (!message)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Message not found",
           });
-          cancelledCount++;
+
+        // Parse metadata
+        let metadata: any = {};
+        try {
+          metadata = message.metadata ? JSON.parse(message.metadata) : {};
+        } catch (e) {}
+        if (!metadata || typeof metadata !== "object") metadata = {};
+
+        // Only the artist's own proposal can be revoked, never a client's message.
+        if (
+          message.senderId !== ctx.user.id ||
+          (message.messageType !== "appointment_request" &&
+            metadata.type !== "project_proposal")
+        ) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "This message is not a quote you sent.",
+          });
         }
-      } else {
-        console.warn(
-          `[deleteProposal] No appointmentId found for message ${input.messageId}, revoking without appointment update.`
+
+        // withdrawn already: nothing to do again, and nobody to tell again
+        if (metadata.status === "revoked")
+          return { success: true, cancelledCount: 0 };
+        const statusBefore = metadata.status;
+
+        const singleApptId = metadata.appointmentId || metadata.id;
+        const appointmentIds: unknown[] = Array.isArray(metadata.appointmentIds)
+          ? metadata.appointmentIds
+          : singleApptId
+            ? [singleApptId]
+            : [];
+
+        let cancelledCount = 0;
+        let paid = false;
+        if (appointmentIds.length > 0) {
+          for (const rawId of appointmentIds) {
+            // Older messages may hold ids as strings.
+            const appId = Number(rawId);
+            // Message metadata is not trusted: only the caller's own sittings in this conversation are cancelled.
+            const appointment =
+              Number.isInteger(appId) && appId > 0
+                ? await db.getAppointment(appId)
+                : null;
+            if (
+              !appointment ||
+              appointment.artistId !== ctx.user.id ||
+              appointment.conversationId !== message.conversationId
+            )
+              continue;
+
+            paid ||=
+              !!appointment.depositPaid ||
+              (appointment.totalPaidAmountCents || 0) > 0;
+
+            // Cancel the appointment
+            await db.updateAppointment(
+              appId,
+              { status: "cancelled" },
+              ctx.user.id
+            );
+
+            // Log special action
+            await db.logAppointmentAction({
+              appointmentId: appId,
+              action: "proposal_revoked",
+              performedBy: ctx.user.id,
+              newValue: JSON.stringify({ messageId: input.messageId }),
+            });
+            cancelledCount++;
+          }
+        } else {
+          console.warn(
+            `[deleteProposal] No appointmentId found for message ${input.messageId}, revoking without appointment update.`
+          );
+        }
+
+        // Mark message as deleted/hidden
+        metadata.status = "revoked";
+        metadata.isDeleted = true;
+        metadata.deletedAt = new Date().toISOString();
+        await db.updateMessageMetadata(
+          input.messageId,
+          JSON.stringify(metadata)
         );
-      }
 
-      // Mark message as deleted/hidden
-      metadata.status = "revoked";
-      metadata.isDeleted = true;
-      metadata.deletedAt = new Date().toISOString();
-      await db.updateMessageMetadata(input.messageId, JSON.stringify(metadata));
+        await db.createMessage({
+          conversationId: message.conversationId,
+          senderId: ctx.user.id,
+          content: "Quote withdrawn",
+          messageType: "system",
+        });
 
-      // Optional: Insert system message
-      await db.createMessage({
-        conversationId: message.conversationId,
-        senderId: ctx.user.id,
-        content: "Proposal was revoked by the artist.",
-        messageType: "system",
+        // One alert to the client, unless they had declined it themselves. Nobody signs in to the
+        // record an unclaimed request is kept under.
+        if (
+          statusBefore !== "declined" &&
+          conversation.clientId &&
+          !isGuestClientId(conversation.clientId)
+        ) {
+          const service =
+            typeof metadata.serviceName === "string"
+              ? metadata.serviceName.trim()
+              : "";
+          const unpaid = !paid && (!statusBefore || statusBefore === "pending");
+          await queuePush(tx, {
+            toUserId: conversation.clientId,
+            fromUserId: ctx.user.id,
+            title: "Quote withdrawn",
+            body: `${ctx.user.name?.trim() || "Your artist"} took back their quote${service ? ` for ${service}` : ""}.${unpaid ? " Nothing was charged." : ""}`,
+            url: `/chat/${message.conversationId}`,
+            data: {
+              type: "quote_withdrawn",
+              messageId: input.messageId,
+              conversationId: message.conversationId,
+              tag: `quote_withdrawn:messageId-${input.messageId}`,
+            },
+          });
+        }
+
+        return { success: true, cancelledCount };
       });
-
-      return { success: true, cancelledCount };
     }),
 
   getProposalForAppointment: protectedProcedure
@@ -2275,7 +2396,7 @@ export const appointmentsRouter = router({
               rescheduled: rescheduled.has(a.id),
               startsAt: timestamp(a.startTime),
               endsAt: timestamp(a.endTime),
-              timeZone: a.timeZone || "Australia/Brisbane",
+              timeZone: a.timeZone || getBusinessTimezone(setting?.timeZone),
               durationMinutes: Math.round(
                 (+new Date(timestamp(a.endTime)) -
                   +new Date(timestamp(a.startTime))) /

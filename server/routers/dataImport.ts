@@ -5,6 +5,7 @@ import { requireArtist } from "../services/access";
 import { processImport } from "../services/dataImport";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { PAYMENT_TIERS } from "../../shared/fees";
+import { standardDepositAllowed } from "../../shared/depositRange";
 import * as db from "../db";
 const counts = (rows: Awaited<ReturnType<typeof processImport>>) => ({
   success: rows.filter(r => r.status === "imported").length,
@@ -27,7 +28,14 @@ export const dataImportRouter = router({
       const result = counts(await processImport(ctx.user.id, input, true));
       // Optionally make the import's deposit the standard for new bookings. Plans with a fixed
       // deposit keep theirs; the import itself still used the chosen percentage.
-      let defaultDeposit: { saved: boolean; percent: number } | undefined;
+      let defaultDeposit:
+        | {
+            saved: boolean;
+            percent: number;
+            /** Why it was not saved: the plan fixes the deposit, or it is outside the standard range. */
+            reason?: "plan" | "range";
+          }
+        | undefined;
       if (
         input.mode === "appointments" &&
         input.saveDefaultDeposit &&
@@ -35,7 +43,13 @@ export const dataImportRouter = router({
       ) {
         const settings = await db.getArtistSettings(ctx.user.id);
         const tier = PAYMENT_TIERS[await effectivePaymentTier(settings)];
-        if (tier.depositCustomisable && input.depositPercent >= 5) {
+        if (
+          tier.depositCustomisable &&
+          standardDepositAllowed(
+            input.depositPercent,
+            settings?.depositPercentage
+          )
+        ) {
           await db.upsertArtistSettings({
             userId: ctx.user.id,
             depositPercentage: input.depositPercent,
@@ -47,6 +61,7 @@ export const dataImportRouter = router({
             percent: tier.depositCustomisable
               ? (settings?.depositPercentage ?? tier.defaultDepositPercent)
               : tier.defaultDepositPercent,
+            reason: tier.depositCustomisable ? "range" : "plan",
           };
       }
       return { ...result, defaultDeposit };

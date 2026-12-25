@@ -5,7 +5,6 @@ import {
   ProposalStage,
   SplitBar,
   StageRing,
-  Voucher,
 } from "./DetailStages";
 import { sittingNextStep } from "./SessionStage";
 
@@ -78,22 +77,6 @@ describe("detail stages", () => {
     expect(stage.textContent).toContain("4 Nov");
     expect(stage.textContent).toContain("Deposit $1,500");
     expect(stage.querySelectorAll(".iosm-sprog li")[1].className).toBe("todo");
-  });
-
-  it("shows a voucher with its terms", () => {
-    render(
-      <Voucher
-        label="20% off: until 4 Dec"
-        from="P Mason"
-        value="20% off"
-        title="Winter offer"
-        valid="Until 4 Dec"
-        foot="Preview of what clients receive"
-      />
-    );
-    const voucher = screen.getByRole("img", { name: "20% off: until 4 Dec" });
-    expect(voucher.textContent).toContain("Winter offer");
-    expect(voucher.textContent).toContain("Preview of what clients receive");
   });
 });
 

@@ -100,13 +100,12 @@ function Fixture() {
         <Content />
       </HalfSheet>
     );
-  if (kind === "sheet" || kind === "side")
+  if (kind === "sheet")
     return (
       <SheetShell
         isOpen
         onClose={close}
         title={title}
-        side={kind === "side" ? "right" : "bottom"}
       >
         <Content />
       </SheetShell>

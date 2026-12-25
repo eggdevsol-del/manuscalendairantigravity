@@ -243,6 +243,23 @@ describe("Now card, in the chair", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("names the ways the client was really told", async () => {
+    m.result = {
+      success: true,
+      requestId: 3,
+      reached: { conversation: true, email: false, alert: false },
+    };
+    mount(inChair(), at(11, 30));
+    slide(/Slide to finish/);
+    await act(async () => {
+      vi.advanceTimersByTime(UNDO_MS + 50);
+    });
+    await settle();
+    expect(pill()).toBe(
+      "A$620.40 requested from Hana in your conversation"
+    );
+  });
+
   it("does not claim a request the server did not send", async () => {
     m.result = { success: true, requestId: null };
     mount(inChair(), at(11, 30));

@@ -16,6 +16,7 @@ vi.mock("@/lib/trpc", () => ({
 vi.mock("../design/primitives", () => ({
   Panel: ({ children }: any) => <div>{children}</div>,
   Feedback: () => null,
+  Problem: () => null,
   Action: ({ children, ...props }: any) => (
     <button {...props}>{children}</button>
   ),

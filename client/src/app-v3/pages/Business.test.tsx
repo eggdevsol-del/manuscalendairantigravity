@@ -71,3 +71,13 @@ it("asks for no earnings until that clock is known", () => {
   expect(screen.queryByText("Net earnings")).toBeNull();
   expect(screen.getByRole("status")).toBeTruthy();
 });
+
+it("opens offers and vouchers from a row of its own", () => {
+  m.settings = { data: { timeZone: "Australia/Sydney" }, isLoading: false };
+  mount();
+  expect(
+    screen
+      .getByRole("link", { name: /^Offers and vouchers/ })
+      .getAttribute("href")
+  ).toBe("/offers");
+});

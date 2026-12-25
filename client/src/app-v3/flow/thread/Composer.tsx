@@ -117,8 +117,8 @@ export function Composer({
               {blockedByMe ? `You blocked ${name}` : MESSAGING_BLOCKED}
             </p>
             <p className="tf-sub">
-              Existing bookings and payments are kept. New booking proposals and
-              replies can’t be sent while messaging is off.
+              Existing bookings and payments are kept. New quotes and replies
+              can’t be sent while messaging is off.
             </p>
           </div>
           {blockedByMe && onUnblock ? (

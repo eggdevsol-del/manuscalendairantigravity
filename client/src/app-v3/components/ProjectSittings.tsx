@@ -4,6 +4,7 @@ import {
   statusLabel,
 } from "@/features/workspace/bookingPresentation";
 import { useState, useEffect, type ReactNode } from "react";
+import { getBusinessTimezone } from "@shared/utils/timezone";
 import {
   nextProjectSitting,
   type ProjectSitting,
@@ -35,10 +36,13 @@ export function ProjectSittings<T extends ProjectSitting>({
 /** One disclosure owns the sitting controls and secondary project actions. */
 export function ProjectDisclosure<T extends ProjectSitting>({
   sittings,
+  artistZone,
   reveal = false,
   children,
 }: {
   sittings: T[];
+  /** The artist's zone, for a sitting that carries none of its own. */
+  artistZone: string;
   reveal?: boolean;
   children: ReactNode;
 }) {
@@ -62,7 +66,10 @@ export function ProjectDisclosure<T extends ProjectSitting>({
               <span>
                 {s.id === next?.id ? "Next: " : ""}
                 {s.startsAt
-                  ? bookingDate(s.startsAt, s.timeZone || undefined)
+                  ? bookingDate(
+                      s.startsAt,
+                      getBusinessTimezone(s.timeZone || artistZone)
+                    )
                   : "Date to be arranged"}
               </span>
               {s.rescheduled && (

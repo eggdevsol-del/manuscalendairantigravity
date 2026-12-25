@@ -53,6 +53,7 @@ vi.mock("../services/rescheduledSittings", () => ({
 import { lapsedRequestOf, projectsRouter } from "./projects";
 import type { TrpcContext } from "../_core/context";
 import * as schema from "../../drizzle/schema";
+import { depositLedgerMetadata } from "../services/proposalConfirmation";
 describe("project history authorization", () => {
   it("denies an unrelated account before reading payments or forms", async () => {
     const caller = projectsRouter.createCaller({
@@ -221,5 +222,183 @@ describe("payment link tracking in the summary", () => {
     expect(
       read.mock.calls.some(([fields]) => fields && "seenAt" in fields)
     ).toBe(false);
+  });
+});
+
+describe("fees in the summary", () => {
+  const as = (id: string) =>
+    projectsRouter.createCaller({
+      user: { id, role: id === "artist" ? "artist" : "client" },
+      req: {},
+      res: {},
+    } as TrpcContext);
+  const sitting = (id: number, over = {}) => ({
+    id,
+    timeZone: "Australia/Melbourne",
+    startsAt: "2026-12-20 00:00:00",
+    endsAt: "2026-12-20 04:00:00",
+    status: "confirmed",
+    expected: 30000,
+    paid: 20000,
+    remaining: 10000,
+    paymentStatus: "deposit_paid",
+    depositAmount: 100,
+    ...over,
+  });
+  const entry = (over: object) => ({
+    bookingId: 5,
+    stripePaymentId: null,
+    type: "deposit",
+    transactionType: "deposit",
+    amountCents: 10000,
+    platformFeeCents: 0,
+    artistFeeCents: 0,
+    method: "cash",
+    metadata: null,
+    createdAt: "2026-12-18 01:00:00",
+    ...over,
+  });
+  const mount = (ledger: object[]) => {
+    tables.rows = new Map<unknown, any[]>([
+      [
+        schema.appointments,
+        [
+          sitting(5),
+          sitting(6, { depositPaymentId: "pi_two" }),
+          sitting(7, { depositPaymentId: "pi_two", depositAmount: 50 }),
+        ],
+      ],
+      [schema.paymentLedger, ledger],
+    ]);
+  };
+  const ledger = [
+    entry({ id: 1 }),
+    entry({
+      id: 2,
+      type: "balance",
+      platformFeeCents: 500,
+      artistFeeCents: 200,
+      method: "card",
+      stripePaymentId: "pi_one",
+    }),
+    // one card deposit for sittings 6 and 7, then sitting 7's part refunded
+    entry({
+      id: 3,
+      bookingId: null,
+      stripePaymentId: "pi_two",
+      amountCents: 15000,
+      platformFeeCents: 510,
+      artistFeeCents: 301,
+      method: "card",
+    }),
+    entry({
+      id: 4,
+      type: "refund",
+      bookingId: null,
+      stripePaymentId: "pi_two",
+      amountCents: -5000,
+      platformFeeCents: -170,
+      artistFeeCents: -100,
+      method: "card",
+      metadata: JSON.stringify({
+        allocations: [{ appointmentId: 7, cents: 5000 }],
+      }),
+    }),
+  ];
+
+  it("gives the artist the plan fee each sitting's payments really carried", async () => {
+    mount(ledger);
+    const { sessions } = await as("artist").summary({ conversationId: 1 });
+    expect((sessions as any[]).map(s => s.planFeeCents)).toEqual([200, 201, 0]);
+  });
+
+  /** A card deposit on an older quote or a deposit link, as the webhook writes it. */
+  const linkDeposit = (over: object = {}, settlement: object = {}) =>
+    entry({
+      id: 20,
+      bookingId: null,
+      stripePaymentId: "pi_link",
+      amountCents: 20000,
+      platformFeeCents: 680,
+      artistFeeCents: 400,
+      method: "card",
+      metadata: depositLedgerMetadata(8, {
+        action: "confirm",
+        basis: "checkout",
+        reason: null,
+        appointmentIds: [5],
+        conversationId: 1,
+        messageId: 9,
+        paidCents: 20000,
+        dueCents: 20000,
+        ...settlement,
+      } as any),
+      ...over,
+    });
+  const planFees = async (rows: object[]) => {
+    mount(rows);
+    const summary = await as("artist").summary({ conversationId: 1 });
+    return (summary.sessions as any[]).map(s => s.planFeeCents);
+  };
+
+  it("counts the fee on a deposit paid through an older quote or a deposit link", async () => {
+    expect(await planFees([linkDeposit()])).toEqual([400, 0, 0]);
+    // split by their deposits, A$100 and A$50
+    expect(
+      await planFees([linkDeposit({}, { appointmentIds: [6, 7] })])
+    ).toEqual([0, 267, 133]);
+  });
+
+  it("takes off the fee a refund of that deposit gave back", async () => {
+    const refund = entry({
+      id: 21,
+      type: "refund",
+      bookingId: null,
+      stripePaymentId: "pi_link",
+      amountCents: -10000,
+      artistFeeCents: -200,
+      method: "card",
+      metadata: JSON.stringify({
+        chargeId: "ch_1",
+        cumulativeBaseRefundCents: 10000,
+        allocations: [],
+      }),
+    });
+    expect(await planFees([linkDeposit(), refund])).toEqual([200, 0, 0]);
+  });
+
+  it("leaves out a deposit that paid for no sitting", async () => {
+    expect(
+      await planFees([
+        linkDeposit({}, { action: "review", reason: "amount_mismatch" }),
+      ])
+    ).toEqual([0, 0, 0]);
+    expect(
+      await planFees([
+        linkDeposit({
+          metadata: JSON.stringify({ unfulfilled: true, sessionPlanId: 4 }),
+        }),
+      ])
+    ).toEqual([0, 0, 0]);
+  });
+
+  it("gives no figure when a fee cannot be placed, so the screen estimates it", async () => {
+    expect(await planFees([linkDeposit({ metadata: null })])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("never shows the client the artist's fee, and gives them their booking fee", async () => {
+    mount(ledger);
+    const summary = await as("client").summary({ conversationId: 1 });
+    expect(JSON.stringify(summary)).not.toMatch(
+      /artistFeeCents|planFeeCents|allocations/
+    );
+    expect(summary.history[1]).toMatchObject({
+      amountCents: 10000,
+      platformFeeCents: 500,
+    });
   });
 });

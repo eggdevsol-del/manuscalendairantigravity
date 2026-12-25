@@ -5,9 +5,15 @@ const mocks = vi.hoisted(() => ({
   consultation: undefined as any,
   conversation: undefined as any,
   update: vi.fn(async (id: number, updates: any) => ({ id, ...updates })),
+  people: vi.fn(),
+  quoted: vi.fn(async () => new Set<number>()),
+  list: [] as any[],
   create: vi.fn(async (input: any) => ({ ...input, id: 9, conversationId: 7 })),
 }));
 vi.mock("../db", () => ({
+  getConsultationsForUser: async () => mocks.list,
+  getConsultationPeople: mocks.people,
+  getQuotedSince: mocks.quoted,
   getConsultation: async () => mocks.consultation,
   getConversationById: async () => mocks.conversation,
   updateConsultation: mocks.update,
@@ -178,5 +184,69 @@ describe("consultations.create", () => {
         code: "BAD_REQUEST",
       });
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("consultations.list", () => {
+  it("reads everyone on the list in one lookup", async () => {
+    mocks.list = [
+      { id: 1, artistId: "artist", clientId: "mia" },
+      { id: 2, artistId: "artist", clientId: "sam" },
+      { id: 3, artistId: "artist", clientId: null },
+    ];
+    mocks.people.mockResolvedValue(
+      new Map(
+        ["artist", "mia", "sam"].map(id => [id, { id, name: id.toUpperCase() }])
+      )
+    );
+    const rows = await as("artist", "artist").list({ status: "pending" });
+    expect(mocks.people).toHaveBeenCalledTimes(1);
+    expect(rows.map(r => [r.artist?.name, r.client?.name ?? null])).toEqual([
+      ["ARTIST", "MIA"],
+      ["ARTIST", "SAM"],
+      ["ARTIST", null],
+    ]);
+  });
+
+  it("never sends the artist's city, says which were quoted, and keeps the client's city", async () => {
+    mocks.list = [
+      { id: 1, artistId: "artist", clientId: "mia" },
+      { id: 2, artistId: "artist", clientId: "mia" },
+    ];
+    mocks.people.mockResolvedValue(
+      new Map([
+        ["artist", { id: "artist", city: "Hobart" }],
+        ["mia", { id: "mia", city: "Perth" }],
+      ])
+    );
+    mocks.quoted.mockResolvedValueOnce(new Set([2]));
+    const rows = await as("mia").list({});
+    expect(
+      rows.map(r => [r.artist?.city, r.client?.city, r.quotedSince])
+    ).toEqual([
+      [null, "Perth", false],
+      [null, "Perth", true],
+    ]);
+  });
+});
+
+describe("what a refusal calls it", () => {
+  it("is a request, never a consultation", async () => {
+    const refusal = (run: Promise<unknown>) =>
+      run.then(
+        () => "",
+        (error: Error) => error.message
+      );
+    mocks.conversation = { id: 4, artistId: "artist", clientId: "someone" };
+    const said = [
+      await refusal(as("stranger").update({ id: 1, viewed: 1 })),
+      await refusal(as("artist").update({ id: 1, conversationId: 4 })),
+    ];
+    mocks.consultation = undefined;
+    said.push(await refusal(as("artist").update({ id: 1, viewed: 1 })));
+    for (const words of said) {
+      expect(words).toMatch(/request/i);
+      expect(words).not.toMatch(/consultation/i);
+    }
   });
 });

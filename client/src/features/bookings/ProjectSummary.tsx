@@ -384,7 +384,7 @@ export default function ProjectSummary() {
                           {h.type} · {h.method || "Payment"}
                         </strong>
                         <p className="text-sm text-muted-foreground">
-                          {h.createdAt && bookingDate(h.createdAt)}
+                          {h.createdAt && bookingDate(h.createdAt, data.artistTimeZone)}
                         </p>
                       </div>
                       <strong>{money(h.amountCents)}</strong>

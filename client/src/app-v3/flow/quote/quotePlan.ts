@@ -14,6 +14,11 @@ import {
 } from "@shared/fees";
 import { outsideHoursKey } from "@shared/businessHours";
 import { quoteOffer, type OfferRules } from "@shared/offerRules";
+import {
+  plainWords,
+  requestSize,
+  requestedServiceOf,
+} from "@shared/requestDetails";
 import { proposalMoney, type ProposalMoney } from "../money";
 import {
   addDays,
@@ -93,39 +98,69 @@ export function readQuoteServices(raw: unknown): QuoteService[] {
   });
 }
 
+/** What a request says that points to a service. The names are the lead's own (funnel.getLead). */
+export interface QuoteRequest {
+  estimatedSize?: string | null;
+  placement?: string | null;
+  projectType?: string | null;
+  /** The client's words, which end with the service they chose, if any (requestedServiceOf). */
+  projectDescription?: string | null;
+}
+
 /**
- * The service a request most likely wants, from the size and placement the client chose on the
- * booking form. Only a starting point the artist can change: services carry no size of their own.
+ * The service a request most likely wants: the one the client chose by name, else the closest to the
+ * size (and, on older requests, the sleeve named in the placement). Only a starting point the artist
+ * can change: services carry no size of their own.
  */
 export function serviceForRequest(
   services: readonly QuoteService[],
-  request: {
-    estimatedSize?: string | null;
-    placement?: string | null;
-    projectType?: string | null;
-  }
+  request: QuoteRequest
 ): QuoteService | null {
   if (!services.length) return null;
-  const words = (value: unknown) =>
-    String(value ?? "")
-      .toLowerCase()
-      .replace(/[-_]+/g, " ");
-  const where = `${words(request.placement)} ${words(request.projectType)}`;
-  const size = words(request.estimatedSize).trim();
-  const named = (pattern: RegExp) => services.find(s => pattern.test(s.name));
+  const asked = plainWords(requestedServiceOf(request.projectDescription));
+  const chosen = asked && services.find(s => plainWords(s.name) === asked);
+  if (chosen) return chosen;
+
+  const size = requestSize(request.estimatedSize);
+  const where = `${plainWords(request.placement)} ${plainWords(request.projectType)}`;
+  const named = (test: (name: string) => boolean) =>
+    services.find(s => test(plainWords(s.name)));
+  const total = (s: QuoteService) => s.minutes * s.sittings;
+  const several = services.filter(s => s.sittings > 1);
   const single = services.filter(s => s.sittings === 1);
+  const shortest = [...single].sort((a, b) => a.minutes - b.minutes)[0];
+  const longest = [...single].sort((a, b) => b.minutes - a.minutes)[0];
+  const sleeve =
+    size === "Full sleeve" || size === "Half sleeve"
+      ? size
+      : /full sleeve/.test(where)
+        ? "Full sleeve"
+        : /half sleeve/.test(where)
+          ? "Half sleeve"
+          : null;
   let found: QuoteService | undefined;
-  if (/full sleeve/.test(where)) found = named(/full\s*sleeve/i);
-  else if (/half sleeve/.test(where)) found = named(/half\s*sleeve/i);
-  if (!found && size === "extra large")
+  if (sleeve) {
+    const [own, other] =
+      sleeve === "Full sleeve"
+        ? [/full sleeve/, /half sleeve/]
+        : [/half sleeve/, /full sleeve/];
     found =
-      services.find(s => s.sittings > 1) ??
-      [...single].sort((a, b) => b.minutes - a.minutes)[0];
-  if (!found && size === "large") found = single.find(s => s.minutes >= 240);
-  if (!found && /^(tiny|small|medium)$/.test(size))
-    found =
-      single.find(s => s.minutes >= 120 && s.minutes < 240) ??
-      [...single].sort((a, b) => a.minutes - b.minutes)[0];
+      named(name => own.test(name)) ??
+      named(name => /\bsleeve\b/.test(name) && !other.test(name));
+    // no sleeve of that kind on the list: a full one starts from the most work, a half from the least
+    // that still takes several sittings
+    if (!found && (size === sleeve || !size)) {
+      const byWork = [...several].sort((a, b) => total(b) - total(a));
+      found =
+        (sleeve === "Full sleeve" ? byWork[0] : byWork[byWork.length - 1]) ??
+        longest;
+    }
+  }
+  if (!found && size === "Extra large") found = several[0] ?? longest;
+  if (!found && size === "Large")
+    found = single.find(s => s.minutes >= 240) ?? longest;
+  if (!found && (size === "Tiny" || size === "Small" || size === "Medium"))
+    found = single.find(s => s.minutes >= 120 && s.minutes < 240) ?? shortest;
   return found ?? services[0];
 }
 
@@ -564,7 +599,7 @@ export const leadAwaitsQuote = (status: unknown) =>
 /**
  * Did sessionPlans.create refuse because a sitting is taken? The server names what holds the time: a
  * booking ("This time is already booked."), a held move request, another client's quote or an offer to
- * the waitlist. Its other CONFLICT (an offer that already has a proposal) is not about time.
+ * the waitlist. Its other CONFLICT (an offer that already has a quote) is not about time.
  */
 export function refusedAsTaken(error: unknown): boolean {
   const message =

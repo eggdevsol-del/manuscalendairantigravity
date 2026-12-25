@@ -21,7 +21,7 @@ export default function ClientShell() {
         <Switch>
           <Route path="/purchases" component={Purchases} />
           <Route path="/">
-            <Redirect to="/home" />
+            <Redirect to="/home" replace />
           </Route>
           <Route path="/home" component={ClientLockHome} />
           <Route path="/discover" component={ClientHome} />

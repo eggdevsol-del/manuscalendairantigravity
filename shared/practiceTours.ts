@@ -37,9 +37,9 @@ const openTools = action(
   "^Conversation tools$",
   "Open the tools to book Alex in or create a promotion."
 );
-/** A suggested free time in the Quote sheet: "Tomorrow9:00 am" or "Mon 21 Dec9:00 am". */
+/** A suggested free time: "Tomorrow9:00 am" in the Quote sheet, "Mon 21 Dec, 9:00 am" when moving. */
 const FREE_TIME =
-  "^(Today|Tomorrow|(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \\d{1,2} [a-z]{3})\\d{1,2}:\\d{2} [ap]m$";
+  "^(Today|Tomorrow|(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \\d{1,2} [a-z]{3}),? ?\\d{1,2}:\\d{2} [ap]m$";
 const wizard = (project = false): PracticeTourStep[] => [
   openTools,
   action(
@@ -140,9 +140,9 @@ const promo = (fill = false, voucher = false): PracticeTourStep[] =>
   fill
     ? [
         action(
-          "Open promotions",
-          "Create a promotion|^Promotions$",
-          "Open the Promotions manager from Today."
+          "Open your offers",
+          "^Offers and vouchers",
+          "On Business, tap Offers and vouchers."
         ),
         action(
           "Create a promotion",
@@ -177,7 +177,7 @@ const promo = (fill = false, voucher = false): PracticeTourStep[] =>
           "offers.issue"
         ),
         review(
-          "Open Alex’s consultation",
+          "Open Alex’s conversation",
           "Conversation tools|Alex",
           "Return to the message thread to continue the offer booking.",
           "/chat/1"
@@ -229,7 +229,7 @@ export const PRACTICE_TOURS: Record<
       action(
         "Open Alex’s conversation",
         "^Alex Taylor",
-        "Alex has sent a booking enquiry. Open the conversation to discuss the design."
+        "Alex has sent a booking request. Open the conversation to discuss the design."
       ),
       action(
         "Write your reply",
@@ -237,7 +237,7 @@ export const PRACTICE_TOURS: Record<
         "Type a reply using the message composer."
       ),
       action(
-        "Reply to the booking enquiry",
+        "Reply to the booking request",
         "^Send message$",
         "Type a reply in the message composer asking about placement, size and style, then send it.",
         "messages.send"
@@ -320,7 +320,7 @@ export const PRACTICE_TOURS: Record<
       ),
       action(
         "Choose a new free time",
-        "^\\d{1,2}:\\d{2} [ap]m$",
+        FREE_TIME,
         "Tap one of the free times. Other day opens your calendar, and Type a time lets you pick a time outside your hours."
       ),
       action(
@@ -353,7 +353,7 @@ export const PRACTICE_TOURS: Record<
       action(
         "Send the change for approval",
         "^Slide to (move|send)",
-        "Slide to move. Because the new day is outside the promotion, the sheet then shows the new price. Turn on Keep the promotion to move it now at the promotion price, or slide again to send Alex the new price to approve.",
+        "Slide to move. Because the new day is outside the promotion, the sheet then shows the new price. Leave Keep the promotion off and slide again to send Alex the new price to approve.",
         "appointments.reschedule"
       ),
       simulate(
@@ -369,21 +369,22 @@ export const PRACTICE_TOURS: Record<
     ],
   },
   promotion: { route: "/chat/1", steps: promo() },
-  "calendar-fill": { route: "/today", steps: promo(true) },
+  "calendar-fill": { route: "/business", steps: promo(true) },
   voucher: { route: "/chat/1", steps: promo(false, true) },
   today: {
-    route: "/today",
+    route: "/dashboard",
     steps: [
       review(
-        "Your populated artist day",
-        "Needs attention",
-        "Review attention tasks, booked work and upcoming sittings."
+        "Your day on Home",
+        "Needs you",
+        "See what needs you, booked work and upcoming sittings."
       ),
       action(
-        "Act on a follow-up",
-        "Follow up",
-        "Open the task in the message thread."
+        "Open your messages",
+        "^Messages",
+        "Tap Messages on Home to see who is waiting for a reply."
       ),
+      action("Act on a follow-up", "^Alex Taylor", "Open Alex’s conversation."),
       action(
         "Send the follow-up",
         "^Send message$",
@@ -392,9 +393,9 @@ export const PRACTICE_TOURS: Record<
       ),
       review(
         "Review your week",
-        "Next 7 days|Next seven|Booked work",
-        "Check upcoming work and remaining balances.",
-        "/today"
+        "^Calendar|8 weeks ahead",
+        "Check upcoming work on your calendar and what is booked ahead.",
+        "/dashboard"
       ),
     ],
   },
@@ -428,26 +429,25 @@ export const PRACTICE_TOURS: Record<
     route: "/work-hours",
     steps: [
       review(
-        "Review working availability",
-        "Monday|Mon|Availability",
-        "Edit working-day, time and break controls."
+        "Review your working week",
+        "^Monday",
+        "Each day shows when you open, close and take breaks. Everything here saves as you touch it, so there is no save button."
       ),
       action(
-        "Save working hours",
-        "^Save hours$|^Save availability$|^Save schedule$",
-        "Persist the schedule using the save action.",
+        "Change what a day is for",
+        "^Saturday, ",
+        "Tap the word under Saturday to change it. The new hours are saved straight away.",
         "artistSettings.upsert"
       ),
-      action("Open services", "^Services$", "Use the services tab."),
       action(
         "Add a service",
-        "^Add service$",
-        "Open the normal editor and enter the service details."
+        "^Add a service$",
+        "Under Services, tap Add a service."
       ),
       action(
         "Save the service",
-        "^Save service$",
-        "The service becomes available in the booking wizard.",
+        "^Add service$",
+        "Give it a name, a length and a price, then tap Add service. You can choose it in your next quote.",
         "artistSettings.upsert"
       ),
     ],
@@ -469,7 +469,7 @@ export const PRACTICE_TOURS: Record<
       action(
         "Send the offer",
         "^Send offer$",
-        "The successful offer action saves the waitlist proposal.",
+        "The successful offer action saves the offered time on the waitlist.",
         "waitlist.offer"
       ),
     ],
@@ -498,11 +498,16 @@ export const PRACTICE_TOURS: Record<
         "forms",
         "The client signature becomes visible in the project record."
       ),
+      {
+        title: "Open Alex’s card",
+        target: "^Alex Taylor",
+        body: "Signed forms are kept with each client. Tap Alex to open their card.",
+        route: "/clients",
+      },
       review(
         "Review signed forms",
-        "Consent & medical forms|Client information",
-        "Open Alex’s client record and Forms tab.",
-        "/clients"
+        "^Forms",
+        "Open Forms on the card to see what Alex has signed."
       ),
     ],
   },
@@ -616,8 +621,8 @@ export const PRACTICE_TOURS: Record<
       ),
       action(
         "Choose a product",
-        "Cartridge|Ink|Product",
-        "Open the product and choose an option."
+        "^Cartridge needles",
+        "Tap Cartridge needles to open them and choose an option."
       ),
       action(
         "Add to your tray",
@@ -677,7 +682,7 @@ export const PRACTICE_TOURS: Record<
         "Create the studio",
         "^Create studio$",
         "Create your studio to organise your team and shared workspace.",
-        "studios.create"
+        "studios.createStudio"
       ),
       review(
         "Review team actions",
@@ -691,12 +696,12 @@ export const PRACTICE_TOURS: Record<
     steps: [
       action(
         "Open your account settings",
-        "Account|Profile",
-        "Use the settings navigation."
+        "Practice Artist.*@",
+        "On the More settings card, tap your name."
       ),
       review(
         "Edit account details",
-        "Name|Phone|City",
+        "^Full name",
         "Update your name, contact details and location."
       ),
       action(

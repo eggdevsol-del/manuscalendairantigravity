@@ -25,7 +25,22 @@ const sentence = (value: unknown) => {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
 };
 
-export function useInboxRequests() {
+/** The most new leads read at once: a full page may not be all of them. */
+const LEADS_LIMIT = 50;
+
+export function useInboxRequests({
+  enabled = true,
+  refetchInterval = 10000,
+  includeSeen = false,
+}: {
+  enabled?: boolean;
+  refetchInterval?: number;
+  /**
+   * Keep a signed-in client's request the artist has looked at but not answered: replying or quoting
+   * is what answers it. Left out, only unseen ones are listed.
+   */
+  includeSeen?: boolean;
+} = {}) {
   const { user } = useAuth();
   const isArtist = user?.role === "artist" || user?.role === "admin";
 
@@ -36,10 +51,10 @@ export function useInboxRequests() {
     error: leadsError,
     refetch: refetchLeads,
   } = trpc.funnel.getLeads.useQuery(
-    { status: "new", limit: 50, offset: 0 },
+    { status: "new", limit: LEADS_LIMIT, offset: 0 },
     {
-      enabled: !!user && isArtist,
-      refetchInterval: 10000,
+      enabled: !!user && isArtist && enabled,
+      refetchInterval,
     }
   );
 
@@ -52,8 +67,8 @@ export function useInboxRequests() {
   } = trpc.consultations.list.useQuery(
     { status: "pending" },
     {
-      enabled: !!user && isArtist,
-      refetchInterval: 10000,
+      enabled: !!user && isArtist && enabled,
+      refetchInterval,
     }
   );
 
@@ -71,7 +86,7 @@ export function useInboxRequests() {
           id: l.id,
           leadId: l.id,
           name: l.clientName || "Unknown Client",
-          subject: sentence(l.projectType) || "New consultation",
+          subject: sentence(l.projectType) || "New request",
           description: l.projectDescription || null,
           date: l.createdAt || null,
           data: l,
@@ -82,15 +97,32 @@ export function useInboxRequests() {
     // Add consultations (deduplicated)
     if (consultationsData) {
       consultationsData.forEach((consult: any) => {
-        // SSOT: Only show unviewed consultations in the "New Requests" list
-        // Viewed consultations will appear in the main conversation list
-        if (consult.viewed) return;
+        // A viewed one also has its place in the conversation list. One saved with a lead is waiting only
+        // while its lead is, and the lead is listed for it.
+        // One quoted since it was sent is answered, even if it was never marked so.
+        if (
+          consult.viewed &&
+          (!includeSeen || consult.leadId || consult.quotedSince)
+        )
+          return;
+
+        // The public form saves a lead and its consultation together, and the lead says whether the
+        // request is still new: one already quoted or archived does not come back as its consultation.
+        const leadsRead = leadsData?.leads;
+        if (
+          consult.leadId &&
+          (leadsRead ? leadsRead.length < LEADS_LIMIT : leadsLoading)
+        ) {
+          if (!leadsRead?.some(lead => (lead as any).id === consult.leadId))
+            return;
+        }
 
         // Check if any lead already in items points to this consultation
         const isDuplicate = items.some(
           item =>
             item.type === "lead" &&
-            (item.data as any).consultationId === consult.id
+            ((item.data as any).consultationId === consult.id ||
+              (!!consult.leadId && item.id === consult.leadId))
         );
 
         if (!isDuplicate) {
@@ -99,7 +131,7 @@ export function useInboxRequests() {
             id: consult.id,
             leadId: consult.leadId || null,
             name: consult.client?.name || "Unknown Client",
-            subject: consult.subject || "Consultation Request",
+            subject: consult.subject || "New request",
             description: consult.description || null,
             date: consult.createdAt || null,
             data: consult,
@@ -114,7 +146,7 @@ export function useInboxRequests() {
       const dateB = b.date ? new Date(b.date).getTime() : 0;
       return dateB - dateA;
     });
-  }, [leadsData, consultationsData, isArtist]);
+  }, [leadsData, leadsLoading, consultationsData, isArtist, includeSeen]);
 
   const refetch = useCallback(async () => {
     if (isArtist) await Promise.all([refetchLeads(), refetchConsultations()]);
@@ -126,6 +158,11 @@ export function useInboxRequests() {
       isLoading: leadsLoading || consultationsLoading,
       isArtist,
       error: isArtist ? leadsError || consultationsError : null,
+      /** One of the two lists has never loaded, so a request may be missing. */
+      missing:
+        isArtist &&
+        ((!!leadsError && !leadsData) ||
+          (!!consultationsError && !consultationsData)),
       refetch,
     }),
     [
@@ -135,6 +172,8 @@ export function useInboxRequests() {
       isArtist,
       leadsError,
       consultationsError,
+      leadsData,
+      consultationsData,
       refetch,
     ]
   );

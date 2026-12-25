@@ -9,6 +9,9 @@ import { savedKeys } from "../design/calendarDays";
 import { useSavedDays } from "../data/useSavedDays";
 import { QuoteSheetHost, openQuote } from "../flow/quote";
 import { formatAud } from "../flow/money";
+import { useArtistZone } from "../flow/home/useArtistZone";
+import { whenLabel } from "../flow/scheduling";
+import { instant } from "@/features/workspace/bookingPresentation";
 import {
   Action,
   Avatar,
@@ -19,6 +22,50 @@ import {
   Section,
   Status,
 } from "../design/primitives";
+/** A quote of the conversation, as sessionPlans.getByConversation gives it, newest first. */
+interface SentQuote {
+  status: string;
+  expiresAt?: string | null;
+  /** 'booknow' when the client picked a time themselves: not a quote the artist sent. */
+  source?: string | null;
+}
+
+const ENDED_WORDS: Record<string, string> = {
+  lapsed:
+    "Your quote ran out before the deposit was paid, so its dates are free again.",
+  declined: "Your client declined your quote.",
+  withdrawn: "You withdrew your quote.",
+  accepted: "Your client accepted your quote.",
+  refunded: "Your client accepted your quote, and it has since been refunded.",
+};
+
+/**
+ * What a quote already sent does with its dates, read from the quote itself: the hold setting may have
+ * changed since it went. With none waiting, the newest says how it ended. Until the quotes are read,
+ * only that one was sent.
+ */
+export function sentQuoteWords(
+  quotes: readonly SentQuote[] | undefined,
+  zone: string,
+  now: number
+): string {
+  if (!quotes) return "A quote is with your client.";
+  const sent = quotes.filter(q => q.source !== "booknow");
+  const quote = sent.find(q => q.status === "pending");
+  if (!quote)
+    return ENDED_WORDS[sent[0]?.status ?? ""] ?? "You have sent them a quote.";
+  const until = quote.expiresAt ? +instant(quote.expiresAt) : null;
+  if (until === null)
+    return "A quote is with your client. It holds no dates: they stay free until the deposit is paid.";
+  return until > now
+    ? `A quote is with your client. Its dates are held until ${whenLabel(until, zone, now)}.`
+    : "A quote is with your client. The time it held its dates for has passed.";
+}
+
+/** "proposal_sent" reads as "quote sent": the stored names are older than the words. */
+const statusWords = (status: string) =>
+  status.replace("proposal", "quote").replaceAll("_", " ");
+
 export default function Lead() {
   const [, params] = useRoute("/lead/:id");
   const [, go] = useLocation();
@@ -53,6 +100,13 @@ export default function Lead() {
     { conversationId: lead?.conversationId ?? 0 },
     { enabled: !!lead?.conversationId && !lead.clientId, retry: false }
   );
+  // a quote already sent says itself whether it holds its dates, and until when
+  const quoted = lead?.status === "proposal_sent" && !!lead.conversationId;
+  const quotes = trpc.sessionPlans.getByConversation.useQuery(
+    { conversationId: lead?.conversationId ?? 0 },
+    { enabled: quoted }
+  );
+  const artistZone = useArtistZone({ enabled: quoted });
   /** They said they paid by bank or in cash, and the artist has not confirmed it. */
   const reported =
     lead?.status === "deposit_pending" &&
@@ -88,7 +142,7 @@ export default function Lead() {
             <Row
               title={lead.clientName}
               icon={<Avatar name={lead.clientName} />}
-              trailing={<Status>{lead.status.replaceAll("_", " ")}</Status>}
+              trailing={<Status>{statusWords(lead.status)}</Status>}
             />
             <Panel>
               <h2>{lead.projectType || "Their idea"}</h2>
@@ -174,7 +228,12 @@ export default function Lead() {
                 <>
                   <p>
                     {lead.status === "proposal_sent"
-                      ? "A quote is with your client. It holds no dates: they stay free until the deposit is paid."
+                      ? sentQuoteWords(
+                          // no time is said on a clock that is not known yet
+                          artistZone.ready ? quotes.data : undefined,
+                          artistZone.zone,
+                          Date.now()
+                        )
                       : "Send a quote with dates from your free time, or talk the idea through first."}
                   </p>
                   <Action
@@ -263,7 +322,7 @@ export default function Lead() {
       >
         <div className="v3-stack">
           <p>
-            The request leaves the new-enquiry list. Existing conversations and
+            The request leaves your new requests. Existing conversations and
             bookings remain available.
           </p>
           {update.error && <p role="alert">{update.error.message}</p>}

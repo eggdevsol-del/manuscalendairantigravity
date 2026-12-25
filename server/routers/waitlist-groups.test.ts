@@ -662,7 +662,7 @@ describe("offers whose time to answer has passed", () => {
       expiresAt: null,
     });
     expect(lines().map(l => l.content)).toEqual([
-      "The offer for Thu 10 Sep, 10:00 am has closed. You are still on the waitlist.",
+      "The offer for Thu 10 Sep, 10:00 am has closed. You are still on the earlier-time list.",
     ]);
     expect(pushes()).toEqual([]);
     // a second run, or a second server, does nothing more

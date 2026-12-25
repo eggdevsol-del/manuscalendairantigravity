@@ -154,18 +154,22 @@ describe("servicesEdit: the server's checks", () => {
 });
 
 describe("booking a service now", () => {
-  it("needs the price shown, one sitting and openings on, in that order", () => {
-    expect(bookNowBlock({}, true)).toBe("price");
-    expect(bookNowBlock({ showPrice: "true" }, true)).toBe("price");
-    expect(bookNowBlock({ showPrice: true, sittings: 2 }, true)).toBe(
+  it("needs card payments, the price shown, one sitting and openings on, in that order", () => {
+    expect(bookNowBlock({}, false, false)).toBe("payments");
+    expect(bookNowBlock({ showPrice: true }, true, false)).toBe("payments");
+    expect(bookNowBlock({}, true, true)).toBe("price");
+    expect(bookNowBlock({ showPrice: "true" }, true, true)).toBe("price");
+    expect(bookNowBlock({ showPrice: true, sittings: 2 }, true, true)).toBe(
       "sittings"
     );
-    expect(bookNowBlock({ showPrice: true, sittings: 3 }, false)).toBe(
+    expect(bookNowBlock({ showPrice: true, sittings: 3 }, false, true)).toBe(
       "sittings"
     );
-    expect(bookNowBlock({ showPrice: true }, false)).toBe("openings");
-    expect(bookNowBlock({ showPrice: true }, true)).toBeNull();
-    expect(bookNowBlock({ showPrice: true, sittings: 1 }, true)).toBeNull();
+    expect(bookNowBlock({ showPrice: true }, false, true)).toBe("openings");
+    expect(bookNowBlock({ showPrice: true }, true, true)).toBeNull();
+    expect(
+      bookNowBlock({ showPrice: true, sittings: 1 }, true, true)
+    ).toBeNull();
   });
 
   it("says what clients get, or what is missing first", () => {
@@ -177,5 +181,7 @@ describe("booking a service now", () => {
       "Show the price on your page first."
     );
     expect(bookNowWords(true, "openings")).toMatch(/^Off for clients/);
+    expect(bookNowWords(false, "payments")).toMatch(/^Set up Bank and payouts/);
+    expect(bookNowWords(true, "payments")).toMatch(/^Hidden from clients/);
   });
 });

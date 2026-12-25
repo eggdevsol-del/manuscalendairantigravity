@@ -8,6 +8,13 @@ import {
 vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: () => ({ user: null }) }));
 import { TermsOfService } from "./Legal";
 
+describe("the date on the Terms", () => {
+  it("is the day the wording last changed", () => {
+    render(<TermsOfService />);
+    expect(screen.getByText("Last updated 26 December 2026")).toBeVisible();
+  });
+});
+
 describe("the Terms on cancellations", () => {
   it("say what the pay screens say", () => {
     render(<TermsOfService />);

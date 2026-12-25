@@ -452,3 +452,18 @@ describe("conversations.getClients", () => {
     });
   });
 });
+
+describe("conversations.pinConsultation", () => {
+  it("tells anyone but the artist only the artist can pin a request", async () => {
+    mocks.byId.mockResolvedValue({ id: 9, artistId: "kai", clientId: "mia" });
+    await expect(
+      caller("client", "mia").pinConsultation({
+        conversationId: 9,
+        consultationId: 6,
+      })
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: "Only the artist can pin a request.",
+    });
+  });
+});

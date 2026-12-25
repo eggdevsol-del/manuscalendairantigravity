@@ -39,6 +39,26 @@ export function serviceBooksNow(row: unknown): boolean {
   );
 }
 
+/**
+ * Whether the artist can take card payments, as last confirmed with Stripe (the saved flag is kept by
+ * the account webhook and the every-minute check). It decides only what is shown: Book now is hidden
+ * without it, and booking asks Stripe itself (sessionPlans createBookNowPlan).
+ */
+export function cardPaymentsReady(
+  settings:
+    | {
+        stripeConnectAccountId?: string | null;
+        stripeConnectOnboardingComplete?: number | boolean | null;
+      }
+    | null
+    | undefined
+): boolean {
+  return (
+    !!settings?.stripeConnectAccountId &&
+    Number(settings.stripeConnectOnboardingComplete) === 1
+  );
+}
+
 const DURATION_MIN = 15;
 const DURATION_MAX = 1440;
 const SITTINGS_MIN = 1;

@@ -1,7 +1,10 @@
 import { useCallback, useMemo, useState } from "react";
+import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { getAssetUrl } from "@/lib/assets";
+import { useInboxRequests } from "@/features/chat/hooks/useInboxRequests";
+import { requestRow } from "@/features/chat/requestRow";
 import { messagePreview } from "../data/messagePresentation";
 import { useNow } from "../design/LockParts";
 import {
@@ -96,6 +99,7 @@ const loadOf = (q: {
  */
 export default function LockHome() {
   const { user } = useAuth();
+  const [, go] = useLocation();
   const now = useNow();
   // Asked for in UTC days with a day to spare each side, so it covers the artist's days in any zone and
   // the calendar need not wait for the settings that name it.
@@ -122,10 +126,11 @@ export default function LockHome() {
           row => row?.timeZone
         )?.timeZone
   );
-  const leads = trpc.funnel.getLeads.useQuery(
-    { status: "new", limit: 20, offset: 0 },
-    { refetchInterval: 30000 }
-  );
+  // every request still waiting for an answer: the public form's and signed-in clients', each once
+  const inbox = useInboxRequests({
+    refetchInterval: 30000,
+    includeSeen: true,
+  });
   const conversations = trpc.conversations.list.useQuery(undefined, {
     refetchInterval: 30000,
   });
@@ -296,7 +301,7 @@ export default function LockHome() {
 
   // ── Requests ─────────────────────────────────────────────
   const requests = requestCards(
-    (leads.data?.leads ?? []) as Record<string, any>[],
+    inbox.requestItems.map(requestRow),
     now,
     artistZone
   );
@@ -485,7 +490,10 @@ export default function LockHome() {
           <SectionLabel trail={`${requests.length} new`}>Requests</SectionLabel>
           <div className="tf-hscroll tf-home-cards" role="list">
             {requests.map(r => (
-              <div role="listitem" key={r.id}>
+              <div
+                role="listitem"
+                key={r.consultationId ? `consultation-${r.id}` : `lead-${r.id}`}
+              >
                 <Postcard
                   src={r.photo ? getAssetUrl(r.photo) : null}
                   hue={hueOf(r.name)}
@@ -494,19 +502,35 @@ export default function LockHome() {
                   sub={r.sub}
                   tag="New"
                   tagRight={r.ago || undefined}
-                  onClick={() => openQuote({ leadId: r.id })}
+                  onClick={() => {
+                    // a signed-in client's request, its photos and Quote are in their conversation
+                    if (!r.consultationId) openQuote({ leadId: r.id });
+                    else if (r.conversationId)
+                      go(
+                        `/chat/${r.conversationId}?consultationId=${r.consultationId}`
+                      );
+                    else go("/conversations");
+                  }}
                   label={r.label}
                 />
               </div>
             ))}
           </div>
+          {inbox.missing ? (
+            <div className="tf-home-trouble" role="alert">
+              <p className="tf-home-line">Some requests did not load.</p>
+              <Button small onClick={() => void inbox.refetch()}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
         </section>
-      ) : leads.error && !leads.data ? (
+      ) : inbox.missing ? (
         <section className="tf-home-section" aria-label="Requests">
           <SectionLabel>Requests</SectionLabel>
           <div className="tf-home-trouble" role="alert">
             <p className="tf-home-line">Requests did not load.</p>
-            <Button small onClick={() => void leads.refetch()}>
+            <Button small onClick={() => void inbox.refetch()}>
               Try again
             </Button>
           </div>

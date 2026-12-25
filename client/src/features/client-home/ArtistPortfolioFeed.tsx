@@ -5,12 +5,13 @@
  * Cards start from the tapped image. Supports swipe-right to exit.
  */
 import "../feed/feed.css";
-import React, { useCallback, useRef, useEffect } from "react";
+import React, { useCallback, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { FeedCard, type FeedCardData } from "../feed/FeedCard";
 import { useLocation } from "wouter";
-import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { Button } from "@/app-v3/flow";
+import { DiscoverState } from "./DiscoverState";
 
 interface ArtistPortfolioFeedProps {
   artistId: string;
@@ -89,35 +90,21 @@ export default function ArtistPortfolioFeed({
       : allCards;
 
   if (isLoading) {
-    return (
-      <div
-        style={{ display: "flex", justifyContent: "center", padding: "60px 0" }}
-      >
-        <Loader2 className="animate-spin text-muted-foreground" size={32} />
-      </div>
-    );
+    return <DiscoverState loading="Loading their work…" />;
   }
 
-  if (isError || reorderedCards.length === 0)
+  // work already on screen stays there when a later refresh fails
+  if (reorderedCards.length === 0)
     return (
-      <div className="discover-feed-empty" role={isError ? "alert" : "status"}>
-        <p>
-          {isError
-            ? "Could not load this artist’s work."
-            : "This artist has no published work yet."}
-        </p>
-        {isError && (
-          <button
-            className="v3-action v3-action-primary"
-            onClick={() => refetch()}
-          >
-            Try again
-          </button>
-        )}
-        <button className="v3-action" onClick={onExit}>
+      <DiscoverState
+        failed={isError ? "Couldn’t load this artist’s work" : undefined}
+        title={isError ? undefined : "No published work yet"}
+        onRetry={isError ? () => void refetch() : undefined}
+      >
+        <Button small onClick={onExit}>
           Back to Discover
-        </button>
-      </div>
+        </Button>
+      </DiscoverState>
     );
 
   return (

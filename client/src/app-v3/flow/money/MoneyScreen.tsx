@@ -418,7 +418,7 @@ export function MoneyScreen() {
             start: v.start,
             earnedCents: v.earnedCents,
             bookedCents: v.bookedCents,
-            spoken: weekSpoken(v),
+            spoken: weekSpoken(v, known),
           };
         })}
         value={week}
@@ -598,7 +598,7 @@ export function MoneyScreen() {
         <SectionLabel
           trail={
             known
-              ? `${planLabel(tier)}, ${feeRate ? `${feeRate * 100}% plan fee` : "no plan fee"}`
+              ? `${planLabel(tier)}, ${feeRate ? `${feeRate * 100}% artist fee` : "no artist fee"}`
               : null
           }
         >
@@ -724,7 +724,7 @@ function WeekSection({
               ) : fee > 0 ? (
                 <p className="tf-money-note">
                   {formatAud(w.earnedCents)} to you after {formatAud(fee)} in
-                  plan fees
+                  artist fees
                 </p>
               ) : null}
             </>
@@ -752,7 +752,9 @@ function WeekSection({
             {showAll(w.coming.length)}
             {known ? (
               <p className="tf-money-note">
-                {formatAud(w.bookedCents)} to you {planFeeWords(tier)}
+                {w.bookedCents
+                  ? `${formatAud(w.bookedCents)} to you ${planFeeWords(tier)}`
+                  : "A$0 still to come"}
               </p>
             ) : null}
           </>

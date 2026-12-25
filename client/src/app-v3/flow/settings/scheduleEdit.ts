@@ -52,8 +52,20 @@ export function toClock(minutes: number): string {
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 }
 
-/** "9:30 am", "12:00 pm". */
+/** A close typed as a time of day: midnight ("00:00" in a time field) is the end of the day, 1440. */
+export function closeMinutes(value: string): number | null {
+  const at = toMinutes(value);
+  return at === 0 ? 1440 : at;
+}
+
+/** Minutes as a time field holds them: the end of the day is its midnight, "00:00". */
+export function fieldClock(minutes: number | null): string {
+  return minutes === null ? "" : toClock(minutes % 1440);
+}
+
+/** "9:30 am", "12:00 pm"; the end of the day is "midnight". */
 export function clockWords(minutes: number): string {
+  if (minutes === 1440) return "midnight";
   const h = Math.floor(minutes / 60) % 24,
     m = minutes % 60;
   const hour = h % 12 === 0 ? 12 : h % 12;

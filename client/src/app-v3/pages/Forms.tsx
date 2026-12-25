@@ -12,23 +12,27 @@ import {
   Tabs,
 } from "../design/primitives";
 import { LiveStage, StageNumber } from "../design/live";
+import { useArtistZone } from "../flow/home/useArtistZone";
 export default function Forms() {
   const [tab, setTab] = useState<"Procedure log" | "Medical" | "Consent">(
     "Procedure log"
   );
+  // a record's date is on the artist's clock, and waits until that clock is known
+  const { zone, ready } = useArtistZone();
   const templates = trpc.forms.getTemplates.useQuery();
   const logs = trpc.forms.getProcedureLogs.useQuery(undefined, {
     enabled: tab === "Procedure log",
   });
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
+  const records = ready ? logs.data : undefined;
   const filtered =
-    logs.data?.filter(log =>
+    records?.filter(log =>
       `${log.clientName} ${log.artistLicenceNumber} ${log.date}`
         .toLowerCase()
         .includes(search.toLowerCase())
     ) || [];
-  const record = logs.data?.find(log => log.id === selected);
+  const record = records?.find(log => log.id === selected);
   return (
     <Screen
       title="Forms & procedure records"
@@ -55,40 +59,41 @@ export default function Forms() {
             placeholder="Client, date or licence"
           />
           <Feedback
-            loading={logs.isLoading}
+            loading={logs.isLoading || !ready}
             error={logs.error}
             onRetry={() => logs.refetch()}
           />
           {record ? (
             <LiveStage
               className="iosm-detail-stage"
-              label={`${record.clientName}, ${bookingDate(record.date)}: ${money(record.amountPaid)} paid`}
+              label={`${record.clientName}, ${bookingDate(record.date, zone)}: ${money(record.amountPaid)} paid`}
             >
               <StageNumber
-                over={`${record.clientName} · ${bookingDate(record.date)}`}
+                over={`${record.clientName} · ${bookingDate(record.date, zone)}`}
                 value={money(record.amountPaid)}
                 under={`${record.paymentMethod ? record.paymentMethod[0].toUpperCase() + record.paymentMethod.slice(1) : "Paid"} · licence ${record.artistLicenceNumber || "not recorded"}`}
               />
             </LiveStage>
           ) : (
-            !!logs.data?.length && (
+            !!records?.length && (
               <LiveStage
                 className="iosm-detail-stage"
-                label={`${logs.data.length} procedure records`}
+                label={`${records.length} procedure records`}
               >
                 <StageNumber
                   over="Procedure records"
-                  value={logs.data.length}
+                  value={records.length}
                   under={`Latest ${bookingDate(
-                    logs.data.reduce((a, b) =>
+                    records.reduce((a, b) =>
                       +new Date(b.date) > +new Date(a.date) ? b : a
-                    ).date
+                    ).date,
+                    zone
                   )}`}
                 />
               </LiveStage>
             )
           )}
-          {!logs.isLoading && !logs.error && !filtered.length && (
+          {ready && !logs.isLoading && !logs.error && !filtered.length && (
             <Panel>
               <p>No matching procedure records.</p>
             </Panel>
@@ -106,7 +111,7 @@ export default function Forms() {
                 <dl className="v3-facts">
                   <div>
                     <dt>Procedure date</dt>
-                    <dd>{bookingDate(record.date)}</dd>
+                    <dd>{bookingDate(record.date, zone)}</dd>
                   </div>
                   <div>
                     <dt>Artist licence</dt>
@@ -126,8 +131,7 @@ export default function Forms() {
                   </div>
                 </dl>
                 <p className="v3-muted">
-                  Signed consent and medical forms are available in the client’s
-                  booking workspace.
+                  Signed consent and medical forms are in the client’s booking.
                 </p>
               </Panel>
             </Section>
@@ -136,7 +140,7 @@ export default function Forms() {
               <Row
                 key={log.id}
                 title={log.clientName}
-                detail={bookingDate(log.date)}
+                detail={bookingDate(log.date, zone)}
                 trailing={<strong>{money(log.amountPaid)}</strong>}
                 onClick={() => setSelected(log.id)}
               />

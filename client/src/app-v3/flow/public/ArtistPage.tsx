@@ -396,7 +396,8 @@ export function ArtistPage({
   const requestArtist: RequestArtist = {
     id: artist.id,
     displayName: artist.displayName,
-    slug: handle,
+    // with no link name of theirs, a draft is kept under the artist, never shared with another's
+    slug: handle || artist.id,
     bookingEnabled: open,
     services: artist.services,
   };

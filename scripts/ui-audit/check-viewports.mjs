@@ -60,7 +60,6 @@ for (const [device, width, height, top, bottom, side] of cases) {
       "full",
       "half",
       "sheet",
-      "side",
       "modal",
       "action",
       "bottom",

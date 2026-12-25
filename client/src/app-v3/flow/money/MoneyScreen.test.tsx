@@ -263,7 +263,7 @@ describe("Money screen facts", () => {
     expect(facts().getByText(/after fees, to/)).toBeTruthy();
     expect(
       screen.getByRole("group", {
-        name: /^Booked ahead, A\$980\.00 after the 2% plan fee, to/,
+        name: /^Booked ahead, A\$980\.00 after the 2% artist fee, to/,
       })
     ).toBeTruthy();
   });
@@ -381,7 +381,7 @@ describe("Money screen facts", () => {
   it("shows no booked money and no plan fee words when the plan could not be read", () => {
     m.answers.status = { error: new Error("billing down") };
     mount();
-    expect(screen.queryByText(/plan fee/)).toBeNull();
+    expect(screen.queryByText(/artist fee/)).toBeNull();
     expect(screen.queryByText(/after fees, to/)).toBeNull();
     expect(shows("A$980")).toBe(false);
     expect(screen.getByText("Could not load all of your money.")).toBeTruthy();

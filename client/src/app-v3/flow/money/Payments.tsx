@@ -14,6 +14,7 @@ import { fmtDate, fmtDay, fmtTime } from "../home/zoneTime";
 import { openSitting } from "../sitting";
 import {
   bookingFeeWords,
+  clientFeeName,
   byDay,
   paymentById,
   planFeeLine,
@@ -110,6 +111,8 @@ type Result = {
   status: string | null;
   amountCents: number;
   currency: string;
+  /** The client was sent a message about it. */
+  told?: boolean;
   /** The server's words when it found a refund already on its way. */
   note?: string;
 };
@@ -382,6 +385,7 @@ function PaymentBody({
         status: r.status ?? null,
         amountCents: r.amountCents ?? amount,
         currency: r.currency ?? currency,
+        told: r.told === true,
       });
       // the ledger and the booking change only when Stripe's confirmation arrives
       [0, 600, 1500].forEach(delay =>
@@ -435,7 +439,7 @@ function PaymentBody({
   const sessions = pv?.sessionCount ?? 1;
   const forSitting = p.type === "deposit" || p.type === "balance";
   const refundWhy = [
-    `${p.first} gets ${amountWords(amount, currency)} back${amount === p.clientPaidCents ? ", booking fee included" : ", what is left of this payment"}.`,
+    `${p.first} gets ${amountWords(amount, currency)} back${amount === p.clientPaidCents ? `, ${clientFeeName(p).toLowerCase()} included` : ", what is left of this payment"}.`,
     sessions > 1
       ? `It covers the deposits of all ${sessions} sittings paid together.`
       : null,
@@ -507,6 +511,7 @@ function PaymentBody({
         ) : (
           <>
             <p className="tf-money-note">
+              {result.told ? `${p.first} has a message about it. ` : ""}
               This payment and the sitting change here when Stripe confirms the
               refund. {p.first}’s bank decides when the money shows on their
               statement.
@@ -609,13 +614,13 @@ function PaymentBody({
             {
               value: p.planFeeCents,
               tone: "white",
-              label: "Plan fee",
+              label: "Artist fee",
               amount: formatAud(p.planFeeCents),
             },
             {
               value: p.clientFeeCents,
               tone: "hatch",
-              label: "Booking fee",
+              label: clientFeeName(p, original),
               amount: formatAud(p.clientFeeCents),
             },
           ]}
@@ -626,7 +631,7 @@ function PaymentBody({
             value={formatAud(p.clientPaidCents)}
           />
           <KV
-            label={bookingFeeWords(p)}
+            label={bookingFeeWords(p, original)}
             value={`${p.clientFeeCents ? minus : ""}${formatAud(p.clientFeeCents)}`}
           />
           <KV

@@ -1,12 +1,18 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useRoute, useSearch } from "wouter";
+import { Sparkles } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useConversations } from "@/hooks/useConversations";
-import { useInboxRequests } from "@/features/chat/hooks/useInboxRequests";
+import {
+  useInboxRequests,
+  type InboxRequest,
+} from "@/features/chat/hooks/useInboxRequests";
+import { requestRow } from "@/features/chat/requestRow";
 import { useArtistReferral } from "@/features/chat/useArtistReferral";
 import { trpc } from "@/lib/trpc";
 import { messagePreview } from "../data/messagePresentation";
-import { RequestPostcards } from "../design/LockParts";
+import { getAssetUrl } from "@/lib/assets";
+import { firstImage } from "../design/lockHome";
 import {
   AvatarOrb,
   Button,
@@ -34,7 +40,7 @@ import {
 } from "../flow/thread";
 import { Thread } from "./Thread";
 
-type View = "All" | "Unread" | "Enquiries" | "Contacts";
+type View = "All" | "Unread" | "Requests" | "Contacts";
 
 /** The words typed, once the person has stopped typing for a moment. */
 function useSettled(value: string, ms: number) {
@@ -162,6 +168,53 @@ function useJumpToMessage(
   return state;
 }
 
+/** A signed-in client's request the artist has opened but not answered. */
+const seen = (r: InboxRequest) => r.type === "consultation" && !!r.data?.viewed;
+
+/** Where a request opens: its own page, or a signed-in client's in their conversation. */
+const requestHref = (r: InboxRequest) =>
+  r.leadId
+    ? `/lead/${r.leadId}`
+    : r.data?.conversationId
+      ? `/chat/${r.data.conversationId}?consultationId=${r.id}`
+      : null;
+
+/** Requests waiting for an answer, as postcards: their first photo, their words and what they want. */
+function RequestPostcards({ items }: { items: InboxRequest[] }) {
+  return (
+    <div className="iosm-posts">
+      {items.map(item => {
+        const r = requestRow(item);
+        const img = firstImage(r.referenceImages);
+        return (
+          <Link
+            key={`${item.type}-${item.id}`}
+            href={requestHref(item) ?? "/conversations"}
+            className="iosm-post"
+          >
+            {img ? (
+              <img src={getAssetUrl(img)} alt="" />
+            ) : (
+              <span className="iosm-post-blank">
+                <Sparkles />
+              </span>
+            )}
+            <span>
+              <i>{String(r.budgetLabel || "Budget to discuss")}</i>
+              <strong>{String(r.clientName || "New client")}</strong>
+              <q>{String(r.projectDescription || "No description yet")}</q>
+              <em>
+                {String(r.projectType || "Tattoo").replace(/-/g, " ")}
+                {r.placement ? `, ${String(r.placement).toLowerCase()}` : ""}
+              </em>
+            </span>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * Messages, for the artist and the client: a big figure (what is unread, and from whom), a name
  * search, and frosted rows. The artist keeps their views (Unread, Enquiries, Contacts), new request
@@ -174,6 +227,8 @@ export default function Inbox() {
   const [, go] = useLocation();
   const { user } = useAuth();
   const isArtist = user?.role === "artist" || user?.role === "admin";
+  // suppliers have no artist search: "/discover" is not a page of theirs
+  const isSupplier = user?.role === "merchant";
   const side = isArtist ? "artist" : "client";
   const query = useConversations();
   // the next sitting is on the artist's saved clock, whatever device this is
@@ -183,12 +238,7 @@ export default function Inbox() {
     { enabled: isArtist && ready }
   );
   const next = day.data?.nextAppointment;
-  const requests = useInboxRequests();
-  // new booking requests as postcards above the conversations
-  const newLeads = trpc.funnel.getLeads.useQuery(
-    { status: "new", limit: 20, offset: 0 },
-    { enabled: isArtist }
-  );
+  const requests = useInboxRequests({ includeSeen: true });
   useArtistReferral();
   const [search, setSearchText] = useState(() =>
     keptSearch && user?.id && keptSearch.userId === user.id
@@ -229,7 +279,7 @@ export default function Inbox() {
   const q = search.trim().toLowerCase();
   const conversations = all.filter(
     c =>
-      tab !== "Enquiries" &&
+      tab !== "Requests" &&
       (tab !== "Unread" || (c.unreadCount || 0) > 0) &&
       (!isArtist || tab !== "Contacts" || c.otherUser?.role !== "client") &&
       `${c.otherUser?.name} ${messagePreview(c.lastMessage?.content, c.lastMessage?.messageType)}`
@@ -238,9 +288,12 @@ export default function Inbox() {
   );
   const leads = requests.requestItems.filter(
     r =>
-      (tab === "All" || tab === "Enquiries") &&
+      // one already looked at is in the conversations too; Requests lists all that still wait
+      ((tab === "All" && !seen(r)) || tab === "Requests") &&
       `${r.name} ${r.subject}`.toLowerCase().includes(q)
   );
+  // the same requests as postcards above the conversations
+  const postcards = requests.requestItems.filter(requestHref).slice(0, 20);
   const now = new Date();
   const hits =
     searching && found.data && foundFor.current
@@ -277,7 +330,7 @@ export default function Inbox() {
               aria-pressed={tab === "Contacts"}
               onClick={() => setTab(tab === "Contacts" ? "All" : "Contacts")}
             />
-          ) : (
+          ) : isSupplier ? undefined : (
             <Button small href="/discover">
               Find an artist
             </Button>
@@ -326,8 +379,8 @@ export default function Inbox() {
           scroll
           className="tf-msgs-views"
           options={(tab === "Contacts"
-            ? (["All", "Unread", "Enquiries", "Contacts"] as const)
-            : (["All", "Unread", "Enquiries"] as const)
+            ? (["All", "Unread", "Requests", "Contacts"] as const)
+            : (["All", "Unread", "Requests"] as const)
           ).map(v => v)}
           value={tab}
           onChange={v => v && setTab(v)}
@@ -355,13 +408,11 @@ export default function Inbox() {
         </p>
       ) : null}
       {isArtist &&
-      (tab === "All" || tab === "Enquiries") &&
+      (tab === "All" || tab === "Requests") &&
       !q &&
-      !!newLeads.data?.leads.length ? (
+      postcards.length ? (
         <div className="tf-msgs-postcards">
-          <RequestPostcards
-            leads={newLeads.data.leads as Record<string, unknown>[]}
-          />
+          <RequestPostcards items={postcards} />
         </div>
       ) : null}
       {isArtist && next && nextStart && tab === "All" && !q ? (
@@ -389,7 +440,9 @@ export default function Inbox() {
       ) : null}
       {leads.length > 0 ? (
         <div className="tf-msgs-group">
-          <h2 className="tf-msgs-label">New requests</h2>
+          <h2 className="tf-msgs-label">
+            {tab === "Requests" ? "Requests waiting" : "New requests"}
+          </h2>
           <Card flush className="tf-msgs-rows">
             {leads.map(r => (
               <button
@@ -397,9 +450,8 @@ export default function Inbox() {
                 key={`${r.type}-${r.id}`}
                 className="tf-msgs-row"
                 onClick={() => {
-                  if (r.leadId) go(`/lead/${r.leadId}`);
-                  else if (r.data?.conversationId)
-                    go(`/chat/${r.data.conversationId}?consultationId=${r.id}`);
+                  const href = requestHref(r);
+                  if (href) go(href);
                   else if (r.data?.clientId && user)
                     create.mutate({
                       artistId: user.id,
@@ -411,7 +463,9 @@ export default function Inbox() {
                 <span className="tf-msgs-main">
                   <span className="tf-msgs-top">
                     <span className="tf-msgs-name tf-clip">{r.name}</span>
-                    <StatusChip tone="waiting">New</StatusChip>
+                    <StatusChip tone="waiting">
+                      {seen(r) ? "Waiting" : "New"}
+                    </StatusChip>
                   </span>
                   <span className="tf-msgs-last">{r.subject}</span>
                 </span>
@@ -571,13 +625,15 @@ export default function Inbox() {
               ? `No one matches “${search.trim()}”. Try another name.`
               : tab === "Unread"
                 ? "No unread messages."
-                : tab === "Enquiries"
-                  ? "No enquiries waiting."
+                : tab === "Requests"
+                  ? "No requests waiting."
                   : isArtist
                     ? "Your conversations will appear here."
-                    : "Your conversations will appear here once you send an artist your idea."}
+                    : isSupplier
+                      ? "Messages from artists about their orders will appear here."
+                      : "Your conversations will appear here once you send an artist your idea."}
           </p>
-          {!q && !isArtist ? (
+          {!q && !isArtist && !isSupplier ? (
             <Button small href="/discover">
               Find an artist
             </Button>

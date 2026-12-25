@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { randomUUID } from "crypto";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, gt, lte } from "drizzle-orm";
@@ -122,7 +123,7 @@ export async function retirePaymentRequestCheckout(
 const LAPSED_BUSY =
   "A card payment on the last link for this sitting is going through. Wait a minute and refresh before sending a new one.";
 const LAPSED_UNKNOWN =
-  "The last payment link for this sitting needs checking before a new one can be sent. Contact support.";
+  `The last payment link for this sitting needs checking before a new one can be sent. Email ${SUPPORT_EMAIL}.`;
 
 /** True for an error thrown by the Stripe client (its type names a Stripe error class), as
  *  opposed to a database fault. */

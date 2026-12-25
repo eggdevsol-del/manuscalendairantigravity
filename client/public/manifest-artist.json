@@ -1,7 +1,7 @@
 {
-  "name": "DOTS Artist",
-  "short_name": "DOTS Artist",
-  "description": "DOTS Artist — manage bookings, clients & payments",
+  "name": "Tattoi Artist",
+  "short_name": "Tattoi",
+  "description": "Manage bookings, clients and payments",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

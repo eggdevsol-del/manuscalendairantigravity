@@ -133,6 +133,28 @@ describe("the public artist page: prices and studio", () => {
     );
   });
 
+  it("offers Book now only while the artist can take card payments", async () => {
+    const services = JSON.stringify([{ ...priced, bookNowLive: true }]);
+    const flash = async (patch: Record<string, unknown>) =>
+      (await open({ services, ...patch })).services[0];
+    // skipped bank setup, or started it and not finished
+    for (const patch of [
+      {},
+      { stripeConnectAccountId: null, stripeConnectOnboardingComplete: 0 },
+      { stripeConnectAccountId: "acct_1", stripeConnectOnboardingComplete: 0 },
+    ]) {
+      const service = await flash(patch);
+      expect(service).not.toHaveProperty("bookNow");
+      expect(service.priceCents).toBe(40000);
+    }
+    expect(
+      await flash({
+        stripeConnectAccountId: "acct_1",
+        stripeConnectOnboardingComplete: 1,
+      })
+    ).toMatchObject({ name: "Flash", bookNow: true });
+  });
+
   it("gives Free its fixed 25% even when 40 is saved", async () => {
     mocks.tier.mockResolvedValue("free");
     const page = await open({ services: JSON.stringify([priced]) });

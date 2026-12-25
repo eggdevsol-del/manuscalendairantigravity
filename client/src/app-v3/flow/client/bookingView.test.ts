@@ -3,6 +3,7 @@ import {
   balanceDue,
   bookingFee,
   bookingSteps,
+  consultIdea,
   daysTo,
   depositDue,
   firstName,
@@ -321,6 +322,45 @@ describe("the words", () => {
   });
 });
 
+describe("a request, whichever way it was sent", () => {
+  const read = (from: Partial<Parameters<typeof gatherBookings>[0]>) => {
+    const [b] = gatherBookings({ sittings: [], plans: [], ...from }, NOW);
+    return { ...headline(b, NOW), status: statusWords(b, NOW) };
+  };
+  it("tells every client the same: the artist is reading it and will quote", () => {
+    const sent = read({
+      requests: [
+        {
+          id: 1,
+          artistName: "Noor Haddad",
+          description: "A moth",
+          status: "new",
+          conversationId: 104,
+        },
+      ],
+    });
+    const consult = read({
+      consults: [
+        {
+          id: 2,
+          artistName: "Noor Haddad",
+          subject: "Booking request from Sam Carter",
+          conversationId: 104,
+        },
+      ],
+    });
+    expect(consult).toEqual(sent);
+    expect(sent.status).toBe("Request sent");
+    expect(sent.sentence).toMatch(/is reading your idea.*reply with a quote/);
+  });
+  it("does not read the form's own subject back as the client's idea", () => {
+    expect(
+      consultIdea({ subject: "Booking request from Sam Carter" })
+    ).toBeNull();
+    expect(consultIdea({ subject: "A koi" })).toBe("A koi");
+  });
+});
+
 describe("the earlier-time list", () => {
   it("finds a live entry for the conversation, never an offer that has run out", () => {
     const e = {
@@ -564,6 +604,20 @@ describe("asking to move", () => {
       "Thu 24 Dec",
       "Sat 26 Dec",
     ]);
+  });
+
+  it("lists the free starts on the sitting's own clock, as its current time is shown", () => {
+    // the artist has moved to Perth since; the sitting is still said in Melbourne time
+    const s = sitting({ id: 7 });
+    const open = moveStage({
+      sitting: s,
+      requests: [],
+      free: free({ timeZone: "Australia/Perth" }),
+      now: NOW,
+    });
+    expect(open.kind === "open" && open.days[0].times[0].label).toBe(
+      "11:00 am"
+    );
   });
 
   it("does not offer a move for a sitting not confirmed yet", () => {

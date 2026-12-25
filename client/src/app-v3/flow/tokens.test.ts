@@ -268,3 +268,89 @@ describe("kit styles", () => {
   });
 });
 
+describe("the older screens' colours", () => {
+  const white = [255, 255, 255];
+  const sheet = (t: (typeof themes)[number]) => rgb(t.all["--sheet-rgb"]);
+  const deep = (t: (typeof themes)[number]) => {
+    const c = t.all["--wall-acc-deep"];
+    return c.startsWith("#") ? hex(c) : sheet(t);
+  };
+
+  it("deepens the accent enough for white words on every photo-like card", () => {
+    const share =
+      Number(
+        /--tf-accent\)\s*([0-9.]+)%/.exec(commons["--wall-acc-start"])![1]
+      ) / 100;
+    for (const t of themes) {
+      for (const end of [
+        over(hex(t.all["--tf-accent"]), share, deep(t)),
+        deep(t),
+      ])
+        expect(contrast(over(white, 0.8, end), end), t.id).toBeGreaterThan(4.5);
+    }
+    // no card starts from the bare accent, which is too pale for white
+    expect(tokens).not.toMatch(
+      /linear-gradient\([^;]*?,\s*var\(--(wall-acc|tf-accent)\),\s*var\(--wall-acc-deep\)/
+    );
+  });
+
+  it("writes on the flat accent in the colour made for it", () => {
+    for (const t of themes)
+      expect(
+        contrast(hex(t.all["--tf-on-accent"]), hex(t.all["--tf-accent"])),
+        t.id
+      ).toBeGreaterThan(4.5);
+    for (const [, selector, body] of tokens.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+      if (/background:\s*var\(--(wall-acc|tf-accent)\);/.test(body))
+        expect(body, selector.trim()).not.toMatch(
+          /[\s;]color:\s*(#fff|#ffffff|white|var\(--on-photo\))/
+        );
+  });
+
+  it("gives a danger button its own readable pair, and warnings a readable red", () => {
+    const danger = block(tokens, ".v3-action.v3-action-danger");
+    expect(danger).toMatchObject({
+      background: "var(--attention)",
+      color: "var(--on-attention)",
+    });
+    for (const t of themes) {
+      const red = hex(t.all["--attention"]);
+      expect(
+        contrast(hex(t.all["--on-attention"]), red),
+        `${t.id} button`
+      ).toBeGreaterThan(4.5);
+      expect(contrast(red, sheet(t)), `${t.id} words`).toBeGreaterThan(4.5);
+    }
+  });
+
+  it("uses the wallpaper's ink for the legal draft note and a card with no bank", () => {
+    expect(block(tokens, ".legal-draft").color).toBe("var(--v3-ink)");
+    expect(block(tokens, ".iosm-bankcard.off").color).toBe("var(--v3-ink)");
+  });
+
+  it("changes no colour for people who ask for less motion", () => {
+    const at = "@media (prefers-reduced-motion: reduce)";
+    for (const part of tokens.split(at).slice(1)) {
+      let depth = 0;
+      let end = 0;
+      for (; end < part.length; end++) {
+        if (part[end] === "{") depth++;
+        if (part[end] === "}" && --depth === 0) break;
+      }
+      expect(part.slice(0, end)).not.toMatch(/[\s;{]color:/);
+    }
+  });
+});
+
+describe("older pages inside a Flow sheet", () => {
+  it("keep their own buttons, links, headings and inputs", () => {
+    // every element reset skips .tf-legacy, whose styles sit in a layer these would beat
+    const resets = [...kit.matchAll(/([^{}]+)\{/g)]
+      .map(m => m[1].replace(/\s+/g, " ").trim())
+      .filter(s =>
+        /^:where\(\.tf-root\) :where\((button|a|h1|img|svg)/.test(s)
+      );
+    expect(resets.length).toBeGreaterThanOrEqual(6);
+    for (const s of resets) expect(s).toContain(":not(.tf-legacy *)");
+  });
+});

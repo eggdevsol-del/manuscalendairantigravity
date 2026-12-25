@@ -30,4 +30,19 @@ describe("account-bound PWA push", () => {
     await w.fire("push", { data: { recipientUserId: "client" } });
     expect(w.show).toHaveBeenCalledTimes(1);
   });
+  it("files each alert under its own label, so only news about the same thing replaces it", async () => {
+    const w = worker();
+    const push = (title: string, tag?: string) =>
+      w.fire("push", { title, body: "Hello", data: { url: "/chat/12", tag } });
+    await push("Mia Chen", "Mia Chen:conversationId-12");
+    await push("New booking request", "New booking request:consultationId-3");
+    await push("Mia Chen");
+    await push("Ana Ruiz");
+    const tags = w.show.mock.calls.map(([, options]) => options.tag);
+    expect(tags.slice(0, 2)).toEqual([
+      "Mia Chen:conversationId-12",
+      "New booking request:consultationId-3",
+    ]);
+    expect(new Set(tags).size).toBe(4);
+  });
 });

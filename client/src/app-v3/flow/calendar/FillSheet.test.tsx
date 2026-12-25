@@ -1,10 +1,12 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 
 const m = vi.hoisted(() => ({
   serverBusy: [] as any[],
+  leads: [] as any[],
+  consultations: [] as any[],
   inputs: [] as any[],
   offer: vi.fn(),
   refetch: vi.fn(),
@@ -24,8 +26,11 @@ vi.mock("@/lib/trpc", () => ({
   trpc: {
     funnel: {
       getLeads: {
-        useQuery: () => ({ data: { leads: [] }, error: null }),
+        useQuery: () => ({ data: { leads: m.leads }, error: null }),
       },
+    },
+    consultations: {
+      list: { useQuery: () => ({ data: m.consultations, error: null }) },
     },
     waitlist: {
       offer: { useMutation: () => ({ mutateAsync: m.offer }) },
@@ -53,7 +58,9 @@ vi.mock("@/lib/trpc", () => ({
 }));
 
 import { FillSheet } from "./FillSheet";
+import { provideQuoteOpener } from "./entryPoints";
 import { buildDay } from "./riverDays";
+import { closeQuote, quoteStore } from "../quote/quoteStore";
 import * as scheduling from "../scheduling";
 
 const ZONE = "Australia/Brisbane";
@@ -77,8 +84,8 @@ const day = buildDay({
   horizon: "2027-03-01",
 });
 const mount = () => {
-  const location = memoryLocation({ path: "/calendar" });
-  return render(
+  const location = memoryLocation({ path: "/calendar", record: true });
+  const view = render(
     <Router hook={location.hook} searchHook={location.searchHook}>
       <div className="tf-root">
         <FillSheet
@@ -108,12 +115,15 @@ const mount = () => {
       </div>
     </Router>
   );
+  return { ...view, location };
 };
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   m.serverBusy = [];
+  m.leads = [];
+  m.consultations = [];
   m.inputs = [];
   m.offer.mockReset();
   m.refetch.mockReset();
@@ -150,5 +160,91 @@ describe("Fill this day, offering to the waitlist", () => {
     expect(
       within(card).getByRole("button", { name: /Slide to offer to Ben/ })
     ).toBeDisabled();
+  });
+});
+
+describe("Fill this day, quoting a request", () => {
+  // as consultations.list and funnel.getLeads send them
+  const signedIn = {
+    id: 6,
+    leadId: null,
+    conversationId: 77,
+    clientId: "mia",
+    client: { id: "mia", name: "Mia Lind" },
+    subject: "Booking request from Mia Lind",
+    description:
+      "Size: Large\n\nDescription:\nA wren\nRequested service: Half day",
+    status: "pending",
+    viewed: 1,
+    createdAt: "2026-12-15 02:00:00",
+  };
+  const lead = {
+    id: 6,
+    status: "new",
+    clientName: "Alex Taylor",
+    clientId: null,
+    conversationId: 78,
+    consultationId: 7,
+    projectType: "tattoo",
+    referenceImages: [],
+    createdAt: "2026-12-14 02:00:00",
+  };
+  const asked = async () => {
+    const view = mount();
+    await act(async () => {});
+    fireEvent.click(
+      screen.getByRole("button", { name: /quote a request for this day/ })
+    );
+    return view;
+  };
+  beforeEach(() => {
+    m.leads = [lead];
+    // the form's request again, as its consultation
+    m.consultations = [
+      signedIn,
+      { ...signedIn, id: 7, leadId: 6, conversationId: 78, client: null },
+    ];
+  });
+  afterEach(() => act(() => closeQuote()));
+
+  it("offers each request once and opens a signed-in client's by its own id", async () => {
+    const opener = vi.fn();
+    const undo = provideQuoteOpener(opener);
+    await asked();
+    expect(
+      screen.getAllByRole("button", { name: /^Quote \w+ for this day/ })
+    ).toHaveLength(2);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Quote Mia for this day" })
+    );
+    expect(opener).not.toHaveBeenCalled();
+    expect(quoteStore.get()).toMatchObject({
+      conversationId: 77,
+      consultationId: 6,
+      day: THU,
+      start: at(10),
+      request: {
+        projectDescription: "A wren\nRequested service: Half day",
+        estimatedSize: "Large",
+      },
+    });
+    expect(quoteStore.get()?.leadId).toBeUndefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Quote Alex for this day" })
+    );
+    expect(opener).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: 6, conversationId: 78 })
+    );
+    undo();
+  });
+
+  it("opens their conversation when no Quote sheet is on the page", async () => {
+    const { location } = await asked();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Quote Mia for this day" })
+      );
+    });
+    expect(location.history.at(-1)).toBe("/chat/77?consultationId=6");
   });
 });

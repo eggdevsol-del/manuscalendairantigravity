@@ -69,7 +69,7 @@ export function ConversationContext({
                 <span>
                   {sessions.length
                     ? `${progress.completed}${progress.total === null ? "" : ` of ${progress.total}`} sittings complete`
-                    : "Proposal"}
+                    : "Quote"}
                 </span>
               </span>
               <span aria-hidden="true">{expanded === key ? "−" : "+"}</span>

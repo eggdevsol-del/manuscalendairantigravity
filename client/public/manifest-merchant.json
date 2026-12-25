@@ -1,7 +1,7 @@
 {
-  "name": "DOTS Merchant",
-  "short_name": "DOTS Merchant",
-  "description": "DOTS Merchant — manage your supply storefront",
+  "name": "Tattoi Supplier",
+  "short_name": "Tattoi",
+  "description": "Manage your supply store",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

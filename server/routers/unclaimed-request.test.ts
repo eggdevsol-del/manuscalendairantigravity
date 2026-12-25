@@ -246,6 +246,45 @@ describe("a quote", () => {
     expect(memory.tables.sessionPlans[0].clientId).toBe("user_1");
     expect(m.removed).toHaveBeenCalledWith(memory.db, ["client_lead_7"]);
   });
+  it("answers what they asked for, wherever it was started from, and nobody else's request", async () => {
+    const request = (id: number, over: object) => ({
+      id,
+      artistId: "artist",
+      clientId: null,
+      conversationId: 101,
+      status: "pending",
+      ...over,
+    });
+    const memory = world({
+      consultations: [
+        request(1, {}),
+        request(2, { clientId: "mia", conversationId: 102 }),
+        request(3, { artistId: "someone" }),
+        request(4, { status: "cancelled" }),
+      ],
+    });
+    await create();
+    const states = () => memory.tables.consultations.map(c => c.status);
+    expect(states()).toEqual(["responded", "pending", "pending", "cancelled"]);
+    // signed in: every waiting request of theirs to this artist
+    const known = world({
+      users: [
+        { id: "artist", role: "artist", name: "Jo" },
+        { id: "mia", role: "client", name: "Mia" },
+      ],
+      conversations: [{ id: 101, artistId: "artist", clientId: "mia" }],
+      leads: [],
+      consultations: [
+        request(1, { clientId: "mia", conversationId: 90 }),
+        request(2, { clientId: "sam", conversationId: 91 }),
+      ],
+    });
+    await create();
+    expect(known.tables.consultations.map(c => c.status)).toEqual([
+      "responded",
+      "pending",
+    ]);
+  });
 });
 
 describe("a reminder about a quote nobody has claimed", () => {

@@ -22,7 +22,7 @@ export function useChatMutations(
     trpc.conversations.pinConsultation.useMutation({
       onSuccess: () => {
         utils.conversations.getById.invalidate(conversationId);
-        toast.success("Consultation pinned status updated");
+        toast.success("Pinned request updated");
       },
       onError: err => {
         toast.error("Failed to update pin status");
@@ -138,12 +138,12 @@ export function useChatMutations(
 
   const deleteProposalMutation = trpc.appointments.deleteProposal.useMutation({
     onSuccess: () => {
-      toast.success("Proposal revoked");
+      toast.success("Quote withdrawn");
       utils.messages.list.invalidate({ conversationId });
       utils.appointments.getByConversation.invalidate(conversationId);
     },
     onError: err => {
-      toast.error("Failed to revoke proposal: " + err.message);
+      toast.error("The quote was not withdrawn: " + err.message);
     },
   });
 

@@ -23,6 +23,7 @@
  * Because a no-show is only ever marked once the sitting has started, the busy-time rules that let a
  * no-show's time be booked again (busyTime.ts) free only what is left of the current sitting.
  */
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
@@ -62,7 +63,7 @@ const NO_SHOW_STRIPE_DOWN =
 export const NO_SHOW_PAYMENT_BUSY =
   "A card payment for this sitting is going through, so it was not marked. Wait a minute and try again.";
 export const NO_SHOW_LINK_UNKNOWN =
-  "A payment link for this sitting needs checking, so it was not marked. Contact support.";
+  `A payment link for this sitting needs checking, so it was not marked. Email ${SUPPORT_EMAIL}.`;
 
 type AppointmentRow = typeof s.appointments.$inferSelect;
 

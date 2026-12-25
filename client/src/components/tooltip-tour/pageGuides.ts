@@ -27,7 +27,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /service/i,
         "Start with your saved service",
-        "Sitting count, duration and price carry into the proposal, reducing repeated admin.",
+        "Sitting count, duration and price carry into the quote, reducing repeated admin.",
       ],
       [
         /Start looking|completed by|frequency/i,
@@ -37,7 +37,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Review|Send proposal/,
         "Review every sitting before sending",
-        "Check all dates, the project total and deposit. Sending the proposal does not confirm receipt of payment.",
+        "Check all dates, the project total and deposit. Sending the quote does not confirm receipt of payment.",
       ],
     ],
   },
@@ -82,7 +82,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Portfolio|Artwork|Work/,
         "Choose an artist for your idea",
-        "Review examples and public details before enquiring.",
+        "Review examples and public details before sending a request.",
       ],
       [
         /Enquire|Book|Request/,
@@ -96,7 +96,7 @@ export const PAGE_GUIDES: PageGuide[] = [
     steps: [
       [
         /Copy|Share|link/i,
-        "Make enquiries easy to start",
+        "Make requests easy to start",
         "Share your saved public booking link so prospective clients can send the information you need.",
       ],
     ],
@@ -108,7 +108,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Needs attention/,
         "Know what needs you next",
-        "Follow up enquiries and appointment tasks here to keep conversations moving towards booked work.",
+        "Follow up requests and appointment tasks here to keep conversations moving towards booked work.",
       ],
       [
         /Next 7 days|Booked work estimate/,
@@ -132,7 +132,7 @@ export const PAGE_GUIDES: PageGuide[] = [
     steps: [
       [
         /New booking/,
-        "Build a clear proposal",
+        "Build a clear quote",
         "Use your saved services and availability, then review every sitting and its cost before sending.",
       ],
       [
@@ -172,7 +172,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       ],
       [
         /./,
-        "Keep enquiries moving",
+        "Keep requests moving",
         "Open a conversation to reply, share references and agree the next step towards a booking.",
       ],
     ],
@@ -182,7 +182,7 @@ export const PAGE_GUIDES: PageGuide[] = [
     steps: [
       [
         /Write a message|Message/,
-        "Keep the consultation together",
+        "Keep the request together",
         "Discuss design and pricing here. Explicit booking and payment confirmation keep an agreement separate from an informal chat.",
       ],
       [
@@ -213,12 +213,12 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Services & availability/,
         "Set up your working day",
-        "Keep services and working hours accurate so proposals reuse consistent prices and feasible dates.",
+        "Keep services and working hours accurate so quotes reuse consistent prices and feasible dates.",
       ],
       [
         /Profile & portfolio/,
         "Help clients choose your work",
-        "Keep your public examples and details current so clients can send more useful enquiries.",
+        "Keep your public examples and details current so clients can send more useful requests.",
       ],
     ],
   },
@@ -283,7 +283,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Services|Add service/,
         "Quote consistently",
-        "Save sitting duration, count and price. Proposals reuse these details instead of rebuilding each project.",
+        "Save sitting duration, count and price. Quotes reuse these details instead of rebuilding each project.",
       ],
       [
         /Working|Monday|Work days/,
@@ -307,7 +307,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       ],
       [
         /Public|Personal|Business|Edit/,
-        "Set expectations before an enquiry",
+        "Set expectations before a request",
         "Keep your location and public details accurate.",
       ],
     ],
@@ -493,7 +493,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Proposals|Offers|Requests/,
         "Review before confirming",
-        "Check dates, eligibility and the amount due before accepting a proposal.",
+        "Check dates, eligibility and the amount due before accepting a quote.",
       ],
     ],
   },
@@ -503,7 +503,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /video|artwork|artist/i,
         "Find work that fits your idea",
-        "Explore artist portfolios and review their details before enquiring.",
+        "Explore artist portfolios and review their details before sending a request.",
       ],
       [
         /promotion|offer/i,
@@ -602,7 +602,7 @@ export const PAGE_GUIDES: PageGuide[] = [
     steps: [
       [
         /References|Request|Details/,
-        "Understand the enquiry",
+        "Understand the request",
         "Review the idea and reference images before replying.",
       ],
       [
@@ -773,17 +773,17 @@ export const PAGE_GUIDES: PageGuide[] = [
     ],
   },
   {
-    pages: /Your artists and bookings/,
+    pages: /Find artists/,
     steps: [
       [
-        /Artists|Upcoming/,
-        "Pick up your tattoo journey",
-        "Find your artists and upcoming work together.",
+        /My artists|Artists/,
+        "Pick up with your artists",
+        "The artists you talk to and the ones you saved, then everyone else.",
       ],
       [
-        /Discover/,
-        "Explore your next idea",
-        "Browse portfolios before starting an enquiry.",
+        /Search|Map/,
+        "Search or use the map",
+        "Look by name, style or suburb, then open an artist’s page.",
       ],
     ],
   },

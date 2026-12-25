@@ -229,7 +229,7 @@ it("refuses to price one proposal while another's dates are still held", async (
 });
 
 it("refuses a link with no proposal while dates are held", async () => {
-  await expect(link({})).rejects.toThrow("Open the proposal");
+  await expect(link({})).rejects.toThrow("Open the quote");
   expect(m.set).not.toHaveBeenCalled();
 });
 

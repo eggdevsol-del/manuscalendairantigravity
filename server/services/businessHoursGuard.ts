@@ -2,13 +2,11 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
   OutsideHoursError,
+  outsideHoursKey,
   unconfirmedOutsideHours,
   type HoursSitting,
 } from "../../shared/businessHours";
-import {
-  getBusinessTimezone,
-  isValidTimezone,
-} from "../../shared/utils/timezone";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 
 /** Per-sitting confirmations from the artist; each key covers one exact start and end. */
 export const confirmedOutsideHoursInput = z
@@ -20,9 +18,9 @@ export const confirmedOutsideHoursInput = z
  * Refuses sittings outside the artist's business hours unless the artist confirmed each one. Only for
  * artist-initiated bookings and moves: clients accepting a proposed time, imports and jobs never call this.
  *
- * Hours are wall-clock times, read in the zone the sitting is booked in (the zone the booking screen and
- * the slot finder worked in), so the guard agrees with what the artist saw. The saved business zone is
- * the fallback when a booking carries no zone.
+ * Hours are wall-clock times on the artist's saved clock, as everywhere else they are read (the free
+ * times, the public openings, a client's own ask to move). The zone a sitting was booked in, or the one
+ * the caller's device is in, never judges them: a sitting keeps its own zone when the artist moves.
  */
 export function requireHoursConfirmed(
   settings:
@@ -30,14 +28,11 @@ export function requireHoursConfirmed(
     | null
     | undefined,
   sittings: HoursSitting[],
-  confirmed?: readonly string[],
-  bookedIn?: string | null
+  confirmed?: readonly string[]
 ) {
   const issues = unconfirmedOutsideHours(
     settings?.workSchedule,
-    bookedIn && isValidTimezone(bookedIn)
-      ? bookedIn
-      : getBusinessTimezone(settings?.timeZone || undefined),
+    getBusinessTimezone(settings?.timeZone || undefined),
     sittings,
     confirmed
   );
@@ -48,6 +43,14 @@ export function requireHoursConfirmed(
     message: cause.message,
     cause,
   });
+}
+
+/** True when the artist confirmed exactly this start and end as outside their hours. */
+export function confirmedOutside(
+  sitting: HoursSitting,
+  confirmed?: readonly string[] | null
+) {
+  return !!confirmed?.includes(outsideHoursKey(sitting.start, sitting.end));
 }
 
 /** The refusal a client sees when the time they asked for is outside the artist's hours. */

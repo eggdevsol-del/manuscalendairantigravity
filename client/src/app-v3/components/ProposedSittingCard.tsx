@@ -3,6 +3,7 @@ import { bookingDate, money } from "@/features/workspace/bookingPresentation";
 /** Proposal items stay distinct from confirmed appointments, and use server plan values. */
 export function ProposedSittingCard({
   item,
+  timeZone,
 }: {
   item: {
     sessionIndex: number;
@@ -11,11 +12,13 @@ export function ProposedSittingCard({
     estimateCents: number;
     depositCents: number;
   };
+  /** The artist's zone: a proposed time is on their clock. */
+  timeZone: string;
 }) {
   return (
     <SittingCard
       title={`Sitting ${item.sessionIndex}`}
-      detail={bookingDate(item.startsAt)}
+      detail={bookingDate(item.startsAt, timeZone)}
     >
       <dl className="v3-facts">
         <div>

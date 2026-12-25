@@ -20,10 +20,10 @@ export async function preparePromotionImage(file: File): Promise<Blob> {
     canvas.width = size.width; canvas.height = size.height;
     try {
       const context = canvas.getContext("2d");
-      if (!context) throw new Error("Image conversion is unavailable on this device.");
+      if (!context) throw new Error("Pictures cannot be prepared on this device.");
       context.drawImage(image, 0, 0, size.width, size.height);
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(result => result ? resolve(result) : reject(new Error("Couldn’t convert this image. Try a smaller copy.")), "image/webp", 0.85));
-      if (blob.type !== "image/webp") throw new Error("Your browser does not support WebP conversion. Please update it and try again.");
+      if (blob.type !== "image/webp") throw new Error("Your browser cannot prepare this picture. Update it and try again.");
       return blob;
     } finally { canvas.width = 0; canvas.height = 0; }
   } finally { image.src = ""; URL.revokeObjectURL(url); }

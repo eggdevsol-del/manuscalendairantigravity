@@ -28,6 +28,7 @@ it("shows unknown progress honestly without an invented bar", () => {
 it("shows date text and opens sitting controls in a sheet", async () => {
   const { container } = render(
     <ProjectDisclosure
+      artistZone="Australia/Perth"
       sittings={sittings.map(s => ({ ...s, rescheduled: s.id === 3 }))}
     >
       <ProjectSittings
@@ -53,7 +54,7 @@ it("shows date text and opens sitting controls in a sheet", async () => {
 });
 it("opens the project for a sitting deep link", () => {
   render(
-    <ProjectDisclosure sittings={sittings} reveal>
+    <ProjectDisclosure artistZone="Australia/Perth" sittings={sittings} reveal>
       <ProjectSittings
         sittings={sittings}
         render={s => <button>Sitting {s.id}</button>}

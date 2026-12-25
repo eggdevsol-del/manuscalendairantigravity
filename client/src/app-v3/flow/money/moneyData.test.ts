@@ -19,6 +19,7 @@ import {
   readPayment,
   readPayments,
   weekPayout,
+  weekSpoken,
   weekWords,
 } from "./moneyData";
 
@@ -62,8 +63,12 @@ describe("payments", () => {
     expect(p.clientPaidCents).toBe(62040);
     expect(p.state).toBe("Not paid out yet");
     expect(p.refundable).toBe(true);
-    expect(planFeeLine(p)).toBe("Plan fee, 2% on Free");
+    expect(planFeeLine(p)).toBe("Artist fee, 2% on Free");
     expect(bookingFeeWords(p)).toBe("Booking fee 3.4%, paid by Priya");
+    // a shop order's fee is the platform fee
+    expect(bookingFeeWords({ ...p, type: "store_order" })).toBe(
+      "Platform fee 3.4%, paid by Priya"
+    );
   });
 
   it("never offers a refund of cash, and keeps a refund's minus on the net only", () => {
@@ -428,7 +433,7 @@ describe("weeks of the river", () => {
 
   it("says what each figure is", () => {
     expect(weekWords(weeks[9], { tier: "free", now, zone: ZONE }).caption).toBe(
-      "Booked, after the 2% plan fee. 1 sitting still to come"
+      "Booked, after the 2% artist fee. 1 sitting still to come"
     );
     expect(weekWords(weeks[8], { tier: "pro", now, zone: ZONE }).over).toBe(
       "Received this week, after fees"
@@ -436,6 +441,53 @@ describe("weeks of the river", () => {
     expect(weekWords(weeks[3], { tier: "free", now, zone: ZONE }).caption).toBe(
       "No payments that week"
     );
+  });
+});
+
+describe("weeks whose sittings are already paid", () => {
+  const paid = { totalPaidAmountCents: 80000, remainingBalanceCents: 0 };
+  const read = (sittings: ReturnType<typeof sitting>[]) =>
+    moneyWeeks({
+      daily: [],
+      sittings,
+      payments: [],
+      tier: "free",
+      now,
+      zone: ZONE,
+    });
+  const words = (w: ReturnType<typeof read>[number]) =>
+    weekWords(w, { tier: "free", now, zone: ZONE });
+
+  it("counts them as booked, with nothing still to come", () => {
+    const next = read([sitting(1, 7, paid), sitting(2, 8, paid)])[9];
+    expect(words(next)).toMatchObject({
+      cents: 0,
+      caption: "Still to come, 2 sittings booked",
+    });
+    expect(weekSpoken(next)).toBe("Next week, 2 sittings booked");
+  });
+
+  it("counts every sitting beside the money of the unpaid ones", () => {
+    const next = read([sitting(1, 7, paid), sitting(2, 8)])[9];
+    expect(next.bookedCents).toBe(
+      calculateTransactionFees(60000, "free").artistPayoutCents
+    );
+    expect(words(next).caption).toBe(
+      "Booked, after the 2% artist fee. 2 sittings still to come"
+    );
+  });
+
+  it("says so this week too, and drops a paid one whose time has passed", () => {
+    const thisWeek = read([sitting(1, -2, paid), sitting(2, 1, paid)])[8];
+    expect(thisWeek.coming.map(s => s.id)).toEqual([2]);
+    expect(words(thisWeek).caption).toBe(
+      "A$0 still to come this week, 1 sitting booked"
+    );
+  });
+
+  it("leaves out dates nobody has confirmed", () => {
+    const next = read([sitting(1, 7, { ...paid, status: "pending" })])[9];
+    expect(words(next).caption).toBe("Nothing booked yet");
   });
 });
 

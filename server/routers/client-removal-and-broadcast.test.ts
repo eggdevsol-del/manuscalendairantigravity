@@ -17,14 +17,16 @@ const m = vi.hoisted(() => ({
   /** A fake database for removeClient; the simple one above otherwise. */
   fake: null as null | FakeDatabase,
   placeholders: vi.fn(),
+  blocked: false,
+  inserted: vi.fn(),
 }));
 const database = {
   select: () => ({ from: () => ({ where: async () => m.preferences }) }),
   delete: m.rawDelete,
-  insert: () => ({ values: vi.fn() }),
+  insert: () => ({ values: m.inserted }),
 };
 vi.mock("../services/safety", () => ({
-  messagingBlocked: async () => false,
+  messagingBlocked: async () => m.blocked,
 }));
 vi.mock("../db", () => ({
   getDb: async () => database,
@@ -80,6 +82,7 @@ const sitting = {
 beforeEach(() => {
   vi.clearAllMocks();
   m.fake = null;
+  m.blocked = false;
   m.conversation = { id: 4, artistId: "artist", clientId: "client" };
   m.conversations = {};
   m.preferences = [];
@@ -136,6 +139,25 @@ describe("appointments.bookProject", () => {
         status: "pending",
       })
     );
+  });
+
+  it("alerts the client, unless one of the two has blocked the other", async () => {
+    m.createAppointment.mockResolvedValue({ id: 8 });
+    const book = () =>
+      appointmentsRouter.createCaller(as("artist", "artist")).bookProject({
+        conversationId: 4,
+        appointments: [sitting],
+      });
+    await book();
+    expect(JSON.parse(m.inserted.mock.calls[0][0].payloadJson)).toMatchObject({
+      targetUserId: "client",
+      title: "Booking confirmed",
+      url: "/chat/4",
+    });
+    m.inserted.mockClear();
+    m.blocked = true;
+    expect(await book()).toMatchObject({ success: true, count: 1 });
+    expect(m.inserted).not.toHaveBeenCalled();
   });
 });
 

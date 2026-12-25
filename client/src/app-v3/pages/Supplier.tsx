@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
 import { ShopifyImportSimulator } from "../components/ShopifyImportSimulator";
 import { useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -26,6 +27,7 @@ import {
   Tabs,
 } from "../design/primitives";
 import { LiveStage, StageNumber } from "../design/live";
+import { deviceZone } from "../flow/home/zoneTime";
 import { OrderTrack } from "../components/DetailStages";
 import { StorePhone } from "../components/StoreParts";
 import { ShopifyCatalogue as ShopifySyncTier } from "./Integrations";
@@ -218,7 +220,7 @@ export function SupplierOrders() {
                 All orders
               </Action>
               <h2 className="v3-detail-title">Order #{order.id}</h2>
-              <p className="v3-muted">{bookingDate(order.createdAt)}</p>
+              <p className="v3-muted">{bookingDate(order.createdAt, deviceZone())}</p>
               {order.status !== "cancelled" && (
                 <LiveStage
                   className="iosm-detail-stage"
@@ -325,6 +327,9 @@ export function SupplierSettings() {
       <ActionLink href="/account-settings">
         Account, notifications & sign out
       </ActionLink>
+      <p>
+        Need help? Email <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>.
+      </p>
     </Screen>
   );
 }

@@ -123,15 +123,37 @@ function readsEverything(state: PracticeState) {
 const step = (state: PracticeState, path: string, input: unknown) =>
   mutatePracticeControl(state, path, input);
 
+describe("the words of practice", () => {
+  /** Every string a tutorial shows, leaving out the names only the code reads. */
+  const shown = (value: unknown, key = ""): string[] =>
+    ["id", "effect", "outcome", "path", "route", "target"].includes(key)
+      ? []
+      : typeof value === "string"
+        ? [value]
+        : value && typeof value === "object"
+          ? Object.entries(value).flatMap(([k, v]) =>
+              shown(v, Array.isArray(value) ? key : k)
+            )
+          : [];
+  it("says quote, as the real screens do, never proposal", () => {
+    const words = shown([
+      PRACTICE_CHAPTERS,
+      PRACTICE_TOURS,
+      seedPractice().messages,
+    ]);
+    expect(words.length).toBeGreaterThan(100);
+    expect(words.filter(w => /proposal/i.test(w))).toEqual([]);
+    expect(words.filter(w => /Alex’s consultation/i.test(w))).toEqual([]);
+  });
+});
+
 describe("the Quote, Sitting, Move and Fill tutorials end to end", () => {
   afterEach(() => vi.useRealTimers());
 
   it("connects every tutorial's saving action to a practice twin", () => {
-    // the studio tour names its action "studios.create"; the screen sends studios.createStudio
-    const known = new Set(["studios.create"]);
     for (const [id, tour] of Object.entries(PRACTICE_TOURS))
       for (const s of tour.steps)
-        if (s.mutation && !known.has(s.mutation))
+        if (s.mutation)
           expect(
             CONTROL_MUTATIONS.some(path =>
               new RegExp(`^(?:${s.mutation})$`).test(path)
@@ -190,7 +212,15 @@ describe("the Quote, Sitting, Move and Fill tutorials end to end", () => {
         artistId: "practice-artist",
       })
     ).toEqual([
+      // today's sitting is still there, with its deposit
       expect.objectContaining({
+        id: 1,
+        status: "confirmed",
+        paidCents: 25000,
+        remainingCents: 75000,
+      }),
+      expect.objectContaining({
+        id: 2,
         startsAt: nine(15),
         status: "confirmed",
         paidCents: 25000,
@@ -289,7 +319,11 @@ describe("the Quote, Sitting, Move and Fill tutorials end to end", () => {
       confirmedOutsideHours: [],
     });
     state = moved.state;
-    expect(moved.data).toEqual({ requiresApproval: false, success: true });
+    expect(moved.data).toEqual({
+      requiresApproval: false,
+      success: true,
+      depositForfeited: false,
+    });
     readsEverything(state);
     const after = queryPracticeControl(
       state,
@@ -382,7 +416,10 @@ describe("the Quote, Sitting, Move and Fill tutorials end to end", () => {
       ],
       confirmedOutsideHours: [],
     }).state;
-    expect(state.booking.price).toBe(80000);
+    expect(
+      queryPracticeControl(state, "sessionPlans.getById", { sessionPlanId: 1 })
+        .totalEstimateCents
+    ).toBe(80000);
     state = step(state, "practice.clientOutcome", { outcome: "deposit" }).state;
     readsEverything(state);
     // a last-minute time to people with nothing booked: one row on the waitlist, holding its time

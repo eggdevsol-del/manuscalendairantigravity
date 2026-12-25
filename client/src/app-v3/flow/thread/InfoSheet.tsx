@@ -103,6 +103,11 @@ export function InfoSheet(props: InfoSheetProps) {
   const holdHours = (
     settings.data as { quoteHoldHours?: number | null } | undefined
   )?.quoteHoldHours;
+  // a promo is offered only where offers are switched on; unread, the server's own refusal is plain
+  const offers = trpc.offers.list.useQuery(undefined, {
+    enabled: open && !!tools?.onPromo,
+  });
+  const promos = offers.data ? offers.data.enabled : offers.isError;
   const block = trpc.safety.block.useMutation();
   const unblock = trpc.safety.unblock.useMutation();
   useEffect(() => {
@@ -208,8 +213,8 @@ export function InfoSheet(props: InfoSheetProps) {
             {messagingBlocked ? (
               <p className="tf-sub" role="note">
                 {blockedByMe
-                  ? `Unblock ${first} to book them in or send a promo.`
-                  : "Booking in and promos are off because messaging is off with this person."}{" "}
+                  ? `Unblock ${first} to book them in${promos ? " or send a promo" : ""}.`
+                  : `Booking in${promos ? " and promos are" : " is"} off because messaging is off with this person.`}{" "}
                 Existing bookings are kept.
               </p>
             ) : (
@@ -237,7 +242,7 @@ export function InfoSheet(props: InfoSheetProps) {
               >
                 Book in
               </Button>
-              {tools.onPromo ? (
+              {tools.onPromo && promos ? (
                 <Button
                   icon="star"
                   disabled={messagingBlocked}
@@ -286,9 +291,14 @@ export function InfoSheet(props: InfoSheetProps) {
               <h3 className="tf-thr-info-h">Block {first}?</h3>
               <p className="tf-sub">
                 You and {first} won’t be able to message each other or send each
-                other new booking proposals, and you won’t get notifications
-                from them. Their messages and photos here are hidden from you.
-                They are not told that you blocked them.
+                other new requests or quotes. Their messages and photos here are
+                hidden from you. They are not told that you blocked them.
+              </p>
+              <p className="tf-sub">
+                Neither of you gets alerts from the other, even when a booking
+                is made, moved or cancelled. Those changes still show on the
+                booking, so check it here.
+                {tools ? " You still get alerts when you are paid." : ""}
               </p>
               <p className="tf-sub">
                 Blocking does not cancel or hide existing bookings, payments or
@@ -320,8 +330,9 @@ export function InfoSheet(props: InfoSheetProps) {
               <div className="tf-grow">
                 <h3 className="tf-thr-info-h">{first} is blocked</h3>
                 <p className="tf-sub">
-                  Neither of you can send messages here. Bookings and payments
-                  stay as they are.
+                  Neither of you can send messages here or gets alerts from the
+                  other. Bookings and payments stay as they are, and changes
+                  still show on the booking.
                 </p>
               </div>
               <Button

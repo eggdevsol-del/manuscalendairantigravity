@@ -101,6 +101,10 @@ export interface ClientConsult {
   subject?: string | null;
   conversationId: number | null;
 }
+/** The subject the client gave, or null for the one the form writes for the artist to read. */
+export const consultIdea = (c: Pick<ClientConsult, "subject">): string | null =>
+  c.subject && !/^Booking request from /.test(c.subject) ? c.subject : null;
+
 export interface WaitEntry {
   id: number;
   conversationId: number;
@@ -123,6 +127,10 @@ export interface WaitEntry {
   movedAppointmentId?: number | null;
   /** What last closed an offer in this conversation, in the last two days. */
   news?: OfferNews | null;
+  /** Someone else can still take, or is paying for, the same offer. */
+  sharedOffer?: boolean;
+  /** Until when no one else can book the offered time; null or missing when they could. */
+  keptUntil?: string | null;
 }
 
 /** waitlist.list's line about an offer that closed lately (client view). */
@@ -524,7 +532,7 @@ export function gatherBookings(
       artistId: null,
       conversationId: c.conversationId,
       timeZone: null,
-      title: "Consultation",
+      title: "Your request",
       sittings: [],
       plan: null,
       request: null,
@@ -705,17 +713,13 @@ export function headline(
   const s = b.sitting;
   const tz = s?.timeZone;
   switch (b.stage) {
+    // both are the client's idea waiting for a quote, whichever way it was sent
     case "request":
+    case "consult":
       return {
         figure: "Sent",
         caption: `Your idea is with ${first}`,
-        sentence: `${First} is reading your idea. Their quote will show up here when it is ready.`,
-      };
-    case "consult":
-      return {
-        figure: "Consultation",
-        caption: b.consult?.subject || `Waiting for ${first} to pick a time`,
-        sentence: `${First} will reply in your messages with a time.`,
+        sentence: `${First} is reading your idea. They will reply with a quote, and it will show up here.`,
       };
     case "quote": {
       const date = firstDate(b);
@@ -932,14 +936,29 @@ export function statusWords(b: Booking): string {
     case "healing":
       return "Healing";
     case "request":
-      return "Request sent";
     case "consult":
-      return "Consultation requested";
+      return "Request sent";
     case "done":
       return "All done";
     default:
       return "Cancelled";
   }
+}
+
+/**
+ * How firmly an offered time is the client's, in one line: kept for them alone until a time, sent to
+ * others too, or simply the first deposit's. `until` is keptUntil in words, on the artist's clock.
+ */
+export function offerHoldWords(
+  offer: Pick<WaitEntry, "source" | "sharedOffer">,
+  until: string | null
+): string {
+  if (until)
+    return `This time is kept for you until ${until}. It is booked once the deposit is paid.`;
+  // a last-minute time is posted to many, so a list that does not say is taken to be shared
+  return (offer.sharedOffer ?? offer.source === "slot_offer")
+    ? "Others were offered this time too. The first deposit paid books it."
+    : "The first deposit paid books it.";
 }
 
 const isSlot = (e: WaitEntry) => e.source === "slot_offer";
@@ -1036,7 +1055,7 @@ export function offerNewsWords(
       return {
         tone: "waiting",
         text: onList
-          ? "That time was taken by someone else. You are still on the waitlist."
+          ? "That time was taken by someone else. You are still on the earlier-time list."
           : "That time was taken by someone else.",
       };
     case "refunded":
@@ -1052,7 +1071,7 @@ export function offerNewsWords(
       return {
         tone: "waiting",
         text: onList
-          ? "That offer has closed. You are still on the waitlist."
+          ? "That offer has closed. You are still on the earlier-time list."
           : "That offer has closed.",
       };
     default:
@@ -1093,6 +1112,7 @@ export interface MoveRequest {
 }
 /** What reschedules.freeStarts says about one sitting. */
 export interface FreeStartsAnswer {
+  /** The artist's zone, their hours were read in. Times are shown on the sitting's own clock. */
   timeZone: string;
   canAsk: boolean;
   reason: string | null;
@@ -1115,7 +1135,7 @@ export type MoveStage =
   | { kind: "loading" };
 
 export interface MoveDay {
-  /** "2027-01-13", on the artist's clock. */
+  /** "2027-01-13", on the sitting's clock. */
   key: string;
   /** "Wed 13 Jan". */
   label: string;
@@ -1136,7 +1156,7 @@ export function moveRequestFor(
   );
 }
 
-/** The free starts grouped by day on the artist's clock, in time order. */
+/** The free starts grouped by day on the clock given, in time order. */
 export function startsByDay(starts: readonly string[], timeZone?: string) {
   const days: MoveDay[] = [];
   for (const iso of [...starts].sort((a, b) => ms(a) - ms(b))) {
@@ -1177,7 +1197,9 @@ export function moveStage(input: {
         input.free.reason ||
         "This sitting can no longer be moved here. Message your artist instead.",
     };
-  const days = startsByDay(input.free.starts, input.free.timeZone);
+  // on the sitting's own clock, as its time now and the one asked for are, even when the artist has
+  // since moved to another zone
+  const days = startsByDay(input.free.starts, input.sitting.timeZone);
   return days.length ? { kind: "open", days } : { kind: "full" };
 }
 

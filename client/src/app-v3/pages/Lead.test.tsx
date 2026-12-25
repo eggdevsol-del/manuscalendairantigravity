@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   openQuote: vi.fn(),
   confirm: vi.fn(),
   notEmailed: false,
+  quotes: undefined as unknown,
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
@@ -29,7 +30,20 @@ vi.mock("@/lib/trpc", () => ({
         }),
       },
     },
+    artistSettings: {
+      get: {
+        useQuery: () => ({
+          data: { timeZone: "Australia/Perth" },
+          isLoading: false,
+        }),
+      },
+    },
     sessionPlans: {
+      getByConversation: {
+        useQuery: (_input: unknown, options: { enabled: boolean }) => ({
+          data: options.enabled ? m.quotes : undefined,
+        }),
+      },
       clientNotEmailed: {
         useQuery: (_input: unknown, options: { enabled: boolean }) => ({
           data: options.enabled ? { notEmailed: m.notEmailed } : undefined,
@@ -93,6 +107,7 @@ beforeEach(() => {
   m.openQuote.mockClear();
   m.confirm.mockClear();
   m.notEmailed = false;
+  m.quotes = undefined;
 });
 
 describe("a booking request", () => {
@@ -103,8 +118,51 @@ describe("a booking request", () => {
     expect(m.openQuote).toHaveBeenCalledWith({ leadId: 12 });
   });
 
-  it("says a sent quote holds no dates", () => {
+  it("says until when a sent quote holds its dates, on the artist's clock", () => {
     m.lead = lead({ status: "proposal_sent" });
+    m.quotes = [
+      // 10 am in Perth
+      { id: 5, status: "pending", expiresAt: "2099-01-08T02:00:00.000Z" },
+      { id: 4, status: "withdrawn", expiresAt: null },
+    ];
+    mount();
+    expect(screen.getByText("quote sent")).toBeTruthy();
+    expect(screen.queryByText(/proposal/i)).toBeNull();
+    expect(
+      screen.getByText(/Its dates are held until .*8 Jan.*10:00 am\./)
+    ).toBeTruthy();
+    expect(screen.queryByText(/holds no dates|stay free/)).toBeNull();
+  });
+
+  it("promises nothing about dates before the quote is read, or once it has run out", () => {
+    m.lead = lead({ status: "proposal_sent" });
+    mount();
+    expect(screen.getByText("A quote is with your client.")).toBeTruthy();
+    m.quotes = [{ id: 5, status: "lapsed", expiresAt: "2020-01-08T02:00:00Z" }];
+    mount();
+    expect(screen.getByText(/its dates are free again/)).toBeTruthy();
+  });
+
+  it.each([
+    ["declined", "Your client declined your quote."],
+    ["withdrawn", "You withdrew your quote."],
+    ["accepted", "Your client accepted your quote."],
+  ])("says how the newest quote ended when it was %s", (status, words) => {
+    m.lead = lead({ status: "proposal_sent" });
+    m.quotes = [
+      // the client's own booking, never paid: not a quote
+      { id: 7, status: "withdrawn", expiresAt: null, source: "booknow" },
+      { id: 6, status, expiresAt: null, source: "quote" },
+      { id: 5, status: "lapsed", expiresAt: null, source: "quote" },
+    ];
+    mount();
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(screen.queryByText(/is with your client/)).toBeNull();
+  });
+
+  it("says a sent quote holds no dates when it holds none", () => {
+    m.lead = lead({ status: "proposal_sent" });
+    m.quotes = [{ id: 5, status: "pending", expiresAt: null }];
     mount();
     expect(screen.getByText(/It holds no dates/)).toBeTruthy();
     expect(

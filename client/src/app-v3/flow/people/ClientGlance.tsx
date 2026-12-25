@@ -112,11 +112,17 @@ export function glanceLines(
       glance.stage.kind === "quoted" && glance.stage.heldUntil
         ? `, held until ${mid(whenLabel(glance.stage.heldUntil, zone, now))}`
         : "";
+    const owing =
+      glance.stage.kind === "finished" ? glance.stage.owingCents || 0 : 0;
     out.push({
       key: "stage",
       label: "Where it stands",
-      lines: [`${s.words}${held}`],
-      tone: s.tone,
+      lines: [
+        owing > 0
+          ? `${s.words}, ${formatAudShort(owing)} still to pay`
+          : `${s.words}${held}`,
+      ],
+      tone: owing > 0 ? "attention" : s.tone,
     });
   }
   if (glance.next && glance.next.appointmentId !== shownNextId) {
@@ -218,7 +224,7 @@ export function SummaryBlock({
 export function GlanceStrip({
   glance,
   name,
-  timeZone = "Australia/Brisbane",
+  timeZone,
   now = Date.now(),
   shownNextId = null,
   summary = null,
@@ -228,7 +234,7 @@ export function GlanceStrip({
   /** The client's name, for "Mia wrote last". */
   name: string;
   /** The artist's zone when there is no next sitting to carry it. */
-  timeZone?: string;
+  timeZone: string;
   now?: number;
   /** The sitting the card's Next sitting row shows, so the strip does not say it twice. */
   shownNextId?: number | null;

@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   close: vi.fn(),
   overlap: vi.fn(),
   conflict: vi.fn(),
+  forms: vi.fn(),
   /** When set, the database the guarded writes read and lock; otherwise the one sitting below. */
   fake: null as FakeDatabase | null,
   scope: null as unknown as AsyncLocalStorage<any>,
@@ -54,6 +55,10 @@ vi.mock("../services/core", async importOriginal => ({
   withDatabaseTransaction: (work: (tx: unknown) => Promise<unknown>) =>
     m.fake!.transaction(tx => m.scope.run(tx, () => work(tx))),
 }));
+vi.mock("../services/appointmentService", async importOriginal => ({
+  ...(await importOriginal<typeof import("../services/appointmentService")>()),
+  generateRequiredForms: (...args: unknown[]) => m.forms(...args),
+}));
 vi.mock("../services/paymentRequestClose", () => ({
   closeOpenPaymentLinks: m.close,
   isStripeError: () => false,
@@ -85,6 +90,7 @@ beforeEach(() => {
   m.overlap.mockReset().mockResolvedValue(false);
   m.conflict.mockReset().mockResolvedValue(null);
   m.fake = null;
+  m.forms.mockReset();
 });
 /** A time change is saved under the row locks, so these sittings live in a fake database too. */
 const retimed = () =>
@@ -137,6 +143,34 @@ it("refuses a move outside hours under the key of the instants the client sent",
   ]);
   expect(m.update).not.toHaveBeenCalled();
   await caller().update({ ...input, confirmedOutsideHours: [key] });
+  expect(m.update).toHaveBeenCalledOnce();
+});
+// The hours belong to the artist's saved clock. The guard used to read them in the zone the sitting was
+// booked in, so one booked in Sydney was judged an hour out for an artist whose saved zone is Brisbane.
+it("judges a sitting booked in another zone on the artist's saved clock", async () => {
+  use([
+    row({
+      timeZone: "Australia/Sydney",
+      startTime: "2026-11-09T23:00:00.000Z",
+      endTime: "2026-11-10T01:00:00.000Z",
+    }),
+  ]);
+  // 8:00 to 10:00 am in Brisbane, 9:00 to 11:00 am in Sydney: before the artist opens
+  const early = await caller()
+    .update({
+      id: 5,
+      startTime: "2026-11-16T22:00:00.000Z",
+      endTime: "2026-11-17T00:00:00.000Z",
+    })
+    .catch(e => e);
+  expect(outsideHoursFromError(early)).toMatchObject([{ minutesBefore: 60 }]);
+  expect(m.update).not.toHaveBeenCalled();
+  // 3:00 to 5:00 pm in Brisbane, 4:00 to 6:00 pm in Sydney: inside the artist's day
+  await caller().update({
+    id: 5,
+    startTime: "2026-11-17T05:00:00.000Z",
+    endTime: "2026-11-17T07:00:00.000Z",
+  });
   expect(m.update).toHaveBeenCalledOnce();
 });
 it("still reads a time without an offset as wall-clock time in the appointment's zone", async () => {
@@ -225,10 +259,46 @@ describe("appointments.update status guards", () => {
     expect(stored()).toMatchObject({ depositPaid: 0, status: "pending" });
   });
 
-  it("still confirms a pending sitting, as the bank-transfer confirm in the thread does", async () => {
+  it("does not confirm a sitting whose deposit was never recorded", async () => {
     use([row({ status: "pending", depositPaid: 0 })]);
+    await expect(
+      caller().update({ id: 5, status: "confirmed" })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "This sitting is waiting for its deposit. Record the deposit, then confirm the sitting.",
+    });
+    expect(m.update).not.toHaveBeenCalled();
+    expect(stored()).toMatchObject({ status: "pending", depositPaid: 0 });
+  });
+
+  it.each([
+    { depositAmount: null, depositPaid: 0 },
+    { depositAmount: 200, depositPaid: 1 },
+    { depositAmount: 200, depositPaid: 0, totalPaidAmountCents: 20000 },
+  ])("still confirms a pending sitting that owes no deposit: %o", async o => {
+    use([row({ status: "pending", ...o })]);
     await caller().update({ id: 5, status: "confirmed" });
-    expect(stored()).toMatchObject({ status: "confirmed", depositPaid: 0 });
+    expect(stored().status).toBe("confirmed");
+  });
+
+  it("records the deposit when an older app confirms a sitting whose receipt was uploaded", async () => {
+    use([row({ status: "pending", depositAmount: 200, depositPaid: 0 })]);
+    m.fake!.tables.messages.push({
+      id: 43,
+      conversationId: 12,
+      senderId: "artist",
+      messageType: "appointment_request",
+      // the older button marks the quote confirmed first
+      metadata: JSON.stringify({
+        status: "confirmed",
+        receiptUrl: "https://x.test/receipt.png",
+        appointmentIds: [5],
+      }),
+    });
+    await caller().update({ id: 5, status: "confirmed" });
+    expect(m.forms).toHaveBeenCalledOnce();
+    expect(stored()).toMatchObject({ status: "confirmed", depositPaid: 1 });
   });
 
   it("does not bring a cancelled sitting back", async () => {
@@ -312,7 +382,12 @@ describe("appointments.update Arrived", () => {
     ).rejects.toMatchObject({
       message: "Only a booked sitting can be checked in.",
     });
-    // the artist confirming it in the same tap checks the client in, as the arrival prompts do
+    // the arrival prompts confirm it in the same tap, but never past a deposit that was not recorded
+    await expect(
+      caller().update({ id: 6, clientArrived: 1, status: "confirmed" })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(stored(6)).toMatchObject({ status: "pending", clientArrived: 0 });
+    stored(6).depositAmount = null;
     await caller().update({ id: 6, clientArrived: 1, status: "confirmed" });
     expect(stored(6)).toMatchObject({ status: "confirmed", clientArrived: 1 });
   });

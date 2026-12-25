@@ -110,7 +110,7 @@ function WebPlans() {
       <Section title="Payment fees">
         <p>
           Clients pay a {(PAYMENT_TIERS.free.platformFeeRate * 100).toFixed(1)}%
-          platform fee, with a {money(MIN_PLATFORM_FEE_CENTS)} minimum per
+          booking fee, with a {money(MIN_PLATFORM_FEE_CENTS)} minimum per
           payment, on every plan. Checkout shows the total before payment.
         </p>
         <p className="v3-muted">

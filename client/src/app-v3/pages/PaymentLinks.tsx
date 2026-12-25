@@ -47,8 +47,15 @@ import {
   useSlow,
 } from "../flow/pay/usePay";
 import { SlideBar } from "../flow/SlideBar";
+import { landingFor } from "../design/primitives";
 
-/** The page around a token's Pay drawing: the wallpaper, and Sign in or My bookings. */
+/** Only clients have a bookings page; everyone else goes to their own home. */
+const ownPlace = (role?: string | null) =>
+  role === "client"
+    ? { href: "/bookings", short: "My bookings", open: "Open my bookings" }
+    : { href: landingFor(role), short: "Home", open: "Go home" };
+
+/** The page around a token's Pay drawing: the wallpaper, and Sign in, My bookings or Home. */
 function PayPage({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   return (
@@ -57,8 +64,8 @@ function PayPage({ children }: { children: ReactNode }) {
         titleAs="h2"
         right={
           user ? (
-            <Button kind="quiet" small href="/bookings">
-              My bookings
+            <Button kind="quiet" small href={ownPlace(user.role).href}>
+              {ownPlace(user.role).short}
             </Button>
           ) : (
             <Button kind="quiet" small href="/login">
@@ -75,6 +82,13 @@ function PayPage({ children }: { children: ReactNode }) {
 /** Where to go once it is paid: bookings when signed in, else signing in. */
 function useAfterPaid(): PayNext {
   const { user } = useAuth();
+  if (user && user.role !== "client")
+    return {
+      title: "Home",
+      sub: "Back to your own workspace",
+      icon: "home",
+      href: landingFor(user.role),
+    };
   return user
     ? {
         title: "Your bookings",
@@ -621,8 +635,8 @@ export function PaymentLinkPage({
             Try again
           </Button>
           {user ? (
-            <Button kind="quiet" big block href="/bookings">
-              Open my bookings
+            <Button kind="quiet" big block href={ownPlace(user.role).href}>
+              {ownPlace(user.role).open}
             </Button>
           ) : null}
         </PayGone>
@@ -651,8 +665,8 @@ export function PaymentLinkPage({
             Check again
           </Button>
           {user ? (
-            <Button kind="quiet" big block href="/bookings">
-              Open my bookings
+            <Button kind="quiet" big block href={ownPlace(user.role).href}>
+              {ownPlace(user.role).open}
             </Button>
           ) : null}
         </PayGone>

@@ -18,20 +18,20 @@ const fail = (message: string): never => {
 };
 export async function queueReschedulePush(
   tx: any,
-  userId: string,
+  toUserId: string,
+  fromUserId: string,
   conversationId: number,
+  appointmentId: number,
   body: string
 ) {
-  await tx.insert(s.notificationOutbox).values({
-    eventType: "push_message",
-    status: "pending",
-    payloadJson: JSON.stringify({
-      targetUserId: userId,
-      title: "Reschedule update",
-      body,
-      url: `/chat/${conversationId}`,
-      data: { conversationId },
-    }),
+  await queuePush(tx, {
+    toUserId,
+    fromUserId,
+    title: "Reschedule update",
+    body,
+    url: `/chat/${conversationId}`,
+    // the sitting, so an update about one never takes the place of an update about another (alertTag)
+    data: { appointmentId, conversationId },
   });
 }
 export function reschedulePriceTerms(
@@ -188,7 +188,9 @@ export async function proposeReschedule(
   await queueReschedulePush(
     tx,
     booking.clientId,
+    booking.artistId,
     booking.conversationId,
+    booking.id,
     "Your artist proposed a new sitting date outside the promotion dates. Review the revised terms before accepting."
   );
   return {
@@ -334,7 +336,9 @@ export async function resolveReschedule(
     await queueReschedulePush(
       tx,
       userId === r.artistId ? r.clientId : r.artistId,
+      userId,
       r.conversationId,
+      r.appointmentId,
       content
     );
     return {

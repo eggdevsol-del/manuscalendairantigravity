@@ -65,6 +65,17 @@ describe("Discover knows who has paused bookings", () => {
     expect(cards[0].bookingEnabled).toBe(false);
   });
 
+  it("sends the artist's city with their work only while they show it", async () => {
+    mocks.portfolios = [{ id: 1, likes: [], tags: null }];
+    const cityWith = async (showCity: number) => {
+      mocks.answers = [[{ userId: "mia", name: "Mia", city: "Hobart", showCity }]];
+      const { cards } = await client().getArtistFeed({ artistId: "mia" });
+      return cards[0].artistCity;
+    };
+    expect(await cityWith(1)).toBe("Hobart");
+    expect(await cityWith(0)).toBeNull();
+  });
+
   it("sends it with the profile, and the services without a hidden price", async () => {
     mocks.answers = [
       [

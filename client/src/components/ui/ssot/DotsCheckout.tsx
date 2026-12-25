@@ -114,6 +114,8 @@ function usePaymentAppearance() {
       const surface = value("--card", "#fffdfa");
       const muted = value("--muted-foreground", "#746c64");
       const border = value("--border", "#e5e0d9");
+      // the wallpaper's own warning colour, as the rest of the form uses: pale red on dark, deep on White
+      const warning = value("--attention", "#9d342e");
       setAppearance({
         ...originalAppearance,
         theme: root.classList.contains("dark") ? "night" : "stripe",
@@ -123,7 +125,7 @@ function usePaymentAppearance() {
           colorBackground: surface,
           colorText: foreground,
           colorTextSecondary: muted,
-          colorDanger: value("--destructive", "#EF4444"),
+          colorDanger: warning,
           fontSizeBase: "16px",
         },
         rules: {
@@ -154,6 +156,7 @@ function usePaymentAppearance() {
             backgroundColor: surface,
             color: foreground,
           },
+          ".Error": { ...originalAppearance.rules?.[".Error"], color: warning },
         },
       });
     };
@@ -161,7 +164,7 @@ function usePaymentAppearance() {
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "data-wall"],
     });
     return () => observer.disconnect();
   }, []);

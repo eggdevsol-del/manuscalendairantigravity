@@ -43,6 +43,8 @@ const parse = (value: string | null | undefined) => {
 };
 const time = (value: unknown) =>
   typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+/** A close may also be midnight, "24:00", as the Hours card saves it. */
+const closeTime = (value: unknown) => value === "24:00" || time(value);
 export function artistSetupProgress(
   user: Profile,
   settings: Settings | null | undefined,
@@ -60,7 +62,7 @@ export function artistSetupProgress(
     available.every(
       (d: any) =>
         time(d.start || d.startTime) &&
-        time(d.end || d.endTime) &&
+        closeTime(d.end || d.endTime) &&
         (d.start || d.startTime) < (d.end || d.endTime)
     );
   const services = parse(settings?.services);

@@ -203,7 +203,7 @@ export async function setPlanOffer(
   if (!quote.amount) fail("There is no eligible value on this booking.");
   if (quote.depositTotalCents > 0 && quote.depositTotalCents < 100)
     fail(
-      "This offer leaves less than the minimum card deposit. Ask your artist to adjust the proposal before paying."
+      "This offer leaves less than the minimum card deposit. Ask your artist to adjust the quote before paying."
     );
   const settings = await db.query.artistSettings.findFirst({
     where: eq(s.artistSettings.userId, plan.artistId),

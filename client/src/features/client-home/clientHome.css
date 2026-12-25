@@ -1,110 +1,106 @@
 /* ══════════════════════════════════════════════════════════
-   CLIENT HOME — Unified view with auto-hide header
-   Toggle between Discovery feed and Home (artists/bookings)
+   DISCOVER — the artwork feed and Find artists
    ══════════════════════════════════════════════════════════ */
 
-/* ── Auto-hide header ── */
-.client-home-header {
+/* ── The bar: Back, the title, search, home and you. Hides on the way down. ── */
+.tf-root.discover-bar {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
   z-index: 45;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 16px;
-  padding-top: calc(var(--app-safe-top, env(safe-area-inset-top, 0px)) + 6px);
-  background: transparent;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  will-change: transform;
+  padding: calc(var(--safe-top) + 6px)
+    max(var(--gutter), calc(50% - 220px + var(--gutter))) 8px;
+  background: rgba(var(--sheet-rgb), var(--plate-a));
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  transition: transform var(--t) var(--ease);
 }
-
-.client-home-header.header-hidden {
+.tf-root.discover-bar.is-hidden {
   transform: translateY(-100%);
 }
-
-/* ── Profile avatar in header ── */
-.client-home-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  overflow: hidden;
-  cursor: pointer;
-  border: 1.5px solid rgba(255, 255, 255, 0.15);
-  flex-shrink: 0;
-  -webkit-tap-highlight-color: transparent;
-  transition: border-color 0.2s;
+@media (prefers-reduced-motion: reduce) {
+  .tf-root.discover-bar {
+    transition: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .tf-root.discover-bar {
+    background: rgb(var(--sheet-rgb));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
-.client-home-avatar:active {
-  border-color: rgba(255, 255, 255, 0.4);
+/* ── Find artists ── */
+.tf-root.dc-find,
+.tf-root.dc-state {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
 }
-
-.client-home-avatar img {
+.tf-root.dc-find {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding-top: 8px;
+}
+.tf-root.dc-find .tf-root.dc-state {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
+  padding: 0;
 }
-
-.client-home-avatar-fallback {
+.dc-find ul {
+  list-style: none;
+}
+.dc-find ul.dc-list {
+  margin: 0;
+  padding: 0;
+}
+.dc-mine .dc-known {
+  width: 124px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.tf-root .dc-known .dc-known-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dc-known .dc-known-name {
+  max-width: 100%;
+  font-weight: 500;
+}
+.dc-known .tf-btn {
+  padding: 0 8px;
+}
+.tf-root .dc-artist-open {
+  display: block;
   width: 100%;
-  height: 100%;
+  text-align: left;
+}
+.dc-artist-who {
   display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--color-text-secondary);
-  background: var(--color-bg-surface);
+  gap: 12px;
+  padding: 14px var(--pad) 4px;
 }
-
-/* ── Logo ── */
-.client-home-logo {
-  font-family:
-    "DM Sans",
-    system-ui,
-    -apple-system,
-    sans-serif;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 1px;
-  color: var(--foreground);
-  text-transform: uppercase;
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-/* ── View toggle ── */
-.client-home-toggle {
+.dc-artist-foot {
   display: flex;
   align-items: center;
   gap: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  border-radius: 10px;
-  padding: 3px;
+  min-height: var(--tap);
+  padding: 0 8px 8px var(--pad);
 }
-
-.client-home-toggle-btn {
-  background: none;
-  border: none;
-  padding: 5px 8px;
-  border-radius: 8px;
-  cursor: pointer;
-  color: var(--color-text-secondary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-  -webkit-tap-highlight-color: transparent;
+/* under the floating pill */
+.discover-artwork > .dc-state {
+  padding-top: calc(var(--app-safe-top, 0px) + 84px);
 }
-
-.client-home-toggle-btn.active {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--foreground);
+.ivory-discovery-feed .dc-state {
+  padding-top: 8px;
 }
 
 /* ── Content area ── */
@@ -130,61 +126,9 @@
   padding-bottom: 0;
 }
 
-/* ── Home view content ── */
-.client-home-view {
-  padding: 12px 16px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
 /* ══════════════════════════════════════════════════════════
    ARTIST FOCUS MODE
    ══════════════════════════════════════════════════════════ */
-
-/* ── Back button in header ── */
-.artist-focus-back-btn {
-  background: none;
-  border: none;
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-  padding: 4px 0;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  letter-spacing: 0.02em;
-  flex-shrink: 0;
-}
-
-.artist-focus-back-btn:active {
-  color: var(--foreground);
-}
-
-/* ── Focus header row (mirrors pill layout) ── */
-.artist-focus-header-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-}
-
-/* ── Book Consult button in header ── */
-.artist-focus-book-btn {
-  background: var(--color-primary);
-  color: var(--color-bg-base);
-  border: none;
-  border-radius: 8px;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  white-space: nowrap;
-}
-
-.artist-focus-book-btn:active {
-  opacity: 0.85;
-}
 
 /* ── Floating Artist Pill ── */
 .artist-focus-pill {
@@ -278,18 +222,6 @@
 
 .artist-focus-pill-book:active {
   opacity: 0.85;
-}
-/* Keep controls legible over both bright and dark portfolio media. */
-.client-home-header {
-  background: var(--v3-paper);
-}
-.client-home-toggle-btn {
-  min-height: 44px;
-  min-width: 44px;
-}
-.client-home-toggle-btn.active {
-  background: var(--v3-gold-soft);
-  color: var(--v3-ink);
 }
 .client-home-content-inner {
   padding-top: calc(var(--app-safe-top) + 62px);

@@ -21,6 +21,8 @@ type Hit = {
 const m = vi.hoisted(() => ({
   user: { id: "artist-a", role: "artist" } as { id: string; role: string },
   hits: [] as Hit[],
+  requests: [] as Record<string, unknown>[],
+  nobody: false,
   searched: [] as string[],
   thread: "plain" as "plain" | "folded" | "slow" | "pages" | "absent",
   loadsAsked: 0,
@@ -34,7 +36,7 @@ vi.mock("@/_core/hooks/useAuth", () => ({
 }));
 vi.mock("@/hooks/useConversations", () => ({
   useConversations: () => ({
-    data: [
+    data: m.nobody ? [] : [
       {
         id: 5,
         otherUser: { name: "Mia Hart", avatar: null, role: "client" },
@@ -50,7 +52,7 @@ vi.mock("@/hooks/useConversations", () => ({
 }));
 vi.mock("@/features/chat/hooks/useInboxRequests", () => ({
   useInboxRequests: () => ({
-    requestItems: [],
+    requestItems: m.requests,
     isLoading: false,
     error: null,
     refetch: vi.fn(),
@@ -229,6 +231,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   m.user = { id: "artist-a", role: "artist" };
   m.hits = [hit()];
+  m.nobody = false;
   m.searched = [];
   m.thread = "plain";
   m.loadsAsked = 0;
@@ -394,5 +397,98 @@ describe("the next sitting on Messages", () => {
         name: `Next sitting: Mia Hart, Sat 9 Jan, ${time}`,
       })
     ).toBeTruthy();
+  });
+});
+
+describe("an empty Messages page", () => {
+  const empty = (role: string) => {
+    m.user = { id: `none-${role}`, role };
+    m.nobody = true;
+    mount("/conversations");
+  };
+  it("a supplier is not sent to look for an artist", () => {
+    empty("merchant");
+    expect(screen.queryByText("Find an artist")).toBeNull();
+    expect(document.querySelector('a[href="/discover"]')).toBeNull();
+    expect(
+      screen.getByText("Messages from artists about their orders will appear here.")
+    ).toBeVisible();
+  });
+  it("a client still is", () => {
+    empty("client");
+    expect(screen.getAllByText("Find an artist").length).toBeGreaterThan(0);
+  });
+});
+
+describe("requests waiting for an answer", () => {
+  // as useInboxRequests lists a consultations.list row and a funnel.getLeads row
+  const signedIn = (viewed: number) => ({
+    type: "consultation",
+    id: 6,
+    leadId: null,
+    name: "Mia Hart",
+    subject: "Booking request from Mia Hart",
+    description: "Placement: Forearm\n\nDescription:\nA wren",
+    date: "2026-12-15 01:00:00",
+    data: { id: 6, conversationId: 5, clientId: "mia", viewed },
+  });
+  const lead = {
+    type: "lead",
+    id: 6,
+    leadId: 6,
+    name: "Alex Taylor",
+    subject: "Tattoo",
+    description: "A fern",
+    date: "2026-12-14 01:00:00",
+    data: {
+      id: 6,
+      clientName: "Alex Taylor",
+      projectDescription: "A fern",
+      referenceImages: [],
+    },
+  };
+  const open = () => {
+    const location = memoryLocation({ path: "/conversations", record: true });
+    render(
+      <Router hook={location.hook} searchHook={location.searchHook}>
+        <Inbox />
+      </Router>
+    );
+    return location;
+  };
+  beforeEach(() => {
+    // their own account, so no words kept by a search above come with it
+    m.user = { id: "artist-requests", role: "artist" };
+    m.nobody = false;
+    m.next = null;
+  });
+  afterEach(() => {
+    cleanup();
+    m.requests = [];
+  });
+
+  it("are postcards from both lists, each opening its own place", () => {
+    m.requests = [signedIn(0), lead];
+    open();
+    expect(screen.getByText("A wren").closest("a")).toHaveAttribute(
+      "href",
+      "/chat/5?consultationId=6"
+    );
+    expect(screen.getByText("A fern").closest("a")).toHaveAttribute(
+      "href",
+      "/lead/6"
+    );
+    expect(document.querySelectorAll(".iosm-post")).toHaveLength(2);
+  });
+
+  it("stay under Requests once looked at, without being called new", () => {
+    m.requests = [signedIn(1)];
+    const location = open();
+    expect(screen.queryByText("New requests")).toBeNull();
+    fireEvent.click(screen.getByText("Requests"));
+    expect(screen.queryByText("No requests waiting.")).toBeNull();
+    expect(screen.getByText("Requests waiting")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Mia Hart.*Waiting/ }));
+    expect(location.history.at(-1)).toBe("/chat/5?consultationId=6");
   });
 });

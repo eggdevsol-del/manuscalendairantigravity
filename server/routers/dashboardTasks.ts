@@ -769,7 +769,7 @@ function generateInsights(
   if (avgResponseTime > 0) {
     if (avgResponseTime < BENCHMARKS.ELITE_RESPONSE_TIME) {
       insights.push(
-        "🚀 Your consultation response time is elite! You're 3x faster than the average business."
+        "🚀 Your response time to requests is elite! You're 3x faster than the average business."
       );
     } else if (avgResponseTime < BENCHMARKS.EXCELLENT_RESPONSE_TIME) {
       insights.push(
@@ -777,7 +777,7 @@ function generateInsights(
       );
     } else if (avgResponseTime > BENCHMARKS.AVERAGE_RESPONSE_TIME) {
       insights.push(
-        "💡 Tip: Responding to consultations within 1 hour can increase conversions by 7x."
+        "💡 Tip: Responding to requests within 1 hour can increase conversions by 7x."
       );
     }
   }

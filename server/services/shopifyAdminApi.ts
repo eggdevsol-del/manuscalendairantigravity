@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { importCatalogue } from "./catalogueImport";
 import { getDb } from "../db";
 import * as schema from "../../drizzle/schema";
@@ -8,6 +9,10 @@ import { translateShopifyToTattoi } from "../utils/shopifyTranslator";
 import { syncStatusMap } from "./scraper";
 
 // ── Helpers ──────────────────────────────────────────────────
+
+/** A reason the supplier can act on: it reaches their screen as written. */
+const refused = (message: string) =>
+  new TRPCError({ code: "BAD_REQUEST", message });
 
 /** Sanitize a Shopify domain to a clean base URL */
 export function sanitizeShopDomain(shopDomain: string): string {
@@ -21,7 +26,7 @@ export function sanitizeShopDomain(shopDomain: string): string {
     }
   }
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i.test(baseUrl))
-    throw new Error("Use the store’s myshopify.com domain.");
+    throw refused("Use the store’s myshopify.com domain.");
   return baseUrl;
 }
 
@@ -55,8 +60,9 @@ async function shopifyAdminFetch(
 }
 
 export async function verifyShopifyConnection(domain: string, token: string) {
+  const store = sanitizeShopDomain(domain);
   const response = await fetch(
-    `https://${sanitizeShopDomain(domain)}/admin/api/2026-07/graphql.json`,
+    `https://${store}/admin/api/2026-07/graphql.json`,
     {
       method: "POST",
       redirect: "error",
@@ -70,14 +76,18 @@ export async function verifyShopifyConnection(domain: string, token: string) {
           "query { shop { id name currencyCode } products(first: 1) { nodes { id } } }",
       }),
     }
-  );
+  ).catch(() => null);
+  if (!response || response.status >= 500)
+    throw refused(
+      "We could not reach that store on Shopify. Check the store domain, then try again."
+    );
   if (!response.ok)
-    throw new Error(
+    throw refused(
       "Shopify rejected this connection. Check the store domain, token and product-read permissions."
     );
-  const body = await response.json();
-  if (body.errors?.length || !body.data?.shop?.id)
-    throw new Error(
+  const body = await response.json().catch(() => null);
+  if (!body || body.errors?.length || !body.data?.shop?.id)
+    throw refused(
       "Shopify could not verify this connection. Check product-read permissions."
     );
   return body.data.shop as { id: string; name: string; currencyCode: string };
@@ -98,7 +108,7 @@ export async function syncInventoryFromAdmin(
     syncStatusMap.set(merchantId, {
       status: "syncing",
       count: 0,
-      message: "Authenticating with Shopify Admin API...",
+      message: "Connecting to Shopify…",
     });
 
     const baseUrl = sanitizeShopDomain(shopDomain);
@@ -111,7 +121,7 @@ export async function syncInventoryFromAdmin(
     syncStatusMap.set(merchantId, {
       status: "syncing",
       count: 0,
-      message: "Downloading master inventory ledger...",
+      message: "Downloading your products…",
     });
 
     let pageCount = 0;
@@ -181,7 +191,7 @@ export async function syncInventoryFromAdmin(
     syncStatusMap.set(merchantId, {
       status: "complete",
       count: allProducts.length,
-      message: "Inventory successfully synced.",
+      message: "Your products are imported.",
     });
   } catch (error: any) {
     console.error("Shopify Admin API Sync failed:", error);

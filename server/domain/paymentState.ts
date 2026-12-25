@@ -1,3 +1,5 @@
+import { TRPCError } from "@trpc/server";
+
 /** Payment settlement never implies that the tattoo session has taken place. */
 export function settledBalance(
   booking: {
@@ -39,14 +41,19 @@ export function revisedBookingPrice(
     expected < 0 ||
     expected > 2147483647
   )
-    throw new Error("Enter a valid session price.");
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Enter a valid session price.",
+    });
   const paid =
     booking.totalPaidAmountCents ||
     (booking.depositPaid ? Math.round((booking.depositAmount || 0) * 100) : 0);
   if (expected < paid)
-    throw new Error(
-      "The price cannot be less than the payment already received. Handle any refund before reducing it."
-    );
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message:
+        "The price cannot be less than the payment already received. Handle any refund before reducing it.",
+    });
   const remaining = expected - paid;
   return {
     // Legacy whole-dollar column; precise financial amounts live in cents.

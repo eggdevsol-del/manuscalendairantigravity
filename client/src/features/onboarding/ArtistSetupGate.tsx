@@ -36,7 +36,7 @@ export function ArtistSetupGate({ children }: { children: ReactNode }) {
   }, [required, path, query.data?.complete]);
   if (!required)
     return path === "/artist-setup" ? (
-      <Redirect to="/dashboard" />
+      <Redirect to="/dashboard" replace />
     ) : (
       <>{children}</>
     );
@@ -44,7 +44,7 @@ export function ArtistSetupGate({ children }: { children: ReactNode }) {
   if (path === "/practice") return <>{children}</>;
   // Payment onboarding stays incomplete, but artists can prepare their workspace.
   if (query.data?.nextStep === "bank" && path !== "/artist-setup") return <>{children}</>;
-  if (path !== "/artist-setup") return <Redirect to="/artist-setup" />;
+  if (path !== "/artist-setup") return <Redirect to="/artist-setup" replace />;
   const progress = query.data;
   if (!progress || progress.complete)
     return (

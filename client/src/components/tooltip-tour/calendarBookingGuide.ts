@@ -16,7 +16,7 @@ export const CALENDAR_BOOKING_GUIDE: TourDefinition = {
     {
       targetId: 'css:#bottom-nav a[href="/conversations"]',
       title: "Review, send and secure the booking",
-      body: "Choose a service and suitable dates, then review the sittings, project total and deposit before sending the proposal. Your client reviews it in the same conversation. The booking is confirmed after the required deposit is paid—not simply when the proposal is sent.",
+      body: "Choose a service and suitable dates, then review the sittings, project total and deposit before sending the quote. Your client reviews it in the same conversation. The booking is confirmed after the required deposit is paid—not simply when the proposal is sent.",
     },
   ],
 };

@@ -1,5 +1,5 @@
 import type { ThreadOffer } from "../../components/ConversationOffer";
-import type { RhythmChoice } from "./quotePlan";
+import type { QuoteRequest, RhythmChoice } from "./quotePlan";
 
 /** Where the quote goes and what it starts from. Every field is optional. */
 export interface QuoteParams {
@@ -7,6 +7,10 @@ export interface QuoteParams {
   conversationId?: number | null;
   /** A booking request: its words and photos are shown, and it is marked quoted once the quote is sent. */
   leadId?: number | null;
+  /** A signed-in client's request, which has no lead: it is marked answered once the quote is sent. */
+  consultationId?: number | null;
+  /** The request being answered, when it is already read: it picks the starting service. */
+  request?: QuoteRequest | null;
   /** A client to quote when there is no conversation yet: one is opened when the quote is sent. */
   clientId?: string | null;
   /** A day to look in first, "yyyy-MM-dd" on the artist's clock. */
@@ -27,6 +31,8 @@ export interface QuoteParams {
 export interface QuoteDraft {
   conversationId: number | null;
   leadId: number | null;
+  /** A signed-in client's request picked for this quote; it has no lead. */
+  consultationId?: number | null;
   clientId: string | null;
   serviceIndex: number;
   count: number;

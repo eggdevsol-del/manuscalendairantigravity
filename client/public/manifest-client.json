@@ -1,7 +1,7 @@
 {
-  "name": "Department of Tattoo Services",
-  "short_name": "DOTS",
-  "description": "Department of Tattoo Services — find and book tattoo artists",
+  "name": "Tattoi",
+  "short_name": "Tattoi",
+  "description": "Find and book tattoo artists",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

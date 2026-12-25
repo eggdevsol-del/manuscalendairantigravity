@@ -10,6 +10,11 @@ const m = vi.hoisted(() => ({
   user: { id: "artist", role: "artist", name: "Kai" },
   data: {} as Record<string, unknown>,
   asked: {} as Record<string, number>,
+  openQuote: vi.fn(),
+}));
+vi.mock("../flow/quote", () => ({
+  openQuote: m.openQuote,
+  QuoteSheetHost: () => null,
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: m.user, loading: false, refresh: () => {} }),
@@ -43,6 +48,7 @@ vi.mock("@/lib/trpc", () => {
             error: null,
             mutate: vi.fn(),
             mutateAsync: vi.fn(),
+            reset: () => {},
           });
         if (name === "useUtils") return () => node("utils");
         return node(key ? `${key}.${name}` : name);
@@ -185,7 +191,7 @@ describe("the clock in the open chat", () => {
       ).toHaveTextContent(right);
       const card = screen.getByRole("list", { name: "Sitting dates" });
       expect(card).toHaveTextContent(right);
-      fireEvent.click(screen.getByRole("button", { name: "Review proposal" }));
+      fireEvent.click(screen.getByRole("button", { name: "Review quote" }));
       const time = side === "artist" ? "11:00 am" : "10:00 am";
       expect(screen.getByText(new RegExp(`^${time}.*180m$`))).toBeTruthy();
       expect(document.body.textContent).not.toMatch(wrong);
@@ -300,5 +306,122 @@ describe("a request nobody has claimed", () => {
     render(ui());
     expect(m.asked[key]).toBeUndefined();
     expect(screen.queryByText(/could not email/)).toBeNull();
+  });
+});
+
+describe("quoting a request from the open chat", () => {
+  // the client's own message, as consultations.create writes it
+  const request = (over = {}) =>
+    message({
+      id: 20,
+      senderId: "sam",
+      content:
+        "Booking request from Sam Carter\n\nPlacement: Arm\nSize: Large\n\nDescription:\nKoi and waves\nRequested service: Full sleeve",
+      metadata: JSON.stringify({
+        type: "booking_request",
+        consultationId: 6,
+        size: "Large",
+        timeframe: null,
+        styles: null,
+        placement: "Arm",
+      }),
+      createdAt: "2027-01-09 01:00:00",
+      ...over,
+    });
+  // as projects.summary sends a quote
+  const plan = (over = {}) => ({
+    id: 70,
+    status: "accepted",
+    requiresDeposit: false,
+    depositRecorded: true,
+    paymentState: null,
+    projectName: "Old piece",
+    estimateCents: 40000,
+    depositCents: 10000,
+    createdAt: "2026-06-01 01:00:00",
+    ...over,
+  });
+  const theirs = {
+    conversationId: 101,
+    leadId: null,
+    consultationId: 6,
+    request: {
+      projectDescription: "Koi and waves\nRequested service: Full sleeve",
+      estimatedSize: "Large",
+      placement: "Arm",
+    },
+  };
+  const withPlans = (plans: object[]) => {
+    m.data["projects.summary"] = { ...summary([]), plans };
+  };
+  const topBar = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Quote Sam" }));
+  beforeEach(() => {
+    m.openQuote.mockClear();
+    as("artist");
+    m.data["messages.list"] = [request()];
+  });
+
+  it("offers it on a returning client's request, and sends its words from every opener", () => {
+    withPlans([plan()]);
+    render(ui());
+    fireEvent.click(screen.getByRole("button", { name: "Quote this" }));
+    expect(m.openQuote).toHaveBeenLastCalledWith(theirs);
+    topBar();
+    expect(m.openQuote).toHaveBeenLastCalledWith(theirs);
+    fireEvent.click(screen.getByRole("button", { name: "Conversation tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Book in" }));
+    expect(m.openQuote).toHaveBeenCalledTimes(3);
+    expect(m.openQuote).toHaveBeenLastCalledWith(theirs);
+  });
+
+  it("stops offering it on the card once quoted, and starts afresh once that quote is accepted", () => {
+    withPlans([plan({ status: "pending", createdAt: "2027-01-09 05:00:00" })]);
+    const view = render(ui());
+    expect(screen.queryByRole("button", { name: "Quote this" })).toBeNull();
+    topBar();
+    expect(m.openQuote).toHaveBeenLastCalledWith(theirs);
+    view.unmount();
+    withPlans([plan({ createdAt: "2027-01-09 05:00:00" })]);
+    render(ui());
+    topBar();
+    expect(m.openQuote).toHaveBeenLastCalledWith({ conversationId: 101 });
+  });
+
+  it("quotes the public form's request by its lead", () => {
+    withPlans([]);
+    m.data["messages.list"] = [
+      request({
+        senderId: "artist",
+        messageType: "system",
+        content:
+          "New booking request from Sam Carter\n\nA fern\nStyle: \nPlacement: Arm\nSize: Small\nTimeframe: Flexible",
+        metadata: JSON.stringify({
+          type: "booking_request",
+          leadId: 9,
+          consultationId: 7,
+          size: "Small",
+          placement: "Arm",
+        }),
+      }),
+    ];
+    render(ui());
+    topBar();
+    expect(m.openQuote).toHaveBeenLastCalledWith(
+      expect.objectContaining({ leadId: 9, consultationId: null })
+    );
+  });
+
+  it("stays folded away when the artist blocked them", () => {
+    withPlans([]);
+    m.data["safety.conversationStatus"] = {
+      blockedByMe: true,
+      messagingBlocked: true,
+    };
+    render(ui());
+    expect(screen.queryByText(/Koi and waves/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show messages" }));
+    expect(screen.getByText(/Koi and waves/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Quote this" })).toBeNull();
   });
 });

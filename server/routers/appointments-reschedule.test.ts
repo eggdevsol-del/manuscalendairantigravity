@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
   offer: {} as any,
   closeMoves: vi.fn(),
   order: [] as string[],
+  blocks: [] as unknown[],
 }));
 // the artist's own move answers a waiting move request; the closing itself is rescheduleApproval's
 vi.mock("../services/rescheduleApproval", async importOriginal => ({
@@ -33,7 +34,10 @@ vi.mock("../services/core", () => ({
   withDatabaseTransaction: async (fn: any) =>
     fn({
       select: () => ({
-        from: () => ({ where: () => ({ for: async () => [] }) }),
+        // the block between the two people is the only read with a limit
+        from: () => ({
+          where: () => ({ for: async () => [], limit: async () => m.blocks }),
+        }),
       }),
       query: {
         offerApplications: {
@@ -67,6 +71,7 @@ const caller = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   m.order = [];
+  m.blocks = [];
   m.closeMoves.mockImplementation(async () => {
     m.order.push("close");
     return 1;
@@ -125,6 +130,13 @@ it("keeps confirmed pricing with explicit override and queues a client push", as
     targetUserId: "client",
     data: { appointmentId: 4 },
   });
+});
+it("a block stops the alert, and the move still shows in the conversation", async () => {
+  m.blocks = [{ blockerId: "client" }];
+  await caller().reschedule({ ...input, allowOutsideOfferDates: true });
+  expect(m.update).toHaveBeenCalledOnce();
+  expect(m.message.mock.calls[0][0].content).toContain("rescheduled from");
+  expect(m.insert).not.toHaveBeenCalled();
 });
 it("rejects an occupied slot before any write", async () => {
   m.overlap.mockResolvedValue(true);
@@ -190,6 +202,32 @@ describe("outside business hours", () => {
     ]);
     expect(m.update).not.toHaveBeenCalled();
     expect(m.insert).not.toHaveBeenCalled();
+  });
+  it("judges a sitting that kept its old zone on the artist's saved clock", async () => {
+    // booked while the artist worked in Perth; they now work in Auckland, Mondays 9 to 5
+    m.appointment.timeZone = "Australia/Perth";
+    m.settings.timeZone = "Pacific/Auckland";
+    // Monday 1 February 2027, 9:00 to 10:00 am in Auckland; Monday 4:00 am in Perth
+    const monday = {
+      ...input,
+      newStartTime: "2027-01-31T20:00:00Z",
+      newEndTime: "2027-01-31T21:00:00Z",
+      allowOutsideOfferDates: true,
+    };
+    await caller().reschedule(monday);
+    expect(m.update).toHaveBeenCalledOnce();
+    // Monday 4:00 to 5:00 pm in Perth is Monday 9:00 pm in Auckland
+    const late = await caller()
+      .reschedule({
+        ...monday,
+        newStartTime: "2027-02-01T08:00:00Z",
+        newEndTime: "2027-02-01T09:00:00Z",
+      })
+      .catch(e => e);
+    expect(late.cause.issues).toMatchObject([
+      { reason: "hours", minutesAfter: 300 },
+    ]);
+    expect(m.update).toHaveBeenCalledOnce();
   });
   it("is not satisfied by a confirmation given for another time", async () => {
     await expect(

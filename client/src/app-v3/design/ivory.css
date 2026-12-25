@@ -427,66 +427,12 @@ body {
 [data-slot="sheet-content"][data-side="bottom"] {
   border-radius: 30px 30px 0 0;
 }
-.ivory-sheet-handle {
-  width: 36px;
-  height: 5px;
-  border-radius: 99px;
-  background: var(--v3-line);
-  margin: 10px auto 0;
-  flex-shrink: 0;
-}
-.ivory-sheet [data-slot="sheet-header"] {
-  border-bottom: 0;
-  padding: 18px 58px 16px 24px;
-}
-.ivory-sheet [data-slot="sheet-title"] {
-  font-family: var(--ivory-display);
-  font-size: 27px;
-  font-weight: 500;
-  line-height: 1.2;
-  text-align: left;
-  width: 100%;
-}
-.ivory-sheet [data-slot="sheet-description"] {
-  font-size: 14px;
-  text-align: left;
-}
 [data-slot="sheet-close"] {
   border-radius: 50%;
   background: var(--v3-soft);
   opacity: 1;
 }
 /* Discovery and artist focus retain the existing media pool and feed interactions. */
-body .client-home-header {
-  padding: 8px 20px;
-  padding-top: calc(var(--app-safe-top, 0px) + 8px);
-  background: color-mix(in srgb, var(--v3-paper) 94%, transparent);
-  backdrop-filter: blur(20px);
-}
-body .client-home-logo {
-  font: 32px/1 var(--ivory-display);
-  text-transform: none;
-  letter-spacing: -0.06em;
-}
-body .client-home-avatar {
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--v3-line);
-}
-body .client-home-toggle {
-  border-radius: 99px;
-  background: var(--v3-soft);
-}
-body .client-home-toggle-btn {
-  width: 44px;
-  min-height: 44px;
-  border-radius: 50%;
-}
-body .client-home-toggle-btn.active {
-  background: var(--v3-surface);
-  color: var(--v3-ink);
-  box-shadow: 0 1px 5px rgb(56 44 36 / 8%);
-}
 body .client-home-content-inner {
   padding-top: calc(var(--app-safe-top, 0px) + 74px);
 }
@@ -534,8 +480,7 @@ body .artist-profile-close {
   min-height: 44px;
   min-width: 44px;
 }
-body .artist-focus-pill-book,
-body .artist-focus-book-btn {
+body .artist-focus-pill-book {
   background: var(--primary);
   color: var(--primary-foreground);
   border-radius: 20px;
@@ -586,8 +531,6 @@ body .artist-profile-header {
 }
 @media (prefers-reduced-motion: reduce) {
   .v3-action,
-  body .client-home-header,
-  body .client-home-toggle-btn,
   [data-slot="sheet-content"],
   [data-slot="sheet-overlay"] {
     animation: none !important;
@@ -596,7 +539,6 @@ body .artist-profile-header {
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .v3-navigation,
-  body .client-home-header,
   body .artist-focus-pill {
     background: var(--v3-surface);
     backdrop-filter: none;

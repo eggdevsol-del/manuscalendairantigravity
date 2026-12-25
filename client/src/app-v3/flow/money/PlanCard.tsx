@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { trpc } from "@/lib/trpc";
 import { isNativeApp } from "@/lib/platform";
@@ -24,11 +25,11 @@ export const PLAN_FEATURES: Record<PaymentTier, readonly string[]> = {
     "Calendar, bookings and client messaging",
     "Deposits and client records",
     `${PAYMENT_TIERS.free.defaultDepositPercent}% deposit`,
-    `${PAYMENT_TIERS.free.artistFeeRate * 100}% Tattoi artist fee`,
+    `${PAYMENT_TIERS.free.artistFeeRate * 100}% artist fee`,
   ],
   pro: [
     "Everything in Free",
-    "No Tattoi artist fee on new payments",
+    "No artist fee on new payments",
     "Choose your deposit percentage",
   ],
   top: [
@@ -41,8 +42,8 @@ export const PLAN_FEATURES: Record<PaymentTier, readonly string[]> = {
 
 const LINES: Record<PaymentTier, string> = {
   free: `${PAYMENT_TIERS.free.artistFeeRate * 100}% of each payment, deposit fixed at ${PAYMENT_TIERS.free.defaultDepositPercent}%`,
-  pro: "No plan fee, you set your own deposit",
-  top: "No plan fee, for up to 10 artists",
+  pro: "No artist fee, you set your own deposit",
+  top: "No artist fee, for up to 10 artists",
 };
 const MAX = 2000000;
 const STEP = 5000;
@@ -428,7 +429,7 @@ function WebPlanCard({ heading }: { heading: boolean }) {
           />
           <p className="tf-money-plan-hint">
             {planLabel(current)} stays until the end of the month you paid for,
-            then Free starts: a {PAYMENT_TIERS.free.artistFeeRate * 100}% plan
+            then Free starts: a {PAYMENT_TIERS.free.artistFeeRate * 100}% artist
             fee and a {PAYMENT_TIERS.free.defaultDepositPercent}% deposit.
             Nothing is refunded or charged.
           </p>
@@ -441,8 +442,8 @@ function WebPlanCard({ heading }: { heading: boolean }) {
         </>
       ) : (
         <p className="tf-money-plan-hint">
-          Your plan has no billing to manage here. Contact Tattoi support to
-          change it.
+          Your plan has no billing to manage here. To change it, email{" "}
+          <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>.
         </p>
       );
   }

@@ -3,6 +3,7 @@ import webpush from "web-push";
 import { pushSubscriptions } from "../../drizzle/schema";
 import { getDb } from "./core";
 import { sendAppPush } from "../_core/pushNotification";
+import { alertTag } from "./alertTag";
 
 /**
  * Push Service - SSOT for Push Notification Operations
@@ -230,6 +231,7 @@ async function sendWebPush(
         data: {
           url: payload.url || "/",
           ...payload.data,
+          tag: alertTag(payload),
           recipientUserId: userId,
         },
       });
@@ -320,8 +322,8 @@ export async function sendTestPush(
   body?: string
 ): Promise<{ success: boolean; results: PushResult[] }> {
   return sendPushNotification(userId, {
-    title: title || "Test notification",
-    body: body || "Notifications from Tattoi are working on this device.",
+    title: title || "Tattoi",
+    body: body || "Notifications are working on this device.",
     url: "/",
   });
 }

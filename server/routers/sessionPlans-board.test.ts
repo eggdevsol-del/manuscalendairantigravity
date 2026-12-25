@@ -154,6 +154,8 @@ describe("sessionPlans.artistBoard", () => {
         status: "pending",
         lapsedAt: null,
         requoted: false,
+        holdsTime: false,
+        bookNow: false,
       },
       expect.objectContaining({
         planId: 1,
@@ -177,6 +179,32 @@ describe("sessionPlans.artistBoard", () => {
       nudgedAt: "2100-01-02T10:00:00.000Z",
       status: "pending",
     });
+  });
+
+  it("says which plans hold their time, as busy time reads them", async () => {
+    m.plans = [
+      plan(1),
+      plan(2, { expiresAt: "2100-01-03 10:00:00" }),
+      // a quote with a checkout started holds nothing by that alone
+      plan(3, { stripeSessionId: "pi_3" }),
+      plan(4, { source: "booknow", holdUntil: "2100-01-03 10:00:00" }),
+      // the hold ran out, but the client is still paying
+      plan(5, {
+        source: "booknow",
+        holdUntil: "2000-01-01 00:00:00",
+        stripeSessionId: "pi_5",
+      }),
+      plan(6, { source: "booknow", holdUntil: "2000-01-01 00:00:00" }),
+    ];
+    const { items } = await board()();
+    expect(items.map(i => [i.planId, i.holdsTime, i.bookNow])).toEqual([
+      [1, false, false],
+      [2, true, false],
+      [3, false, false],
+      [4, true, true],
+      [5, true, true],
+      [6, false, true],
+    ]);
   });
 
   it("adds quotes that lapsed in the last 14 days only when asked, and says which were quoted again", async () => {

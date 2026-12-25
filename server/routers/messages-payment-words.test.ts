@@ -22,7 +22,14 @@ import { messagesRouter } from "./messages";
 const caller = messagesRouter.createCaller({
   user: { id: "artist", role: "artist", name: "Jo" },
 } as any);
-const world = (sitting: object) => {
+/** The lines the request wrote, by whichever helper. */
+const lines = () => [...m.said, ...m.memory.tables.messages];
+const outbox = () =>
+  m.memory.tables.notification_outbox.map((r: any) => ({
+    eventType: r.eventType,
+    ...JSON.parse(r.payloadJson),
+  }));
+const world = (sitting: object, more: object[] = []) => {
   m.memory = memoryDb({
     appointments: [
       {
@@ -33,10 +40,18 @@ const world = (sitting: object) => {
         status: "confirmed",
         depositAmount: 200,
         totalExpectedAmountCents: 80000,
+        timeZone: "Australia/Sydney",
         ...sitting,
       },
+      ...more,
     ],
     notification_outbox: [],
+    messages: [],
+    conversations: [{ id: 101 }],
+    push_subscriptions: [],
+    users: [
+      { id: "client", name: "Sam Hill", email: "sam@x.test", password: "hash" },
+    ],
   });
 };
 beforeEach(() => {
@@ -47,10 +62,10 @@ beforeEach(() => {
 it("names what the card is charged for a balance, and keeps the amount itself in the metadata", async () => {
   world({ remainingBalanceCents: 60000, totalPaidAmountCents: 20000 });
   await caller.requestBalance({ conversationId: 101 });
-  expect(m.said[0].content).toBe(
+  expect(lines()[0].content).toBe(
     "Payment request: A$620.40, including the A$20.40 booking fee, to pay the balance for Session 1 by card."
   );
-  expect(JSON.parse(m.said[0].metadata).amountCents).toBe(60000);
+  expect(JSON.parse(lines()[0].metadata).amountCents).toBe(60000);
 });
 
 it("does the same for an additional charge", async () => {
@@ -60,8 +75,48 @@ it("does the same for an additional charge", async () => {
     amountDollars: 600,
     description: "two more hours",
   });
-  expect(m.said[0].content).toBe(
+  expect(lines()[0].content).toBe(
     "Additional charge: A$620.40, including the A$20.40 booking fee, to pay for two more hours by card."
   );
-  expect(JSON.parse(m.said[0].metadata).amountCents).toBe(60000);
+  expect(JSON.parse(lines()[0].metadata).amountCents).toBe(60000);
+});
+
+it("alerts the client with the amount and opens the payment page", async () => {
+  world({ remainingBalanceCents: 60000, totalPaidAmountCents: 20000 });
+  await caller.requestBalance({ conversationId: 101 });
+  expect(outbox()).toEqual([
+    expect.objectContaining({
+      eventType: "push_message",
+      targetUserId: "client",
+      title: "Payment request",
+      body: "Pay A$620.40, including the A$20.40 booking fee, for your sitting with Jo",
+      url: expect.stringMatching(/\/balance\/7\?token=/),
+    }),
+  ]);
+});
+
+it("never asks for the balance of a no-show, and picks the next sitting instead", async () => {
+  world({
+    status: "no-show",
+    remainingBalanceCents: 60000,
+    totalPaidAmountCents: 20000,
+  });
+  await expect(caller.requestBalance({ conversationId: 101 })).rejects.toThrow(
+    "No sittings have a remaining balance."
+  );
+  expect(lines()).toEqual([]);
+  expect(outbox()).toEqual([]);
+  world({ status: "no-show", remainingBalanceCents: 60000 }, [
+    {
+      id: 8,
+      conversationId: 101,
+      title: "Session 2",
+      startTime: "2027-01-12 00:00:00",
+      status: "confirmed",
+      timeZone: "Australia/Sydney",
+      remainingBalanceCents: 30000,
+    },
+  ]);
+  await caller.requestBalance({ conversationId: 101 });
+  expect(JSON.parse(lines()[0].metadata).bookingId).toBe(8);
 });

@@ -130,6 +130,7 @@ export async function getArtists() {
   // The studio address goes out only when the artist turned on "Show my studio name and address";
   // otherwise the map point is rounded to about a kilometre, so it still sorts by distance and
   // places the artist in their suburb without pointing at the studio door.
+  // With "Show city" off the city stays out, and so does the rounded point, which would give it away.
   const rows = await db
     .select({
       id: users.id,
@@ -147,6 +148,7 @@ export async function getArtists() {
       publicSlug: artistSettings.publicSlug,
       lat: artistSettings.lat,
       lng: artistSettings.lng,
+      showCity: artistSettings.showCity,
       showStudioAddress: artistSettings.showStudioAddress,
       funnelEnabled: artistSettings.funnelEnabled,
     })
@@ -154,10 +156,11 @@ export async function getArtists() {
     .innerJoin(artistSettings, eq(artistSettings.userId, users.id))
     .where(and(eq(users.role, "artist"), listedArtist()));
 
-  return rows.map(({ showStudioAddress, funnelEnabled, ...row }) => {
+  return rows.map(({ showCity, showStudioAddress, funnelEnabled, ...row }) => {
     // whether they are taking requests, by the rule that refuses one; never the raw switch
     const artist = {
       ...row,
+      city: showCity ? row.city : null,
       bookingEnabled: takingRequests({ funnelEnabled }),
     };
     return showStudioAddress === 1
@@ -165,8 +168,8 @@ export async function getArtists() {
       : {
           ...artist,
           businessAddress: null,
-          lat: roughCoordinate(artist.lat),
-          lng: roughCoordinate(artist.lng),
+          lat: showCity ? roughCoordinate(artist.lat) : null,
+          lng: showCity ? roughCoordinate(artist.lng) : null,
         };
   });
 }

@@ -154,6 +154,14 @@ const summary = (status = "confirmed", history = true): SummaryLike => ({
     : [],
 });
 const refresh = vi.fn(async () => {});
+/** The same sitting with the plan fee its payment records say was taken. */
+const withPlanFee = (planFeeCents: number, over = {}): SummaryLike => {
+  const s = summary();
+  return {
+    ...s,
+    sessions: s.sessions!.map(x => (x.id === 1 ? { ...x, ...over, planFeeCents } : x)),
+  };
+};
 function data(
   now: number,
   s: SummaryLike,
@@ -869,5 +877,19 @@ describe("More, after the sitting was cancelled", () => {
     expect(
       screen.getByRole("button", { name: /Nothing to refund/ })
     ).toBeDisabled();
+  });
+});
+
+describe("what the artist keeps", () => {
+  it("is all of a cash deposit, with no fee named", () => {
+    mount(bne(1, 9), withPlanFee(0), "cancel");
+    expect(document.body).toHaveTextContent("You keep A$200.00.");
+    expect(document.body).not.toHaveTextContent("after fees");
+  });
+
+  it("takes off the plan fee that was really taken, whatever the plan is now", () => {
+    // A$100 by card on Free (A$2 fee) and A$100 in cash
+    mount(bne(1, 9), withPlanFee(200), "cancel");
+    expect(document.body).toHaveTextContent("You keep A$198.00 after fees.");
   });
 });

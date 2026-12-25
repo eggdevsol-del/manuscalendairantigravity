@@ -362,6 +362,41 @@ describe("requestPayment with a live link", () => {
 });
 
 describe("requestPayment's push", () => {
+  it.each(["cancelled", "no-show"])(
+    "makes no link for a %s sitting, whose payment page would refuse it",
+    async status => {
+      m.appointment.status = status;
+      await expect(
+        caller().requestPayment({ appointmentId: 1, amountCents: 150000 })
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(m.writes).toEqual([]);
+    }
+  );
+
+  it("puts a card in the conversation and says which ways reached the client", async () => {
+    m.appointment.conversationId = 11;
+    const result = await caller().requestPayment({
+      appointmentId: 1,
+      amountCents: 150000,
+    });
+    const card = m.writes.find(w => w.table === schema.messages);
+    expect(card!.value).toMatchObject({
+      conversationId: 11,
+      messageType: "system",
+    });
+    expect(JSON.parse(card!.value.metadata)).toMatchObject({
+      type: "payment_request",
+      bookingId: 1,
+      amountCents: 150000,
+      requestId: 42,
+    });
+    expect(result.reached).toEqual({
+      conversation: true,
+      email: false,
+      alert: false,
+    });
+  });
+
   it("says the amount in Australian dollars and stores when it was sent", async () => {
     await caller().requestPayment({ appointmentId: 1, amountCents: 150000 });
     const push = m.writes.find(w => w.table === schema.notificationOutbox);

@@ -168,8 +168,8 @@ export function useBusinessTasks() {
       switch (task.taskType) {
         case "lead_follow_up":
           return {
-            subject: `Following up on your enquiry`,
-            body: `Hi ${cFirst},\n\nJust following up on your project enquiry. Have you had a chance to think about what we discussed?\n\nLet me know if you have any questions or would like to move forward.`,
+            subject: `Following up on your tattoo request`,
+            body: `Hi ${cFirst},\n\nJust following up on your tattoo request. Have you had a chance to think about what we discussed?\n\nLet me know if you have any questions or would like to move forward.`,
           };
         case "deposit_collection":
           return {
@@ -198,13 +198,13 @@ export function useBusinessTasks() {
           };
         case "new_lead":
           return {
-            subject: `Thanks for your enquiry`,
-            body: `Hi ${cFirst},\n\nThanks for reaching out. I've received your enquiry and will get back to you shortly to discuss your project.`,
+            subject: `Thanks for your request`,
+            body: `Hi ${cFirst},\n\nThanks for reaching out. I've received your request and will get back to you shortly to discuss your project.`,
           };
         case "new_consultation":
           return {
-            subject: `Consultation request received`,
-            body: `Hi ${cFirst},\n\nThanks for your consultation request. I'll review the details and get back to you with some availability shortly.`,
+            subject: `Request received`,
+            body: `Hi ${cFirst},\n\nThanks for your request. I'll read your idea and reply with a quote.`,
           };
         case "follow_up_responded":
           return {

@@ -132,7 +132,11 @@ export function useWebPush() {
       return;
     }
     if (status === "unsupported" || status === "denied") {
-      toast.error("Notifications are blocked or unsupported.");
+      toast.error(
+        status === "denied"
+          ? "Notifications are blocked. Allow them in your browser or device settings."
+          : "Notifications are not available on this device."
+      );
       return;
     }
 
@@ -160,15 +164,21 @@ export function useWebPush() {
       const permission = await Notification.requestPermission();
       if (permission === "denied") {
         setStatus("denied");
-        throw new Error("Permission denied by user");
+        toast.error(
+          "Notifications are blocked. Allow them in your browser or device settings."
+        );
+        return;
       }
       setStatus("granted");
 
       // ... rest of web logic ...
       // (Keeping it similar to original for safety)
       const { data: keyData } = await publicKeyQuery.refetch();
-      if (!keyData?.publicKey)
-        throw new Error("VAPID public key not configured on server");
+      if (!keyData?.publicKey) {
+        console.error("[Push] The server has no VAPID public key");
+        toast.error("Notifications are not available right now.");
+        return;
+      }
 
       const registration = await navigator.serviceWorker.ready;
       const existingSub = await registration.pushManager.getSubscription();
@@ -196,7 +206,7 @@ export function useWebPush() {
       toast.success("Notifications enabled!");
     } catch (error: any) {
       console.error("Subscription failed", error);
-      toast.error("Failed to enable: " + (error.message || "Unknown error"));
+      toast.error("We could not turn on notifications just now. Try again.");
     } finally {
       setIsSubscribing(false);
     }
@@ -223,12 +233,12 @@ export function useWebPush() {
 
           if (sentCount > 0) {
             toast.success(
-              `Successfully sent to ${sentCount} device${sentCount !== 1 ? "s" : ""}`
+              `Test sent to ${sentCount} device${sentCount !== 1 ? "s" : ""}`
             );
           }
           if (failCount > 0) {
             toast.warning(
-              `Failed to send to ${failCount} device${failCount !== 1 ? "s" : ""} (expired/invalid)`
+              `${failCount} device${failCount !== 1 ? "s" : ""} could not be reached. Turn notifications on again there.`
             );
           }
           if (
@@ -237,13 +247,14 @@ export function useWebPush() {
             result.results?.length === 0
           ) {
             // Should be covered by "No subscriptions found" check in backend, but just in case
-            toast.info("No active subscriptions found on your devices.");
+            toast.info("None of your devices has notifications turned on.");
           }
         } else {
           toast.error(result.message || "The test could not be sent.");
         }
       } catch (error: any) {
-        toast.error("Test push error: " + error.message);
+        console.error("Test push failed", error);
+        toast.error("The test could not be sent. Try again in a few minutes.");
       }
     },
     [practice, testPushMutation]

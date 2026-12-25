@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { SUPPORT_EMAIL } from "@shared/support";
 import { Screen, Section } from "../design/primitives";
 
 /**
@@ -9,8 +10,8 @@ import { Screen, Section } from "../design/primitives";
  * the text; until then each page says it is a draft.
  */
 export const LEGAL_REVIEWED = false;
-export const LEGAL_UPDATED = "14 November 2026";
-const CONTACT = "privacy@tattoi.app";
+export const LEGAL_UPDATED = "26 December 2026";
+const CONTACT = SUPPORT_EMAIL;
 
 function LegalPage({
   title,
@@ -194,12 +195,12 @@ export function TermsOfService() {
         <ul>
           <li>Payments are processed by Stripe and paid out to the artist.</li>
           <li>
-            Clients pay a platform fee of 3.4% (minimum $5) on each payment,
+            Clients pay a booking fee of 3.4% (minimum $5) on each payment,
             shown before they pay.
           </li>
           <li>
-            Artists on the Free plan pay a 2% fee on payments they receive. Paid
-            plans (Pro, Studio) have a monthly subscription and no artist fee.
+            Artists on the Free plan pay a 2% artist fee on payments they receive.
+            Paid plans (Pro, Studio) have a monthly subscription and no artist fee.
             Current prices are shown in the app before you subscribe.
           </li>
           <li>

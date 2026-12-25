@@ -125,6 +125,34 @@ describe("a quote for a request", () => {
     expect(screen.getByText("Rory pays today")).toBeTruthy();
   });
 
+  it("starts from the service the request asked for, from the lead or from the thread's request", () => {
+    m.lead = {
+      ...rory(),
+      estimatedSize: "Small (5-10 cm)",
+      projectDescription: "Koi and waves\nRequested service: Half sleeve",
+    };
+    m.conversation = {
+      id: 21,
+      clientId: "rory",
+      otherUser: { name: "Rory Bennett" },
+    };
+    const pressed = (name: RegExp) =>
+      screen.getByRole("button", { name }).getAttribute("aria-pressed");
+    const { unmount } = mount({ leadId: 12 });
+    expect(pressed(/Half sleeve/)).toBe("true");
+    unmount();
+    // a signed-in request has no lead: its words and size come with the quote opened from its card
+    m.lead = null;
+    mount({
+      conversationId: 21,
+      request: {
+        projectDescription: "A dragon",
+        estimatedSize: "Large (20-30 cm)",
+      },
+    });
+    expect(pressed(/Day session/)).toBe("true");
+  });
+
   it("says so when a client with no account could not be emailed about the quote", async () => {
     m.lead = { ...rory(), clientId: null };
     m.conversation = {
@@ -402,7 +430,7 @@ describe("a quote in a conversation", () => {
   it("shows the server's refusal and sends nothing more", async () => {
     m.create.mockRejectedValueOnce(
       new Error(
-        "This offer already has a proposal. Review that proposal instead."
+        "This offer already has a quote. Review that quote instead."
       )
     );
     mount({ conversationId: 9 });
@@ -410,7 +438,7 @@ describe("a quote in a conversation", () => {
     await hold();
     expect(m.create).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("alert").textContent).toMatch(
-      /^This offer already has a proposal/
+      /^This offer already has a quote/
     );
     // not a taken time: the quote is kept as it was
     expect(chosen()).toBe("Tomorrow2:00 pm");
@@ -497,6 +525,102 @@ describe("a quote from a free slot", () => {
       conversationId: 31,
       clientId: "ava",
     });
+  });
+});
+
+describe("a signed-in client's request from a free slot", () => {
+  const signedIn = {
+    id: 6,
+    leadId: null,
+    conversationId: 9,
+    clientId: "sam",
+    client: { id: "sam", name: "Sam Rivers" },
+    subject: "Booking request from Sam Rivers",
+    // as consultations.create writes it
+    description:
+      "Placement: Upper arm\nSize: Large\n\nDescription:\nA koi and waves\nRequested service: Half sleeve",
+    status: "pending",
+    viewed: 0,
+    createdAt: new Date(NOW - 2 * 3600000).toISOString(),
+  };
+  beforeEach(() => {
+    m.clients = [
+      { id: "sam", name: "Sam Rivers" },
+      { id: "ava", name: "Ava Chen" },
+    ];
+    m.lead = null;
+    m.consultations = [signedIn];
+  });
+
+  it("is offered, quoted into their conversation, and marked answered", async () => {
+    mount({ day: "2026-03-06" });
+    expect(screen.queryByText(/No requests are waiting/)).toBeNull();
+    // they are a request here, not one of the people under it as well
+    fireEvent.click(
+      screen.getByRole("button", { name: "Quote for Sam Rivers, large" })
+    );
+    expect(screen.getByText(/A koi and waves/)).toBeTruthy();
+    slide();
+    await hold();
+    expect(m.create.mock.calls[0][0]).toMatchObject({
+      conversationId: 9,
+      serviceName: "Half sleeve",
+    });
+    expect(m.getOrCreate).not.toHaveBeenCalled();
+    expect(m.updateLead).not.toHaveBeenCalled();
+    expect(m.updateConsultation).toHaveBeenCalledWith({
+      id: 6,
+      status: "responded",
+    });
+  });
+
+  it("is still offered after the artist has looked at it", () => {
+    m.consultations = [{ ...signedIn, viewed: 1 }];
+    mount({ day: "2026-03-06" });
+    expect(screen.queryByText(/No requests are waiting/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Quote for Sam Rivers, large" })
+    ).toBeTruthy();
+  });
+
+  it.each([
+    ["waiting", "is marked answered"],
+    ["answered", "keeps its status"],
+  ])("opened from their conversation, one %s %s", async state => {
+    m.consultations = state === "waiting" ? [{ ...signedIn, viewed: 1 }] : [];
+    mount({
+      conversationId: 9,
+      consultationId: 6,
+      request: { projectDescription: "Koi\nRequested service: Half sleeve" },
+    });
+    slide();
+    await hold();
+    expect(m.create.mock.calls[0][0]).toMatchObject({
+      conversationId: 9,
+      serviceName: "Half sleeve",
+    });
+    expect(m.updateConsultation!.mock.calls).toEqual(
+      state === "waiting" ? [[{ id: 6, status: "responded" }]] : []
+    );
+  });
+
+  it("is offered once when it is the public form's request again", () => {
+    m.leads = [
+      {
+        id: 3,
+        status: "new",
+        clientName: "Sam Rivers",
+        clientId: "sam",
+        conversationId: 9,
+        consultationId: 6,
+        createdAt: signedIn.createdAt,
+      },
+    ];
+    m.consultations = [{ ...signedIn, leadId: 3 }];
+    mount({ day: "2026-03-06" });
+    expect(
+      screen.getAllByRole("button", { name: /^Quote for Sam Rivers/ })
+    ).toHaveLength(1);
   });
 });
 

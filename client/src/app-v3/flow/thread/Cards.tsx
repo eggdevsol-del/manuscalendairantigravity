@@ -10,7 +10,11 @@ import { cx } from "../cx";
 import { Icon } from "../icons";
 import { formatAud, formatAudShort } from "../money";
 import { Postcard } from "../Photo";
-import { movableSitting, type ClientSitting } from "../client/bookingView";
+import {
+  movableSitting,
+  offerHoldWords,
+  type ClientSitting,
+} from "../client/bookingView";
 import { whenText } from "../pay/payWords";
 import { ZoneNote } from "../pay/ZoneNote";
 import { useArtistZone } from "../home/useArtistZone";
@@ -172,7 +176,7 @@ export function RequestCard({
   side: Side;
   clientName: string;
   photo?: string | null;
-  /** Shown to the artist while the request has no quote yet. */
+  /** Shown to the artist while no quote was made after the request. */
   onQuote?: () => void;
 }) {
   const first = firstName(clientName);
@@ -251,12 +255,12 @@ export function LegacyBookingCard({
     <Card
       strong
       className={cx("tf-thr-card", closed && !booked && "tf-thr-card--closed")}
-      aria-label={booked ? "Tattoo booking" : "Booking proposal"}
+      aria-label={booked ? "Tattoo booking" : "Quote"}
     >
       <div className="tf-thr-card-head">
         <div className="tf-grow">
           <div className="tf-over">
-            {booked ? "Tattoo booking" : "Booking proposal"}
+            {booked ? "Tattoo booking" : "Quote"}
           </div>
           <h3 className="tf-thr-card-title">{name}</h3>
           {query.data?.location ? (
@@ -325,7 +329,14 @@ export function LegacyBookingCard({
                 <i aria-hidden="true" />
                 <span>
                   <b className={cx(closed && "tf-strike")}>
-                    {bookingDate(date, query.data?.artistTimeZone)}
+                    {bookingDate(
+                      date,
+                      sittingZone(
+                        side,
+                        query.data?.artistTimeZone,
+                        query.data?.artistTimeZone
+                      )
+                    )}
                   </b>
                   <small>
                     Originally proposed
@@ -406,7 +417,7 @@ export function LegacyBookingCard({
       {!booked &&
       !["declined", "withdrawn", "cancelled", "accepted"].includes(status) ? (
         <Button kind="white" block onClick={onReview}>
-          Review proposal
+          Review quote
         </Button>
       ) : null}
     </Card>
@@ -451,6 +462,9 @@ export function PaymentRequestCard({
   const paid =
     !!session &&
     (session.paymentStatus === "fully_paid" || session.remainingCents <= 0);
+  // the payment page refuses these, so the card says so instead of offering to pay
+  const over =
+    !paid && !!session && ["cancelled", "no-show"].includes(session.status);
   const owed = session
     ? session.remainingCents
     : Number(metadata.amountCents) || 0;
@@ -463,6 +477,7 @@ export function PaymentRequestCard({
     bookingId > 0 &&
     !!session &&
     !paid &&
+    !over &&
     !request;
   const info = trpc.funnel.getBalanceInfo.useQuery(
     { bookingId },
@@ -524,6 +539,12 @@ export function PaymentRequestCard({
       ) : null}
       {paid ? (
         <StatusLine tone="paid">Paid in full</StatusLine>
+      ) : over ? (
+        <p className="tf-thr-fine">
+          {session?.status === "no-show"
+            ? "Nothing to pay. This sitting was marked as a no-show."
+            : "Nothing to pay. This sitting is cancelled."}
+        </p>
       ) : !session ? null : side === "client" ? (
         current && request ? (
           <>
@@ -891,6 +912,8 @@ interface OfferRow {
   conversationId?: number | null;
   sessionPlanId?: number | null;
   movedAppointmentId?: number | null;
+  sharedOffer?: boolean;
+  keptUntil?: string | null;
 }
 
 /** Whether this build has the move call and the client's bookings (some tests and twins do not). */
@@ -1131,9 +1154,13 @@ export function WaitlistOfferCard({
       ) : null}
       {open ? (
         <p className="tf-thr-fine">
-          {slot
-            ? "Others were offered this time too. The first deposit paid books it."
-            : "The sitting is booked once the deposit is paid."}
+          {offerHoldWords(
+            {
+              source: slot ? "slot_offer" : null,
+              sharedOffer: row?.sharedOffer,
+            },
+            row?.keptUntil ? offerWhen(row.keptUntil, zone) : null
+          )}
         </p>
       ) : null}
       {accept.error ? (

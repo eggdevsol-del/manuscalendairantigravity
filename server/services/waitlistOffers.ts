@@ -16,9 +16,9 @@
    Lock order everywhere: (plan row), artist users row, then entries in id order. */
 import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
-import { requireHoursConfirmed } from "./businessHoursGuard";
+import { confirmedOutside, requireHoursConfirmed } from "./businessHoursGuard";
 import { conflictMessage, firstBusyConflict, WRITER_KINDS } from "./busyTime";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
@@ -53,9 +53,9 @@ export function closedOfferState(source: string | null | undefined) {
 }
 
 export const TAKEN_TEXT =
-  "This time has been taken; you are still on the waitlist";
+  "This time has been taken; you are still on the earlier-time list";
 export const WITHDRAWN_TEXT =
-  "Your artist took this offer back; you are still on the waitlist";
+  "Your artist took this offer back; you are still on the earlier-time list";
 export const STARTED_PAYING =
   "They have started paying; withdraw the quote in the thread instead.";
 
@@ -177,8 +177,7 @@ export async function sendOffer(
   requireHoursConfirmed(
     settings,
     [{ start, end }],
-    input.confirmedOutsideHours,
-    input.timeZone
+    input.confirmedOutsideHours
   );
 
   const ids = Array.from(new Set(input.ids)).sort((a, b) => a - b);
@@ -268,6 +267,9 @@ export async function sendOffer(
         estimateCents: input.estimateCents,
         depositCents: input.depositCents,
         expiresAt: expiry.toISOString(),
+        ...(confirmedOutside({ start, end }, input.confirmedOutsideHours)
+          ? { outsideHoursConfirmed: true }
+          : {}),
       },
     });
     await queuePush(db, {
@@ -280,6 +282,50 @@ export async function sendOffer(
     });
   }
   return { offerGroupId, offered, skipped };
+}
+
+/** How many of a conversation's newest system lines are read to find an offer's own line. */
+const OFFER_LINES = 200;
+
+/**
+ * True when the artist confirmed this exact offer as outside their hours as they sent it. Read from the
+ * offer's own line in the thread (the artist's, matched on the entry, its group, start and length), so
+ * a confirmation given for one time never covers another, or an offer whose hours changed after it went.
+ */
+export async function offerConfirmedOutsideHours(
+  db: any,
+  entry: Entry
+): Promise<boolean> {
+  const start = readStamp(entry.startsAt);
+  if (!start) return false;
+  const lines: { metadata: string | null }[] = await db
+    .select({ metadata: s.messages.metadata })
+    .from(s.messages)
+    .where(
+      and(
+        eq(s.messages.conversationId, entry.conversationId),
+        eq(s.messages.senderId, entry.artistId),
+        eq(s.messages.messageType, "system")
+      )
+    )
+    .orderBy(desc(s.messages.id))
+    .limit(OFFER_LINES);
+  return lines.some(line => {
+    let sent: any;
+    try {
+      sent = JSON.parse(line.metadata || "{}");
+    } catch {
+      return false;
+    }
+    return (
+      sent?.type === "waitlist_offer" &&
+      sent.outsideHoursConfirmed === true &&
+      Number(sent.entryId) === entry.id &&
+      (sent.offerGroupId ?? null) === (entry.offerGroupId ?? null) &&
+      Date.parse(sent.startsAt) === +start &&
+      Number(sent.durationMinutes) === Number(entry.durationMinutes)
+    );
+  });
 }
 
 /**
@@ -463,7 +509,7 @@ export async function tellTaken(
     toUserId: entry.clientId,
     fromUserId: artistId,
     title: "This time has been taken",
-    body: "Someone else booked it first. You are still on the waitlist.",
+    body: "Someone else booked it first. You are still on the earlier-time list.",
     url: "/waitlist",
     data: { type: "waitlist_offer_taken", entryId: entry.id },
   });

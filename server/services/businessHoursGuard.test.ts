@@ -45,29 +45,29 @@ it("lets confirmed and in-hours sittings through and refuses the rest", () => {
   ).not.toThrow();
 });
 
-// The booking screens and the slot finder work in the zone a sitting is booked in, and the saved zone
-// defaults to Brisbane for artists who never set it: judging there let Sydney sittings past closing through.
-it("judges hours in the zone the sitting is booked in, not the saved zone", () => {
-  // Monday 4:00–6:00 pm in Sydney during daylight saving, which is 3:00–5:00 pm in Brisbane.
-  const sydney = {
+// This used to judge in the zone the sitting was booked in, so a sitting that kept its old zone after the
+// artist moved was judged on another clock than the free times and the artist's own screens.
+it("judges hours on the artist's saved clock, whatever zone a sitting carries", () => {
+  const moved = { ...settings, timeZone: "Australia/Sydney" };
+  // Monday 4:00 to 6:00 pm in Sydney during daylight saving, which is 3:00 to 5:00 pm in Brisbane.
+  const late = {
     start: "2027-02-01T05:00:00.000Z",
     end: "2027-02-01T07:00:00.000Z",
+    timeZone: "Australia/Brisbane",
   };
-  expect(() => requireHoursConfirmed(settings, [sydney])).not.toThrow();
+  expect(() => requireHoursConfirmed(moved, [late])).toThrow(
+    "Ends 1 h after you close at 5:00 pm"
+  );
+  expect(() => requireHoursConfirmed(settings, [late])).not.toThrow();
+  // Monday 9:00 to 11:00 am in Sydney is what the slot finder proposes; it must not ask.
   expect(() =>
-    requireHoursConfirmed(settings, [sydney], [], "Australia/Sydney")
-  ).toThrow("Ends 1 h after you close at 5:00 pm");
-  // Monday 9:00–11:00 am in Sydney is what the slot finder proposes; it must not ask.
-  expect(() =>
-    requireHoursConfirmed(
-      settings,
-      [{ start: "2027-01-31T22:00:00.000Z", end: "2027-02-01T00:00:00.000Z" }],
-      [],
-      "Australia/Sydney"
-    )
+    requireHoursConfirmed(moved, [
+      { start: "2027-01-31T22:00:00.000Z", end: "2027-02-01T00:00:00.000Z" },
+    ])
   ).not.toThrow();
+  // a saved zone that cannot be read falls back to the default
   expect(() =>
-    requireHoursConfirmed(settings, [sitting], [], "Not/AZone")
+    requireHoursConfirmed({ ...settings, timeZone: "Not/AZone" }, [sitting])
   ).toThrow("Ends 1 h after you close at 5:00 pm");
 });
 

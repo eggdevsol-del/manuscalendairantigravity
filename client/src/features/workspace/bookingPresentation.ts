@@ -41,10 +41,12 @@ export function zoneNote(timeZone?: string | null) {
     ? `Times are in ${zoneName(timeZone)}`
     : null;
 }
-export function bookingDate(
-  value: string | Date,
-  timeZone = "Australia/Brisbane"
-) {
+/**
+ * "Tue, 11 Aug, 10:00 am" on the clock of the zone given. The zone is always asked for: the artist's
+ * saved one on their screens, the sitting's (or for an offer the artist's) on a client's, and the
+ * device's only for a record nobody's studio clock belongs to, such as a supply order.
+ */
+export function bookingDate(value: string | Date, timeZone: string) {
   return new Intl.DateTimeFormat("en-AU", {
     weekday: "short",
     day: "numeric",
@@ -54,10 +56,8 @@ export function bookingDate(
     timeZone,
   }).format(instant(value));
 }
-export function bookingTime(
-  value: string | Date,
-  timeZone = "Australia/Brisbane"
-) {
+/** "10:00", 24-hour, on the clock of the zone given. */
+export function bookingTime(value: string | Date, timeZone: string) {
   return new Intl.DateTimeFormat("en-AU", {
     hour: "2-digit",
     minute: "2-digit",
@@ -72,6 +72,11 @@ export function bookingTime(
 export function eventDate(value: string | Date, timeZone?: string | null) {
   const zone = getBusinessTimezone(timeZone);
   return `${bookingDate(value, zone)}, ${zoneName(zone)}`;
+}
+/** A consent form's state: it waits for the client to sign it, never for a confirmation. */
+export function formLabel(status: string) {
+  if (status === "signed") return "Signed";
+  return status === "pending" ? "To sign" : statusLabel(status);
 }
 export function statusLabel(status: string) {
   return (

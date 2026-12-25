@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import { readSchedule } from "../../data/schedule";
 import {
   addBreak,
+  clockWords,
+  closeMinutes,
   copyHours,
   dayProblem,
   dayType,
+  fieldClock,
   mergeSchedule,
   readStoredWeek,
   tattooMinutes,
@@ -137,6 +140,17 @@ describe("scheduleEdit: the stored week goes back whole", () => {
 });
 
 describe("times as saved", () => {
+  it("reads midnight typed as a close as the end of the day, and shows it back", () => {
+    expect(closeMinutes("00:00")).toBe(1440);
+    expect(closeMinutes("23:30")).toBe(1410);
+    expect(closeMinutes("")).toBeNull();
+    expect(fieldClock(1440)).toBe("00:00");
+    expect(fieldClock(555)).toBe("09:15");
+    expect(fieldClock(null)).toBe("");
+    expect(clockWords(1440)).toBe("midnight");
+    expect(clockWords(0)).toBe("12:00 am");
+  });
+
   it("writes the end of the day as 24:00, as it is read", () => {
     expect(toClock(1440)).toBe("24:00");
     expect(toClock(1439)).toBe("23:59");

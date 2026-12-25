@@ -40,6 +40,7 @@ import {
 import { withDatabaseTransaction } from "../services/core";
 import { stripe } from "../services/stripe";
 import {
+  publicArtistColumns,
   publicUserColumns,
   requireConversationAccess,
   requireArtist,
@@ -48,7 +49,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { eq, and, desc, gt, gte, inArray, isNull } from "drizzle-orm";
+import { eq, and, desc, gt, gte, inArray, isNull, or } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { startPlanDeposit } from "../services/planDeposit";
 import { withPlanZone } from "../services/planZone";
@@ -84,7 +85,7 @@ import { messagingBlocked } from "../services/safety";
 import { MESSAGING_BLOCKED } from "../../shared/safety";
 import { assertTakingRequests } from "../services/bookingRequestsOpen";
 import { openingsOn } from "../services/publicOpenings";
-import { formatWhen } from "../services/notify";
+import { formatWhen, queuePush } from "../services/notify";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { postSystemMessage } from "../services/notify";
 import {
@@ -161,6 +162,32 @@ export interface BoardItem {
   lapsedAt: string | null;
   /** A lapsed quote the artist has since sent a newer quote for in the same conversation. */
   requoted: boolean;
+  /** True while the plan keeps its dates from everyone else, by busy time's own rule. */
+  holdsTime: boolean;
+  /** A client booking the time themselves (source 'booknow'), not a quote the artist sent. */
+  bookNow: boolean;
+}
+
+/**
+ * Whether a pending plan holds its dates now, as busy time reads it (services/busyTime.ts quotes): a
+ * quote while its expiresAt is ahead; a book-now plan while its holdUntil is ahead or its checkout is
+ * open. Any other unpaid quote holds nothing: another client can book the time.
+ */
+export function planHoldsTime(
+  plan: {
+    expiresAt?: string | null;
+    source?: string | null;
+    holdUntil?: string | null;
+    stripeSessionId?: string | null;
+  },
+  now: number = Date.now()
+): boolean {
+  const ahead = (at?: string | null) => !!at && +readStamp(at) > now;
+  return (
+    ahead(plan.expiresAt) ||
+    (plan.source === "booknow" &&
+      (ahead(plan.holdUntil) || !!plan.stripeSessionId))
+  );
 }
 
 /** The database's UTC "YYYY-MM-DD HH:mm:ss" (or an ISO string) as a Date. */
@@ -952,8 +979,7 @@ export const sessionPlansRouter = router({
             ),
             sessionIndex: session.sessionIndex,
           })),
-          input.confirmedOutsideHours,
-          input.scheduling?.timeZone
+          input.confirmedOutsideHours
         );
 
         // Reuse an identical proposal (before the time check: an identical quote's own held dates never
@@ -1035,7 +1061,7 @@ export const sessionPlansRouter = router({
             throw new TRPCError({
               code: "CONFLICT",
               message:
-                "This offer already has a proposal. Review that proposal instead.",
+                "This offer already has a quote. Review that quote instead.",
             });
           }
         }
@@ -1177,21 +1203,33 @@ export const sessionPlansRouter = router({
                 .replace("T", " "),
             })
             .where(eq(schema.conversations.id, input.conversationId));
+          // A quote answers what this client asked for, wherever it was started from, as a reply does.
+          await dbRef
+            .update(schema.consultations)
+            .set({ status: "responded" })
+            .where(
+              and(
+                eq(schema.consultations.artistId, artistId),
+                eq(schema.consultations.status, "pending"),
+                // one sent signed out has no client yet, only its conversation
+                or(
+                  eq(schema.consultations.clientId, clientId),
+                  eq(schema.consultations.conversationId, input.conversationId)
+                )
+              )
+            );
           if (guestLead)
             clientEmail = await emailAnswer(dbRef, {
               leadId: guestLead.id,
               email: guestLead.clientEmail,
               reason: "quote",
             });
-          else await dbRef.insert(schema.notificationOutbox).values({
-            eventType: "push_message",
-            status: "pending",
-            payloadJson: JSON.stringify({
-              targetUserId: clientId,
-              title: "Review your booking proposal",
-              body: "Your artist has proposed dates and pricing. Review it before confirming your booking.",
-              url: `/chat/${input.conversationId}`,
-            }),
+          else await queuePush(dbRef, {
+            toUserId: clientId,
+            fromUserId: artistId,
+            title: "Your quote is ready",
+            body: "Your artist has sent you a quote with dates and a price. Review it before you pay the deposit.",
+            url: `/chat/${input.conversationId}`,
           });
         }
         // Last of all, the one step that cannot be undone: the old quote's checkout is closed, as
@@ -1267,7 +1305,7 @@ export const sessionPlansRouter = router({
         if (!plan)
           throw new TRPCError({
             code: "NOT_FOUND",
-            message: "Session plan not found",
+            message: "Quote not found",
           });
         if (plan.clientId !== ctx.user.id)
           throw new TRPCError({ code: "FORBIDDEN" });
@@ -1320,7 +1358,7 @@ export const sessionPlansRouter = router({
         if (plan.status !== "pending")
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Plan is no longer pending",
+            message: "This quote is no longer pending.",
           });
         // never paid under a policy the client did not read
         shown.policy = await checkPolicyShown(
@@ -1343,7 +1381,7 @@ export const sessionPlansRouter = router({
           throw new TRPCError({
             code: "CONFLICT",
             message:
-              "This deposit is already recorded or this proposal has been replaced. Refresh your bookings; do not pay again.",
+              "This deposit is already recorded or this quote has been replaced. Refresh your bookings; do not pay again.",
           });
         // a quote accepted from a group offer is not blocked by its siblings' offers or quotes: the
         // first deposit wins
@@ -1513,7 +1551,7 @@ export const sessionPlansRouter = router({
         if (plan.status !== "pending")
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Plan is no longer pending",
+            message: "This quote is no longer pending.",
           });
 
         if (plan.stripeSessionId) {
@@ -1524,7 +1562,7 @@ export const sessionPlansRouter = router({
             throw new TRPCError({
               code: "CONFLICT",
               message:
-                "Payment is processing. Wait for confirmation before changing this plan.",
+                "Payment is processing. Wait for confirmation before changing this quote.",
             });
           if (payment.status !== "canceled")
             await stripe.paymentIntents.cancel(payment.id);
@@ -1551,19 +1589,26 @@ export const sessionPlansRouter = router({
         }
         await releasePlanOffer(dbRef, plan.id);
 
-        // Insert system message
-        if (plan.conversationId) {
-          await dbRef.insert(schema.messages).values({
+        // the line in the thread, which moves it up the artist's inbox, and one alert
+        const bookNow = plan.source === "booknow";
+        if (plan.conversationId)
+          await postSystemMessage(dbRef, {
             conversationId: plan.conversationId,
             senderId: ctx.user.id,
-            content: "Session plan declined",
-            messageType: "system",
-            metadata: JSON.stringify({
-              type: "session_plan_declined",
-              sessionPlanId: plan.id,
-            }),
+            text: bookNow ? "Booking not finished" : "Quote declined",
+            metadata: { type: "session_plan_declined", sessionPlanId: plan.id },
           });
-        }
+        const client = ctx.user.name?.trim() || "Your client";
+        await queuePush(dbRef, {
+          toUserId: plan.artistId,
+          fromUserId: ctx.user.id,
+          title: bookNow ? "Booking not finished" : "Quote declined",
+          body: bookNow
+            ? `${client} let go of the time they were booking. Nothing was charged.`
+            : `${client} declined your quote${plan.projectName ? ` for ${plan.projectName}` : ""}. Nothing was charged.`,
+          url: plan.conversationId ? `/chat/${plan.conversationId}` : "/",
+          data: { type: "session_plan_declined", sessionPlanId: plan.id },
+        });
 
         return { success: true };
       })
@@ -1592,7 +1637,7 @@ export const sessionPlansRouter = router({
         if (plan.status !== "pending")
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "Plan is no longer pending",
+            message: "This quote is no longer pending.",
           });
 
         if (plan.stripeSessionId) {
@@ -1603,7 +1648,7 @@ export const sessionPlansRouter = router({
             throw new TRPCError({
               code: "CONFLICT",
               message:
-                "Payment is processing. Wait for confirmation before changing this plan.",
+                "Payment is processing. Wait for confirmation before changing this quote.",
             });
           if (payment.status !== "canceled")
             await stripe.paymentIntents.cancel(payment.id);
@@ -1617,19 +1662,29 @@ export const sessionPlansRouter = router({
         // a quote accepted from a waitlist offer puts its client back on the waitlist
         await returnPlanEntry(dbRef, plan.artistId, plan.id);
 
-        // Insert system message
-        if (plan.conversationId) {
-          await dbRef.insert(schema.messages).values({
+        // the line in the thread, which moves it up the client's inbox, and one alert
+        if (plan.conversationId)
+          await postSystemMessage(dbRef, {
             conversationId: plan.conversationId,
             senderId: ctx.user.id,
-            content: "Session plan withdrawn",
-            messageType: "system",
-            metadata: JSON.stringify({
+            text: "Quote withdrawn",
+            metadata: {
               type: "session_plan_withdrawn",
               sessionPlanId: plan.id,
-            }),
+            },
           });
-        }
+        // nobody signs in to the record an unclaimed request is kept under
+        if (!isGuestClientId(plan.clientId))
+          await queuePush(dbRef, {
+            toUserId: plan.clientId,
+            fromUserId: ctx.user.id,
+            title: "Quote withdrawn",
+            body: `${ctx.user.name?.trim() || "Your artist"} took back their quote${plan.projectName ? ` for ${plan.projectName}` : ""}. Nothing was charged.`,
+            url: plan.conversationId
+              ? `/chat/${plan.conversationId}`
+              : "/bookings",
+            data: { type: "session_plan_withdrawn", sessionPlanId: plan.id },
+          });
 
         return { success: true };
       })
@@ -1692,7 +1747,7 @@ export const sessionPlansRouter = router({
       with: {
         items: true,
         message: true,
-        artist: { columns: publicUserColumns },
+        artist: { columns: publicArtistColumns },
       },
       orderBy: desc(schema.sessionPlans.createdAt),
     });
@@ -1810,6 +1865,8 @@ export const sessionPlansRouter = router({
                   plan.conversationId != null &&
                   p.conversationId === plan.conversationId
               ),
+              holdsTime: false,
+              bookNow: false,
             },
           ];
         })
@@ -1861,6 +1918,8 @@ export const sessionPlansRouter = router({
             status: "pending",
             lapsedAt: null,
             requoted: false,
+            holdsTime: planHoldsTime(plan),
+            bookNow: plan.source === "booknow",
           });
         }
       }
@@ -1886,7 +1945,7 @@ export const sessionPlansRouter = router({
         with: {
           items: true,
           message: true,
-          artist: { columns: publicUserColumns },
+          artist: { columns: publicArtistColumns },
           client: { columns: publicUserColumns },
         },
       });

@@ -191,7 +191,7 @@ export async function scrapeForMerchant(
     syncStatusMap.set(merchantId, {
       status: "syncing",
       count: 0,
-      message: "Establishing secure connection to storefront...",
+      message: "Connecting to the store…",
     });
 
     const db = await getDb();
@@ -209,7 +209,7 @@ export async function scrapeForMerchant(
     syncStatusMap.set(merchantId, {
       status: "syncing",
       count: allProducts.length,
-      message: `Extracted ${allProducts.length} raw items. Initializing translation layer...`,
+      message: `Found ${allProducts.length} products. Adding them to Tattoi…`,
     });
 
     if (allProducts.length === 0) {

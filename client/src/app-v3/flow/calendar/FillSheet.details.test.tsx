@@ -27,6 +27,9 @@ vi.mock("@/lib/trpc", () => ({
         useQuery: () => ({ data: { leads: [] }, error: null }),
       },
     },
+    consultations: {
+      list: { useQuery: () => ({ data: [], error: null }) },
+    },
     waitlist: {
       offer: { useMutation: () => ({ mutateAsync: m.offer }) },
       offerMany: { useMutation: () => ({ mutateAsync: vi.fn() }) },

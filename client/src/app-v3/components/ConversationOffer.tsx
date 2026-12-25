@@ -84,7 +84,7 @@ export function ConversationOfferCard({
       {status === "discussing" && !isArtist && (
         <small>
           Your artist will confirm the design, dates and price before sending a
-          proposal. Your deposit secures the booking.
+          quote. Your deposit secures the booking.
         </small>
       )}
       {active && (
@@ -97,7 +97,7 @@ export function ConversationOfferCard({
             ) : null
           ) : (
             <Action disabled={busy} onClick={onReview}>
-              {isArtist ? "Review proposal" : "Review & pay deposit"}
+              {isArtist ? "Review quote" : "Review & pay deposit"}
             </Action>
           )}
           <Action tone="quiet" disabled={busy} onClick={onDecline}>

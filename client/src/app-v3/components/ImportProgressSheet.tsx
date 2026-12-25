@@ -18,7 +18,7 @@ export function ImportProgressSheet({ open, onClose, kind, task, complete = fals
 }) {
   const value = complete ? 100 : percent == null ? undefined : Math.max(0, Math.min(99, Math.round(percent)));
   return <SheetShell isOpen={open} onClose={onClose} title={title || (kind === "instagram" ? "Your work, in Tattoi" : kind === "shopify" ? "Your store, coming together" : "Bringing your clients over")}
-    className="import-progress-sheet" footer={<Action onClick={onClose}>{error ? "Back to import" : complete ? "Review import" : "Hide progress"}</Action>}>
+    className="import-progress-sheet" tall footer={<Action onClick={onClose}>{error ? "Back to import" : complete ? "Review import" : "Hide progress"}</Action>}>
     <div className={`import-progress-layout ${complete ? "is-complete" : ""} ${error || stopped ? "is-failed" : ""}`}>
       <div className="import-transfer" aria-hidden="true">
         <div className="import-source"><ImportIcon kind={kind} /></div>

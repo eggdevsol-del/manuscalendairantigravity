@@ -3,6 +3,10 @@ import { z } from "zod";
 import { isValidTimezone } from "../../shared/utils/timezone";
 import { TRPCError } from "@trpc/server";
 import { PAYMENT_TIERS } from "../../shared/fees";
+import {
+  DEPOSIT_RANGE_WORDS,
+  standardDepositAllowed,
+} from "../../shared/depositRange";
 import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { parseExternalCalendar } from "../services/icalParser";
@@ -229,7 +233,8 @@ export const artistSettingsRouter = router({
           .refine(isValidTimezone, "Choose a valid time zone.")
           .optional(),
         depositAmount: z.number().finite().min(0).max(100000).optional(),
-        depositPercentage: z.number().int().min(5).max(100).optional(),
+        /** 10% to 50%, or the percentage already saved (checked below, with the saved row). */
+        depositPercentage: z.number().int().min(0).max(100).optional(),
         autoSendDepositInfo: z.boolean().optional(),
         sendAutomatedReminders: z.boolean().optional(),
         workSchedule: z.string().optional(),
@@ -312,6 +317,16 @@ export const artistSettingsRouter = router({
           throw new TRPCError({
             code: "FORBIDDEN",
             message: `Your plan uses a fixed ${PAYMENT_TIERS[tier].defaultDepositPercent}% deposit. Upgrade to Pro to choose your own.`,
+          });
+        if (
+          !standardDepositAllowed(
+            input.depositPercentage,
+            (await storedRow())?.depositPercentage
+          )
+        )
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: DEPOSIT_RANGE_WORDS,
           });
       }
       // Auto-geocode businessAddress → lat/lng using OpenStreetMap Nominatim

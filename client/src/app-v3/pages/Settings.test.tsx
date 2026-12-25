@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Router } from "wouter";
+import { Route, Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 
 const mocks = vi.hoisted(() => ({
@@ -75,6 +75,7 @@ vi.mock("@/lib/trpc", () => {
     });
   return { trpc: node([]) };
 });
+import { SUPPORT_EMAIL } from "@shared/support";
 import Settings from "./Settings";
 
 function mount(path: string) {
@@ -165,6 +166,18 @@ describe("Settings: the cancellation policy", () => {
     expect(scroll.mock.contexts[0]).toBe(card());
   });
 
+  it("a link to a card under the booking page also waits for what is above it", async () => {
+    const view = mount("/settings?show=hours");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(scroll).not.toHaveBeenCalled();
+    mocks.queries["billing.subscriptionStatus"] = { data: { tier: "pro" } };
+    view.again();
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    expect(scroll.mock.contexts[0]).toBe(
+      screen.getByRole("region", { name: "Hours" })
+    );
+  });
+
   it("has a chip that jumps to it", () => {
     mocks.queries["billing.subscriptionStatus"] = { data: { tier: "pro" } };
     mount("/settings");
@@ -221,6 +234,18 @@ describe("Settings: nothing is orphaned", () => {
     ).toBeVisible();
   });
 
+  it.each(["artist", "client", "merchant"])(
+    "gives a signed-in %s an address to write to for help",
+    role => {
+      mocks.user = { id: "qa", role, name: "Mika" };
+      mount(role === "merchant" ? "/account-settings" : "/settings");
+      expect(screen.getByRole("link", { name: /^Help/ })).toHaveAttribute(
+        "href",
+        `mailto:${SUPPORT_EMAIL}`
+      );
+    }
+  );
+
   it("jumps to each card from the chips at the top", () => {
     mount("/settings");
     const chips = screen.getByRole("navigation", { name: "Jump to a card" });
@@ -241,6 +266,24 @@ describe("Settings: nothing is orphaned", () => {
   ])("still opens ?section=%s at its own page", (section, heading) => {
     mount(`/settings?section=${section}`);
     expect(screen.getByRole("heading", { name: heading })).toBeVisible();
+  });
+
+  it.each([
+    ["work-hours", "/work-hours"],
+    ["studio", "/studio"],
+    ["portfolio", "/artist-profile"],
+    ["how-tos", "/settings"],
+  ])("an old link to ?section=%s leaves nothing behind for Back to loop on", (section, to) => {
+    const location = memoryLocation({
+      path: `/settings?section=${section}`,
+      record: true,
+    });
+    render(
+      <Router hook={location.hook} searchHook={location.searchHook}>
+        <Route path="/settings" component={Settings} />
+      </Router>
+    );
+    expect(location.history).toEqual([to]);
   });
 
   it("opens the booking link page at ?section=booking-link", () => {

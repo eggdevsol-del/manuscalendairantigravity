@@ -17,8 +17,8 @@ type ShownIssue = OutsideHoursIssue & { otherClock?: boolean };
 /**
  * Tracks which sittings run outside business hours and which of those the artist has confirmed.
  * A confirmation belongs to one sitting (its place in the list) at one exact start and end, so changing
- * the time, or giving that time to another sitting, asks again. `timeZone` is the zone the screen builds
- * its times in; the server judges hours in the same zone.
+ * the time, or giving that time to another sitting, asks again. `timeZone` is the artist's saved zone:
+ * the server judges hours there, whatever zone a sitting was booked in.
  */
 export function useOutsideHours(
   sittings: HoursSitting[],

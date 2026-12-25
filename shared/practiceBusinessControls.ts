@@ -1,5 +1,27 @@
 import { PRACTICE_CLIENT } from "./practiceFixtures";
-import { calculateTransactionFees, resolvePaymentTier } from "./fees";
+import {
+  PAYMENT_TIERS,
+  calculateTransactionFees,
+  resolvePaymentTier,
+} from "./fees";
+import { addDays, dayKeyOf } from "./freeTime";
+import { getBusinessTimezone } from "./utils/timezone";
+import {
+  addSittingMoney,
+  bookQuote,
+  bookSittings,
+  isBooked,
+  openRequest,
+  paymentRequests,
+  planMoney,
+  practiceSessions,
+  quoteStatus,
+  setQuoteMoney,
+  setQuoteStatus,
+  setRequests,
+  setSittingPrice,
+  settleBooking,
+} from "./practiceSittings";
 import { importInputSchema } from "./importData";
 import { quoteOffer, offerEligibility } from "./offerRules";
 import { z } from "zod";
@@ -8,8 +30,10 @@ import { PRACTICE_REFERENCE } from "./practiceMedia";
 import {
   PracticeRefusal,
   WORDS,
+  acceptProposal,
   artistBoard,
   changeArtistPlan,
+  closeProposal,
   conversationStatus,
   freeSlots,
   joinWaitlist,
@@ -17,6 +41,8 @@ import {
   planStatus,
   publicOpenings,
   recordManualPayment,
+  revisedPrice,
+  sendLink,
   takeAsMove,
   waitlistList,
 } from "./practiceTwins";
@@ -475,21 +501,19 @@ const supplyRateFor = (subtotal: number, name?: string) => {
   return rate;
 };
 /* ---- end of Supplies sample data */
-const offer = {
-  enabled: true,
-  available: true,
+/**
+ * What Pro and Studio cost, from the shared price list the server charges from (PAYMENT_TIERS), in the
+ * shapes billing.artistOffer and billing.studioOffer send.
+ */
+const artistPlanOffer = {
+  amountCents: PAYMENT_TIERS.pro.subscriptionPriceCents,
   currency: "aud",
-  priceCents: 9900,
-  amountCents: 9900,
-  monthlyPriceCents: 9900,
-  price: 99,
-  trialDays: 30,
-  prices: { pro: 9900, top: 19900 },
-  plans: [
-    { tier: "pro", priceCents: 9900 },
-    { tier: "top", priceCents: 19900 },
-  ],
-  label: "Subscription",
+};
+const studioPlanOffer = {
+  amountCents: PAYMENT_TIERS.top.subscriptionPriceCents,
+  currency: "aud",
+  interval: "month",
+  intervalCount: 1,
 };
 const entity = (rows: any[], raw: any) => ({
   ...raw,
@@ -516,50 +540,204 @@ export const notesOf = (s: PracticeState, clientId: string) =>
       String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""))
     );
 
+/** A card payment as the ledger keeps it: the booking fee on top, the plan fee and what is kept. */
+function cardRow(
+  s: PracticeState,
+  c: Pick<Context, "settings">,
+  o: {
+    id: number;
+    type: "deposit" | "balance";
+    amountCents: number;
+    sittings: { id: number; sessionIndex: number; projectName: string }[];
+    createdAt: string;
+  }
+) {
+  const tier = resolvePaymentTier(c.settings.subscriptionTier);
+  const fees = calculateTransactionFees(o.amountCents, tier);
+  const ids = o.sittings.map(a => a.id);
+  return {
+    id: o.id,
+    type: o.type,
+    amountCents: o.amountCents,
+    currency: "aud",
+    clientName: s.client.name,
+    clientId: PRACTICE_CLIENT,
+    appointmentId: ids[0] ?? null,
+    sessionIndex: o.sittings[0]?.sessionIndex ?? 1,
+    bookingId: ids.length === 1 ? ids[0] : null,
+    bookingIds: ids,
+    projectName: o.sittings[0]?.projectName ?? "Botanical forearm",
+    stripePaymentId: "practice_payment",
+    platformFeeCents: fees.platformFeeCents,
+    artistFeeCents: fees.artistFeeCents,
+    netCents: o.amountCents - fees.artistFeeCents,
+    payoutStatus: "pending",
+    paymentMethod: "card",
+    tier,
+    metadata: null,
+    originalLedgerId: null,
+    stripePayoutId: null,
+    payoutArrivalDate: null,
+    payoutPaidAt: null,
+    isSupplyPurchase: false,
+    createdAt: o.createdAt,
+    refundedCents: 0,
+    refundedFeeCents: 0,
+    refundable: true,
+  };
+}
+
 /**
- * The practice ledger as payouts.ledgerHistory and payoutHistory send it: the card deposit, with the
- * booking fee the client paid on top, the plan fee for the artist's plan and what reached the artist,
- * then whatever the artist recorded or refunded since. A plan deposit names every sitting it paid for.
+ * The practice ledger as payouts.ledgerHistory and payoutHistory send it: one row for each payment and
+ * refund. Until the first change it is worked out from the booking: the card deposit, and anything paid
+ * past it as a balance of its own. A plan deposit names every sitting it paid for.
  */
 export function practiceLedger(s: PracticeState, c: Context): any[] {
   const b = s.sandbox ?? {};
   if (b.ledger) return b.ledger;
   const paid = s.booking.paid;
-  const tier = resolvePaymentTier(c.settings.subscriptionTier);
-  const fees = calculateTransactionFees(paid, tier);
-  const sittings = c.sessions.map(a => a.id);
+  const deposit = Math.min(paid, s.booking.deposit);
+  // paid the morning of the first sitting, or now while that is still to come, so the same payment
+  // does not move to a new time each time the list is read
+  const day = Date.parse(`${s.booking.dates[0]}T08:30:00+10:00`);
+  const at = (after: number) =>
+    new Date(
+      Math.min(Date.now(), Number.isFinite(day) ? day + after : Infinity)
+    ).toISOString();
+  const sittings = c.sessions;
   return [
-    {
-      id: 1,
-      type: "deposit",
-      amountCents: paid,
-      currency: "aud",
-      clientName: s.client.name,
-      clientId: PRACTICE_CLIENT,
-      appointmentId: 1,
-      sessionIndex: 1,
-      bookingId: sittings.length === 1 ? sittings[0] : null,
-      bookingIds: sittings,
-      projectName: b.projectName ?? "Botanical forearm",
-      stripePaymentId: "practice_payment",
-      platformFeeCents: paid ? fees.platformFeeCents : 0,
-      artistFeeCents: paid ? fees.artistFeeCents : 0,
-      netCents: paid - (paid ? fees.artistFeeCents : 0),
-      payoutStatus: "pending",
-      paymentMethod: "card",
-      tier,
-      metadata: null,
-      originalLedgerId: null,
-      stripePayoutId: null,
-      payoutArrivalDate: null,
-      payoutPaidAt: null,
-      isSupplyPurchase: false,
-      createdAt: new Date().toISOString(),
-      refundedCents: 0,
-      refundedFeeCents: 0,
-      refundable: true,
-    },
+    ...(deposit > 0
+      ? [
+          cardRow(s, c, {
+            id: 1,
+            type: "deposit",
+            amountCents: deposit,
+            sittings,
+            createdAt: at(0),
+          }),
+        ]
+      : []),
+    ...(paid > deposit
+      ? [
+          cardRow(s, c, {
+            id: 2,
+            type: "balance",
+            amountCents: paid - deposit,
+            sittings: sittings.filter(a => a.paidCents > a.depositCents),
+            createdAt: at(60000),
+          }),
+        ]
+      : []),
   ];
+}
+
+/** Writes a card payment into the ledger, after everything already in it. */
+function recordCardPayment(
+  s: PracticeState,
+  c: Pick<Context, "settings">,
+  ledger: any[],
+  o: Omit<Parameters<typeof cardRow>[2], "id" | "createdAt">
+) {
+  if (o.amountCents <= 0) return;
+  s.sandbox ??= {};
+  s.sandbox.ledger = [
+    ...ledger,
+    cardRow(s, c, {
+      ...o,
+      id: Math.max(0, ...ledger.map(e => Number(e.id) || 0)) + 1,
+      createdAt: new Date().toISOString(),
+    }),
+  ];
+}
+
+const SALES = ["deposit", "balance", "store_order", "voucher_sale"];
+/** Cash and bank transfers never went through Tattoi: no plan fee, and no part of a payout. */
+const throughTattoi = (e: any) =>
+  !["cash", "bank"].includes(e.paymentMethod ?? "") &&
+  !String(e.stripePaymentId ?? "").startsWith("manual_") &&
+  !e.isSupplyPurchase;
+/** Card money not yet paid out: sales less the plan fee, and refunds with their fee given back. */
+export const payoutCents = (ledger: any[]) =>
+  ledger
+    .filter(
+      e =>
+        throughTattoi(e) &&
+        e.payoutStatus === "pending" &&
+        ["deposit", "balance", "store_order", "refund"].includes(e.type)
+    )
+    .reduce((sum, e) => sum + e.amountCents - (e.artistFeeCents ?? 0), 0);
+
+/** payouts.earningsBreakdown from the ledger, as server/services/dailyEarnings.ts adds it up. */
+function earningsOf(ledger: any[], input: any, now = Date.now()) {
+  const period = ["7d", "30d", "90d", "all"].includes(input?.period)
+    ? (input.period as string)
+    : "30d";
+  let timeZone = "UTC";
+  try {
+    if (input?.timeZone) {
+      new Intl.DateTimeFormat("en", { timeZone: input.timeZone });
+      timeZone = input.timeZone;
+    }
+  } catch {
+    throw new PracticeRefusal("BAD_REQUEST", "Choose a valid time zone.");
+  }
+  const dayOf = (at: number) => dayKeyOf(at, timeZone);
+  const count = period === "all" ? 0 : Number(period.slice(0, -1));
+  // today and the days before it, on the clock asked for
+  const days = Array.from({ length: count }, (_, i) =>
+    addDays(dayOf(now), i - count + 1)
+  );
+  const rows = ledger.filter(
+    e =>
+      throughTattoi(e) && (!count || dayOf(Date.parse(e.createdAt)) >= days[0])
+  );
+  const sum = (list: any[], read: (e: any) => number) =>
+    list.reduce((n, e) => n + read(e), 0);
+  const total = (list: any[]) => {
+    const sales = list.filter(e => SALES.includes(e.type));
+    const refunds = list.filter(e => e.type === "refund");
+    const grossCents = sum(sales, e => e.amountCents);
+    const artistFeeCents = sum(
+      [...sales, ...refunds],
+      e => e.artistFeeCents ?? 0
+    );
+    const refundsCents = sum(refunds, e => Math.abs(e.amountCents));
+    return {
+      grossCents,
+      platformFeeCents: sum(sales, e => e.platformFeeCents ?? 0),
+      artistFeeCents,
+      refundsCents,
+      disputesCents: 0,
+      netCents: grossCents - artistFeeCents - refundsCents,
+      transactionCount: sales.length,
+    };
+  };
+  return {
+    period,
+    daily: days.map(date => ({
+      date,
+      netCents: total(rows.filter(e => dayOf(Date.parse(e.createdAt)) === date))
+        .netCents,
+    })),
+    timeZone,
+    ...total(rows),
+  };
+}
+
+/** projects.setProjectName: the plan's own sittings take the name; the rest keep theirs. */
+export function renameProject(s: PracticeState, raw: any) {
+  const name = String(raw?.name ?? raw?.projectName ?? "").trim();
+  if (!name) return;
+  const b = (s.sandbox ??= {});
+  const planId = Number(raw?.sessionPlanId) || null;
+  const plan = b.plans?.[0];
+  if (plan && (!planId || plan.id === planId)) plan.projectName = name;
+  if (!planId || !plan || plan.id === planId) b.projectName = name;
+  for (const row of (b.sittings ?? []) as any[])
+    if (!planId || row.planId === planId || (row.planId === null && !plan)) {
+      row.projectName = name;
+      row.title = name;
+    }
 }
 
 /** One page of the practice ledger, newest first, with the cursor the next page starts after. */
@@ -715,28 +893,35 @@ export function queryBusinessControl(
           },
         ]
       );
-    case "dashboard.getUpcomingWeek":
-      return {
-        sittings: sessions.map(a => ({
+    case "dashboard.getUpcomingWeek": {
+      // as the server: confirmed sittings from today for seven days, not yet over, each with its own
+      // money, on the clock asked for
+      const timeZone = getBusinessTimezone(input?.timeZone);
+      const now = Date.now();
+      const dates = Array.from({ length: 7 }, (_, i) =>
+        addDays(dayKeyOf(now, timeZone), i)
+      );
+      const week = (isBooked(s) ? sessions : [])
+        .map(a => ({
           ...a,
-          date: a.startsAt.slice(0, 10),
+          date: dayKeyOf(Date.parse(a.startsAt), timeZone),
           startTime: a.startsAt,
           clientName: s.client.name,
-        })),
-        estimateCents: s.booking.price,
-        bookedEstimateCents: s.booking.price,
-        remainingCents: s.booking.price - paid,
-        estimatedEarningsCents: s.booking.price,
-        dates: Array.from({ length: 7 }, (_, i) => {
-          const d = new Date();
-          d.setDate(d.getDate() + i);
-          return new Intl.DateTimeFormat("en-CA", {
-            timeZone: "Australia/Brisbane",
-          }).format(d);
-        }),
-        timeZone: "Australia/Brisbane",
+        }))
+        .filter(
+          a =>
+            a.status === "confirmed" &&
+            Date.parse(a.endsAt) > now &&
+            dates.includes(a.date)
+        );
+      return {
+        dates,
+        sittings: week,
         currency: "AUD",
+        estimateCents: week.reduce((sum, a) => sum + a.estimateCents, 0),
+        remainingCents: week.reduce((sum, a) => sum + a.remainingCents, 0),
       };
+    }
     case "dashboard.getArtistOverview":
       return {
         // as the server: the first confirmed sitting that starts from now on, never one already
@@ -943,65 +1128,27 @@ export function queryBusinessControl(
         ]
       );
     case "payouts.earningsBreakdown":
-      return {
-        grossCents: paid,
-        artistFeeCents: 0,
-        refundsCents: b.refunds ?? 0,
-        netCents: Math.max(
-          0,
-          paid -
-            calculateTransactionFees(
-              paid,
-              resolvePaymentTier(c.settings.subscriptionTier)
-            ).artistFeeCents
-        ),
-        platformFeeCents: paid
-          ? calculateTransactionFees(
-              paid,
-              resolvePaymentTier(c.settings.subscriptionTier)
-            ).platformFeeCents
-          : 0,
-        currency: "aud",
-        daily: Array.from({ length: 30 }, (_, i) => ({
-          date: new Date(Date.now() - (29 - i) * 86400000)
-            .toISOString()
-            .slice(0, 10),
-          netCents:
-            i === 29
-              ? Math.max(
-                  0,
-                  paid -
-                    calculateTransactionFees(
-                      paid,
-                      resolvePaymentTier(c.settings.subscriptionTier)
-                    ).artistFeeCents
-                )
-              : 0,
-        })),
-        timeZone: "Australia/Brisbane",
-      };
+      return earningsOf(ledger, input);
     case "payouts.nextPayout": {
-      // Money sample data: the ledger's unpaid payments, less the plan fee and what was refunded
-      const netCents = ledger.reduce(
-        (sum: number, e: any) =>
-          ["deposit", "balance", "store_order"].includes(e.type) &&
-          !String(e.stripePaymentId ?? "").startsWith("manual_")
-            ? sum +
-              e.amountCents -
-              (e.artistFeeCents ?? 0) -
-              (e.refundedCents ?? 0)
-            : sum,
-        0
-      );
-      // as the server: with no bank connected there is no payout to name, only the pending sum;
-      // once connected, the payout carries what the artist keeps after fees, never the gross charge
+      const netCents = payoutCents(ledger);
+      // as the server: with no bank connected there is no payout to name and nothing available, only
+      // the pending sum; once connected, the payout is what the artist keeps, never the gross charge
+      if (!b.bankConnected)
+        return {
+          connected: false,
+          pendingAmountCents: netCents,
+          nextPayoutAmountCents: null,
+          nextPayoutArrivalDate: null,
+          nextPayoutStatus: null,
+          currency: "aud",
+        };
       return {
-        connected: !!b.bankConnected,
-        availableAmountCents: b.bankConnected ? netCents : paid,
-        pendingAmountCents: b.bankConnected ? 0 : netCents,
-        nextPayoutAmountCents:
-          b.bankConnected && netCents > 0 ? netCents : null,
+        connected: true,
+        pendingAmountCents: 0,
+        availableAmountCents: Math.max(0, netCents),
+        nextPayoutAmountCents: netCents > 0 ? netCents : null,
         nextPayoutArrivalDate: null,
+        nextPayoutStatus: null,
         currency: "aud",
       };
     }
@@ -1162,8 +1309,9 @@ export function queryBusinessControl(
         cancelAtPeriodEnd: !!b.subscriptionCancelling,
       };
     case "billing.artistOffer":
+      return artistPlanOffer;
     case "billing.studioOffer":
-      return offer;
+      return studioPlanOffer;
     case "notifications.list":
     case "notificationTemplates.list":
       return b.notificationTemplates ?? [];
@@ -1328,13 +1476,30 @@ export function refundLedgerRow(
       refundable: false,
     },
   ];
-  s.booking.paid = Math.max(0, s.booking.paid - share.baseCents);
   if (raw.appointmentId)
-    b.sittingMoney = {
-      ...b.sittingMoney,
-      [raw.appointmentId]:
-        (b.sittingMoney?.[raw.appointmentId] ?? 0) - share.baseCents,
-    };
+    addSittingMoney(s, raw.appointmentId, -share.baseCents);
+  else {
+    // the whole charge: taken off the sittings it paid for, by their deposits, to the cent
+    let left = share.baseCents;
+    const paidFor = c.sessions.filter(a => ids.includes(a.id));
+    const weight = paidFor.reduce((sum, a) => sum + a.depositCents, 0);
+    paidFor.forEach((a, i) => {
+      const cents =
+        i === paidFor.length - 1
+          ? left
+          : Math.min(
+              left,
+              a.paidCents,
+              Math.round(
+                weight > 0
+                  ? (share.baseCents * a.depositCents) / weight
+                  : share.baseCents / paidFor.length
+              )
+            );
+      left -= cents;
+      if (cents) addSittingMoney(s, a.id, -cents);
+    });
+  }
   b.refunds = (b.refunds ?? 0) + share.baseCents;
   return {
     success: true,
@@ -1399,19 +1564,39 @@ export function mutateBusinessControl(
         ])
         .parse(raw.outcome);
       if (outcome === "deposit") {
-        if (s.booking.status !== "proposal sent")
-          throw new Error("Send a proposal first.");
+        if (quoteStatus(s) !== "proposal sent")
+          throw new Error("Send a quote first.");
         // as accepting a quote does: a quote whose hold ran out cannot be paid
         if (planStatus(s) === "lapsed")
           throw new PracticeRefusal("CONFLICT", WORDS.lapsed);
-        s.booking.paid = s.booking.deposit;
-        s.booking.status = "confirmed";
-        if (b.plans?.[0]) {
-          b.plans[0].status = "confirmed";
-          b.plans[0].requiresDeposit = false;
+        const ledger = practiceLedger(s, c);
+        const plan = b.plans?.[0];
+        const { deposit } = planMoney(s, plan);
+        if (b.quote) {
+          // the booked sittings, what is paid on them and any link out all stay as they were
+          const ids = bookQuote(s);
+          recordCardPayment(s, c, ledger, {
+            type: "deposit",
+            amountCents: deposit,
+            sittings: practiceSessions(s).filter(a => ids.includes(a.id)),
+          });
+        } else {
+          s.booking.paid = s.booking.deposit;
+          s.booking.status = "confirmed";
+          // a payment list already started keeps its rows and gains this deposit
+          if (b.ledger)
+            recordCardPayment(s, c, ledger, {
+              type: "deposit",
+              amountCents: deposit,
+              sittings: practiceSessions(s),
+            });
+        }
+        if (plan) {
+          plan.status = "confirmed";
+          plan.requiresDeposit = false;
         }
         for (const offer of b.issued ?? [])
-          if (offer.planId === 1) offer.status = "confirmed";
+          if (offer.planId === (plan?.id ?? 1)) offer.status = "confirmed";
       }
       if (outcome === "offer") {
         const offer = b.issued?.find(
@@ -1439,10 +1624,37 @@ export function mutateBusinessControl(
       }
       if (outcome === "forms") s.booking.forms = "signed";
       if (outcome === "balance") {
-        if (s.booking.status !== "awaiting final payment")
+        const link = paymentRequests(s)
+          .filter(r => openRequest(s, r.appointmentId)?.id === r.id)
+          .at(-1);
+        const sitting = c.sessions.find(a => a.id === link?.appointmentId);
+        if (!link || !sitting)
           throw new Error("Request the final balance first.");
-        s.booking.paid = s.booking.price;
-        s.booking.status = "completed";
+        const ledger = practiceLedger(s, c);
+        const amountCents = Math.min(
+          link.amountCents,
+          Math.max(0, sitting.remainingCents)
+        );
+        // the payment is a row of its own beside the deposit, on the sitting the link was for
+        addSittingMoney(s, sitting.id, amountCents);
+        recordCardPayment(s, c, ledger, {
+          type: "balance",
+          amountCents,
+          sittings: [sitting],
+        });
+        setRequests(
+          s,
+          paymentRequests(s).map(r =>
+            r.id === link.id
+              ? {
+                  ...r,
+                  status: "paid" as const,
+                  paidAt: new Date().toISOString(),
+                }
+              : r
+          )
+        );
+        settleBooking(s);
       }
       if (outcome === "approve" || outcome === "decline") {
         if (
@@ -1450,21 +1662,8 @@ export function mutateBusinessControl(
           !s.booking.proposedDate
         )
           throw new Error("Request a reschedule first.");
-        if (outcome === "approve") {
-          const i = b.rescheduleIndex ?? 0;
-          s.booking.dates[i] = s.booking.proposedDate;
-          s.booking.price = s.booking.proposedPrice ?? s.booking.price;
-          if (b.plans?.[0]?.items?.[i]) {
-            const item = b.plans[0].items[i];
-            item.startsAt = b.rescheduleStart;
-            item.endsAt = new Date(
-              +new Date(item.startsAt) + item.durationMinutes * 60000
-            ).toISOString();
-          }
-        }
-        delete s.booking.proposedDate;
-        delete s.booking.proposedPrice;
-        s.booking.status = "confirmed";
+        if (outcome === "approve") acceptProposal(s, c);
+        else closeProposal(s, "declined");
       }
       s.messages.push({
         from: "Client",
@@ -1476,7 +1675,7 @@ export function mutateBusinessControl(
       return { success: true };
     }
     case "projects.setProjectName":
-      b.projectName = raw.name ?? raw.projectName;
+      renameProject(s, raw);
       return { success: true };
     case "offers.retryDelivery":
       b.deliveries = [
@@ -1488,6 +1687,9 @@ export function mutateBusinessControl(
       b.offerCheckout = false;
       return { success: true };
     case "sessionPlans.setOffer": {
+      // as the server: an offer goes on a quote still waiting for its deposit, never on a paid sitting
+      if (planStatus(s) !== "pending")
+        throw new PracticeRefusal("BAD_REQUEST", WORDS.planNotPending);
       const currentItems = b.plans?.[0]?.items ?? c.sessions;
       b.originalPrices ??= currentItems.map((i: any) => i.estimateCents);
       b.originalDeposits ??= currentItems.map((i: any) => i.depositCents);
@@ -1497,13 +1699,13 @@ export function mutateBusinessControl(
         depositCents: b.originalDeposits[index],
       }));
       if (!raw.offerId) {
-        s.booking.price = originalItems.reduce(
-          (sum: number, i: any) => sum + i.estimateCents,
-          0
-        );
-        s.booking.deposit = originalItems.reduce(
-          (sum: number, i: any) => sum + i.depositCents,
-          0
+        setQuoteMoney(
+          s,
+          originalItems.reduce(
+            (sum: number, i: any) => sum + i.estimateCents,
+            0
+          ),
+          originalItems.reduce((sum: number, i: any) => sum + i.depositCents, 0)
         );
         if (b.plans?.[0]) b.plans[0].items = originalItems;
         b.appliedOffer = null;
@@ -1527,34 +1729,76 @@ export function mutateBusinessControl(
         discountCents: quote.discountCents,
         creditCents: quote.creditCents,
       };
-      s.booking.price = quote.items.reduce(
+      const price = quote.items.reduce(
         (n: number, i: any) => n + i.estimateCents,
         0
       );
-      s.booking.deposit = quote.items.reduce(
+      const deposit = quote.items.reduce(
         (n: number, i: any) => n + i.depositCents,
         0
       );
+      setQuoteMoney(s, price, deposit);
       if (b.plans?.[0]) {
         b.plans[0].items = quote.items;
-        b.plans[0].totalEstimateCents = s.booking.price;
-        b.plans[0].depositTotalCents = s.booking.deposit;
+        b.plans[0].totalEstimateCents = price;
+        b.plans[0].depositTotalCents = deposit;
       }
       return { success: true };
     }
 
-    case "messages.requestBalance":
-    case "messages.requestAdditional":
-      s.booking.status = "awaiting final payment";
+    case "messages.requestBalance": {
+      // as the server: the first sitting with something left to pay
+      const owing = c.sessions
+        .filter(
+          a =>
+            a.remainingCents > 0 && !["cancelled", "no-show"].includes(a.status)
+        )
+        .sort((x, y) => Date.parse(x.startsAt) - Date.parse(y.startsAt))[0];
+      if (!owing || !isBooked(s))
+        throw new PracticeRefusal(
+          "BAD_REQUEST",
+          "No sittings have a remaining balance."
+        );
+      if (!openRequest(s, owing.id)) sendLink(s, owing, owing.remainingCents);
       s.notifications.push("Practice payment request");
-      return { success: true, id: 1 };
+      return { success: true };
+    }
+    case "messages.requestAdditional": {
+      const { amountDollars } = z
+        .object({ amountDollars: z.number().positive() })
+        .parse(raw);
+      const paidUp = c.sessions.find(
+        a =>
+          a.paidCents > 0 &&
+          a.remainingCents <= 0 &&
+          !["cancelled", "no-show"].includes(a.status)
+      );
+      if (!paidUp)
+        throw new PracticeRefusal(
+          "BAD_REQUEST",
+          "No fully-paid appointment found."
+        );
+      const extra = Math.round(amountDollars * 100);
+      setSittingPrice(s, paidUp.id, paidUp.estimateCents + extra);
+      sendLink(s, paidUp, extra);
+      s.notifications.push("Practice payment request");
+      return { success: true };
+    }
     case "appointments.batchUpdateClientPrices": {
-      const amount = z
-        .number()
-        .int()
-        .nonnegative()
-        .parse(raw.priceCents ?? raw.totalExpectedAmountCents ?? raw.price);
-      s.booking.price = amount;
+      // as the server: whole dollars for each sitting still to come, and the one being edited
+      const now = Date.now();
+      const rows = c.sessions.filter(
+        a =>
+          ["pending", "confirmed"].includes(a.status) &&
+          (Date.parse(a.startsAt) >= now || a.id === raw?.appointmentId)
+      );
+      if (raw?.appointmentId && !rows.some(a => a.id === raw.appointmentId))
+        throw new PracticeRefusal(
+          "CONFLICT",
+          "This session is no longer editable."
+        );
+      const prices = rows.map(a => revisedPrice(raw?.price, a.paidCents));
+      rows.forEach((a, i) => setSittingPrice(s, a.id, prices[i]));
       return { success: true };
     }
     case "appointments.resolveMysteryAppointments":
@@ -2150,11 +2394,46 @@ export function mutateBusinessControl(
     case "waitlist.leave":
       b.waitlist = [];
       return { success: true };
-    case "waitlist.accept":
-      s.booking.status = "confirmed";
-      s.booking.paid = s.booking.deposit;
-      b.waitlist = [];
+    case "waitlist.accept": {
+      // the client takes the offered time and pays its deposit: a sitting of its own, beside whatever
+      // is already booked
+      const rows: any[] = queryBusinessControl(s, "waitlist.list", {}, c);
+      const entry = rows.find(
+        r =>
+          r.status === "offered" &&
+          !r.expired &&
+          r.startsAt &&
+          (raw?.id === undefined || r.id === Number(raw.id))
+      );
+      if (!entry) throw new PracticeRefusal("CONFLICT", WORDS.offerGone);
+      const ledger = practiceLedger(s, c);
+      const start = Date.parse(entry.startsAt);
+      const ids = bookSittings(s, [
+        {
+          planId: null,
+          sessionIndex: 1,
+          sessionTotal: 1,
+          projectName: entry.serviceName ?? "Full-day tattoo",
+          title: entry.serviceName ?? "Full-day tattoo",
+          startsAt: new Date(start).toISOString(),
+          endsAt: new Date(
+            start + (Number(entry.durationMinutes) || 480) * 60000
+          ).toISOString(),
+          timeZone: getBusinessTimezone(c.settings?.timeZone),
+          estimateCents: Number(entry.estimateCents) || 0,
+          originalEstimateCents: null,
+          depositCents: Number(entry.depositCents) || 0,
+          paidCents: Number(entry.depositCents) || 0,
+        },
+      ]);
+      recordCardPayment(s, c, ledger, {
+        type: "deposit",
+        amountCents: Number(entry.depositCents) || 0,
+        sittings: practiceSessions(s).filter(a => ids.includes(a.id)),
+      });
+      b.waitlist = rows.filter(r => r.id !== entry.id);
       return { success: true, clientSecret: "cs_practice_waitlist" };
+    }
     case "instagram.startImport":
       b.instagram = {
         id: 1,
@@ -2264,7 +2543,10 @@ export function mutateBusinessControl(
         message: "Fixture calendar reachable (simulation only)",
       };
     case "appointments.deleteProposal":
-      s.booking.status = "withdrawn";
+      // only a quote still waiting: a paid sitting is never taken back this way
+      if (!["pending", "lapsed"].includes(planStatus(s) ?? ""))
+        throw new PracticeRefusal("BAD_REQUEST", WORDS.planNotPending);
+      setQuoteStatus(s, "withdrawn");
       return { success: true };
     case "appointments.bookProject":
       throw new Error(

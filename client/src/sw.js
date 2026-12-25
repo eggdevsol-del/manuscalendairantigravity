@@ -228,8 +228,11 @@ self.addEventListener("push", event => {
       data: { url: data.data?.url || data.url || "/", recipientUserId: data.data?.recipientUserId },
       requireInteraction: true,
       vibrate: [200, 100, 200], // Triggers heads-up notification on Android
-      tag: "calendair-notification", // Groups notifications by tag
-      renotify: true, // Shows notification even if tag already exists
+      // Only an alert about the same thing replaces the one before it (server/services/alertTag.ts).
+      tag:
+        data.data?.tag ||
+        `${title}:${data.data?.url || data.url || "/"}:${data.body || ""}`,
+      renotify: true, // An update still makes a sound
       actions: [{ action: "open", title: "Open" }],
     };
 

@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
   failLinks: false,
   /** The move requests query fails. */
   failMoves: false,
+  /** The artist's settings row, for a connected calendar of their own. */
+  settings: undefined as Record<string, unknown> | undefined,
 }));
 
 /** The fake database, with the calendar's joined appointments query answered from m.rows. */
@@ -23,11 +25,11 @@ const calendarDb = () => {
   const base = m.fake.db;
   return {
     ...base,
-    // no connected calendar for these artists; every other table as the fake has it
+    // a connected calendar only where a test sets one; every other table as the fake has it
     query: new Proxy(base.query, {
       get: (target, key: string) =>
         key === "artistSettings"
-          ? { findFirst: async () => undefined }
+          ? { findFirst: async () => m.settings }
           : target[key],
     }),
     select: (fields?: Record<string, unknown>) => ({
@@ -84,6 +86,15 @@ const routerDb = async () => {
 vi.mock("../db", async () => ({
   ...(await vi.importActual<typeof import("../db")>("../db")),
   getDb: () => routerDb(),
+}));
+vi.mock("./icalParser", () => ({
+  parseExternalCalendar: async () => [
+    {
+      summary: "Dentist",
+      start: new Date("2026-12-18T00:00:00Z"),
+      end: new Date("2026-12-18T01:00:00Z"),
+    },
+  ],
 }));
 vi.mock("./projectImages", () => ({
   withProjectImages: async (items: unknown[]) => items,
@@ -228,6 +239,25 @@ describe("getArtistCalendar extras", () => {
     });
     expect(JSON.stringify(rows)).not.toContain("secret-token");
   });
+
+  it.each(["Pacific/Auckland", "Australia/Sydney"])(
+    "gives an event from the artist's own calendar their saved zone, %s",
+    async timeZone => {
+      world();
+      m.rows = [];
+      m.settings = {
+        appleCalendarUrl: "https://calendar.test/a.ics",
+        timeZone,
+      };
+      try {
+        expect(await getArtistCalendar("artist")).toMatchObject([
+          { title: "Dentist", timeZone },
+        ]);
+      } finally {
+        m.settings = undefined;
+      }
+    }
+  );
 
   it("keeps cancelled sittings hidden unless asked", async () => {
     await getArtistCalendar("artist", undefined, undefined, [

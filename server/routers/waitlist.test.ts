@@ -240,6 +240,18 @@ describe("waitlist offer outside business hours", () => {
     ]);
     expect(mocks.insert).not.toHaveBeenCalled();
   });
+  it("judges the hours in the artist's saved zone, wherever it is", async () => {
+    // 10:00 to 11:00 am in Brisbane is noon to 1:00 pm in Auckland in September
+    Object.assign(mocks.settings, {
+      timeZone: "Pacific/Auckland",
+      workSchedule: JSON.stringify({
+        thursday: { enabled: true, start: "12:00", end: "24:00" },
+      }),
+    });
+    expect(await caller("artist-a", "artist").offer(offer)).toMatchObject({
+      offered: true,
+    });
+  });
   it("sends the offer once that time is confirmed, and only that time", async () => {
     await expect(
       caller("artist-a", "artist").offer({

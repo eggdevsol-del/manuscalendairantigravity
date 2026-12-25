@@ -25,7 +25,12 @@ export interface ClientGlance {
     firstLine: string | null;
   } | null;
   /** Where things stand; heldUntil is set only for a quote that holds its dates. */
-  stage: { kind: GlanceStage; heldUntil: string | null } | null;
+  stage: {
+    kind: GlanceStage;
+    heldUntil: string | null;
+    /** Finished, with this much still to pay on their finished sittings. Left out when nothing is. */
+    owingCents?: number;
+  } | null;
   /** Their next sitting and what is still owed on it, from the sitting's own amounts. */
   next: {
     appointmentId: number;
@@ -346,8 +351,18 @@ export function clientGlance(input: GlanceInput): ClientGlance {
           : top,
       null
     );
-    if (best && best.kind !== "closed")
+    if (best && best.kind !== "closed") {
       stage = { kind: best.kind, heldUntil: null };
+      // the same money Home and Money say is still to collect
+      const owingCents = input.sittings
+        .filter(s => s.status === "completed")
+        .reduce(
+          (sum, s) => sum + Math.max(0, Math.round(s.remainingCents || 0)),
+          0
+        );
+      if (best.kind === "finished" && owingCents > 0)
+        stage.owingCents = owingCents;
+    }
   }
 
   // ── waiting on

@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { eq, gt, isNotNull, and, asc } from "drizzle-orm";
 import { artistSettings } from "../../drizzle/schema";
 import { getDb } from "./core";
@@ -26,9 +27,11 @@ export async function getArtistPaymentStatus(
     const status = await getAccountStatus(accountId);
     // An outage must neither clear verified flags nor authorise a checkout.
     if (!status.statusAvailable)
-      throw new Error(
-        "Payment verification is temporarily unavailable. Please try again."
-      );
+      throw new TRPCError({
+        code: "SERVICE_UNAVAILABLE",
+        message:
+          "Payment verification is temporarily unavailable. Please try again.",
+      });
     const db = await getDb();
     if (!db)
       throw new Error(

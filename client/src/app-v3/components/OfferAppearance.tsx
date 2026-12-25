@@ -12,7 +12,7 @@ export function OfferAppearance({ rules, onChange, onUploading }: { rules: Offer
   const [year, setYear] = useState(new Date().getFullYear());
   async function image(file?: File) {
     if (!file) return;
-    onUploading(true); setProcessing(true); setError(""); setStatus("Preparing WebP image…");
+    onUploading(true); setProcessing(true); setError(""); setStatus("Preparing your picture…");
     try {
       const body = await preparePromotionImage(file);
       setStatus("Uploading image…");
@@ -43,7 +43,7 @@ export function OfferAppearance({ rules, onChange, onUploading }: { rules: Offer
     </fieldset>
     {practice ? <button type="button" onClick={() => practice.simulate("Use fixture artwork")}>Use mock background artwork</button> : <label>Background image (optional)<input type="file" accept="image/*" disabled={processing} onChange={e => { void image(e.target.files?.[0]); e.target.value=''; }} /></label>}
     {processing && <p role="status">{status}</p>}
-    <p className="v3-muted">Images are automatically resized and converted to WebP before upload.</p>
+    <p className="v3-muted">We make the picture smaller before it is added.</p>
     {error && <p role="alert">{error}</p>}
     {rules.backgroundImageUrl && <><img src={rules.backgroundImageUrl} alt="Promotion background preview" style={{width:'100%',maxHeight:160,objectFit:'cover',borderRadius:12}} /><button type="button" disabled={processing} onClick={()=>onChange({...rules,backgroundImageUrl:''})}>Remove image</button></>}
   </div>;

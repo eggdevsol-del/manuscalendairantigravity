@@ -72,10 +72,31 @@ export interface FlowSheetProps {
    * Sheets opened through useSheets already have one and turn this off.
    */
   trapBack?: boolean;
+  /** The id of the line that says what the sheet is for, read after its name. */
+  describedBy?: string;
+  /** Called as focus is about to go back where it came from. Prevent it to put focus somewhere else. */
+  onReturnFocus?: (event: Event) => void;
   children: ReactNode;
 }
 
 let trapSeq = 0;
+/** The history entries owned by a sheet that is open now. Any other sheet entry is left over. */
+const liveTraps = new Set<number>();
+let skipping = false;
+/** Going back onto a left-over entry (sheets that closed together, a link followed from a sheet) goes on past it. */
+function skipLeftOver() {
+  if (skipping) return;
+  skipping = true;
+  window.addEventListener("popstate", () => {
+    // a page returned to may open its sheet again first, and use the entry
+    setTimeout(() => {
+      // the page itself may be gone by now
+      if (typeof window === "undefined") return;
+      const now = window.history.state;
+      if (now?.tfSheet && !liveTraps.has(now.tfSheetKey)) window.history.back();
+    }, 0);
+  });
+}
 
 /**
  * A sheet that springs up from the foot of the screen. It closes by dragging its head down, the
@@ -90,6 +111,8 @@ export function FlowSheet({
   label,
   className,
   trapBack = true,
+  describedBy,
+  onReturnFocus,
   children,
 }: FlowSheetProps) {
   const practice = usePractice();
@@ -103,6 +126,8 @@ export function FlowSheet({
   const returnTo = useRef<Element | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const returning = useRef(onReturnFocus);
+  returning.current = onReturnFocus;
 
   /** The person dismissed the sheet: anything held is sent now. */
   const dismiss = useCallback((reason: SheetCloseReason) => {
@@ -148,6 +173,9 @@ export function FlowSheet({
   useEffect(() => {
     if (!open || !mounted) return;
     return () => {
+      const event = new Event("returnfocus", { cancelable: true });
+      returning.current?.(event);
+      if (event.defaultPrevented) return;
       const back = returnTo.current;
       if (back instanceof HTMLElement && back.isConnected)
         back.focus({ preventScroll: true });
@@ -157,17 +185,35 @@ export function FlowSheet({
   // Back closes the sheet: it owns one history entry while it is open
   useEffect(() => {
     if (!open || !trapBack || typeof window === "undefined") return;
-    const depth = (window.history.state?.tfSheet ?? 0) + 1;
+    skipLeftOver();
     const key = ++trapSeq;
-    window.history.pushState(
-      { ...window.history.state, tfSheet: depth, tfSheetKey: key },
-      ""
-    );
+    const now = window.history.state;
+    // one sheet took another's place, or a page was returned to: its entry is left over and is used again,
+    // so Back never seems to do nothing
+    const left = !!now?.tfSheet && !liveTraps.has(now.tfSheetKey);
+    const depth = left ? now.tfSheet : (now?.tfSheet ?? 0) + 1;
+    const entry = { ...now, tfSheet: depth, tfSheetKey: key };
+    if (left) window.history.replaceState(entry, "");
+    else window.history.pushState(entry, "");
+    liveTraps.add(key);
+    let again: ReturnType<typeof setTimeout> | undefined;
     const onPop = () => {
-      if ((window.history.state?.tfSheet ?? 0) < depth) dismiss("back");
+      if ((window.history.state?.tfSheet ?? 0) >= depth) return;
+      dismiss("back");
+      // a sheet that is busy may refuse to close: it takes its entry again, so the next Back asks again
+      clearTimeout(again);
+      again = setTimeout(() => {
+        if ((window.history.state?.tfSheet ?? 0) < depth)
+          window.history.pushState(
+            { ...window.history.state, tfSheet: depth, tfSheetKey: key },
+            ""
+          );
+      }, 0);
     };
     window.addEventListener("popstate", onPop);
     return () => {
+      clearTimeout(again);
+      liveTraps.delete(key);
       window.removeEventListener("popstate", onPop);
       // closed some other way: hand the entry back, unless the app has already moved on from it
       setTimeout(() => {
@@ -249,6 +295,7 @@ export function FlowSheet({
         aria-modal="true"
         aria-labelledby={titled ? titleId : undefined}
         aria-label={titled ? undefined : name}
+        aria-describedby={describedBy}
         tabIndex={-1}
         className={cx("tf-sheet", tall && "tf-sheet--tall", className)}
         data-tour-surface={name}

@@ -15,6 +15,7 @@ import {
   bookingDate,
   bookingTime,
   money,
+  formLabel,
   statusLabel,
 } from "@/features/workspace/bookingPresentation";
 import {
@@ -623,13 +624,7 @@ function BookingInspector({
             <Row
               key={f.id}
               title={f.title}
-              detail={
-                f.status === "signed"
-                  ? "Signed"
-                  : f.status === "pending"
-                    ? "Awaiting signature"
-                    : statusLabel(f.status)
-              }
+              detail={formLabel(f.status)}
               icon={f.status === "signed" ? <CheckCircle2 /> : undefined}
             />
           ))}

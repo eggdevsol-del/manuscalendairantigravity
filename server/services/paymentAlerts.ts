@@ -177,6 +177,66 @@ export async function tellLinkDepositPaid(
   });
 }
 
+/** What tellBalancePaid needs to know of the sitting that was paid. */
+export interface PaidSitting {
+  id: number;
+  artistId: string;
+  clientId: string | null;
+  conversationId?: number | null;
+}
+
+/**
+ * Tells the artist a balance was paid, the same way whichever page or link it was paid from: one
+ * "Payment received" with the client's name and the amount, without the booking fee. An offer is
+ * mentioned only when one was used. Money that was not owed any more gets "Check this payment"
+ * instead, so one payment is never announced twice. Call it once, in the transaction that records the
+ * payment: a repeated webhook stops before it gets here. Never throws except on a deadlock.
+ */
+export async function tellBalancePaid(
+  db: any,
+  paid: {
+    sitting: PaidSitting;
+    /** What the client paid by card towards the balance. 0 when an offer covered it all. */
+    amountCents: number;
+    /** What an offer took off, by discount or credit. */
+    offerCents?: number;
+    /** Paid on a link that had closed, or for more than the sitting still owed. */
+    overpaid?: boolean;
+  }
+) {
+  const { sitting, amountCents } = paid;
+  const offerCents = paid.offerCents ?? 0;
+  await alertSafely("balance paid", async () => {
+    const name = await payerName(db, sitting.clientId);
+    const alert = paid.overpaid
+      ? {
+          title: "Check this payment",
+          body: `${name} paid ${audText(amountCents)} by card, but this sitting may not have owed all of it. Check it, and refund any extra from Money.`,
+          url: "/money",
+          type: "payment_overpaid",
+        }
+      : {
+          title: amountCents > 0 ? "Payment received" : "Balance settled",
+          body:
+            amountCents > 0
+              ? `${name} paid ${audText(amountCents)}${offerCents > 0 ? ` and used an offer for ${audText(offerCents)}` : ""}.`
+              : `${name} used an offer for the ${audText(offerCents)} balance.`,
+          url: sitting.conversationId
+            ? `/chat/${sitting.conversationId}`
+            : "/money",
+          type: "payment_received",
+        };
+    await queuePush(db, {
+      toUserId: sitting.artistId,
+      fromUserId: sitting.artistId,
+      title: alert.title,
+      body: alert.body,
+      url: alert.url,
+      data: { type: alert.type, appointmentId: sitting.id },
+    });
+  });
+}
+
 /**
  * The client says they paid by bank or in cash. The conversation gets a line and the artist a push
  * asking them to check it. The caller has checked, under its lock, that this report is new.

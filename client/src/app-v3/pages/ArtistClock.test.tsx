@@ -62,7 +62,6 @@ vi.mock("@/lib/trpc", () => {
   return { trpc: procedure("") };
 });
 
-import { WeekAgenda } from "../design/WeekAgenda";
 import DataImport from "./DataImport";
 import Events from "./Events";
 import { PublicEvents } from "./PublicCommerce";
@@ -191,33 +190,6 @@ describe("importing appointments", () => {
 });
 
 describe("the artist's week", () => {
-  it.each([
-    ["Australia/Sydney", "10:00"],
-    ["Australia/Perth", "07:00"],
-    ["Pacific/Auckland", "12:00"],
-  ])("asks for and shows Today's agenda in %s", (zone, time) => {
-    zoneSettings(zone);
-    m.data["dashboard.getUpcomingWeek"] = {
-      estimateCents: 0,
-      remainingCents: 0,
-      currency: "AUD",
-      dates: ["2027-01-09"],
-      sittings: [
-        {
-          id: 1,
-          date: "2027-01-09",
-          startTime: JANUARY,
-          clientName: "Mia",
-          title: "Koi",
-          status: "confirmed",
-        },
-      ],
-    };
-    mount(<WeekAgenda />);
-    expect(m.inputs["dashboard.getUpcomingWeek"]).toEqual({ timeZone: zone });
-    expect(text()).toContain(`${time} · Mia`);
-  });
-
   it.each([
     ["Australia/Sydney", "2027-01-08T13:00:00.000Z", "10:00 am", "9 Jan"],
     ["Australia/Perth", "2027-01-07T16:00:00.000Z", "7:00 am", "8 Jan"],

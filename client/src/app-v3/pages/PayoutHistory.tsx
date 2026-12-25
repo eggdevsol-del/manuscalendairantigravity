@@ -246,7 +246,7 @@ export function RefundSheet({
                   <>
                     <p>
                       This refunds the remaining original payment, including its
-                      remaining platform fee
+                      remaining booking fee
                       {data.sessionCount > 1
                         ? ` and deposits for all ${data.sessionCount} sessions paid together`
                         : ""}

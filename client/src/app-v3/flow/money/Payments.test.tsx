@@ -105,7 +105,7 @@ describe("Payment sheet", () => {
     mount(entry());
     expect(screen.getByText("Jack paid")).toBeTruthy();
     expect(screen.getByText("A$620.40")).toBeTruthy();
-    expect(screen.getByText("Plan fee, 2% on Free")).toBeTruthy();
+    expect(screen.getByText("Artist fee, 2% on Free")).toBeTruthy();
     expect(screen.getAllByText("A$588.00").length).toBeGreaterThan(0);
   });
 

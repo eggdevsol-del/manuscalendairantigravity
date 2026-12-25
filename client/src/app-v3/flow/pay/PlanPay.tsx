@@ -558,8 +558,8 @@ export function PlanPay({
             doneLabel={bookNow ? "Let go" : "Declined"}
             toast={
               bookNow
-                ? `Time let go. ${first} has been told`
-                : `Quote declined. ${first} has been told`
+                ? `Time let go. ${first} can see it in your conversation`
+                : `Quote declined. ${first} can see it in your conversation`
             }
             onConfirm={async () => {
               try {
@@ -847,6 +847,8 @@ export function BookNowPay({
               return { ok: false, quiet: true };
             } finally {
               onBusy?.(false);
+              // the booking keeps the date of birth on the account
+              if (needsDob) void utils.auth.me.invalidate();
             }
           }}
           after={() => {

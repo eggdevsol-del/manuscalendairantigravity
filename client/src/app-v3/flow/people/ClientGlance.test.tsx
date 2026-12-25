@@ -64,6 +64,7 @@ const strip = (
       <GlanceStrip
         glance={{ ...empty, ...over }}
         name={name}
+        timeZone="Australia/Brisbane"
         now={NOW}
         shownNextId={shownNextId}
       />
@@ -85,7 +86,14 @@ describe("At a glance", () => {
   it("shows nothing at all when the records have nothing to say", () => {
     strip({});
     expect(screen.queryByRole("region", { name: "At a glance" })).toBeNull();
-    render(<GlanceStrip glance={null} name="Mara" now={NOW} />);
+    render(
+      <GlanceStrip
+        glance={null}
+        name="Mara"
+        timeZone="Australia/Brisbane"
+        now={NOW}
+      />
+    );
     expect(screen.queryByText("At a glance")).toBeNull();
   });
 
@@ -137,6 +145,10 @@ describe("At a glance", () => {
     [{ kind: "deposit", heldUntil: null }, "Deposit paid"],
     [{ kind: "booked", heldUntil: null }, "Booked"],
     [{ kind: "finished", heldUntil: null }, "Finished"],
+    [
+      { kind: "finished", heldUntil: null, owingCents: 60000 },
+      "Finished, A$600 still to pay",
+    ],
     [{ kind: "done", heldUntil: null }, "Last sitting not marked finished"],
   ] as const)("says where it stands: %o", (stage, words) => {
     strip({ stage: { ...stage } });
@@ -440,6 +452,7 @@ describe("the AI summary of the conversation", () => {
         <GlanceStrip
           glance={{ ...empty, ...over }}
           name="Mara Lind"
+          timeZone="Australia/Brisbane"
           now={NOW}
           summary={summary as any}
           summaryLoading={summaryLoading}

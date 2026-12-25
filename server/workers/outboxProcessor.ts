@@ -217,7 +217,7 @@ export async function deliverOutboxItem(
       {
         to: client.email,
         subject: "Your Tattoi booking is confirmed",
-        body: `Your booking is confirmed. Open Bookings in Tattoi to review the current time, payment details and required forms.`,
+        body: `Your booking is confirmed. Open All bookings in Tattoi to review the current time, payment details and required forms.`,
       },
       `outbox-${item.id}`
     );

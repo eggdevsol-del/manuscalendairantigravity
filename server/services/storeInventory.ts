@@ -1,3 +1,4 @@
+import { TRPCError } from "@trpc/server";
 import { and, eq, sql } from "drizzle-orm";
 import {
   orders,
@@ -8,6 +9,9 @@ import {
 } from "../../drizzle/schema";
 import type { getDb } from "./core";
 type Database = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+/** A refusal the buyer reads. A plain Error would reach them as "Please try again". */
+const unavailable = (message: string) =>
+  new TRPCError({ code: "CONFLICT", message });
 /** Must run in a transaction. Fixed item order keeps competing carts' locks consistent. */
 export async function changeOrderInventory(
   db: Database,
@@ -29,12 +33,12 @@ export async function changeOrderInventory(
         .from(seminars)
         .where(eq(seminars.id, item.seminarId))
         .for("update");
-      if (!seminar) throw new Error("Event no longer exists.");
+      if (!seminar) throw unavailable("This event is no longer available.");
       if (
         direction === -1 &&
         seminar.capacity - seminar.ticketsSold < item.quantity
       )
-        throw new Error("This event is sold out.");
+        throw unavailable("This event is sold out.");
       await db
         .update(seminars)
         .set({
@@ -60,7 +64,7 @@ export async function changeOrderInventory(
           !variant ||
           (direction === -1 && variant.inventoryCount < item.quantity)
         )
-          throw new Error("Selected variant is out of stock.");
+          throw unavailable("The option you chose is out of stock.");
         await db
           .update(productVariants)
           .set({
@@ -77,7 +81,7 @@ export async function changeOrderInventory(
           !product ||
           (direction === -1 && product.inventoryCount < item.quantity)
         )
-          throw new Error("This product is out of stock.");
+          throw unavailable("This product is out of stock.");
         await db
           .update(products)
           .set({

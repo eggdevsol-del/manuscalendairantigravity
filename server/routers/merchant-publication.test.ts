@@ -38,7 +38,7 @@ it("does not permit suppliers to override suspension or administrator removal", 
   f.status="suspended";
   await expect(caller().setStorePublished({published:true})).rejects.toThrow("suspended");
   f.status="pending";f.listings=[{id:2,isActive:0}];
-  await expect(caller().setStorePublished({published:true})).rejects.toThrow("administrator");
+  await expect(caller().setStorePublished({published:true})).rejects.toThrow("taken down by Tattoi");
   expect(f.update).not.toHaveBeenCalled();
 });
 it("rejects artists", async () => {

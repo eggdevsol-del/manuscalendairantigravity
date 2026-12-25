@@ -75,14 +75,12 @@ const absent = (value: unknown) =>
   (typeof value === "string" && value.trim() === "");
 
 /**
- * A stored clock time in minutes from midnight: anything parseTime reads ("09:00", "9:00 AM"), and
- * "24:00", which the Hours card saves for the end of the day.
+ * A stored clock time in minutes from midnight: anything parseTime reads ("09:00", "9:00 AM", and
+ * "24:00", which the Hours card saves for the end of the day).
  */
 export function clockMinutes(value: unknown): number | null {
   if (typeof value !== "string") return null;
-  const text = value.trim();
-  if (/^24:00(:00)?$/.test(text)) return 1440;
-  const parsed = parseTime(text);
+  const parsed = parseTime(value);
   return parsed ? parsed.hour * 60 + parsed.minute : null;
 }
 

@@ -31,12 +31,12 @@ export const mondayOf = weekStart;
 export const shortDate = (t: number, zone: string) =>
   `${Number(dayKeyOf(t, zone).slice(8))} ${fmtMonth(t, zone)}`;
 
-/** The plan fee words: "after the 2% plan fee" or "with no plan fee on Pro". */
+/** The artist fee words: "after the 2% artist fee" or "with no artist fee on Pro". */
 export function planFeeWords(tier: PaymentTier): string {
   const rate = PAYMENT_TIERS[tier].artistFeeRate;
   return rate
-    ? `after the ${Math.round(rate * 1000) / 10}% plan fee`
-    : `with no plan fee on ${PAYMENT_TIERS[tier].label}`;
+    ? `after the ${Math.round(rate * 1000) / 10}% artist fee`
+    : `with no artist fee on ${PAYMENT_TIERS[tier].label}`;
 }
 
 /* ---------------------------------------------------------------- payments */
@@ -369,23 +369,35 @@ export function readPayments(
     .sort((a, b) => b.at - a.at);
 }
 
-/** The booking fee line: the 3.4% rate, or the minimum when the minimum was charged. */
-export function bookingFeeWords(p: PaymentView): string {
-  if (p.offPlatform) return "Booking fee, none on cash";
-  if (p.isRefund) return "Booking fee, handed back by Tattoi";
+/** The client's fee by name: a shop order carries the platform fee, a tattoo or voucher the booking fee.
+    A refund is named by the payment it returns, when that is loaded. */
+export const clientFeeName = (
+  p: PaymentView,
+  original?: PaymentView | null
+): string =>
+  (original ?? p).type === "store_order" ? "Platform fee" : "Booking fee";
+
+/** The client's fee line: the 3.4% rate, or the minimum when the minimum was charged. */
+export function bookingFeeWords(
+  p: PaymentView,
+  original?: PaymentView | null
+): string {
+  const fee = clientFeeName(p, original);
+  if (p.offPlatform) return `${fee}, none on cash`;
+  if (p.isRefund) return `${fee}, handed back by Tattoi`;
   const rate = PAYMENT_TIERS.free.platformFeeRate;
   const minimum =
     p.clientFeeCents === MIN_PLATFORM_FEE_CENTS &&
     Math.round(p.baseCents * rate) <= MIN_PLATFORM_FEE_CENTS;
-  return `Booking fee ${minimum ? "A$5 minimum" : `${Math.round(rate * 1000) / 10}%`}, paid by ${p.first}`;
+  return `${fee} ${minimum ? "A$5 minimum" : `${Math.round(rate * 1000) / 10}%`}, paid by ${p.first}`;
 }
-/** The plan fee line. Only Free has a plan fee, so a fee on the row means it was taken on Free. */
+/** The artist fee line. Only Free has an artist fee, so a fee on the row means it was taken on Free. */
 export function planFeeLine(p: PaymentView): string {
-  if (p.offPlatform) return "Plan fee, none on cash";
-  if (p.isRefund) return "Plan fee, handed back to you";
+  if (p.offPlatform) return "Artist fee, none on cash";
+  if (p.isRefund) return "Artist fee, handed back to you";
   return p.planFeeCents
-    ? `Plan fee, ${PAYMENT_TIERS.free.artistFeeRate * 100}% on Free`
-    : "Plan fee, none on your plan";
+    ? `Artist fee, ${PAYMENT_TIERS.free.artistFeeRate * 100}% on Free`
+    : "Artist fee, none on your plan";
 }
 
 /**
@@ -430,9 +442,13 @@ export function byDay(
 }
 
 /* ---------------------------------------------------------------- weeks */
-/** A confirmed sitting counts as booked until it is finished, cancelled or a no-show (one rule with bookedAhead). */
-const isBooked = (s: HomeSitting) =>
-  s.status === "confirmed" && s.remainingCents > 0;
+/**
+ * A confirmed sitting counts as booked until it is finished, cancelled or a no-show, paid already or not.
+ * Once its time has passed it stays only while it still has something to pay. The money is what is left
+ * to pay (one rule with bookedAhead), so a sitting paid in full adds nothing to it.
+ */
+const isBooked = (s: HomeSitting, now: number) =>
+  s.status === "confirmed" && (s.remainingCents > 0 || s.end > now);
 
 export interface MoneyWeek {
   /** 0 this week, -1 last week, 1 next week. */
@@ -481,7 +497,9 @@ export function moneyWeeks(input: {
     const coming =
       offset >= 0
         ? input.sittings
-            .filter(s => isBooked(s) && s.start >= start && s.start < end)
+            .filter(
+              s => isBooked(s, input.now) && s.start >= start && s.start < end
+            )
             .sort((a, b) => a.start - b.start)
         : [];
     const payments =
@@ -587,7 +605,9 @@ export function weekWords(
       over: w.label,
       cents: w.bookedCents,
       caption: n
-        ? `Booked, ${planFeeWords(o.tier)}. ${plural(n, "sitting")} still to come`
+        ? w.bookedCents
+          ? `Booked, ${planFeeWords(o.tier)}. ${plural(n, "sitting")} still to come`
+          : `Still to come, ${plural(n, "sitting")} booked`
         : "Nothing booked yet",
     };
   }
@@ -606,7 +626,9 @@ export function weekWords(
           ? `${formatAudShort(w.bookedCents)} still to come this week, ${planFeeWords(o.tier)}.${cash}`
           : w.earnedCents || w.cashCents
             ? `Card and wallet payments, after fees.${paysOut}${cash}`
-            : "Nothing has come in yet",
+            : w.coming.length
+              ? `${formatAudShort(0)} still to come this week, ${plural(w.coming.length, "sitting")} booked`
+              : "Nothing has come in yet",
     };
   }
   return {
@@ -621,11 +643,19 @@ export function weekWords(
   };
 }
 
-/** Spoken by the river for a week: "Last week, A$1,200 earned". */
-export function weekSpoken(w: MoneyWeek): string {
+/**
+ * Spoken by the river for a week: "Last week, A$1,200 earned". `known` is false until the plan is read:
+ * booked money is not said before then, only the sittings.
+ */
+export function weekSpoken(w: MoneyWeek, known = true): string {
   const bits = [w.label];
   if (w.offset <= 0) bits.push(`${formatAudShort(w.earnedCents)} earned`);
-  if (w.offset >= 0) bits.push(`${formatAudShort(w.bookedCents)} booked`);
+  if (w.offset >= 0) {
+    const n = w.coming.length;
+    if (known && (w.bookedCents || !n))
+      bits.push(`${formatAudShort(w.bookedCents)} booked`);
+    else if (n) bits.push(`${plural(n, "sitting")} booked`);
+  }
   return bits.join(", ");
 }
 

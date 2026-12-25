@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
@@ -12,8 +13,9 @@ import {
   sittingRefundsSoFar,
   type SittingRefundShare,
 } from "../domain/refunds";
-import { getDb } from "./core";
+import { getDb, withDatabaseTransaction } from "./core";
 import type { NotifyDb } from "./notify";
+import { tellRefundSent } from "./refundNotice";
 import { stripe } from "./stripe";
 
 /** Refund states that mean money may still be on its way back to the client. */
@@ -188,12 +190,12 @@ export async function previewArtistRefund(
     throw new TRPCError({
       code: "CONFLICT",
       message:
-        "The payment and ledger need reconciliation before a refund. Contact support with this transaction ID.",
+        `We need to check this payment before it can be refunded. Email ${SUPPORT_EMAIL} and quote payment ${entry.id}.`,
     });
   if(entry.transactionType==="voucher_sale") {
     const gift=await db.query.clientOffers.findFirst({where:eq(clientOffers.purchasePaymentId,paymentId)});
     if(!gift||gift.reservedPlanId||gift.reservedBalanceId||gift.remainingValue<entry.amountCents-charge.amount_refunded)
-      throw new TRPCError({code:"CONFLICT",message:"This voucher has reserved or spent credit. Review the redeemed bookings in Stripe before issuing a statutory refund."});
+      throw new TRPCError({code:"CONFLICT",message:"Some of this voucher has been used or is set aside for a booking, so it cannot be refunded here."});
   }
   const plan = await db.query.sessionPlans.findFirst({
     where: eq(sessionPlans.stripeSessionId, paymentId),
@@ -214,7 +216,7 @@ export async function previewArtistRefund(
     throw new TRPCError({
       code: "CONFLICT",
       message:
-        "This deposit’s appointment records need reconciliation before a refund.",
+        `We need to check this deposit’s sittings before it can be refunded. Email ${SUPPORT_EMAIL} and quote payment ${entry.id}.`,
     });
   const sittings: { id: number; weight: number }[] = entry.bookingId
     ? [{ id: entry.bookingId, weight: entry.amountCents }]
@@ -337,8 +339,29 @@ export async function requestArtistRefund(
       ),
     }
   );
+  // The money is on its way whatever happens here: a message that fails is logged, never an error that
+  // would read as a refund not sent.
+  let told = false;
+  if (!UNSUCCESSFUL.includes(refund.status || ""))
+    try {
+      told = await withDatabaseTransaction(tx =>
+        tellRefundSent(tx, {
+          refundId: refund.id,
+          artistId,
+          amountCents: refund.amount,
+          appointmentIds: preview.appointmentIds,
+        })
+      );
+    } catch (error) {
+      console.error(
+        `[artistRefund] Refund ${refund.id} was sent, but the client was not told`,
+        error
+      );
+    }
   // charge.refunded is the only writer of refund ledger and booking adjustments.
   return {
+    /** The client got a message (or an alert, with no conversation) about this refund just now. */
+    told,
     success: refund.status === "succeeded",
     refundId: refund.id,
     status: refund.status,

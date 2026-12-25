@@ -221,6 +221,19 @@ describe("artistSettings.upsert: deposit", () => {
     expect(mocks.upsert).toHaveBeenCalledTimes(1);
   });
 
+  it("takes a standard deposit from 10% to 50%, and keeps an older one until it is changed", async () => {
+    mocks.stored = { ...mocks.stored, depositPercentage: 80 };
+    for (const depositPercentage of [5, 9, 51, 100]) {
+      const error = await refusal(caller().upsert({ depositPercentage }));
+      expect(error.code, String(depositPercentage)).toBe("BAD_REQUEST");
+      expect(error.message).toBe("Choose a deposit from 10% to 50%.");
+    }
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    for (const depositPercentage of [80, 10, 50])
+      await caller().upsert({ depositPercentage });
+    expect(mocks.upsert).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps the Free plan's fixed percentage", async () => {
     mocks.tier = "free";
     const error = await refusal(caller().upsert({ depositPercentage: 30 }));

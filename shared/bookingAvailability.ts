@@ -1,4 +1,12 @@
 import { fromZonedTime, formatInTimeZone } from "date-fns-tz";
+import {
+  addDays,
+  dayKeyOf,
+  daySlots,
+  instantAt,
+  minuteOfDay,
+  slotFits,
+} from "./freeTime";
 import { selectConsecutiveSlots } from "./projectSchedule";
 import { TRPCError } from "@trpc/server";
 
@@ -39,7 +47,8 @@ export interface ProjectAvailabilityInput {
 // --- Helpers ---
 
 /**
- * Parses a time string (e.g., "14:30", "02:30 PM") into hours and minutes.
+ * Parses a time string (e.g., "14:30", "02:30 PM") into hours and minutes. "24:00" is the end of the
+ * day (hour 24), which the Hours card saves for a midnight close.
  */
 export function parseTime(
   timeStr: string
@@ -60,6 +69,8 @@ export function parseTime(
 
     hour = parseInt(parts[0], 10);
     minute = parseInt(parts[1], 10);
+
+    if (/^24:00(:00)?$/.test(normalized)) return { hour: 24, minute: 0 };
 
     if (
       isNaN(hour) ||
@@ -159,223 +170,79 @@ export function getMaxDailyMinutes(workSchedule: WorkDay[]): number {
   );
 }
 
+/** How far ahead a start is looked for, in days. */
+const SEARCH_DAYS = 366;
+
 /**
- * Core Algorithm: Finds the next available slot of X minutes.
+ * The next free start at or after `startDate` for a sitting of `durationMinutes`, or null when there is
+ * none within a year (or before `deadline`). Starts are the ones the calendar and the quote sheet offer
+ * (freeTime's daySlots): every half hour counted from opening, and the moment a break ends. With `keep`,
+ * `startDate` itself is taken when it fits, whether or not it is on those marks.
  */
 export function findNextAvailableSlot(
   startDate: Date,
   durationMinutes: number,
   workSchedule: WorkDay[],
   existingAppointments: AppointmentInterval[],
-  timeZone: string
+  timeZone: string,
+  options: { deadline?: Date; sittingMonths?: string[]; keep?: boolean } = {}
 ): Date | null {
-  const endSearchLimit = new Date(startDate);
-  endSearchLimit.setFullYear(endSearchLimit.getFullYear() + 1);
-
-  // Re-implementing the loop to be robust:
-  let searchPointer = new Date(startDate);
-
-  // Ensure 30 min alignment
-  const rem = searchPointer.getMinutes() % 30;
-  if (rem !== 0)
-    searchPointer.setMinutes(searchPointer.getMinutes() + (30 - rem));
-  searchPointer.setSeconds(0);
-  searchPointer.setMilliseconds(0);
-
-  // Debug log
-  const failureLog: string[] = [];
-  console.log(
-    `[BookingService] Searching for slot from ${searchPointer.toISOString()} in TZ: ${timeZone}`
-  );
-
-  while (searchPointer < endSearchLimit) {
-    // 1. Is this time within working hours?
-    const dayName = searchPointer.toLocaleDateString("en-US", {
-      weekday: "long",
-      timeZone,
-    });
-    const schedule = workSchedule.find(
-      d => d.day && d.day.toLowerCase() === dayName.toLowerCase()
-    );
-
-    if (schedule && schedule.enabled) {
-      const s = parseTime(schedule.start || schedule.startTime || "");
-      const e = parseTime(schedule.end || schedule.endTime || "");
-
-      if (s && e) {
-        // Get current time in TZ
-        const timeParts = Intl.DateTimeFormat("en-US", {
-          timeZone,
-          hour: "numeric",
-          minute: "numeric",
-          hour12: false,
-        }).formatToParts(searchPointer);
-
-        const hourPart = timeParts.find(p => p.type === "hour")?.value;
-        const minPart = timeParts.find(p => p.type === "minute")?.value;
-
-        // Handle "24" hour issue if sometimes returned
-        let currentH = parseInt(hourPart || "0");
-        if (currentH === 24) currentH = 0;
-        const currentM = parseInt(minPart || "0");
-
-        const currentTotal = currentH * 60 + currentM;
-        const startTotal = s.hour * 60 + s.minute;
-        const endTotal = e.hour * 60 + e.minute;
-
-        if (
-          workingWindows(schedule).some(
-            window =>
-              currentTotal >= window.start &&
-              currentTotal + durationMinutes <= window.end
-          )
-        ) {
-          // Check appointments
-          const potentialEnd = new Date(
-            searchPointer.getTime() + durationMinutes * 60000
-          );
-          const hasCollision = existingAppointments.some(appt => {
-            const apptStart = new Date(appt.startTime);
-            const apptEnd = new Date(appt.endTime);
-            return searchPointer < apptEnd && potentialEnd > apptStart;
-          });
-
-          if (!hasCollision) {
-            return new Date(searchPointer);
-          } else {
-            if (failureLog.length < 5)
-              failureLog.push(`${dayName} ${currentH}:${currentM} Collision`);
-          }
-        } else {
-          // Only log if inside the "day" but outside hours
-          if (
-            currentTotal > startTotal - 60 &&
-            currentTotal < endTotal + 60 &&
-            failureLog.length < 5
-          ) {
-            failureLog.push(
-              `${dayName} ${currentH}:${currentM} Outside (${startTotal}-${endTotal} vs ${currentTotal}+${durationMinutes})`
-            );
-          }
-        }
-      } else {
-        if (failureLog.length < 1) failureLog.push(`${dayName} ParseFail`);
-      }
+  const { deadline, sittingMonths, keep } = options;
+  const from = +startDate;
+  if (!Number.isFinite(from)) return null;
+  const ctx = {
+    // text, so the week is read once and not again for every day
+    workSchedule: JSON.stringify(workSchedule),
+    timeZone,
+    now: from,
+    busy: existingAppointments.map(a => ({
+      start: a.startTime,
+      end: a.endTime,
+    })),
+  };
+  const allowed = (dayKey: string) =>
+    !sittingMonths?.length || sittingMonths.includes(dayKey.slice(0, 7));
+  const inTime = (start: number) => !deadline || start < +deadline;
+  let dayKey = dayKeyOf(from, timeZone);
+  if (
+    keep &&
+    allowed(dayKey) &&
+    inTime(from) &&
+    slotFits(ctx, from, durationMinutes)
+  )
+    return new Date(from);
+  for (let i = 0; i <= SEARCH_DAYS; i++) {
+    if (allowed(dayKey)) {
+      const slot = daySlots(ctx, dayKey, durationMinutes)[0];
+      if (slot) return inTime(slot.start) ? new Date(slot.start) : null;
     }
-
-    // Advance 30 mins
-    searchPointer.setTime(searchPointer.getTime() + 30 * 60000);
+    dayKey = addDays(dayKey, 1);
+    if (!inTime(instantAt(dayKey, 0, timeZone))) return null;
   }
-
-  // Throw detailed error
-  const debugMsg = failureLog.join("\n");
-  throw new Error(`SLOT_SEARCH_FAILED:::${debugMsg}`);
+  return null;
 }
 
-/**
- * Optimized findNextAvailableSlot that iterates days, then constructs start/end times.
- */
-export function findNextAvailableSlotOptimized(
-  startDate: Date,
-  durationMinutes: number,
-  workSchedule: WorkDay[],
-  existingAppointments: AppointmentInterval[],
-  timeZone: string,
-  deadline?: Date,
-  sittingMonths?: string[]
-): Date | null {
-  const endSearchLimit = new Date(startDate);
-  endSearchLimit.setFullYear(endSearchLimit.getFullYear() + 1);
-  if (deadline && deadline < endSearchLimit) endSearchLimit.setTime(+deadline);
-
-  // Re-implementing the loop to be robust:
-  let searchPointer = new Date(startDate);
-
-  // Ensure 30 min alignment
-  const rem = searchPointer.getMinutes() % 30;
-  if (rem !== 0)
-    searchPointer.setMinutes(searchPointer.getMinutes() + (30 - rem));
-  searchPointer.setSeconds(0);
-  searchPointer.setMilliseconds(0);
-
-  // Debug log
-  console.log(
-    `[BookingService] Searching for slot from ${searchPointer.toISOString()} in TZ: ${timeZone}`
-  );
-
-  while (searchPointer < endSearchLimit) {
-    if (
-      sittingMonths?.length &&
-      !sittingMonths.includes(
-        formatInTimeZone(searchPointer, timeZone, "yyyy-MM")
-      )
-    ) {
-      searchPointer.setTime(+searchPointer + 30 * 60000);
-      continue;
-    }
-    // 1. Is this time within working hours?
-    const dayName = searchPointer.toLocaleDateString("en-US", {
-      weekday: "long",
-      timeZone,
-    });
-    const schedule = workSchedule.find(
-      d => d.day && d.day.toLowerCase() === dayName.toLowerCase()
+/** The same clock time a rhythm step later on the zone's calendar, so clocks changing never moves it. */
+function rhythmStep(
+  slot: Date,
+  frequency: ProjectAvailabilityInput["frequency"],
+  timeZone: string
+): Date {
+  const day = dayKeyOf(slot, timeZone);
+  let next: string;
+  if (frequency === "monthly") {
+    const [year, month, date] = day.split("-").map(Number);
+    // the 31st steps to a shorter month's last day
+    const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    next = new Date(Date.UTC(year, month, Math.min(date, last)))
+      .toISOString()
+      .slice(0, 10);
+  } else
+    next = addDays(
+      day,
+      frequency === "biweekly" ? 14 : frequency === "weekly" ? 7 : 1
     );
-
-    if (schedule && schedule.enabled) {
-      const s = parseTime(schedule.start || schedule.startTime || "");
-      const e = parseTime(schedule.end || schedule.endTime || "");
-
-      if (s && e) {
-        // Get current time in TZ
-        const timeParts = Intl.DateTimeFormat("en-US", {
-          timeZone,
-          hour: "numeric",
-          minute: "numeric",
-          hour12: false,
-        }).formatToParts(searchPointer);
-
-        const hourPart = timeParts.find(p => p.type === "hour")?.value;
-        const minPart = timeParts.find(p => p.type === "minute")?.value;
-
-        // Handle "24" hour issue if sometimes returned
-        let currentH = parseInt(hourPart || "0");
-        if (currentH === 24) currentH = 0;
-        const currentM = parseInt(minPart || "0");
-
-        const currentTotal = currentH * 60 + currentM;
-        const startTotal = s.hour * 60 + s.minute;
-        const endTotal = e.hour * 60 + e.minute;
-
-        if (
-          workingWindows(schedule).some(
-            window =>
-              currentTotal >= window.start &&
-              currentTotal + durationMinutes <= window.end
-          )
-        ) {
-          // Check appointments
-          const potentialEnd = new Date(
-            searchPointer.getTime() + durationMinutes * 60000
-          );
-          const hasCollision = existingAppointments.some(appt => {
-            const apptStart = new Date(appt.startTime);
-            const apptEnd = new Date(appt.endTime);
-            return searchPointer < apptEnd && potentialEnd > apptStart;
-          });
-
-          if (!hasCollision) {
-            return new Date(searchPointer);
-          }
-        }
-      }
-    }
-
-    // Advance 30 mins
-    searchPointer.setTime(searchPointer.getTime() + 30 * 60000);
-  }
-
-  return null;
+  return new Date(instantAt(next, minuteOfDay(slot, timeZone), timeZone));
 }
 
 /**
@@ -458,15 +325,12 @@ export function calculateProjectDates(input: ProjectAvailabilityInput): Date[] {
   const suggestedDates: Date[] = [];
   let currentDateSearch = new Date(input.startDate);
 
-  // Initial past-date correction
-  if (currentDateSearch < new Date()) {
-    currentDateSearch = new Date();
-    currentDateSearch.setMinutes(
-      Math.ceil(currentDateSearch.getMinutes() / 30) * 30
-    );
-    currentDateSearch.setSeconds(0);
-    currentDateSearch.setMilliseconds(0);
-  }
+  // A whole minute still to come is a time someone chose, and is kept when it fits. The present moment
+  // (or anything past) is only where to look from.
+  const now = new Date();
+  let keep =
+    currentDateSearch > now && currentDateSearch.getTime() % 60000 === 0;
+  if (currentDateSearch < now) currentDateSearch = now;
 
   if (input.completedBy && input.completedBy <= currentDateSearch)
     throw new TRPCError({
@@ -479,15 +343,15 @@ export function calculateProjectDates(input: ProjectAvailabilityInput): Date[] {
     const candidates: Date[] = [];
     let cursor = new Date(currentDateSearch);
     while (cursor < limit && candidates.length < 367) {
-      const slot = findNextAvailableSlotOptimized(
+      const slot = findNextAvailableSlot(
         cursor,
         input.serviceDuration,
         input.workSchedule,
         input.existingAppointments,
         input.timeZone,
-        limit,
-        input.sittingMonths
+        { deadline: limit, sittingMonths: input.sittingMonths, keep }
       );
+      keep = false;
       if (!slot || +slot + input.serviceDuration * 60000 > +limit) break;
       candidates.push(slot);
       const run = candidates.slice(-input.sittings);
@@ -537,43 +401,26 @@ export function calculateProjectDates(input: ProjectAvailabilityInput): Date[] {
   const tempAppointments = [...input.existingAppointments];
 
   for (let i = 0; i < input.sittings; i++) {
-    let slot: Date | null = null;
-    try {
-      slot = input.sittingMonths?.length
-        ? findNextAvailableSlotOptimized(
-            currentDateSearch,
-            input.serviceDuration,
-            input.workSchedule,
-            tempAppointments,
-            input.timeZone,
-            input.completedBy,
-            input.sittingMonths
-          )
-        : findNextAvailableSlot(
-            currentDateSearch,
-            input.serviceDuration,
-            input.workSchedule,
-            tempAppointments,
-            input.timeZone
-          );
-    } catch (e: any) {
-      if (e.message && e.message.startsWith("SLOT_SEARCH_FAILED:::")) {
-        const debugLog = e.message.split(":::")[1];
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message: `Could not find slot for sitting ${i + 1}.\nFailures (First 5 Attempts):\n${debugLog}\nDebug Info:\nTZ: ${input.timeZone}\nStart: ${currentDateSearch.toISOString()}`,
-        });
+    const slot = findNextAvailableSlot(
+      currentDateSearch,
+      input.serviceDuration,
+      input.workSchedule,
+      tempAppointments,
+      input.timeZone,
+      {
+        // with chosen months the search stops at the deadline; else the deadline is checked below
+        deadline: input.sittingMonths?.length ? input.completedBy : undefined,
+        sittingMonths: input.sittingMonths,
+        keep,
       }
-      throw e; // Rethrow other errors
-    }
+    );
+    keep = true;
 
-    if (!slot) {
-      // This fallback should rarely be hit now
+    if (!slot)
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
         message: `Could not find available slot for sitting ${i + 1} within the next year.`,
       });
-    }
 
     if (
       input.completedBy &&
@@ -592,33 +439,8 @@ export function calculateProjectDates(input: ProjectAvailabilityInput): Date[] {
       endTime: new Date(slot.getTime() + input.serviceDuration * 60000),
     });
 
-    // Calculate next search start
-    const nextDate = new Date(slot);
-
-    // Advance by frequency
-    // We advance by calendar days, but ensure we don't skip over available slots by jumping to midnight of next day?
-    // Actually, logic was: Jump to next day midnight.
-    // But if we are in timezone, next day midnight might be 13:00 today.
-    // We should just add 24 hours (or 7 days) worth of milliseconds to be safe, then find next.
-
-    switch (input.frequency) {
-      case "single":
-        nextDate.setDate(nextDate.getDate() + 1);
-        break;
-      case "weekly":
-        nextDate.setDate(nextDate.getDate() + 7);
-        break;
-      case "biweekly":
-        nextDate.setDate(nextDate.getDate() + 14);
-        break;
-      case "monthly":
-        nextDate.setMonth(nextDate.getMonth() + 1);
-        break;
-    }
-    // Instead of resetting to 00:00 (which is UTC midnight), we just start searching from that time.
-    // The findNextAvailableSlot loop will find the first valid working hour.
-
-    currentDateSearch = nextDate;
+    // The next sitting is looked for from the same clock time a step later.
+    currentDateSearch = rhythmStep(slot, input.frequency, input.timeZone);
   }
 
   return suggestedDates;

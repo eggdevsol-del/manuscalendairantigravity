@@ -36,8 +36,11 @@ function database() {
   return {
     query: { sessionPlanItems: { findFirst: async () => ({ id: 3 }) } },
     select: () => ({
-      from: () => ({
-        where: async () => m.pending,
+      from: (table: any) => ({
+        where: () =>
+          table === s.userBlocks
+            ? { limit: async () => [] }
+            : Promise.resolve(m.pending),
         innerJoin: () => ({
           where: () => ({ limit: async () => (m.checkout ? [{ id: 8 }] : []) }),
         }),

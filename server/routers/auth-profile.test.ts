@@ -41,6 +41,22 @@ describe("profile responses", () => {
     expect(mocks.update).toHaveBeenCalledWith("user-a", { name: "Sam Lee" });
   });
 
+  it("removes an emptied gender or date of birth, and leaves out what was not sent", async () => {
+    await caller({ id: "user-a", role: "artist", birthday: "1990-04-02 00:00:00" }).updateProfile({ birthday: "", gender: "" });
+    expect(mocks.update).toHaveBeenCalledWith("user-a", { birthday: null, gender: null });
+    // older apps leave both out
+    await caller().updateProfile({ name: "Sam" });
+    expect(mocks.update).toHaveBeenLastCalledWith("user-a", { name: "Sam" });
+  });
+
+  it("keeps a client's date of birth, which the 18+ rule needs, and says so", async () => {
+    const client = { id: "user-a", role: "client", birthday: "1990-04-02 00:00:00" };
+    await expect(caller(client).updateProfile({ birthday: "", gender: "" })).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringContaining("not remove it") });
+    expect(mocks.update).not.toHaveBeenCalled();
+    await caller(client).updateProfile({ birthday: "1991-04-02", gender: "" });
+    expect(mocks.update).toHaveBeenLastCalledWith("user-a", { birthday: "1991-04-02", gender: null });
+  });
+
   it("setRole returns the saved profile without the password hash", async () => {
     const result = await caller({
       id: "user-a",

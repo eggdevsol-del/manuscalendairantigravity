@@ -35,7 +35,7 @@ const DAY_MS = 24 * 3600000;
 /** How long one read of an artist's diary is kept. */
 export const OPENINGS_CACHE_MS = 60 * 1000;
 const CACHE_MAX = 2000;
-/** The most services one page reads openings for. */
+/** The most services the "next opening" summary covers. A named service is always looked up in full. */
 export const OPENINGS_MAX_SERVICES = 12;
 /**
  * How far one diary read reaches: the 14 day window, plus a day for the longest service (1440 minutes)
@@ -162,9 +162,9 @@ function startsOf(
 
 /** The artist's public service of this name, as the page lists it, or undefined. */
 function publicService(settings: OpeningsSettings, serviceName: string) {
-  return openingServices(settings.services)
-    .slice(0, OPENINGS_MAX_SERVICES)
-    .find(s => s.serviceName === serviceName.trim());
+  return openingServices(settings.services).find(
+    s => s.serviceName === serviceName.trim()
+  );
 }
 
 export async function readOpeningsSettings(
@@ -189,8 +189,9 @@ export async function readOpeningsSettings(
 }
 
 /**
- * booking.publicOpenings: null unless the artist shows openings. Otherwise each public service with
- * its next opening, and with a service named, that service's openings (three a day at most).
+ * booking.publicOpenings: null unless the artist shows openings. Otherwise each public service (the
+ * first OPENINGS_MAX_SERVICES) with its next opening, and with any public service named, that
+ * service's openings (three a day at most).
  */
 export async function publicOpenings(
   db: any,

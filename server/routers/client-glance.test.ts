@@ -556,6 +556,8 @@ describe("At a glance on the client card", () => {
       expect((await glance()).stage).toEqual({
         kind: "finished",
         heldUntil: null,
+        // the finished one was never paid the rest
+        owingCents: 60000,
       });
     });
 
@@ -659,6 +661,9 @@ describe("At a glance on the client card", () => {
             status: "completed",
             completedAt: at(-24),
             sessionPlanId: 1,
+            totalPaidAmountCents: 80000,
+            remainingBalanceCents: 0,
+            paymentStatus: "fully_paid",
           }),
           sitting(2, { startTime: at(40), status: "cancelled" }),
         ],
@@ -666,6 +671,32 @@ describe("At a glance on the client card", () => {
       const g = await glance();
       expect(g.stage).toEqual({ kind: "finished", heldUntil: null });
       expect(g.next).toBeNull();
+    });
+
+    it("says what is still to pay on every finished sitting, to the cent", async () => {
+      const done = {
+        startTime: at(-30),
+        endTime: at(-26),
+        status: "completed",
+      };
+      world({
+        appointments: [
+          sitting(1, { ...done, completedAt: at(-24) }),
+          sitting(2, {
+            ...done,
+            completedAt: at(-23),
+            totalPaidAmountCents: 69950,
+            remainingBalanceCents: 10050,
+          }),
+          // a cancelled sitting owes nothing
+          sitting(3, { startTime: at(40), status: "cancelled" }),
+        ],
+      });
+      expect((await glance()).stage).toEqual({
+        kind: "finished",
+        heldUntil: null,
+        owingCents: 70050,
+      });
     });
 
     it("is a Request again when they ask for new work after a finished piece", async () => {

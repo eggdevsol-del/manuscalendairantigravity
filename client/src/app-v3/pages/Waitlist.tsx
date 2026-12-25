@@ -66,7 +66,9 @@ export default function Waitlist() {
     id: number;
     conversationId: number;
   } | null>(null);
-  const [withdraw, setWithdraw] = useState<number | null>(null);
+  // leaving the list (either side), and the artist taking an open offer back: two different things
+  const [leaving, setLeaving] = useState<number | null>(null);
+  const [takingBack, setTakingBack] = useState<number | null>(null);
   const [draft, setDraft] = useState({
     startsAt: "",
     duration: "60",
@@ -98,10 +100,25 @@ export default function Waitlist() {
   });
   const leave = trpc.waitlist.leave.useMutation({
     onSuccess: () => {
-      setWithdraw(null);
+      setLeaving(null);
       void query.refetch();
     },
   });
+  const takeBack = trpc.waitlist.withdrawOffer.useMutation({
+    onSuccess: () => {
+      setTakingBack(null);
+      void query.refetch();
+    },
+    // it may have closed, or been accepted, since the list was read
+    onError: () => void query.refetch(),
+  });
+  const nameOf = (id: number | null) =>
+    query.data?.find(row => row.id === id)?.name?.split(" ")[0] ||
+    "This client";
+  const hasOffer = (id: number | null) =>
+    query.data?.some(
+      row => row.id === id && row.status === "offered" && !row.expired
+    );
   // "Fill this day" on the calendar links here with ?offer=<entry>&start=<local time> to pre-fill the offer.
   const search = useSearch();
   const linked = useRef(new URLSearchParams(search));
@@ -141,7 +158,7 @@ export default function Waitlist() {
   };
   return (
     <Screen
-      title={artist ? "Cancellation waitlist" : "Earlier appointments"}
+      title={artist ? "Waitlist" : "Earlier-time offers"}
       subtitle={
         artist
           ? "Offer a space to a client who’s ready for it."
@@ -164,9 +181,10 @@ export default function Waitlist() {
         <Panel>
           <p>
             {artist
-              ? "No clients have joined yet. Clients can opt in from their booking workspace."
-              : "Open your booking workspace to join your artist’s cancellation waitlist."}
+              ? "No one has joined yet. Clients join by turning on Earlier time in My booking."
+              : "Open My booking and turn on Earlier time."}
           </p>
+          {!artist && <ActionLink href="/home">Open My booking</ActionLink>}
         </Panel>
       )}
       {shown?.map(row => (
@@ -200,7 +218,7 @@ export default function Waitlist() {
               </div>
               <div>
                 <dt>Deposit</dt>
-                <dd>{money(row.depositCents || 0)} plus platform fee</dd>
+                <dd>{money(row.depositCents || 0)} plus booking fee</dd>
               </div>
             </dl>
           )}
@@ -262,15 +280,28 @@ export default function Waitlist() {
                   Continue to deposit
                 </Action>
               )}
+            {artist && row.status === "offered" && !row.expired && (
+              <Action
+                tone="quiet"
+                onClick={() => {
+                  takeBack.reset();
+                  setTakingBack(row.id);
+                }}
+              >
+                Take the offer back
+              </Action>
+            )}
             {["waiting", "offered"].includes(row.status) && (
               <Action
                 tone="quiet"
                 onClick={() => {
                   leave.reset();
-                  setWithdraw(row.id);
+                  setLeaving(row.id);
                 }}
               >
-                {artist ? "Withdraw" : "Leave waitlist"}
+                {artist
+                  ? "Remove from waitlist"
+                  : "Turn off earlier-time offers"}
               </Action>
             )}
             <ActionLink href={`/chat/${row.conversationId}`}>
@@ -411,36 +442,75 @@ export default function Waitlist() {
           </form>
         </SheetShell>
       )}
-      {withdraw !== null && (
+      {takingBack !== null && (
         <SheetShell
           isOpen
-          title={
-            artist ? "Withdraw this waitlist entry?" : "Leave this waitlist?"
-          }
+          title="Take the offer back?"
           onClose={() => {
-            if (!leave.isPending) setWithdraw(null);
+            if (!takeBack.isPending) setTakingBack(null);
           }}
         >
           <div className="v3-stack">
+            <p>
+              {nameOf(takingBack)} keeps their place on your waitlist, and your
+              conversation tells them the offer was taken back.
+            </p>
+            {takeBack.error && <p role="alert">{takeBack.error.message}</p>}
+            <Action
+              disabled={takeBack.isPending}
+              onClick={() => takeBack.mutate({ id: takingBack })}
+            >
+              {takeBack.isPending ? "Taking it back…" : "Take it back"}
+            </Action>
+            <Action
+              tone="secondary"
+              disabled={takeBack.isPending}
+              onClick={() => setTakingBack(null)}
+            >
+              Leave it open
+            </Action>
+          </div>
+        </SheetShell>
+      )}
+      {leaving !== null && (
+        <SheetShell
+          isOpen
+          title={
+            artist
+              ? `Remove ${nameOf(leaving)} from your waitlist?`
+              : "Turn off earlier-time offers?"
+          }
+          onClose={() => {
+            if (!leave.isPending) setLeaving(null);
+          }}
+        >
+          <div className="v3-stack">
+            {artist && (
+              <p>
+                {nameOf(leaving)} loses their place
+                {hasOffer(leaving) ? ", and the offer you sent closes" : ""}.
+                They are not told, so send a message if they should know.
+              </p>
+            )}
             <p>Existing confirmed appointments stay booked.</p>
             {leave.error && <p role="alert">{leave.error.message}</p>}
             <Action
               tone="danger"
               disabled={leave.isPending}
-              onClick={() => leave.mutate({ id: withdraw })}
+              onClick={() => leave.mutate({ id: leaving })}
             >
               {leave.isPending
                 ? "Updating…"
                 : artist
-                  ? "Withdraw entry"
-                  : "Leave waitlist"}
+                  ? "Remove from waitlist"
+                  : "Turn off"}
             </Action>
             <Action
               tone="secondary"
               disabled={leave.isPending}
-              onClick={() => setWithdraw(null)}
+              onClick={() => setLeaving(null)}
             >
-              Keep waiting
+              {artist ? "Keep them on it" : "Keep waiting"}
             </Action>
           </div>
         </SheetShell>

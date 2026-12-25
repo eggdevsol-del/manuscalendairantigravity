@@ -41,6 +41,10 @@ vi.mock("@/lib/trpc", () => {
         // the artist's own settings, read by the details sheet for the quote hold line
         get: { useQuery: () => ({ data: undefined }) },
       },
+      // whether offers are switched on, read by the details sheet for Create promo
+      offers: {
+        list: { useQuery: () => ({ data: undefined, isError: false }) },
+      },
       safety: {
         myReports: { useQuery: () => ({ data: [], isSuccess: true }) },
         report: mutation,

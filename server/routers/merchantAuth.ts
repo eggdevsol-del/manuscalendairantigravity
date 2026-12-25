@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { fetchStorefrontImage } from "../services/storefrontImage";
 import { shopifyImportSimulatorEnabled } from "../services/shopifyImportSimulator";
 import { parseStoreUrl } from "../services/publicStoreFetch";
@@ -13,6 +14,7 @@ import { getUserByEmail } from "../db";
 import { randomBytes } from "crypto";
 import { resolveCountry } from "../utils/resolveCountry";
 import { scrapeForMerchant } from "../services/scraper";
+import { importFailureText } from "../services/importFailure";
 import {
   syncInventoryFromAdmin,
   sanitizeShopDomain,
@@ -107,10 +109,10 @@ export const merchantAuthRouter = router({
       const [merchant] = await db.select().from(schema.merchants)
         .where(eq(schema.merchants.userId, ctx.user.id)).for("update");
       if (!merchant) throw new TRPCError({ code: "NOT_FOUND" });
-      if (merchant.status === "suspended") throw new TRPCError({ code: "FORBIDDEN", message: "This store is suspended. Contact support." });
+      if (merchant.status === "suspended") throw new TRPCError({ code: "FORBIDDEN", message: `This store is suspended. Email ${SUPPORT_EMAIL}.` });
       const listings = await db.query.suppliers.findMany({ where: eq(schema.suppliers.merchantId, merchant.id) });
       if (input.published) {
-        if (listings.some(s => s.isActive === 0)) throw new TRPCError({ code: "FORBIDDEN", message: "This store has been removed by an administrator. Contact support." });
+        if (listings.some(s => s.isActive === 0)) throw new TRPCError({ code: "FORBIDDEN", message: `This store has been taken down by Tattoi. Email ${SUPPORT_EMAIL}.` });
         let product = await db.query.products.findFirst({ where: and(
           eq(schema.products.artistId, ctx.user.id), eq(schema.products.ownerType, "merchant"), eq(schema.products.isActive, 1)
         ) });
@@ -331,7 +333,7 @@ export const merchantAuthRouter = router({
         throw new TRPCError({
           code: "FORBIDDEN",
           message:
-            "Contact support to verify ownership of this supplier storefront.",
+            `Email ${SUPPORT_EMAIL} to show that this store is yours.`,
         });
       }
     ),
@@ -485,7 +487,7 @@ export const merchantAuthRouter = router({
         return {
           status: "failed" as const,
           count: 0,
-          error: latest.lastError || "Import failed. Retry from this screen.",
+          error: importFailureText(latest.lastError),
         };
       return {
         status: "syncing" as const,
@@ -496,7 +498,7 @@ export const merchantAuthRouter = router({
             : "Catalogue import queued.",
       };
     }
-    return input?.jobId ? { status: "failed" as const, count: 0, error: "Import job was not found. Start a new import." } : progress || { status: "idle" as const, count: 0 };
+    return input?.jobId ? { status: "failed" as const, count: 0, error: "Import job was not found. Start a new import." } : progress?.status === "failed" ? { ...progress, error: importFailureText(progress.error) } : progress || { status: "idle" as const, count: 0 };
   }),
 
   /**

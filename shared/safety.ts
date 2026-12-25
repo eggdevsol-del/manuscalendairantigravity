@@ -1,3 +1,5 @@
+import { SUPPORT_EMAIL } from "./support";
+
 /** Reporting and blocking: the words and limits the server and the app must agree on. */
 export const REPORT_REASONS = [
   "harassment",
@@ -26,4 +28,4 @@ export const REPORT_THANKS = "Thanks. We review reports within 24 hours.";
 /** Shown to either side of a block. It never says who blocked whom. */
 export const MESSAGING_BLOCKED = "You can’t message this person.";
 /** Where reports are sent when SUPPORT_EMAIL is not set; the contact address in the legal pages. */
-export const SAFETY_CONTACT = "privacy@tattoi.app";
+export const SAFETY_CONTACT = SUPPORT_EMAIL;

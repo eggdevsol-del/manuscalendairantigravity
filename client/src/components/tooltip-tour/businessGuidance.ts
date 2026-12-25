@@ -2,7 +2,7 @@
 const guidance: [RegExp, string][] = [
   [
     /new booking|find available dates|find dates automatically/i,
-    "Build a proposal from your saved service, working hours and existing bookings. Review every sitting before sending; this gives the client clear dates and costs while protecting your time from clashes.",
+    "Build a quote from your saved service, working hours and existing bookings. Review every sitting before sending; this gives the client clear dates and costs while protecting your time from clashes.",
   ],
   [
     /project completed by/i,
@@ -10,7 +10,7 @@ const guidance: [RegExp, string][] = [
   ],
   [
     /start looking from/i,
-    "Choose the earliest date to search for this project. Use the completion deadline as the other boundary so the proposal fits both your availability and the client’s plans.",
+    "Choose the earliest date to search for this project. Use the completion deadline as the other boundary so the quote fits both your availability and the client’s plans.",
   ],
   [
     /consecutive dates|weekly|every two weeks|monthly/i,
@@ -18,11 +18,11 @@ const guidance: [RegExp, string][] = [
   ],
   [
     /send proposal|review proposal/i,
-    "Review the client, all sitting dates, total estimate and deposit before sending. The proposal gives both parties one agreed plan; sending it is not the same as receiving the deposit.",
+    "Review the client, all sitting dates, total estimate and deposit before sending. The quote gives both parties one agreed plan; sending it is not the same as receiving the deposit.",
   ],
   [
     /services.*availability|working hours|choose service|add service/i,
-    "Save your sitting duration, price, sitting count and working hours. Booking proposals reuse these settings, keeping quotes consistent and reducing time spent rebuilding each project.",
+    "Save your sitting duration, price, sitting count and working hours. Quotes reuse these settings, keeping prices consistent and reducing time spent rebuilding each project.",
   ],
   [
     /deposit|review.*pay|pay now|payment request|review balance|finish session|remaining balance/i,

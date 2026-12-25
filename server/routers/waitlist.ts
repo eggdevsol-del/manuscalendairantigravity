@@ -1,4 +1,5 @@
 import {
+  confirmedOutside,
   confirmedOutsideHoursInput,
   requireHoursConfirmed,
   requireWithinArtistHours,
@@ -18,6 +19,7 @@ import {
   conflictMessage,
   firstBusyConflict,
   overlappingCheckouts,
+  overlappingPendingPlans,
   WRITER_KINDS,
 } from "../services/busyTime";
 import {
@@ -30,6 +32,7 @@ import {
 import {
   lockArtist,
   MAX_OFFER_PEOPLE,
+  offerConfirmedOutsideHours,
   readStamp,
   sendOffer,
   stamp,
@@ -161,6 +164,7 @@ interface WaitlistListRow {
   businessName: string | null;
   displayName: string | null;
   planStatus: string | null;
+  planExpiresAt: string | null;
 }
 
 /** What every viewer of an entry sees. */
@@ -239,7 +243,89 @@ type WaitlistView = Omit<
   artistAvatar?: string | null;
   /** Client view only: what last closed an offer in this conversation, in the last two days. */
   news?: OfferNews | null;
+  /** Client view only: someone else can still take, or is paying for, the same offer. */
+  sharedOffer?: boolean;
+  /** Client view only: until when no one else can book this time, ISO with Z; null when they could. */
+  keptUntil?: string | null;
 };
+
+/**
+ * How firmly each of a client's live offers is theirs. An offer that went to them alone is kept from
+ * everyone until it closes, and one they accepted until its quote lapses. It is not kept while someone
+ * else holds the same offer, or while another client has an unpaid quote over the time that they could
+ * still pay (an accepted time refuses those, unless their checkout is already open).
+ */
+async function offerHolds(
+  db: any,
+  rows: readonly WaitlistListRow[],
+  clientId: string,
+  now: string
+): Promise<Map<number, { sharedOffer: boolean; keptUntil: string | null }>> {
+  const out = new Map<
+    number,
+    { sharedOffer: boolean; keptUntil: string | null }
+  >();
+  const live = rows.filter(
+    r =>
+      !!r.startsAt &&
+      !!r.durationMinutes &&
+      ((r.status === "offered" && !!r.expiresAt && r.expiresAt > now) ||
+        (r.status === "accepted" && r.planStatus === "pending"))
+  );
+  if (!live.length) return out;
+  const groups = Array.from(
+    new Set(live.flatMap(r => (r.offerGroupId ? [r.offerGroupId] : [])))
+  );
+  const others: {
+    offerGroupId: string | null;
+    status: string;
+    expiresAt: string | null;
+  }[] = groups.length
+    ? await db
+        .select({
+          offerGroupId: schema.waitlistEntries.offerGroupId,
+          status: schema.waitlistEntries.status,
+          expiresAt: schema.waitlistEntries.expiresAt,
+        })
+        .from(schema.waitlistEntries)
+        .where(
+          and(
+            inArray(
+              schema.waitlistEntries.artistId,
+              Array.from(new Set(live.map(r => r.artistId)))
+            ),
+            inArray(schema.waitlistEntries.offerGroupId, groups),
+            ne(schema.waitlistEntries.clientId, clientId),
+            inArray(schema.waitlistEntries.status, ["offered", "accepted"])
+          )
+        )
+    : [];
+  for (const r of live) {
+    const sharedOffer = others.some(
+      o =>
+        !!r.offerGroupId &&
+        o.offerGroupId === r.offerGroupId &&
+        (o.status === "accepted" || (!!o.expiresAt && o.expiresAt > now))
+    );
+    const accepted = r.status === "accepted";
+    const until = accepted ? r.planExpiresAt : r.expiresAt;
+    let keptUntil: string | null = null;
+    if (!sharedOffer && until && until > now) {
+      const start = readStamp(r.startsAt)!;
+      const rivals = await (
+        accepted ? overlappingCheckouts : overlappingPendingPlans
+      )(
+        db,
+        r.artistId,
+        [{ start, end: new Date(+start + r.durationMinutes! * 60000) }],
+        r.sessionPlanId ? [r.sessionPlanId] : []
+      );
+      if (!rivals.length) keptUntil = isoUtc(until);
+    }
+    out.set(r.id, { sharedOffer, keptUntil });
+  }
+  return out;
+}
 
 /**
  * One waitlist entry as its viewer sees it. The artist sees who the person is (their id and photo);
@@ -388,6 +474,7 @@ const listColumns = {
   avatar: schema.users.avatar,
   artistId: schema.waitlistEntries.artistId,
   planStatus: schema.sessionPlans.status,
+  planExpiresAt: schema.sessionPlans.expiresAt,
 };
 
 /* ---------------------------------------------------------------- last-minute slots */
@@ -656,6 +743,7 @@ export const waitlistRouter = router({
             .limit(200)
         )
       : new Map<number, OfferNews>();
+    const holds = await offerHolds(db, rows, ctx.user.id, now);
     return rows.map(r => ({
       ...waitlistRow(
         {
@@ -667,6 +755,7 @@ export const waitlistRouter = router({
         now
       ),
       news: news.get(r.conversationId) ?? null,
+      ...holds.get(r.id),
     }));
   }),
   /**
@@ -714,8 +803,7 @@ export const waitlistRouter = router({
       requireHoursConfirmed(
         settings,
         [{ start, end }],
-        input.confirmedOutsideHours,
-        input.timeZone
+        input.confirmedOutsideHours
       );
       const clash = await firstBusyConflict(db, artistId, start, end, {
         kinds: WRITER_KINDS,
@@ -812,6 +900,9 @@ export const waitlistRouter = router({
             depositCents: input.depositCents,
             serviceName: service,
             expiresAt: expiry.toISOString(),
+            ...(confirmedOutside({ start, end }, input.confirmedOutsideHours)
+              ? { outsideHoursConfirmed: true }
+              : {}),
           },
         });
         await queuePush(db, {
@@ -1179,7 +1270,7 @@ export const waitlistRouter = router({
    * uses): the offer must be the caller's and still open; the sitting the caller's, with the same
    * artist, booked, later than the offer and the same length. A sitting priced under a promotion whose
    * dates would not allow the new day is refused rather than re-priced. The time must be inside the
-   * artist's hours and free of everything but this sitting and this offer's own group, and no one may
+   * artist's hours (or one they confirmed outside them when they offered it) and free of everything but this sitting and this offer's own group, and no one may
    * be paying for it already (first deposit wins: a sibling's payment under way refuses). Then the
    * sitting and its quote item move, a pending move request on it closes, the entry is accepted with
    * the sitting it moved, and the rest of the offer group is let go as a booked deposit lets it go;
@@ -1286,8 +1377,10 @@ export const waitlistRouter = router({
         const settings = await db.query.artistSettings.findFirst({
           where: eq(schema.artistSettings.userId, entry.artistId),
         });
-        // the artist confirmed these hours when offering; a client never agrees to more
-        requireWithinArtistHours(settings, [{ start, end }]);
+        // outside the artist's hours only when they confirmed this very time as they offered it; a
+        // client never agrees to more
+        if (!(await offerConfirmedOutsideHours(db, entry)))
+          requireWithinArtistHours(settings, [{ start, end }]);
         const clash = await firstBusyConflict(db, entry.artistId, start, end, {
           kinds: WRITER_KINDS,
           excludeAppointmentId: sitting.id,
@@ -1472,7 +1565,7 @@ export const waitlistRouter = router({
       if (entry.status === "accepted")
         throw new TRPCError({
           code: "CONFLICT",
-          message: "Manage the proposal in your conversation.",
+          message: "Manage the quote in your conversation.",
         });
       await db
         .update(schema.waitlistEntries)

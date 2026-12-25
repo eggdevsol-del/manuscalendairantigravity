@@ -153,6 +153,8 @@ export function useChatState(conversationId?: number, userId?: string) {
     }),
     [
       messageText,
+      // it changes once the signed-in person is known; the old one would save to nobody's draft
+      setMessageText,
       scrollIntent,
       uploadingImage,
       showClientInfo,

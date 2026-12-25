@@ -5,6 +5,7 @@ import { MySqlDialect } from "drizzle-orm/mysql-core";
 import * as schema from "../../drizzle/schema";
 const forms = vi.hoisted(() => vi.fn());
 vi.mock("./appointmentService", () => ({ generateRequiredForms: forms }));
+import { memoryDb } from "./testing/memoryDb";
 import {
   checkoutSittingKey,
   decideDepositConfirmation,
@@ -1001,5 +1002,98 @@ describe("confirmArtistDeposit", () => {
     ).resolves.toEqual({ outcome: "nothing_pending" });
     expect(writes).toHaveLength(1);
     expect(forms).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("confirmArtistDeposit for one quote", () => {
+  beforeEach(() => forms.mockReset());
+  const world = (status: string, sittings: Record<string, unknown>[]) => {
+    const memory = memoryDb({
+      users: [{ id: "artist" }],
+      appointments: sittings.map(s => ({
+        conversationId: 9,
+        artistId: "artist",
+        ...s,
+      })),
+      messages: [
+        proposal({ status, appointmentIds: [1, 2], receiptUrl: "r.png" }),
+      ],
+    });
+    // the money columns are SQL expressions, tested above: here only which rows are written matters
+    const written: { table: unknown; values: any }[] = [];
+    const update = memory.db.update;
+    memory.db.update = (table: unknown) => ({
+      set: (values: any) => ({
+        where: async (where: unknown) => {
+          written.push({ table, values });
+          const plain = Object.fromEntries(
+            Object.entries(values).filter(([, v]) => typeof v !== "object")
+          );
+          return update(table).set(plain).where(where);
+        },
+      }),
+    });
+    return { memory, written };
+  };
+  const confirm = (db: any) =>
+    confirmArtistDeposit(db, {
+      conversationId: 9,
+      artistId: "artist",
+      messageId: 43,
+    });
+
+  it("confirms only that quote's sittings and marks it confirmed with them", async () => {
+    const { memory } = world("remittance_uploaded", [
+      { id: 1, status: "pending" },
+      { id: 2, status: "pending" },
+      { id: 3, status: "pending" },
+    ]);
+    await expect(confirm(memory.db)).resolves.toEqual({
+      outcome: "confirmed",
+      appointmentIds: [1, 2],
+    });
+    expect(
+      memory.tables.appointments.map(a => [a.status, a.depositPaid])
+    ).toEqual([
+      ["confirmed", 1],
+      ["confirmed", 1],
+      ["pending", undefined],
+    ]);
+    expect(JSON.parse(memory.tables.messages[0].metadata)).toMatchObject({
+      status: "confirmed",
+      receiptUrl: "r.png",
+    });
+  });
+
+  it("a retry adds no money and says it is already done", async () => {
+    const { memory, written } = world("confirmed", [
+      { id: 1, status: "confirmed", depositPaid: 1 },
+      { id: 2, status: "confirmed", depositPaid: 1 },
+    ]);
+    await expect(confirm(memory.db)).resolves.toEqual({
+      outcome: "already_confirmed",
+    });
+    expect(written).toEqual([]);
+  });
+
+  it("only marks the quote when its deposit was recorded another way", async () => {
+    const { memory, written } = world("remittance_uploaded", [
+      { id: 1, status: "confirmed", depositPaid: 1 },
+      { id: 2, status: "confirmed", depositPaid: 1 },
+    ]);
+    await expect(confirm(memory.db)).resolves.toEqual({
+      outcome: "already_confirmed",
+    });
+    expect(written.map(w => w.table)).toEqual([schema.messages]);
+  });
+
+  it("brings no declined quote back", async () => {
+    const { memory, written } = world("rejected", [
+      { id: 1, status: "pending" },
+    ]);
+    await expect(confirm(memory.db)).resolves.toEqual({
+      outcome: "nothing_pending",
+    });
+    expect(written).toEqual([]);
   });
 });

@@ -6,14 +6,26 @@ import { useLocation } from "wouter";
 import { Gift, Sparkles } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
-import { Action, Feedback, Panel, Section } from "../design/primitives";
+import {
+  Action,
+  Feedback,
+  Panel,
+  Problem,
+  Section,
+} from "../design/primitives";
 import { money } from "@/features/workspace/bookingPresentation";
 import { whenText } from "../flow/pay/payWords";
 import { ZoneNote } from "../flow/pay/ZoneNote";
 import { useArtistZone } from "../flow/home/useArtistZone";
 import { dayKeyOf, instantFromLocalInput } from "../flow/scheduling";
-import { OFFER_TERMS, type OfferRules, type OfferAudience as AudienceFilters } from "../../../../shared/offerRules";
-import { StageFigure, StageRing, Voucher } from "./DetailStages";
+import {
+  endOfOfferDay,
+  OFFERS_OFF,
+  OFFER_TERMS,
+  type OfferRules,
+  type OfferAudience as AudienceFilters,
+} from "../../../../shared/offerRules";
+import { StageFigure, StageRing } from "./DetailStages";
 import { LiveStage } from "../design/live";
 import { useAuth } from "@/_core/hooks/useAuth";
 import "./offers.css";
@@ -109,6 +121,35 @@ export function OfferCard({
     </article>
   );
 }
+/** The card clients receive, while its offer is being written: the same card, with a line under it. */
+export function OfferPreview({
+  rules,
+  artist,
+  timeZone,
+  note,
+}: {
+  rules: OfferRules;
+  artist?: string | null;
+  timeZone?: string | null;
+  note: ReactNode;
+}) {
+  return (
+    <figure className="ivory-offer-preview">
+      <OfferCard
+        rules={{
+          ...rules,
+          name:
+            rules.name ||
+            (rules.kind === "voucher" ? "Gift voucher" : "Your offer"),
+          value: rules.value || 0,
+        }}
+        artist={artist}
+        timeZone={timeZone}
+      />
+      <figcaption>{note}</figcaption>
+    </figure>
+  );
+}
 const fresh: OfferRules = {
   name: "",
   description: "",
@@ -138,11 +179,7 @@ export function PromotionsManager() {
   if (query.data?.enabled === false)
     return (
       <Panel>
-        <h2>Promotions testing is not activated</h2>
-        <p>
-          This server needs the Ivory offers migration and activation setting
-          before promotions can be created.
-        </p>
+        <p>{OFFERS_OFF}</p>
       </Panel>
     );
   if (editing)
@@ -173,9 +210,10 @@ export function PromotionsManager() {
       </Action>
       <Feedback
         loading={query.isLoading}
-        error={query.error || archive.error}
+        error={query.error}
         onRetry={() => query.refetch()}
       />
+      <Problem error={archive.error} />
       {notice && <p role="status">{notice}</p>}
       {!query.isLoading && !query.error && !query.data?.campaigns.length && (
         <p>
@@ -240,6 +278,11 @@ function OfferEditor({
   const change = <K extends keyof OfferRules>(key: K, value: OfferRules[K]) =>
     set({ ...r, [key]: value });
   const save = trpc.offers.save.useMutation({ onSuccess: onDone });
+  // one saved with a time partway through its last day now runs to the end of that day
+  const ending: OfferRules =
+    r.expiresAt && zone
+      ? { ...r, expiresAt: endOfOfferDay(r.expiresAt, zone) }
+      : r;
   const dateField = (
     key: "expiresAt" | "sittingFrom" | "sittingUntil",
     label: string
@@ -267,14 +310,14 @@ function OfferEditor({
       className="ivory-offer-form v3-stack"
       onSubmit={e => {
         e.preventDefault();
-        save.mutate({ id: initial.id, rules: r });
+        save.mutate({ id: initial.id, rules: ending });
       }}
     >
-      <OfferVoucher
-        rules={r}
-        from={settings.data?.displayName || user?.name || "Your studio"}
-        foot="Preview of what clients receive"
+      <OfferPreview
+        rules={ending}
+        artist={user?.name}
         timeZone={zone}
+        note="Preview of what clients receive"
       />
       <label>
         Purpose
@@ -302,6 +345,7 @@ function OfferEditor({
         Name
         <input
           required
+          minLength={2}
           maxLength={80}
           value={r.name}
           onChange={e => change("name", e.target.value)}
@@ -443,7 +487,7 @@ function OfferEditor({
       {settings.error && !zone && (
         <Feedback error={settings.error} onRetry={() => settings.refetch()} />
       )}
-      {save.error && <p role="alert">{save.error.message}</p>}
+      <Problem error={save.error} />
       <div className="ivory-offer-actions">
         <Action type="submit" disabled={save.isPending || uploading}>
           {save.isPending ? "Saving…" : "Save promotion"}
@@ -455,44 +499,6 @@ function OfferEditor({
     </form>
   );
 }
-/** An offer as the voucher clients receive. It changes as the offer's rules change. */
-export function OfferVoucher({
-  rules,
-  from,
-  foot,
-  timeZone,
-}: {
-  rules: OfferRules;
-  from: string;
-  foot?: string;
-  /** The artist's zone, for the day it ends. */
-  timeZone?: string | null;
-}) {
-  const value =
-    rules.valueType === "percentage"
-      ? `${rules.value || 0}% off`
-      : `${money(rules.value || 0, rules.currency).replace(/\.00$/, "")}${rules.kind === "discount" ? " off" : ""}`;
-  const valid = rules.expiresAt
-    ? `Until ${new Date(rules.expiresAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: timeZone || undefined })}`
-    : rules.availableHours
-      ? `For ${rules.availableHours} hours after it's sent`
-      : rules.funding === "sale" && rules.validityYears
-        ? `Valid for ${rules.validityYears} years`
-        : "No end date";
-  const title =
-    rules.name || (rules.kind === "voucher" ? "Gift voucher" : "Your offer");
-  return (
-    <Voucher
-      label={`${title}: ${value}, ${valid.toLowerCase()}`}
-      from={from}
-      value={value}
-      title={title}
-      valid={valid}
-      foot={foot}
-    />
-  );
-}
-
 export function OfferAudience({
   id,
   onDone,
@@ -561,9 +567,10 @@ export function OfferAudience({
       </div>
       <Feedback
         loading={query.isFetching}
-        error={query.error || clients.error || issue.error}
+        error={query.error || clients.error}
         onRetry={() => query.refetch()}
       />
+      <Problem error={issue.error} />
       <Panel>
         <h2>{query.data?.count ?? "…"} clients</h2>
         <p>
@@ -583,7 +590,7 @@ export function OfferAudience({
           onChange={e => setChannels({ ...channels, push: e.target.checked })}
         />
         Push · {query.data?.pushCount ?? 0} opted in
-        {!query.data?.pushAvailable ? " · Provider not configured" : ""}
+        {!query.data?.pushAvailable ? " · Not available yet" : ""}
       </label>
       <label className="ivory-offer-check">
         <input
@@ -593,7 +600,7 @@ export function OfferAudience({
           onChange={e => setChannels({ ...channels, sms: e.target.checked })}
         />
         SMS · {query.data?.smsCount ?? 0} verified and opted in
-        {!query.data?.smsAvailable ? " · Provider not configured" : ""}
+        {!query.data?.smsAvailable ? " · Not available yet" : ""}
       </label>
       <div className="ivory-offer-actions">
         <Action
@@ -733,9 +740,7 @@ export function ClientOffers({ index }: { index?: number }) {
             </div>
           </Panel>
         ))}
-      {(use.error || resolve.error) && (
-        <p role="alert">{use.error?.message || resolve.error?.message}</p>
-      )}
+      <Problem error={use.error || resolve.error} />
       <SheetShell
         isOpen={purchaseId !== null}
         onClose={() => setPurchaseId(null)}
@@ -773,7 +778,7 @@ export function ClientOffers({ index }: { index?: number }) {
             Check the email carefully. You can cancel before the gift is
             accepted.
           </p>
-          {move.error && <p role="alert">{move.error.message}</p>}
+          <Problem error={move.error} />
           <Action type="submit" disabled={move.isPending}>
             Offer transfer
           </Action>
@@ -805,10 +810,8 @@ export function CheckoutOffers({
   if (!query.data?.choices.length && !query.error) return null;
   return (
     <Section title="Your offers">
-      <Feedback
-        error={query.error || change.error || cancel.error}
-        onRetry={() => query.refetch()}
-      />
+      <Feedback error={query.error} onRetry={() => query.refetch()} />
+      <Problem error={change.error || cancel.error} />
       <label className="ivory-offer-form">
         Use an eligible offer
         <select
@@ -853,6 +856,15 @@ export function CheckoutOffers({
   );
 }
 
+const DELIVERY_WORDS: Record<string, string> = {
+  pending: "Waiting to send",
+  sending: "Sending",
+  accepted: "Sent",
+  delivered: "Delivered",
+  failed: "Not sent",
+  skipped: "Not sent",
+  unknown: "Not confirmed",
+};
 function OfferDeliveryActivity({ id }: { id: number }) {
   const q = trpc.offers.deliveries.useQuery({ id }, { refetchInterval: 10000 });
   const retry = trpc.offers.retryDelivery.useMutation({
@@ -861,14 +873,15 @@ function OfferDeliveryActivity({ id }: { id: number }) {
   return (
     <div className="v3-stack">
       <p>
-        Accepted means the provider accepted delivery. SMS updates to delivered
-        when confirmed. Unknown deliveries are not resent automatically.
+        Sent means it left Tattoi. It does not mean the client has read it. Text
+        messages change to delivered once that is confirmed.
       </p>
       <Feedback
         loading={q.isLoading}
-        error={q.error || retry.error}
+        error={q.error}
         onRetry={() => q.refetch()}
       />
+      <Problem error={retry.error} />
       {!q.isLoading && !q.data?.length && (
         <p>
           No notifications requested. Offers are available in client accounts.
@@ -877,7 +890,8 @@ function OfferDeliveryActivity({ id }: { id: number }) {
       {q.data?.map(d => (
         <Panel key={d.id}>
           <strong>
-            {d.channel.toUpperCase()} · {d.status}
+            {d.channel === "sms" ? "Text message" : "Phone alert"} ·{" "}
+            {DELIVERY_WORDS[d.status] ?? "Checking"}
           </strong>
           {d.error && <p>{d.error}</p>}
           {d.status === "failed" && d.attempts < 5 && (
@@ -885,7 +899,7 @@ function OfferDeliveryActivity({ id }: { id: number }) {
               disabled={retry.isPending}
               onClick={() => retry.mutate({ id: d.id })}
             >
-              Retry failed delivery
+              Send it again
             </Action>
           )}
         </Panel>
@@ -900,7 +914,15 @@ export function OfferNotificationPreferences() {
   const save = trpc.offers.setPreferences.useMutation({
     onSuccess: () => q.refetch(),
   });
-  const request = trpc.offers.requestSmsCode.useMutation();
+  // the box for the code stays while another code is asked for and refused
+  const [asked, setAsked] = useState(false);
+  const request = trpc.offers.requestSmsCode.useMutation({
+    onSuccess: () => setAsked(true),
+    // the code may have been sent all the same
+    onError: e => {
+      if (e.data?.code === "TIMEOUT") setAsked(true);
+    },
+  });
   const verify = trpc.offers.verifySmsCode.useMutation({
     onSuccess: () => {
       setCode("");
@@ -961,7 +983,7 @@ export function OfferNotificationPreferences() {
             >
               Send verification code
             </Action>
-            {request.isSuccess && (
+            {asked && (
               <>
                 <label>
                   Six-digit code
@@ -983,7 +1005,7 @@ export function OfferNotificationPreferences() {
             )}
           </>
         )}
-        <Feedback error={save.error || request.error || verify.error} />
+        <Problem error={save.error || request.error || verify.error} />
       </div>
     </Section>
   );
@@ -1048,7 +1070,7 @@ function VoucherPurchase({ id }: { id: number }) {
                 <dd>{money(details.fees.baseAmountCents)}</dd>
               </div>
               <div>
-                <dt>Platform fee</dt>
+                <dt>Booking fee</dt>
                 <dd>{money(details.fees.platformFeeCents)}</dd>
               </div>
               <div>
@@ -1063,7 +1085,8 @@ function VoucherPurchase({ id }: { id: number }) {
               : `Valid for ${offer?.rules.validityYears ?? 3} years after purchase.`}{" "}
             {OFFER_TERMS}
           </p>
-          <Feedback error={purchase.error || q.error} />
+          <Feedback error={q.error} onRetry={() => q.refetch()} />
+          <Problem error={purchase.error} />
           <Action
             disabled={purchase.isPending}
             onClick={() => (details ? setPay(true) : purchase.mutate({ id }))}
@@ -1128,16 +1151,17 @@ export function OfferBalancePayment({
         >
           Cancel checkout & release offer
         </Action>
-        <Feedback error={cancel.error} />
+        <Problem error={cancel.error} />
       </div>
     );
   return (
     <div className="v3-stack ivory-offer-form">
       <Feedback
         loading={q.isFetching}
-        error={q.error || create.error || cancel.error}
+        error={q.error}
         onRetry={() => q.refetch()}
       />
+      <Problem error={create.error || cancel.error} />
       {quote && (
         <>
           <label>
@@ -1179,7 +1203,7 @@ export function OfferBalancePayment({
                 </div>
               )}
               <div>
-                <dt>Platform fee</dt>
+                <dt>Booking fee</dt>
                 <dd>{money(quote.platformFeeCents)}</dd>
               </div>
               <div>

@@ -11,8 +11,10 @@ import React, { useCallback, useRef, useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { FeedCard, type FeedCardData } from "../feed/FeedCard";
 import { useLocation } from "wouter";
-import { Loader2, X } from "lucide-react";
+import { X } from "lucide-react";
 import { toast } from "sonner";
+import { Button } from "@/app-v3/flow";
+import { DiscoverState } from "./DiscoverState";
 
 /** A feed card, and whether its artist is taking requests (feed.getDiscoverFeed). */
 export type DiscoverCard = FeedCardData & { bookingEnabled?: boolean };
@@ -35,6 +37,7 @@ export default function DiscoverFeedContent({
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    isFetchNextPageError,
     isLoading,
     isError,
     refetch,
@@ -55,7 +58,12 @@ export default function DiscoverFeedContent({
 
     const observer = new IntersectionObserver(
       entries => {
-        if (entries[0].isIntersecting && hasNextPage && !isFetchingNextPage) {
+        if (
+          entries[0].isIntersecting &&
+          hasNextPage &&
+          !isFetchingNextPage &&
+          !isFetchNextPageError
+        ) {
           fetchNextPage();
         }
       },
@@ -64,7 +72,7 @@ export default function DiscoverFeedContent({
 
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
   const toggleLikeMutation = trpc.portfolio.toggleLike.useMutation({
     onSettled: () => {
@@ -120,51 +128,32 @@ export default function DiscoverFeedContent({
     [setLocation, onArtistProfileTap, allCards]
   );
 
-  if (isLoading) {
+  if (isLoading) return <DiscoverState loading="Loading artwork…" />;
+
+  if (isError && !data)
     return (
-      <div
-        style={{ display: "flex", justifyContent: "center", padding: "60px 0" }}
+      <DiscoverState
+        failed="Couldn’t load the latest work"
+        onRetry={() => void refetch()}
+      />
+    );
+
+  if (allCards.length === 0)
+    return activeTag ? (
+      <DiscoverState
+        title={`No work tagged ${activeTag}`}
+        detail="Try another style, or see everyone’s work."
       >
-        <Loader2 className="animate-spin text-muted-foreground" size={32} />
-      </div>
+        <Button small onClick={() => setActiveTag(null)}>
+          Show all work
+        </Button>
+      </DiscoverState>
+    ) : (
+      <DiscoverState
+        title="No work to show yet"
+        detail="Artists’ work shows here once they add it."
+      />
     );
-  }
-
-  if (isError) {
-    return (
-      <div className="discover-feed-empty" role="alert">
-        <p>Something went wrong loading the feed.</p>
-        <button
-          className="v3-action v3-action-primary"
-          onClick={() => refetch()}
-        >
-          Try again
-        </button>
-      </div>
-    );
-  }
-
-  if (allCards.length === 0) {
-    return (
-      <div className="discover-feed-empty" style={{ minHeight: "60vh" }}>
-        <div className="discover-feed-empty-icon">🎨</div>
-        <h2>{activeTag ? `No work tagged ${activeTag}` : "No artists yet"}</h2>
-        <p>
-          {activeTag
-            ? "Try another style or see all artists."
-            : "When artists upload their portfolio, their work will appear here."}
-        </p>
-        {activeTag && (
-          <button
-            className="v3-action v3-action-primary"
-            onClick={() => setActiveTag(null)}
-          >
-            Clear filter
-          </button>
-        )}
-      </div>
-    );
-  }
 
   const offerAfter = new Map<number, number>();
   allCards.forEach((card, index) => {
@@ -241,9 +230,19 @@ export default function DiscoverFeedContent({
       {/* Infinite scroll trigger */}
       <div ref={loadMoreRef} className="discover-feed-load-more">
         {isFetchingNextPage && (
-          <Loader2 className="animate-spin text-muted-foreground" size={24} />
+          <div className="tf-root">
+            <p className="tf-sub" role="status">
+              Loading more…
+            </p>
+          </div>
         )}
       </div>
+      {isFetchNextPageError && !isFetchingNextPage && (
+        <DiscoverState
+          failed="Couldn’t load more work"
+          onRetry={() => void fetchNextPage()}
+        />
+      )}
     </>
   );
 }

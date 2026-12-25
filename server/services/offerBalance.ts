@@ -14,6 +14,7 @@ import { calculateTransactionFees } from "../domain/fees";
 import { effectivePaymentTier } from "./paymentEntitlements";
 import { withDatabaseTransaction } from "./core";
 import { paymentRequestLapsed } from "./paymentRequestClose";
+import { tellBalancePaid } from "./paymentAlerts";
 const now = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 const iso = (v: string) => (v.includes("T") ? v : v.replace(" ", "T") + "Z");
 const fail = (message: string): never => {
@@ -480,18 +481,12 @@ export async function settleOfferBalance(
     const { createProcedureLog } = await import("./appointmentService");
     await createProcedureLog(b.id);
   }
-  await db
-    .insert(s.notificationOutbox)
-    .values({
-      eventType: "push_message",
-      status: "pending",
-      payloadJson: JSON.stringify({
-        targetUserId: b.artistId,
-        title: "Sitting payment updated",
-        body: "A client has settled their payment with an offer.",
-        url: `/chat/${b.conversationId}`,
-      }),
-    });
+  // every balance is paid through here once offers are on, whether or not one was used
+  await tellBalancePaid(db, {
+    sitting: b,
+    amountCents: q.cashCents,
+    offerCents: q.discountCents + q.creditCents,
+  });
 }
 export async function cancelOfferBalance(
   db: any,

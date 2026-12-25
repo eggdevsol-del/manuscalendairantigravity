@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { getAssetUrl } from "@/lib/assets";
+import { useInboxRequests } from "@/features/chat/hooks/useInboxRequests";
+import { requestRow, type RequestRow } from "@/features/chat/requestRow";
 import {
   calculateTransactionFees,
   roundCents,
@@ -20,6 +22,8 @@ import { Postcard } from "../Photo";
 import { AvatarOrb, hueOf } from "../Ring";
 import { FlowSheet } from "../Sheet";
 import { SlideBar, type SlideBarHandle } from "../SlideBar";
+import type { QuoteRequest } from "../quote/quotePlan";
+import { openQuote } from "../quote/quoteStore";
 import * as scheduling from "../scheduling";
 import { useConfirmed } from "../useConfirmed";
 import { hasQuoteOpener, onQuote } from "./entryPoints";
@@ -133,11 +137,20 @@ function FillBody(p: FillSheetProps) {
   // bumped when an offer is taken back: the server's free times are read again
   const [freshAt, setFreshAt] = useState(0);
 
-  const leads = trpc.funnel.getLeads.useQuery(
-    { status: "new", limit: 5, offset: 0 },
-    { enabled: !!block }
+  // every request still waiting for an answer: the public form's and signed-in clients', each once
+  const inbox = useInboxRequests({
+    enabled: !!block,
+    refetchInterval: 30000,
+    includeSeen: true,
+  });
+  const requests = useMemo(
+    () =>
+      inbox.requestItems
+        .map(requestRow)
+        // a signed-in client's request is quoted in their conversation
+        .filter(r => !r.consultationId || r.conversationId),
+    [inbox.requestItems]
   );
-  const requests = leads.data?.leads ?? [];
 
   const offerBlock = useMemo(
     () => offerableBlock(block, now, zone, p.services),
@@ -353,11 +366,15 @@ function FillBody(p: FillSheetProps) {
           </span>
         </p>
       ) : null}
-      {leads.error && block && !past ? (
+      {inbox.missing && block && !past ? (
         <p className="tf-fill-none" role="alert">
           <Icon name="alert" size={16} />
-          <span>Requests did not load.</span>
-          <Button small onClick={() => void leads.refetch()}>
+          <span>
+            {requests.length
+              ? "Some requests did not load."
+              : "Requests did not load."}
+          </span>
+          <Button small onClick={() => void inbox.refetch()}>
             Try again
           </Button>
         </p>
@@ -439,6 +456,10 @@ export function takeBackOf(
   };
 }
 
+/** Someone accepted: the server keeps the time from everyone else while their deposit is unpaid. */
+const heldWords = (firsts: readonly string[]) =>
+  `Held for ${peopleWords(firsts)} while they pay. It is booked once the deposit is paid.`;
+
 function OfferCard({
   offer: o,
   zone,
@@ -502,7 +523,7 @@ function OfferCard({
       />
       <p className="tf-sub tf-fill-note">
         {taken
-          ? "The sitting is booked once the deposit is paid. Until then the time stays open on the server, so book nothing else into it."
+          ? heldWords(o.people.filter(x => x.accepted).map(x => x.first))
           : `${o.expiresAt ? `The offer is open until ${scheduling.whenLabel(o.expiresAt, zone, now)}. ` : ""}The sitting is booked only if the deposit is paid. If the offer lapses, the time can be offered again.`}
       </p>
       {many ? (
@@ -1430,7 +1451,7 @@ function SlotOfferCard({
           ? `${formatAud(o.slot.estimateCents)}${o.slot.discountCents ? `, ${formatAud(o.slot.discountCents)} off the usual price` : ""}. `
           : ""}
         {taker
-          ? "The sitting is booked once the deposit is paid. Until then the time stays open on the server, so book nothing else into it."
+          ? heldWords([taker.first])
           : // the price and discount are named just before, so only when it is open until
             `${o.slot?.estimateCents && "open" in words ? words.open : words.sub}. The first deposit paid books it.`}
       </p>
@@ -1458,16 +1479,6 @@ function SlotOfferCard({
 
 /* ---------------------------------------------------------------- requests */
 
-interface Lead {
-  id: number;
-  clientName?: string | null;
-  clientId?: string | null;
-  conversationId?: number | null;
-  projectType?: string | null;
-  budgetLabel?: string | null;
-  referenceImages?: unknown;
-}
-
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 function QuoteCard({
@@ -1477,7 +1488,7 @@ function QuoteCard({
 }: {
   dayKey: string;
   block: DayModel["blocks"][number];
-  requests: readonly Lead[];
+  requests: readonly RequestRow[];
 }) {
   const [, go] = useLocation();
   const saved = useSavedDays();
@@ -1494,13 +1505,22 @@ function QuoteCard({
       />
       <div className="tf-hscroll tf-fill-postcards" role="list">
         {requests.slice(0, 3).map(lead => {
+          const clientId = (lead.clientId as string | null | undefined) ?? null;
+          const conversationId = lead.conversationId ?? null;
           const name = String(lead.clientName || "Client");
           const first = name.split(" ")[0];
           const img = firstImage(lead.referenceImages);
-          const keys = savedKeys(lead.clientId, lead.conversationId);
+          const keys = savedKeys(clientId, conversationId);
           const isSaved = saved.get(keys) === dayKey;
           return (
-            <div role="listitem" key={lead.id}>
+            <div
+              role="listitem"
+              key={
+                lead.consultationId
+                  ? `consultation-${lead.id}`
+                  : `lead-${lead.id}`
+              }
+            >
               <Postcard
                 mini
                 src={img ? getAssetUrl(img) : null}
@@ -1509,21 +1529,40 @@ function QuoteCard({
                 sub={`${capital(String(lead.projectType || "Tattoo").replace(/-/g, " "))}${isSaved ? ", day saved" : lead.budgetLabel ? `, ${lead.budgetLabel}` : ""}`}
                 label={`Quote ${first} for this day`}
                 onClick={() => {
+                  // a signed-in client's request has no lead: it goes with its own id and words
+                  if (lead.consultationId && direct) {
+                    openQuote({
+                      conversationId,
+                      clientId,
+                      consultationId: lead.consultationId,
+                      request: lead as QuoteRequest,
+                      day: dayKey,
+                      start: block.start,
+                    });
+                    return;
+                  }
                   if (
+                    !lead.consultationId &&
                     onQuote({
                       day: dayKey,
                       start: block.start,
                       minutes: block.minutes,
                       requestId: lead.id,
-                      conversationId: lead.conversationId ?? null,
-                      clientId: lead.clientId ?? null,
+                      conversationId,
+                      clientId,
                     })
                   )
                     return;
                   // remember the day, so the booking composer offers it when they are booked
                   void saved
                     .save(keys, dayKey)
-                    .finally(() => go(`/lead/${lead.id}`));
+                    .finally(() =>
+                      go(
+                        lead.consultationId
+                          ? `/chat/${conversationId}?consultationId=${lead.consultationId}`
+                          : `/lead/${lead.id}`
+                      )
+                    );
                 }}
               />
             </div>

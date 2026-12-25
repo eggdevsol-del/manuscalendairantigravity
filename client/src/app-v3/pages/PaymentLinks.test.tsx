@@ -455,3 +455,17 @@ describe("the cancellation policy on a payment link", () => {
     expect(screen.getByText(/the balance for Mon 11 Jan/)).toBeInTheDocument();
   });
 });
+
+describe("the way out of a payment page", () => {
+  it.each([
+    ["client", "My bookings", "/bookings"],
+    ["artist", "Home", "/dashboard"],
+    ["merchant", "Home", "/dashboard"],
+  ])("a signed-in %s goes to a page they have", (role, name, href) => {
+    state.user = { role };
+    at("/pay/pr_x", <PaymentRequestPage />);
+    expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
+    if (role !== "client")
+      expect(document.querySelector('a[href="/bookings"]')).toBeNull();
+  });
+});

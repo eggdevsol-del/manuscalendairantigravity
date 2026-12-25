@@ -14,9 +14,9 @@
      starts before `now` (plus any notice asked for).
    - Days are calendar days in the artist's zone ("yyyy-MM-dd" keys) and hours are wall-clock times, so a
      9:00 am start stays 9:00 am across a daylight-saving change. Lengths are real elapsed minutes.
-   - Hours that cannot be read (not set up, or closing after midnight) produce no suggestions. The server
-     takes any time on such hours without asking, so checkSlot says "unset" rather than refusing, and a
-     hand-picked time may go ahead (see mayPick).
+   - Hours that cannot be read (not set up, or closing after midnight; a close at 24:00 is fine) produce
+     no suggestions. The server takes any time on such hours without asking, so checkSlot says "unset"
+     rather than refusing, and a hand-picked time may go ahead (see mayPick).
    - Today's earliest free time is the next mark of the 30-minute grid counted from opening, the same
      marks daySlots offers, so the free time shown and the first time offered agree.
    - The zone is resolved as the server resolves it (getBusinessTimezone): a missing or unknown zone is

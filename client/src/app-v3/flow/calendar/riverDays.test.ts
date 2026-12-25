@@ -523,7 +523,7 @@ describe("loading in chunks", () => {
   });
 });
 
-describe("quotes waiting for a deposit and held moves", () => {
+describe("held quotes waiting for a deposit and held moves", () => {
   const board = readBoard([
     {
       planId: 4,
@@ -532,6 +532,7 @@ describe("quotes waiting for a deposit and held moves", () => {
       sessionIndex: 1,
       startsAt: iso(THU, 14),
       durationMinutes: 120,
+      holdsTime: true,
     },
     // the same sitting from an overlapping query is drawn once
     {
@@ -541,6 +542,7 @@ describe("quotes waiting for a deposit and held moves", () => {
       sessionIndex: 1,
       startsAt: iso(THU, 14),
       durationMinutes: 120,
+      holdsTime: true,
     },
     {
       planId: 4,
@@ -548,6 +550,7 @@ describe("quotes waiting for a deposit and held moves", () => {
       sessionIndex: 2,
       startsAt: iso("2027-01-07", 14),
       durationMinutes: 120,
+      holdsTime: true,
     },
     { planId: 5, sessionIndex: 1, startsAt: "soon", durationMinutes: 60 },
   ]);
@@ -580,6 +583,77 @@ describe("quotes waiting for a deposit and held moves", () => {
       ["free", 960, 1080],
     ]);
     expect(day.freeMinutes).toBe(330);
+  });
+
+  it("leaves the time under a quote that holds nothing free, with only a light marker", () => {
+    const [quote] = readBoard([
+      {
+        planId: 4,
+        clientName: "Olivia Hart",
+        sessionIndex: 1,
+        startsAt: iso(THU, 14),
+        durationMinutes: 120,
+        expiresAt: null,
+        holdsTime: false,
+      },
+    ]);
+    expect(quote.unheld).toBe(true);
+    const day = buildDay(input({ busy: [quote] }));
+    const without = buildDay(input({}));
+    // the whole day is still free, worth what it was, and none of it counts as booked
+    expect(day.segments.map(g => [g.kind, g.s, g.e])).toEqual([
+      ["free", 600, 1080],
+      ["busy", 840, 960],
+    ]);
+    expect(day.freeMinutes).toBe(without.freeMinutes);
+    expect(day.blocks).toEqual(without.blocks);
+    expect(day.bookedMinutes).toBe(0);
+    // its starts are offered in pick mode too, as the server takes them
+    const pick = {
+      key: THU,
+      zone: ZONE,
+      now: at(WED, 8, 40),
+      workSchedule: schedule,
+      minutes: 60,
+      sittings: [],
+      offers: [],
+    };
+    expect(pickDay({ ...pick, busy: [quote] })).toEqual(
+      pickDay({ ...pick, busy: [] })
+    );
+  });
+
+  it("keeps a day past the horizon in view when a quote is marked on it", () => {
+    const [quote] = readBoard([
+      {
+        planId: 4,
+        sessionIndex: 1,
+        startsAt: iso(THU, 14),
+        durationMinutes: 120,
+        holdsTime: false,
+      },
+    ]);
+    const day = buildDay(input({ busy: [quote], horizon: THU }));
+    expect(day.thin).toBeNull();
+    expect(day.segments.some(g => g.kind === "busy")).toBe(true);
+  });
+
+  it("keeps a time a client is booking now as busy, whatever its hold says", () => {
+    const row = {
+      planId: 8,
+      clientName: "Ben Hughes",
+      sessionIndex: 1,
+      startsAt: iso(THU, 14),
+      durationMinutes: 120,
+      expiresAt: null,
+      bookNow: true,
+    };
+    const [held] = readBoard([{ ...row, holdsTime: true }]);
+    expect(held).toMatchObject({ title: "Being booked now", bookNow: true });
+    expect(held.unheld).toBeUndefined();
+    expect(buildDay(input({ busy: [held] })).freeMinutes).toBe(330);
+    // its hold ran out with no checkout open: the server has let the time go
+    expect(readBoard([{ ...row, holdsTime: false }])).toEqual([]);
   });
 
   it("counts waiting quotes in the month's caption, never as money", () => {

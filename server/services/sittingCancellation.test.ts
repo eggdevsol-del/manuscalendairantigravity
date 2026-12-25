@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TRPCError } from "@trpc/server";
@@ -312,7 +313,7 @@ describe("cancelSitting", () => {
     await expect(cancel(fake)).rejects.toMatchObject({
       code: "CONFLICT",
       message:
-        "A payment link for this sitting needs checking before it can be cancelled. Contact support.",
+        `A payment link for this sitting needs checking before it can be cancelled. Email ${SUPPORT_EMAIL}.`,
     });
     m.close.mockRejectedValueOnce(
       Object.assign(new Error("timeout"), { type: "StripeConnectionError" })
@@ -550,7 +551,7 @@ describe("cancelSitting: Stripe is looked at before anything is written", () => 
     await expect(cancel(fake)).rejects.toMatchObject({
       code: "CONFLICT",
       message:
-        "A payment link for this sitting needs checking before it can be cancelled. Contact support.",
+        `A payment link for this sitting needs checking before it can be cancelled. Email ${SUPPORT_EMAIL}.`,
     });
     expect(m.close).not.toHaveBeenCalled();
   });

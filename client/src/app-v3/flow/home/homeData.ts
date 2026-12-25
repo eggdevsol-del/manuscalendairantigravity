@@ -1029,6 +1029,9 @@ export function miniDays(
 /* ---------------------------------------------------------------- requests */
 export interface RequestCard {
   id: number;
+  /** A signed-in client's request: it is in their conversation. Null for one with a lead. */
+  consultationId: number | null;
+  conversationId: number | null;
   name: string;
   first: string;
   photo: string | null;
@@ -1053,7 +1056,7 @@ const firstPhoto = (value: unknown): string | null => {
   return null;
 };
 
-/** New requests as postcards, newest first. */
+/** New requests as postcards, newest first. The rows are requestRow's, one for each request. */
 export function requestCards(
   leads: Row[],
   now: number,
@@ -1077,6 +1080,8 @@ export function requestCards(
       const ago = at == null ? "" : fmtAgo(at, now, zone);
       return {
         id: Number(l.id),
+        consultationId: l.consultationId ?? null,
+        conversationId: l.conversationId ?? null,
         name,
         first,
         photo: firstPhoto(l.referenceImages),
@@ -1084,7 +1089,7 @@ export function requestCards(
         idea: String(l.projectDescription || "").trim(),
         ago,
         at: at ?? 0,
-        label: `Request from ${name}, ${sub.charAt(0).toLowerCase()}${sub.slice(1)}${ago ? `, ${ago.toLowerCase()}` : ""}. Quote them`,
+        label: `Request from ${name}, ${sub.charAt(0).toLowerCase()}${sub.slice(1)}${ago ? `, ${ago.toLowerCase()}` : ""}. ${l.consultationId ? "Open it" : "Quote them"}`,
       };
     })
     .sort((a, b) => b.at - a.at)

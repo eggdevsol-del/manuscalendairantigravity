@@ -285,8 +285,14 @@ describe("connected artist practice outcomes", () => {
     let state = seedPractice();
     expect(() =>
       mutate(state, "practice.clientOutcome", { outcome: "deposit" })
-    ).toThrow("proposal");
-    state = mutate(state, "dashboard.requestPayment", {}).state;
+    ).toThrow("Send a quote first.");
+    // the balance link is sent for the sitting, once it has started, as Finish sends it
+    vi.useFakeTimers({ now: new Date(`${state.booking.dates[0]}T12:00:00+10:00`) });
+    state = mutate(state, "dashboard.requestPayment", {
+      appointmentId: 1,
+      amountCents: 75000,
+      completeSession: true,
+    }).state;
     state = mutate(state, "practice.clientOutcome", {
       outcome: "balance",
     }).state;
@@ -299,7 +305,7 @@ describe("connected artist practice outcomes", () => {
   it("uses the selected sitting duration and rejects collisions when rescheduling", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-04T00:00:00Z"));
-    let state = mutate(seedPractice(), "sessionPlans.create", {
+    let state = mutate(nothingBooked(), "sessionPlans.create", {
       serviceName: "Half day",
       sessions: [
         {
@@ -501,9 +507,14 @@ const quote = (state: any, starts: string[], extra: object = {}) =>
     sessions: sittings(starts),
     ...extra,
   });
-/** A practice booking with its deposit paid, on these days. */
+/** Practice with nothing booked yet, so a quote's own sittings are the only ones, from id 1. */
+const nothingBooked = () => {
+  const state = seedPractice();
+  return { ...state, booking: { ...state.booking, status: "draft", paid: 0 } };
+};
+/** A practice booking with its deposit paid, on these days and nothing else. */
 const booked = (starts: string[]) =>
-  mutate(quote(seedPractice(), starts).state, "practice.clientOutcome", {
+  mutate(quote(nothingBooked(), starts).state, "practice.clientOutcome", {
     outcome: "deposit",
   }).state;
 const calendar = (state: any, input: object = {}) =>
@@ -581,7 +592,7 @@ describe("practice free time, quotes and holds", () => {
 
   it("holds a quote's dates while the artist holds them, reminds once in 12 hours, and lets them lapse", () => {
     vi.useFakeTimers({ now: MONDAY });
-    let state = mutate(seedPractice(), "artistSettings.upsert", {
+    let state = mutate(nothingBooked(), "artistSettings.upsert", {
       quoteHoldHours: 48,
     }).state;
     state = quote(state, [nine(17)]).state;
@@ -694,7 +705,7 @@ describe("practice free time, quotes and holds", () => {
 
   it("replaces a quote in one step, once, and recognises the same quote sent again", () => {
     vi.useFakeTimers({ now: MONDAY });
-    let state = quote(seedPractice(), [nine(17)]).state;
+    let state = quote(nothingBooked(), [nine(17)]).state;
     const sent = quote(state, [nine(18)], { replacesPlanId: 1 });
     state = sent.state;
     expect(sent.data.sessionPlanId).toBe(2);
@@ -736,15 +747,15 @@ describe("practice free time, quotes and holds", () => {
 
   it("withdraws a waiting quote once", () => {
     vi.useFakeTimers({ now: MONDAY });
-    let state = quote(seedPractice(), [nine(17)]).state;
+    let state = quote(nothingBooked(), [nine(17)]).state;
     state = mutate(state, "sessionPlans.withdraw", { sessionPlanId: 1 }).state;
     expect(
       query(state, "sessionPlans.getById", { sessionPlanId: 1 }).status
     ).toBe("withdrawn");
-    expect(lastLine(state)).toBe("Session plan withdrawn");
+    expect(lastLine(state)).toBe("Quote withdrawn");
     expect(() =>
       mutate(state, "sessionPlans.withdraw", { sessionPlanId: 1 })
-    ).toThrow("Plan is no longer pending");
+    ).toThrow("This quote is no longer pending.");
   });
 });
 
@@ -1027,6 +1038,7 @@ describe("practice money twins", () => {
     let state = booked([nine(16), nine(17)]);
     state = mutate(state, "dashboard.requestPayment", {
       appointmentId: 1,
+      amountCents: 75000,
     }).state;
     const row = (st: any, id: number) =>
       calendar(st).find((a: any) => a.id === id);
@@ -1039,7 +1051,7 @@ describe("practice money twins", () => {
     });
     expect(second.data).toMatchObject({ closedPaymentLinks: 0 });
     expect(row(second.state, 1).pendingRequest).not.toBeNull();
-    expect(second.state.sandbox.request).toMatchObject({ appointmentId: 1 });
+    expect(row(second.state, 1).pendingRequest).toMatchObject({ id: 1 });
     expect(row(second.state, 1).status).toBe("confirmed");
     expect(row(second.state, 2).status).toBe("confirmed");
     // part cash on the first, unfinished sitting closes its link and leaves it booked, still owing
@@ -1056,7 +1068,6 @@ describe("practice money twins", () => {
       closedPaymentLinks: 1,
     });
     expect(first.state.booking.status).toBe("confirmed");
-    expect(first.state.sandbox.request).toBeUndefined();
     for (const id of [1, 2])
       expect(row(first.state, id)).toMatchObject({
         status: "confirmed",
@@ -1064,8 +1075,11 @@ describe("practice money twins", () => {
       });
     expect(row(first.state, 1).remainingCents).toBe(74000);
     // a sitting finished with its request stays finished once its link closes
-    let done = mutate(booked([nine(14)]), "dashboard.requestPayment", {
+    const today = booked([nine(14)]);
+    vi.setSystemTime(new Date(nine(14)));
+    let done = mutate(today, "dashboard.requestPayment", {
       appointmentId: 1,
+      amountCents: 75000,
       completeSession: true,
     }).state;
     done = mutate(done, "dashboard.recordManualPayment", {

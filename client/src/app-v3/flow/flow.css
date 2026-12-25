@@ -123,11 +123,18 @@ html:root {
 .tf-root *::after {
   box-sizing: border-box;
 }
-:where(.tf-root) :where(button, input, textarea, select) {
+/* Resets for the kit's own elements. An older page drawn in a sheet (.tf-legacy) keeps the app's styles,
+   which these would otherwise beat, and kit parts inside it get the resets back. */
+:where(.tf-root)
+  :where(button, input, textarea, select):where(
+    :not(.tf-legacy *),
+    .tf-legacy .tf-root *
+  ) {
   font: inherit;
   color: inherit;
 }
-:where(.tf-root) :where(button) {
+:where(.tf-root)
+  :where(button):where(:not(.tf-legacy *), .tf-legacy .tf-root *) {
   background: none;
   border: 0;
   padding: 0;
@@ -137,25 +144,27 @@ html:root {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
-:where(.tf-root) :where(button:disabled) {
+:where(.tf-root)
+  :where(button:disabled):where(:not(.tf-legacy *), .tf-legacy .tf-root *) {
   cursor: default;
 }
-:where(.tf-root) :where(a) {
+:where(.tf-root) :where(a):where(:not(.tf-legacy *), .tf-legacy .tf-root *) {
   color: inherit;
   text-decoration: none;
 }
-:where(.tf-root) :where(h1, h2, h3, p) {
+:where(.tf-root)
+  :where(h1, h2, h3, p):where(:not(.tf-legacy *), .tf-legacy .tf-root *) {
   margin: 0;
   font-family: inherit;
   font-weight: inherit;
   font-size: inherit;
   letter-spacing: inherit;
 }
-:where(.tf-root) :where(img) {
+:where(.tf-root) :where(img):where(:not(.tf-legacy *), .tf-legacy .tf-root *) {
   display: block;
   max-width: 100%;
 }
-:where(.tf-root) :where(svg) {
+:where(.tf-root) :where(svg):where(:not(.tf-legacy *), .tf-legacy .tf-root *) {
   display: block;
   flex: none;
 }
@@ -2217,6 +2226,22 @@ html:root[data-wall="white"],
     rgb(var(--sheet-rgb)) 30%
   );
   z-index: 2;
+}
+/* what an older page puts in a sheet (components/ui/overlays/sheet-shell.tsx) */
+.tf-root .tf-legacy {
+  min-width: 0;
+  line-height: 1.5;
+}
+.tf-root .tf-legacy > .v3-stack {
+  gap: 16px;
+}
+.tf-root .tf-legacy .v3-action {
+  min-height: 50px;
+}
+.tf-root .tf-sheet-foot .tf-legacy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 /* in a footer the slide's translucent well sits on solid sheet colour, so text scrolled underneath never reads through */
 .tf-root .tf-sheet-foot .tf-slide {

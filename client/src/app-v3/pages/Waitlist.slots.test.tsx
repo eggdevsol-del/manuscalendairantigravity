@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   zone: "Australia/Brisbane",
   rows: [] as unknown[],
   offer: vi.fn(),
+  leave: vi.fn(),
+  takeBack: vi.fn(),
   mutation: () => ({ mutate: () => {}, isPending: false, error: null }),
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
@@ -67,7 +69,22 @@ vi.mock("@/lib/trpc", () => ({
         }),
       },
       accept: { useMutation: m.mutation },
-      leave: { useMutation: m.mutation },
+      leave: {
+        useMutation: () => ({
+          mutate: m.leave,
+          reset: () => {},
+          isPending: false,
+          error: null,
+        }),
+      },
+      withdrawOffer: {
+        useMutation: () => ({
+          mutate: m.takeBack,
+          reset: () => {},
+          isPending: false,
+          error: null,
+        }),
+      },
     },
   },
 }));
@@ -128,7 +145,86 @@ describe("the artist's waitlist and last-minute slot offers", () => {
       r => r.source === "slot_offer"
     );
     render(<Waitlist />);
-    expect(screen.getByText(/No clients have joined yet/)).toBeTruthy();
+    expect(screen.getByText(/No one has joined yet/)).toBeTruthy();
+  });
+});
+
+describe("taking an offer back, or taking someone off the list", () => {
+  beforeEach(() => {
+    m.leave.mockReset();
+    m.takeBack.mockReset();
+    m.rows = [
+      row({
+        id: 5,
+        status: "offered",
+        startsAt: "2099-01-02 00:00:00",
+        expiresAt: "2099-01-01 12:00:00",
+      }),
+    ];
+  });
+  const press = (name: string, n = 0) =>
+    fireEvent.click(screen.getAllByRole("button", { name })[n]);
+
+  it("takes the offer back and keeps their place", () => {
+    render(<Waitlist />);
+    press("Take the offer back");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Ana keeps their place on your waitlist"
+    );
+    press("Take it back");
+    expect(m.takeBack).toHaveBeenCalledWith({ id: 5 });
+    expect(m.leave).not.toHaveBeenCalled();
+  });
+
+  it("says someone removed loses their place and is not told", () => {
+    render(<Waitlist />);
+    press("Remove from waitlist");
+    const words = screen.getByRole("dialog").textContent;
+    expect(words).toContain(
+      "Ana loses their place, and the offer you sent closes."
+    );
+    expect(words).toContain("They are not told");
+    press("Remove from waitlist", 1);
+    expect(m.leave).toHaveBeenCalledWith({ id: 5 });
+    expect(m.takeBack).not.toHaveBeenCalled();
+  });
+
+  it("has no offer to take back from someone waiting, or once it has closed", () => {
+    m.rows = [row({ id: 6 })];
+    const { unmount } = render(<Waitlist />);
+    expect(screen.queryByText("Take the offer back")).toBeNull();
+    unmount();
+    m.rows = [
+      row({
+        id: 6,
+        status: "offered",
+        startsAt: "2099-01-02 00:00:00",
+        expired: true,
+      }),
+    ];
+    render(<Waitlist />);
+    expect(screen.queryByText("Take the offer back")).toBeNull();
+    expect(screen.getByText("Remove from waitlist")).toBeTruthy();
+  });
+
+  it("offers a client only the way to leave", () => {
+    m.role = "client";
+    render(<Waitlist />);
+    expect(screen.queryByText("Take the offer back")).toBeNull();
+    expect(screen.getByText("Turn off earlier-time offers")).toBeTruthy();
+  });
+
+  it("sends a client with none to My booking, where Earlier time is", () => {
+    m.role = "client";
+    m.rows = [];
+    render(<Waitlist />);
+    expect(screen.getByText("Earlier-time offers")).toBeTruthy();
+    expect(
+      screen.getByText("Open My booking and turn on Earlier time.")
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Open My booking" }).getAttribute("href")
+    ).toBe("/home");
   });
 });
 

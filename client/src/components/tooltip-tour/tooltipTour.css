@@ -217,15 +217,6 @@
   outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
-.tour-sheet-help {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  z-index: 2;
-}
-.ivory-sheet > .tour-sheet-help + [data-slot="sheet-header"] {
-  padding-inline: 64px;
-}
 .tooltip-tour-bubble {
   max-width: none;
   border-radius: 28px;
@@ -311,17 +302,6 @@
 .artist-profile-overlay:has(> .tooltip-tour-backdrop) { overflow:visible; }
 .booking-form-header:has([data-tour-ui]) { gap:10px; }
 .booking-form-header:has([data-tour-ui]) h3 { flex:1; }
-
-/* Keep the tour trigger in the header flow, clear of the wordmark and view switch. */
-.client-home-header:has(> .tour-help) {
-  gap: 8px;
-}
-.client-home-header > .client-home-logo {
-  position: static;
-  transform: none;
-  flex: 1;
-  min-width: 0;
-}
 
 /* Ivory tour surfaces share the application's light and dark tokens. */
 .v3-shell .tour-help, .tour-help {

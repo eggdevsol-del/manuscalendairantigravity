@@ -120,7 +120,8 @@ export interface RiverSitting {
 /**
  * Time that takes room in the day but is not a booked sitting: an event from a connected calendar
  * (no kind), a quote waiting for its deposit ("pending"), or a time held for a move request ("hold").
- * The server holds the last two too, so free time never lights up under them.
+ * The server holds the last two too, so free time never lights up under them, except a quote that holds
+ * nothing (`unheld`): anyone can still book that time, so it is only a light marker in the day.
  */
 export interface RiverBusy {
   key: string;
@@ -132,6 +133,10 @@ export interface RiverBusy {
   who?: string;
   /** A quote that holds its dates: when it lets them go, epoch ms. */
   heldUntil?: number;
+  /** A quote whose dates are not held: it takes no room, and the time under it is free. */
+  unheld?: true;
+  /** A client booking this time themselves right now, not a quote. */
+  bookNow?: true;
   planId?: number;
   conversationId?: number | null;
 }
@@ -148,13 +153,18 @@ export interface BoardRow {
   expiresAt?: string | null;
   /** "pending", or "lapsed" when the board was asked for lapsed quotes too. */
   status?: string;
+  /** The server keeps these dates from everyone else. Left out: only a time to let go says so. */
+  holdsTime?: boolean;
+  /** A client booking the time themselves, not a quote. */
+  bookNow?: boolean;
 }
 
 /**
  * Quotes waiting for a deposit as the river draws them: one block per proposed sitting, known by its
  * plan and sitting, so the same quote from two overlapping queries is drawn once. A quote that holds
- * its dates carries when it lets them go ("held until …"); one whose hold has run out, or that lapsed,
- * is not drawn: its dates are free again.
+ * its dates carries when it lets them go ("held until …"); one that holds nothing is marked `unheld`,
+ * as the server books over it; one whose hold has run out, or that lapsed, is not drawn: its dates are
+ * free again. A client booking a time now holds it while they pay.
  */
 export function readBoard(
   rows: readonly BoardRow[] | undefined,
@@ -168,13 +178,18 @@ export function readBoard(
     if (!Number.isFinite(start) || minutes <= 0) continue;
     const heldUntil = row.expiresAt ? ms(row.expiresAt) : NaN;
     if (Number.isFinite(heldUntil) && heldUntil <= now) continue;
+    const holds = row.holdsTime ?? Number.isFinite(heldUntil);
+    // a book-now that let its time go is closing: nothing to draw
+    if (row.bookNow && !holds) continue;
     const key = `plan:${row.planId}:${row.sessionIndex}`;
     out.set(key, {
       key,
       kind: "pending",
-      title: "Waiting for a deposit",
+      title: row.bookNow ? "Being booked now" : "Waiting for a deposit",
       who: firstName(row.clientName),
       ...(Number.isFinite(heldUntil) ? { heldUntil } : {}),
+      ...(holds ? {} : { unheld: true as const }),
+      ...(row.bookNow ? { bookNow: true as const } : {}),
       planId: row.planId,
       conversationId: row.conversationId ?? null,
       start,
@@ -619,7 +634,7 @@ export function withoutOfferedPlans(
 /**
  * Busy ranges for a day's free time: sittings, blocked time and offered times. A no-show's time is free,
  * as on the server (busyTime.ts frees it; a no-show is only marked once the sitting has started), so
- * the rest of its time can be filled.
+ * the rest of its time can be filled. A quote that holds nothing (`unheld`) is free time too.
  */
 export function busyFor(
   sittings: readonly RiverSitting[],
@@ -635,7 +650,9 @@ export function busyFor(
         start: s.start,
         end: s.end,
       })),
-    ...busy.map(b => ({ id: b.key, start: b.start, end: b.end })),
+    ...busy
+      .filter(b => !b.unheld)
+      .map(b => ({ id: b.key, start: b.start, end: b.end })),
     // an offered time is not booked on the server, but it has been promised: it is not free to offer again
     ...offers.map(o => ({ id: o.key, start: o.start, end: o.end })),
   ];
@@ -689,10 +706,14 @@ export function buildDay(given: DayInput): DayModel {
     worthCents,
     blocks: blocks.filter(b => b.minutes >= 60),
   };
+  // quotes that hold nothing are drawn as light markers and leave the day as free as it is
+  const marks = input.busy.filter(b => b.unheld);
   const empty =
-    !input.sittings.length && !input.busy.length && !input.offers.length;
+    !input.sittings.length &&
+    input.busy.length === marks.length &&
+    !input.offers.length;
 
-  if (empty && !base.isToday) {
+  if (empty && !marks.length && !base.isToday) {
     if (!input.own) return { ...base, thin: { why: "Nothing booked" } };
     if (!hours.open) return { ...base, thin: { why: closedWords(hours.kind) } };
     if (past) return { ...base, thin: { why: "Nothing booked" } };
@@ -748,7 +769,7 @@ export function buildDay(given: DayInput): DayModel {
       minutes: freeMinutes,
       worthCents,
     });
-    return { ...base, segments: segs };
+    return { ...base, segments: inOrder(segs) };
   }
   for (const b of raw) {
     const worth = scheduling.fillWorth(b.minutes, input.services);
@@ -777,16 +798,21 @@ export function buildDay(given: DayInput): DayModel {
   // a break is drawn where it falls, between things on both sides, unless something runs through it
   if (input.own)
     for (const br of hours.breaks) {
-      const before = segs.some(x => x.e <= br.startMin);
-      const after = segs.some(x => x.s >= br.endMin);
-      const through = segs.some(x => x.s < br.endMin && x.e > br.startMin);
+      const solid = segs.filter(x => x.kind !== "busy" || !x.busy.unheld);
+      const before = solid.some(x => x.e <= br.startMin);
+      const after = solid.some(x => x.s >= br.endMin);
+      const through = solid.some(x => x.s < br.endMin && x.e > br.startMin);
       if (before && after && !through)
         segs.push({ kind: "break", s: br.startMin, e: br.endMin });
     }
-  segs.sort(
-    (a, b) => a.s - b.s || (a.kind === "sit" ? -1 : b.kind === "sit" ? 1 : 0)
-  );
-  return { ...base, segments: segs };
+  return { ...base, segments: inOrder(segs) };
+}
+
+/** A day's pieces in time order: a booking first, then a quote's light marker, above the free time. */
+function inOrder(segs: Segment[]): Segment[] {
+  const rank = (g: Segment) =>
+    g.kind === "sit" ? 0 : g.kind === "busy" && g.busy.unheld ? 1 : 2;
+  return segs.sort((a, b) => a.s - b.s || rank(a) - rank(b));
 }
 
 /** Midnight at the start of a day on the artist's clock. */
@@ -908,7 +934,8 @@ export const PICK_LEAD_MINUTES = 60;
 export function pickDay(given: PickInput): PickDay {
   const input = {
     ...given,
-    busy: withoutOfferedPlans(given.busy, given.offers),
+    // a quote that holds nothing never keeps a start dark, so it is no landmark here
+    busy: withoutOfferedPlans(given.busy, given.offers).filter(b => !b.unheld),
   };
   const { key, zone, now, minutes } = input;
   const today = scheduling.dayKeyOf(now, zone);

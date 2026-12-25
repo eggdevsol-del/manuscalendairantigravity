@@ -1,4 +1,5 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import type { Express } from "express";
 import rateLimit from "express-rate-limit";
@@ -8,6 +9,7 @@ import { offersEnabled } from "./offerAvailability";
 import { getAuthSecret } from "../_core/auth-secret";
 import { publicOrigin } from "../_core/publicOrigin";
 import { sendPushNotification } from "./pushService";
+import { messagingBlocked } from "./safety";
 import { offerRulesSchema } from "../../shared/offerRules";
 const mysql = (d = new Date()) =>
   d.toISOString().slice(0, 19).replace("T", " ");
@@ -128,11 +130,12 @@ export function registerOfferUnsubscribe(app: Express) {
     }
   });
 }
+/** What a mobile number that cannot be texted is told. */
+export const PHONE_HELP =
+  "Use an international mobile number, such as +61… or +64….";
 export async function requestSmsCode(userId: string, phone: string) {
   if (!/^\+[1-9]\d{7,14}$/.test(phone))
-    throw new Error(
-      "Use an international mobile number, such as +61… or +64…."
-    );
+    throw new TRPCError({ code: "BAD_REQUEST", message: PHONE_HELP });
   const code = String(randomInt(100000, 1000000));
   await withDatabaseTransaction(async db => {
     await db
@@ -144,11 +147,17 @@ export async function requestSmsCode(userId: string, phone: string) {
       where: eq(s.offerSmsChallenges.userId, userId),
     });
     if (old && Date.now() - +new Date(old.createdAt + "Z") < 60000)
-      throw new Error("Wait a minute before requesting another code.");
+      throw new TRPCError({
+        code: "TOO_MANY_REQUESTS",
+        message: "Wait a minute before requesting another code.",
+      });
     const recent =
       old && Date.now() - +new Date(old.windowStart + "Z") < 86400000;
     if (recent && old.sendCount >= 5)
-      throw new Error("The daily verification limit has been reached.");
+      throw new TRPCError({
+        code: "TOO_MANY_REQUESTS",
+        message: "You have asked for too many codes today. Try again tomorrow.",
+      });
     const values = {
       phone,
       codeHash: signature(`${userId}:${phone}:${code}`),
@@ -163,10 +172,26 @@ export async function requestSmsCode(userId: string, phone: string) {
       .values({ userId, ...values })
       .onDuplicateKeyUpdate({ set: values });
   });
-  await sendOfferSms(
-    phone,
-    `Your Tattoi verification code is ${code}. It expires in 10 minutes. Do not share it.`
-  );
+  try {
+    await sendOfferSms(
+      phone,
+      `Your Tattoi verification code is ${code}. It expires in 10 minutes. Do not share it.`
+    );
+  } catch (error) {
+    // the provider's own words are for the log, never for the person waiting for a code
+    console.error(
+      "[OfferDelivery] Verification code not sent:",
+      error instanceof Error ? error.message : "unknown"
+    );
+    const uncertain = error instanceof UncertainSmsError;
+    throw new TRPCError({
+      code: uncertain ? "TIMEOUT" : "BAD_REQUEST",
+      message:
+        uncertain
+          ? "We could not tell if your code was sent. If it does not arrive, ask for another in a minute."
+          : "We could not send a code to that number. Check it, then try again in a minute.",
+    });
+  }
   return { success: true };
 }
 export async function verifySmsCode(userId: string, code: string) {
@@ -197,7 +222,11 @@ export async function verifySmsCode(userId: string, code: string) {
       .where(eq(s.offerSmsChallenges.userId, userId));
     return true;
   });
-  if (!valid) throw new Error("This code is incorrect or expired.");
+  if (!valid)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "This code is incorrect or expired.",
+    });
   return { success: true };
 }
 export async function queueOfferDelivery(
@@ -227,6 +256,29 @@ export async function queueOfferDelivery(
           updatedAt: mysql(),
         })
         .onDuplicateKeyUpdate({ set: { offerId } });
+}
+/**
+ * What an artist reads about a promotion that did not go out, or null when there is nothing to say. The
+ * stored reason can name the provider and its codes, so it only chooses the words and is never sent.
+ */
+export function deliveryNote(row: {
+  status: string;
+  error: string | null;
+}): string | null {
+  if (row.status === "unknown")
+    return "We could not confirm this one arrived, so it was not sent again.";
+  if (row.status === "skipped") {
+    if (row.error?.startsWith("Client has not consented"))
+      return "This client has not turned these on.";
+    if (row.error === "Offer expired.")
+      return "The offer ended before this was sent.";
+    return "The offer or the client’s choices changed before this was sent.";
+  }
+  if (row.status === "failed")
+    return row.error?.startsWith("No active device")
+      ? "None of this client’s devices could be reached."
+      : "This could not be sent.";
+  return null;
 }
 let running = false;
 export async function processOfferDeliveries() {
@@ -312,7 +364,13 @@ export async function processOfferDeliveries() {
           o = await db.query.clientOffers.findFirst({
             where: eq(s.clientOffers.id, d.offerId),
           });
-        if (!p?.[d.channel] || !o || o.clientId !== d.clientId) {
+        // a promo is the artist writing to the client: a block on either side stops it
+        if (
+          !p?.[d.channel] ||
+          !o ||
+          o.clientId !== d.clientId ||
+          (await messagingBlocked(db, o.artistId, d.clientId))
+        ) {
           await db
             .update(s.offerDeliveries)
             .set({
@@ -361,7 +419,7 @@ export async function processOfferDeliveries() {
           const result = await sendPushNotification(d.clientId, {
             title: artist?.name || "Tattoi offer",
             body: rules.name,
-            url: "/bookings",
+            url: "/bookings#vouchers",
             data: { tag: `offer-${d.offerId}` },
             dedupeKey: `offer-delivery-${d.id}`,
           });

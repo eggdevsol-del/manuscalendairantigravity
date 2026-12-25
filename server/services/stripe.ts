@@ -40,7 +40,7 @@ import {
 } from "../../drizzle/schema";
 import { TRPCError } from "@trpc/server";
 import type { Request, Response } from "express";
-import { tellLinkDepositPaid } from "./paymentAlerts";
+import { tellBalancePaid, tellLinkDepositPaid } from "./paymentAlerts";
 import { recordDispute, settleDueDisputes } from "./disputeRecovery";
 
 /**
@@ -845,17 +845,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
-                if (paidMoreThanOwed({ status: "pending" }, booking, baseAmountCents))
-                  await db.insert(notificationOutbox).values({
-                    eventType: "push_message",
-                    payloadJson: JSON.stringify({
-                      targetUserId: booking.artistId,
-                      title: "Check this payment",
-                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} by card for a sitting that did not need it. Refund the extra from Money.`,
-                      url: "/money",
-                      data: { type: "payment_overpaid", appointmentId: bookingId },
-                    }),
-                  });
+                const overpaid = paidMoreThanOwed({ status: "pending" }, booking, baseAmountCents);
                 await closeOtherPaymentWays(
                   db,
                   bookingId,
@@ -915,6 +905,13 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   stripeConnectAccountId: balanceConnectAccountId,
                   tier: (session.metadata.tier as any) || "free",
                   paymentMethod: "electronic transfer",
+                });
+
+                // queued with the payment, so it is sent once and only after this commits
+                await tellBalancePaid(db, {
+                  sitting: booking,
+                  amountCents: baseAmountCents,
+                  overpaid,
                 });
 
                 console.log(
@@ -1180,17 +1177,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
-                if (paidMoreThanOwed(requestBefore, booking, baseAmountCents))
-                  await db.insert(notificationOutbox).values({
-                    eventType: "push_message",
-                    payloadJson: JSON.stringify({
-                      targetUserId: booking.artistId,
-                      title: "Check this payment",
-                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} on a payment link for a sitting that did not need it. Refund the extra from Money.`,
-                      url: "/money",
-                      data: { type: "payment_overpaid", appointmentId: appointmentId },
-                    }),
-                  });
+                const overpaid = paidMoreThanOwed(requestBefore, booking, baseAmountCents);
                 await closeOtherPaymentWays(
                   db,
                   appointmentId,
@@ -1230,15 +1217,11 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   paymentMethod: "card",
                 });
 
-                await db.insert(notificationOutbox).values({
-                  eventType: "push_message",
-                  payloadJson: JSON.stringify({
-                    targetUserId: booking.artistId,
-                    title: "Payment received",
-                    body: `Your client paid $${(baseAmountCents / 100).toFixed(2)}.`,
-                    url: `/chat/${booking.conversationId}`,
-                    data: { type: "payment_received", appointmentId },
-                  }),
+                // queued with the payment, so it is sent once and only after this commits
+                await tellBalancePaid(db, {
+                  sitting: booking,
+                  amountCents: baseAmountCents,
+                  overpaid,
                 });
 
                 console.log(
@@ -1487,17 +1470,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
-                if (paidMoreThanOwed({ status: "pending" }, booking, baseAmountCents))
-                  await db.insert(notificationOutbox).values({
-                    eventType: "push_message",
-                    payloadJson: JSON.stringify({
-                      targetUserId: booking.artistId,
-                      title: "Check this payment",
-                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} by card for a sitting that did not need it. Refund the extra from Money.`,
-                      url: "/money",
-                      data: { type: "payment_overpaid", appointmentId: bookingId },
-                    }),
-                  });
+                const overpaid = paidMoreThanOwed({ status: "pending" }, booking, baseAmountCents);
                 await closeOtherPaymentWays(
                   db,
                   bookingId,
@@ -1547,6 +1520,13 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   stripeConnectAccountId: piMeta.stripeConnectAccountId || null,
                   tier: (piMeta.tier as any) || "free",
                   paymentMethod: "electronic transfer",
+                });
+
+                // queued with the payment, so it is sent once and only after this commits
+                await tellBalancePaid(db, {
+                  sitting: booking,
+                  amountCents: baseAmountCents,
+                  overpaid,
                 });
 
                 console.log(
@@ -1706,17 +1686,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (booking) {
-                if (paidMoreThanOwed(requestBefore, booking, baseAmountCents))
-                  await db.insert(notificationOutbox).values({
-                    eventType: "push_message",
-                    payloadJson: JSON.stringify({
-                      targetUserId: booking.artistId,
-                      title: "Check this payment",
-                      body: `Your client paid $${(baseAmountCents / 100).toFixed(2)} on a payment link for a sitting that did not need it. Refund the extra from Money.`,
-                      url: "/money",
-                      data: { type: "payment_overpaid", appointmentId: appointmentId },
-                    }),
-                  });
+                const overpaid = paidMoreThanOwed(requestBefore, booking, baseAmountCents);
                 await closeOtherPaymentWays(
                   db,
                   appointmentId,
@@ -1752,6 +1722,13 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   stripeConnectAccountId: connectAccountId,
                   tier: (piMeta.tier as any) || "free",
                   paymentMethod: "card",
+                });
+
+                // queued with the payment, so it is sent once and only after this commits
+                await tellBalancePaid(db, {
+                  sitting: booking,
+                  amountCents: baseAmountCents,
+                  overpaid,
                 });
 
                 console.log(
@@ -2191,7 +2168,7 @@ export async function createSupplierCheckoutSession(opts: {
       price_data: {
         currency: currencyLower,
         product_data: {
-          name: "d.o.t.s service fee",
+          name: "Platform fee",
         },
         unit_amount: opts.platformFeeCents,
       },

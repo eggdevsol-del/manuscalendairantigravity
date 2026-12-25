@@ -1,7 +1,6 @@
 /** Artist page to tutorial mapping; public/client/supplier-only pages are deliberately absent. */
 export const PRACTICE_ROUTES: Record<string, string> = {
   "/dashboard": "today",
-  "/today": "today",
   "/calendar": "enquiry",
   "/conversations": "messages",
   "/chat": "enquiry",
@@ -9,6 +8,7 @@ export const PRACTICE_ROUTES: Record<string, string> = {
   "/clients": "clients",
   "/work-hours": "availability",
   "/waitlist": "waitlist",
+  "/offers": "calendar-fill",
   "/money": "money",
   "/payout-history": "money",
   "/bank-payouts": "bank",

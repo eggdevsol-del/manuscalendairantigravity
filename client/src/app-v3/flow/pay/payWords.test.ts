@@ -342,7 +342,7 @@ describe("the server's refusals", () => {
     expect(
       refusalOf({
         message:
-          "This deposit is already recorded or this proposal has been replaced. Refresh your bookings; do not pay again.",
+          "This deposit is already recorded or this quote has been replaced. Refresh your bookings; do not pay again.",
       }).kind
     ).toBe("gone");
     expect(refusalOf(null).text).toMatch(/Nothing was charged/);

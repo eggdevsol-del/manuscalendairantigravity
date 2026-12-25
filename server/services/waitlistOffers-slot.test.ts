@@ -102,7 +102,7 @@ describe("closing a last-minute slot offer", () => {
     expect(rows().map(r => r.status)).toEqual(["cancelled", "waiting"]);
     expect(lines().map(l => l.content)).toEqual([
       "The offer for Thu 10 Sep, 10:00 am has closed.",
-      "The offer for Thu 10 Sep, 10:00 am has closed. You are still on the waitlist.",
+      "The offer for Thu 10 Sep, 10:00 am has closed. You are still on the earlier-time list.",
     ]);
   });
 
@@ -130,7 +130,7 @@ describe("closing a last-minute slot offer", () => {
     expect(rows().map(r => r.status)).toEqual(["cancelled", "waiting"]);
     expect(lines().map(l => l.content)).toEqual([
       SLOT_TAKEN_TEXT,
-      "This time has been taken; you are still on the waitlist",
+      "This time has been taken; you are still on the earlier-time list",
     ]);
     const outbox = (h.m.tables.notification_outbox ?? []).map(r =>
       JSON.parse(r.payloadJson)
@@ -138,7 +138,7 @@ describe("closing a last-minute slot offer", () => {
     expect(outbox[0].body).toBe(
       "Someone else took this last-minute time first."
     );
-    expect(outbox[1].body).toContain("You are still on the waitlist");
+    expect(outbox[1].body).toContain("You are still on the earlier-time list");
   });
 
   it("a quote from a slot offer that will never be booked cancels its entry (decline, withdraw, refund)", async () => {

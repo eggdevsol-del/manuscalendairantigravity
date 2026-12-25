@@ -17,6 +17,21 @@ function sitting(id: number, date: string, artist: string, count = 2, status = "
  return {id, startsAt: date, endsAt: date, status, pendingFormCount: count, conversationId: id + 100, sessionPlanId: id, sessionTotal: 1, balanceDueCents: 0, artist: {name: artist}, timeZone: "Australia/Brisbane"};
 }
 afterEach(cleanup);
+describe("the next sitting in All bookings", () => {
+ it("is never a date that has passed", () => {
+  state.appointments = [sitting(1,"2020-10-12T09:00:00Z","Past Artist")];
+  render(<ClientBookings />);
+  expect(screen.queryByText("Forms needed for your next sitting")).not.toBeInTheDocument();
+  expect(screen.queryByText("Next")).not.toBeInTheDocument();
+ });
+ it("says a date nobody has confirmed is not confirmed yet", () => {
+  state.appointments = [{...sitting(1,"2099-10-12T09:00:00Z","Next Artist",1,"pending"), paymentStatus: "pending_deposit"}];
+  render(<ClientBookings />);
+  expect(screen.getByText("Not confirmed yet")).toBeInTheDocument();
+  expect(screen.queryByText("Next")).not.toBeInTheDocument();
+  expect(screen.getByText("Forms needed for your next sitting").closest("a")).toHaveTextContent("Not confirmed yet");
+ });
+});
 describe("appointment-specific client forms", () => {
  it("ties next forms to the next sitting even when another artist is first in the response", () => {
   state.appointments = [sitting(2,"2099-10-14T09:00:00Z","Other Artist"),sitting(1,"2099-10-12T09:00:00Z","Next Artist")];

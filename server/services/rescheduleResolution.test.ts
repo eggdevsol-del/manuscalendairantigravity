@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   overlap: vi.fn(),
   hours: vi.fn(),
   writes: [] as any[],
+  blocks: [] as any[],
 }));
 vi.mock("./core", () => ({
   withDatabaseTransaction: async (fn: any) => {
@@ -39,9 +40,11 @@ import {
   resolveReschedule,
 } from "./rescheduleApproval";
 import { fakeDatabase } from "./whereTestKit";
+import { alertTag } from "./alertTag";
 beforeEach(() => {
   vi.clearAllMocks();
   m.writes = [];
+  m.blocks = [];
   m.overlap.mockResolvedValue(false);
   m.hours.mockReturnValue({ valid: true });
   const terms = {
@@ -97,6 +100,7 @@ beforeEach(() => {
     select: () => ({
       from: (table: any) => ({
         where: () => ({
+          limit: async () => (table === s.userBlocks ? m.blocks : []),
           for: async () =>
             table === s.rescheduleRequests
               ? [m.request]
@@ -136,6 +140,26 @@ it("client acceptance changes the existing sitting and preserves credited paymen
   expect(JSON.parse(m.push.mock.calls[0][0].payloadJson).targetUserId).toBe(
     "artist"
   );
+});
+it("names the sitting, so updates about two sittings in one chat never replace each other", async () => {
+  await resolveReschedule(1, "client", "accept");
+  Object.assign(m.request, { status: "pending", id: 2, appointmentId: 5 });
+  await resolveReschedule(2, "client", "decline");
+  const alerts = m.push.mock.calls.map(c => JSON.parse(c[0].payloadJson));
+  expect(alerts.map(a => a.data)).toEqual([
+    { appointmentId: 4, conversationId: 9 },
+    { appointmentId: 5, conversationId: 9 },
+  ]);
+  expect(new Set(alerts.map(alertTag)).size).toBe(2);
+});
+it("an answer past a block moves the sitting and writes the line, with no alert", async () => {
+  m.blocks = [{ blockerId: "artist" }];
+  expect(await resolveReschedule(1, "client", "accept")).toEqual({
+    status: "accepted",
+  });
+  expect(m.update).toHaveBeenCalledOnce();
+  expect(m.message).toHaveBeenCalledOnce();
+  expect(m.push).not.toHaveBeenCalled();
 });
 it("rejects acceptance from the artist or unrelated account", async () => {
   await expect(resolveReschedule(1, "artist", "accept")).rejects.toThrow();

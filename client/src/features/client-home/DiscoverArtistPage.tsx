@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { motion } from "framer-motion";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { Button, Card, FlowScreen, StatusLine, TopBar } from "@/app-v3/flow";
 import { ArtistPage } from "@/app-v3/flow/public";
+import { useOverlayFocus } from "./useOverlayFocus";
 
 /**
  * The artist's own page (the one their link opens), laid over Discover. Closing it leaves the feed
@@ -33,29 +34,15 @@ export default function DiscoverArtistPage({
   );
 
   // focus moves to the page, and back to the button that opened it
-  useEffect(() => {
-    const opener = document.activeElement;
-    root.current?.focus({ preventScroll: true });
-    return () => {
-      requestAnimationFrame(() => {
-        const back =
-          opener instanceof HTMLElement &&
-          opener.isConnected &&
-          !opener.closest("[inert]")
-            ? opener
-            : document.querySelector<HTMLElement>(
-                ".artist-focus-pill .artist-focus-pill-book"
-              );
-        back?.focus({ preventScroll: true });
-      });
-    };
-  }, []);
+  useOverlayFocus(root, ".artist-focus-pill .artist-focus-pill-book");
 
-  const artist = profile.data;
+  // An artist who has never picked a link name has no public page to look up, so theirs is drawn from
+  // what signed-in clients may read. It is the same page, without the parts that need a link.
+  const source = slug ? profile : contact;
+  const artist = slug ? profile.data : contact.data;
   const missing =
-    !slug ||
-    (!profile.isLoading &&
-      (!profile.error || profile.error.data?.code === "NOT_FOUND"));
+    !source.isLoading &&
+    (!source.error || source.error.data?.code === "NOT_FOUND");
   return (
     <motion.div
       ref={root}
@@ -99,7 +86,7 @@ export default function DiscoverArtistPage({
               </Button>
             }
           />
-          {slug && profile.isLoading ? (
+          {source.isLoading ? (
             <Card className="pa-state" aria-busy="true">
               <p className="tf-sub" role="status">
                 Loading {artistName}’s page…
@@ -117,7 +104,7 @@ export default function DiscoverArtistPage({
               <StatusLine tone="attention">This page didn’t load</StatusLine>
               <p className="tf-sub">Check your connection, then try again.</p>
               <div>
-                <Button small onClick={() => void profile.refetch()}>
+                <Button small onClick={() => void source.refetch()}>
                   Try again
                 </Button>
               </div>

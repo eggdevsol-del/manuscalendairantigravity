@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
-import { useLocation, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
@@ -122,7 +122,11 @@ function PublicDetails({ settings }: { settings: Settings }) {
           });
         }}
       >
-        <ProfilePhone form={form} />
+        <ProfilePhone
+          form={form}
+          businessEmail={settings.businessEmail?.trim() || ""}
+          taking={!!settings.funnelEnabled}
+        />
         <fieldset disabled={save.isPending}>
           <label>
             Artist display name
@@ -163,6 +167,13 @@ function PublicDetails({ settings }: { settings: Settings }) {
               </label>
             ))}
           </div>
+          {form.showEmail && !settings.businessEmail?.trim() && (
+            <p className="v3-muted" role="note">
+              Add a business email in{" "}
+              <Link href="/settings?section=business">Business details</Link> to
+              show one
+            </p>
+          )}
           <Action type="submit">
             {save.isPending ? "Saving…" : "Save public profile"}
           </Action>
@@ -465,10 +476,16 @@ export function BookingLink() {
 }
 
 /** A phone showing your profile as signed-in clients see it: your name, the contact details you choose
- *  to show, your bio and your latest work. It follows the form as you change it. */
+ *  to show, your bio and your latest work, and the button clients press. The email is the business one:
+ *  the email you sign in with is never shown. It follows the form as you change it. */
 function ProfilePhone({
   form,
+  businessEmail,
+  taking,
 }: {
+  businessEmail: string;
+  /** Taking booking requests now, or paused. */
+  taking: boolean;
   form: {
     displayName: string;
     showEmail: boolean;
@@ -482,7 +499,7 @@ function ProfilePhone({
   const portfolio = trpc.portfolio.list.useQuery();
   const contact = [
     form.showCity && user?.city,
-    form.showEmail && user?.email,
+    form.showEmail && businessEmail,
     form.showPhone && user?.phone,
     form.showWebsite && form.websiteUrl,
   ].filter(Boolean) as string[];
@@ -508,7 +525,9 @@ function ProfilePhone({
             ))}
           </span>
         )}
-        <span className="iosm-phone-btn">Message</span>
+        <span className={`iosm-phone-btn${taking ? "" : " off"}`}>
+          {taking ? "Request a tattoo" : "Bookings are paused"}
+        </span>
       </span>
     </LiveStage>
   );

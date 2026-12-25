@@ -45,6 +45,7 @@ import {
   isUnconfirmed,
   fmtDay,
   fmtWhen,
+  consultIdea,
   gatherBookings,
   headline,
   paidOf,
@@ -65,6 +66,7 @@ import {
   moveStage,
   moveSummary,
   withdrawnWords,
+  offerHoldWords,
   type Booking,
   type ClientPlan,
   type ClientSitting,
@@ -700,19 +702,17 @@ export function MyBooking() {
       {b.imageUrl ? (
         <Photo src={b.imageUrl} alt={b.title} ratio="16 / 9" radius={16} />
       ) : null}
-      {b.request ? (
+      {b.request || b.consult ? (
         <>
           <p className="tf-mb-idea">
-            {b.request.description || "Your tattoo idea"}
+            {b.request?.description ||
+              (b.consult && consultIdea(b.consult)) ||
+              "Your tattoo idea"}
           </p>
           <p className="tf-cap">
             {Artist} will reply with a price and a date in your messages.
           </p>
         </>
-      ) : b.consult ? (
-        <p className="tf-mb-idea">
-          {b.consult.subject || "Your consultation request"}
-        </p>
       ) : (
         <>
           <div className="tf-line tf-line--between tf-line--top">
@@ -1229,7 +1229,8 @@ export function MyBooking() {
 
 /* ---------------------------------------------------------------- asking to move */
 /**
- * Need to move? The client picks a free start (reschedules.freeStarts, on the artist's clock) and asks;
+ * Need to move? The client picks a free start (reschedules.freeStarts) and asks, every time on the
+ * sitting's own clock, so the time it has, the free ones and the one asked for all compare;
  * the artist agrees or declines in the thread, and nothing moves until they agree. While the ask waits
  * it can be withdrawn here. Inside the artist's notice, or for a sitting that is not confirmed, the
  * server's words say why and the way is a message.
@@ -1314,7 +1315,6 @@ function MoveGroup({
     free: freeData,
     now,
   });
-  const zone = freeData?.timeZone;
   // the server's own figure, else what the artist's public settings say
   const hours = freeData?.noticeHours ?? notice;
   const days = stage.kind === "open" ? stage.days : [];
@@ -1456,7 +1456,7 @@ function MoveGroup({
             {ask.isPending
               ? "Asking…"
               : pick
-                ? `Ask for ${fmtWhen(pick, zone)}`
+                ? `Ask for ${fmtWhen(pick, sitting.timeZone)}`
                 : "Choose a time"}
           </Button>
           {message}
@@ -1763,7 +1763,10 @@ function OfferCard({
           Review the deposit
         </Button>
         <p className="tf-cap tf-mb-centre">
-          Others were offered this time too. The first deposit paid books it.
+          {offerHoldWords(
+            accepted,
+            accepted.keptUntil ? fmtWhen(accepted.keptUntil, zone) : null
+          )}
         </p>
       </section>
     );
@@ -1837,7 +1840,10 @@ function OpenOffer({
         <StatusLine tone="waiting">
           {slot ? "A last-minute time" : "An earlier time opened"}
         </StatusLine>
-        {until ? <span className="tf-cap">Open until {until}</span> : null}
+        {/* a time kept for them says so, with the same moment, below */}
+        {until && !entry.keptUntil ? (
+          <span className="tf-cap">Open until {until}</span>
+        ) : null}
       </div>
       <div className="tf-mb-offer-when">{fmtWhen(entry.startsAt, zone)}</div>
       <ZoneNote timeZone={zone} />
@@ -1895,14 +1901,18 @@ function OpenOffer({
         }}
       />
       <p className="tf-cap tf-mb-centre">
-        {from
-          ? `Or book it as well: your ${fmtDay(from.startsAt, from.timeZone)} sitting stays unless you choose to move it.`
-          : held
-            ? `This is a separate booking. Your ${fmtDay(b.next!.startsAt, b.next!.timeZone)} sitting stays as it is unless you change it with ${artist}.`
-            : slot
-              ? "Others were offered this time too. Nothing is held until a deposit is paid; the first one books it."
-              : "Nothing is held until the deposit is paid."}
+        {offerHoldWords(
+          entry,
+          entry.keptUntil ? fmtWhen(entry.keptUntil, zone) : null
+        )}
       </p>
+      {from || held ? (
+        <p className="tf-cap tf-mb-centre">
+          {from
+            ? `Or book it as well: your ${fmtDay(from.startsAt, from.timeZone)} sitting stays unless you choose to move it.`
+            : `This is a separate booking. Your ${fmtDay(b.next!.startsAt, b.next!.timeZone)} sitting stays as it is unless you change it with ${artist}.`}
+        </p>
+      ) : null}
     </section>
   );
 }

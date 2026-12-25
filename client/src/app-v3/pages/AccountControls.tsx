@@ -151,8 +151,8 @@ export function Consultations() {
   }
   return (
     <Screen
-      title="Consultation requests"
-      subtitle="The idea behind the appointment."
+      title="Requests"
+      subtitle="The idea behind each booking."
       back="/settings"
     >
       <Feedback
@@ -174,7 +174,7 @@ export function Consultations() {
       ))}
       <SheetShell
         isOpen={!!record}
-        title={record?.subject || "Consultation"}
+        title={record?.subject || "Request"}
         onClose={() => {
           if (!busy) setSelected(null);
         }}

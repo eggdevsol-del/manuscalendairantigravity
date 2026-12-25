@@ -165,6 +165,27 @@ describe("an offer card in the thread", () => {
     ).toMatch(/A\$300\.00, usually A\$400\.00/);
   });
 
+  it.each([
+    [
+      { sharedOffer: false, keptUntil: "2099-09-09T12:00:00.000Z" },
+      /This time is kept for you until Wed 9 Sept/,
+    ],
+    [
+      { sharedOffer: true, keptUntil: null },
+      /Others were offered this time too\. The first deposit paid books it\./,
+    ],
+    [
+      { sharedOffer: false, keptUntil: null },
+      /^The first deposit paid books it\.$/,
+    ],
+  ])("says how firmly the time is theirs: %j", (over, words) => {
+    m.rows = [row(over)];
+    render(
+      <WaitlistOfferCard metadata={meta()} side="client" onChange={() => {}} />
+    );
+    expect(screen.getByText(words)).toBeTruthy();
+  });
+
   it("says when the offer was taken, moved a booking, or closed", () => {
     m.rows = [row({ status: "accepted" })];
     const { unmount } = render(

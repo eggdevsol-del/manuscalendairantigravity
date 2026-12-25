@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { linkSentWords, reachOf } from "@shared/paymentLinkReach";
 import { trpc } from "@/lib/trpc";
 import { Button } from "../controls";
 import { Icon } from "../icons";
@@ -39,7 +40,7 @@ export function LinkTracker({
 
 /**
  * Send again on a live payment link (dashboard.resendPaymentRequest). The server signs a new link,
- * closes any checkout opened on the old one and sends the client one push; the old link stops
+ * closes any checkout opened on the old one and tells the client once; the old link stops
  * working, which the line under the button says. Held for Undo like every sending action, so
  * nothing reaches the client until the hold ends. Refusals (sent within the hour, five sends, paid
  * meanwhile, balance changed) are shown in the server's words.
@@ -92,7 +93,7 @@ function SendAgainButton({
       setRefusal(null);
     },
     text: `Sending ${first} a fresh link`,
-    doneText: `Fresh link sent to ${first}`,
+    doneText: (_v, result) => linkSentWords(first, reachOf(result), true),
     undoneText: "Nothing was sent",
     onError: (error, v) => {
       tried.current = v;

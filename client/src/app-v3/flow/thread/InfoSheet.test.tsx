@@ -18,6 +18,8 @@ const m = vi.hoisted(() => ({
   asked: [] as any[],
   invalidated: 0,
   practice: null as null | Record<string, unknown>,
+  /** What offers.list answers: whether offers are switched on; null while it has not answered. */
+  offersOn: true as boolean | null,
   /** artistSettings.quoteHoldHours as the artist's settings answer it. */
   holdHours: null as number | null,
 }));
@@ -70,6 +72,17 @@ vi.mock("@/lib/trpc", () => {
         },
         get: {
           useQuery: () => ({ data: { quoteHoldHours: m.holdHours } }),
+        },
+      },
+      offers: {
+        list: {
+          useQuery: (_: unknown, options: { enabled?: boolean } = {}) => ({
+            data:
+              options.enabled === false || m.offersOn === null
+                ? undefined
+                : { enabled: m.offersOn, campaigns: [] },
+            isError: false,
+          }),
         },
       },
       safety: {
@@ -134,6 +147,7 @@ beforeEach(() => {
   m.asked = [];
   m.invalidated = 0;
   m.holdHours = null;
+  m.offersOn = true;
   m.practice = null;
   resetSentReports();
 });
@@ -234,6 +248,12 @@ describe("the info sheet", () => {
     expect(
       screen.getByText(/Blocking does not cancel or hide existing bookings/)
     ).toBeInTheDocument();
+    // the one rule for alerts, booking changes included
+    expect(
+      screen.getByText(
+        /Neither of you gets alerts from the other, even when a booking is made, moved or cancelled\. Those changes still show on the booking/
+      )
+    ).toBeInTheDocument();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Block Kai" }));
     });
@@ -268,6 +288,22 @@ describe("the info sheet", () => {
     expect(screen.getByRole("button", { name: "Create promo" })).toBeDisabled();
     expect(screen.getByText(/Unblock Kai to book them in/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Unblock Kai" })).toBeEnabled();
+  });
+
+  it("offers no promo while offers are switched off, or before that is known", () => {
+    const tools = { onQuote: () => {}, onPromo: () => {} };
+    m.offersOn = false;
+    sheet({ side: "artist", tools });
+    expect(screen.getByRole("button", { name: "Book in" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Create promo" })).toBeNull();
+    cleanup();
+    m.offersOn = null;
+    sheet({ side: "artist", tools });
+    expect(screen.queryByRole("button", { name: "Create promo" })).toBeNull();
+    cleanup();
+    m.offersOn = true;
+    sheet({ side: "artist", tools });
+    expect(screen.getByRole("button", { name: "Create promo" })).toBeEnabled();
   });
 
   it("says what a quote does to its dates by the artist's own hold setting", () => {

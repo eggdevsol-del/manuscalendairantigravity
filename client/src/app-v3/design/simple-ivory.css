@@ -313,55 +313,10 @@
   mask-image: linear-gradient(transparent, #000);
   -webkit-mask-image: linear-gradient(transparent, #000);
 }
-.ivory-sheet {
-  background: var(--v3-paper);
-}
-.ivory-sheet[data-side="bottom"] {
-  border-radius: 28px 28px 0 0;
-  max-height: calc(100dvh - var(--app-safe-top) - 38px);
-}
-.ivory-sheet-handle {
-  width: 34px;
-  height: 4px;
-  margin-top: 9px;
-}
-.ivory-sheet [data-slot="sheet-header"] {
-  padding: 8px 64px 12px 20px;
-}
-.ivory-sheet [data-slot="sheet-header"] > div {
-  padding: 0;
-  align-items: flex-start;
-}
-.ivory-sheet [data-slot="sheet-title"] {
-  font: 400 29px/1.13 var(--ivory-display);
-  letter-spacing: -0.8px;
-}
-.ivory-sheet > .mobile-scroll {
-  padding: 0 20px 16px;
-  scrollbar-width: none;
-}
-.ivory-sheet > .simple-sheet-footer {
-  padding: 12px 20px max(28px, var(--app-safe-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: var(--simple-sheet-action-gap);
-}
-.ivory-sheet > .simple-sheet-footer .v3-action {
-  width: 100%;
-}
 [data-slot="sheet-close"] {
   background: transparent;
   right: 20px;
   top: 18px;
-}
-.ivory-sheet .tour-sheet-help {
-  display: none;
-}
-.ivory-sheet .mobile-scroll > .v3-stack {
-  gap: 16px;
-}
-.ivory-sheet .mobile-scroll .v3-action {
-  min-height: 50px;
 }
 .simple-eyebrow {
   font-size: 11px;
@@ -750,9 +705,6 @@
   .v3-week-strip > button {
     min-width: 44px;
   }
-  .ivory-sheet > .mobile-scroll {
-    padding-inline: 16px;
-  }
   .simple-action-pair > .v3-action {
     padding-inline: 8px;
   }
@@ -922,24 +874,6 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.ivory-sheet [data-slot="sheet-header"]:has(.v3-sheet-header-action) {
-  padding: 8px 20px 14px;
-}
-.ivory-sheet
-  [data-slot="sheet-header"]:has(.v3-sheet-header-action)
-  > div:first-child {
-  padding-right: 44px;
-}
-.ivory-sheet .v3-sheet-header-action {
-  display: flex;
-  justify-content: center !important;
-  align-items: center !important;
-  padding: 8px 0 0 !important;
-}
-.v3-sheet-header-action .v3-action {
-  width: auto;
-  min-width: 180px;
-}
 .v3-conversation-project {
   border: 1px solid var(--v3-line);
   border-radius: var(--v3-radius);
@@ -1069,6 +1003,13 @@ body:has(.v3-calendar-page) .tattoi-notice {
 }
 .v3-payment-history .v3-row > strong {
   flex-shrink: 0;
+}
+/* What a client's card was charged includes the booking fee, named under it. */
+.v3-charged-fee {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+  text-align: right;
 }
 
 /* Shared page identity: wordmark and page title share the final text baseline. */

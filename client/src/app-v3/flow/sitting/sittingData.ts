@@ -58,6 +58,8 @@ export interface SummarySession {
   endsAt: string;
   status: string;
   sessionPlanId?: number | null;
+  /** The plan fee really taken on this sitting's payments; the artist's view only. */
+  planFeeCents?: number;
   sessionIndex?: number | null;
   sessionTotal?: number | null;
   estimateCents: number;

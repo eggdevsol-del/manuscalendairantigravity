@@ -2,6 +2,7 @@ import { trpc } from "@/lib/trpc";
 import {
   bookingDate,
   money,
+  formLabel,
   statusLabel,
 } from "@/features/workspace/bookingPresentation";
 import { ActionLink, Feedback } from "../design/primitives";
@@ -48,7 +49,7 @@ export function SittingSummary({
             .filter(f => f.appointmentId === appointmentId)
             .map(f => (
               <p key={f.id}>
-                {f.title} · {statusLabel(f.status)}
+                {f.title} · {formLabel(f.status)}
               </p>
             ))}
           <ActionLink

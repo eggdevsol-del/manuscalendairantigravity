@@ -12,9 +12,8 @@ import BusinessPage, {
   Shopfront,
 } from "@/app-v3/pages/Business";
 import SuppliesPage from "@/app-v3/pages/Supplies";
-import { Redirect, Route, Switch } from "wouter";
+import { Redirect, Route, Switch, useSearch } from "wouter";
 
-import Dashboard from "@/app-v3/pages/Today";
 import LockHome from "@/app-v3/pages/LockHome";
 import OffersPage from "@/app-v3/pages/Offers";
 import Conversations from "@/app-v3/pages/Inbox";
@@ -51,16 +50,22 @@ export function ArtistRoutes() {
   );
 }
 
+/** The Today page is retired. Old links open Home, or the offers page they asked for. */
+function OldToday() {
+  const promotions = new URLSearchParams(useSearch()).get("promotions") === "1";
+  return <Redirect to={promotions ? "/offers" : "/dashboard"} replace />;
+}
+
 function ArtistSwitch() {
   return (
     <Switch>
       <Route path="/studio" component={Studio} />
       <Route path="/purchases" component={Purchases} />
       <Route path="/">
-        <Redirect to="/dashboard" />
+        <Redirect to="/dashboard" replace />
       </Route>
       <Route path="/dashboard" component={LockHome} />
-      <Route path="/today" component={Dashboard} />
+      <Route path="/today" component={OldToday} />
       <Route path="/offers" component={OffersPage} />
       <Route path="/business" component={BusinessPage} />
       <Route path="/shopfront" component={Shopfront} />

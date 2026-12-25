@@ -14,6 +14,7 @@ import {
   DEFAULT_CONSENT_TEMPLATE,
   DEFAULT_MEDICAL_TEMPLATE,
 } from "../../shared/formTemplates";
+import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { withDatabaseTransaction } from "./core";
 import {
   and,
@@ -747,7 +748,8 @@ export async function getArtistCalendar(
         ...mergedResults,
         ...externalAppts.map(e => ({
           ...normalizeAppointment(e),
-          timeZone: null,
+          // an event from the artist's own calendar is read on the artist's clock
+          timeZone: getBusinessTimezone(settings.timeZone),
           hasOpenBalance: false,
           pendingRequest: null,
           pendingMove: null,

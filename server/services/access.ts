@@ -11,6 +11,15 @@ export const publicUserColumns = {
   role: true,
 } as const;
 
+/** An artist as their client sees them: no city, which the artist may have chosen to hide. */
+export const publicArtistColumns = {
+  id: true,
+  name: true,
+  avatar: true,
+  bio: true,
+  role: true,
+} as const;
+
 export async function requireConversationAccess(
   database: any,
   conversationId: number,

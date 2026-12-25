@@ -8,6 +8,7 @@
  * which open the website's payout page in the phone's browser instead.
  */
 
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
 import { useState } from "react";
 import {
     ConnectComponentsProvider,
@@ -102,7 +103,8 @@ function EmbeddedOnboarding({
         return (
             <div className="text-center p-6">
                 <p className="text-sm text-[var(--color-status-danger-text)]">
-                    Stripe configuration missing. Please contact support.
+                    Payments cannot be set up right now. Email{" "}
+                    <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>.
                 </p>
             </div>
         );

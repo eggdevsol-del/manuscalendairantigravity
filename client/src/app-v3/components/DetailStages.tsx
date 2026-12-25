@@ -1,5 +1,5 @@
 /* Live displays for detail screens, as in the prototype: each detail opens with a stage that shows its
-   subject the way it really is (a voucher, a split payment, an order on its way, a jar of stock) before
+   subject the way it really is (a split payment, an order on its way, a jar of stock) before
    the controls. Every value is passed in from data the screen already loads. */
 import type { CSSProperties, ReactNode } from "react";
 import { LiveStage, StageNumber } from "../design/live";
@@ -121,40 +121,6 @@ export function OrderTrack({
         </li>
       ))}
     </ol>
-  );
-}
-
-/** The voucher a client receives, on the wallpaper. */
-export function Voucher({
-  label,
-  from,
-  value,
-  title,
-  valid,
-  foot,
-}: {
-  label: string;
-  from: ReactNode;
-  value: ReactNode;
-  title: ReactNode;
-  valid: ReactNode;
-  foot?: ReactNode;
-}) {
-  return (
-    <LiveStage className="iosm-voucher-stage" label={label}>
-      <span className="iosm-voucher">
-        <small>{from}</small>
-        <b>{value}</b>
-        <em>{title}</em>
-        <span>{valid}</span>
-        {foot && (
-          <>
-            <i aria-hidden="true" />
-            <s>{foot}</s>
-          </>
-        )}
-      </span>
-    </LiveStage>
   );
 }
 

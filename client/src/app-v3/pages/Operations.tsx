@@ -14,6 +14,7 @@ import {
   Tabs,
 } from "../design/primitives";
 import { bookingDate, money } from "@/features/workspace/bookingPresentation";
+import { deviceZone } from "../flow/home/zoneTime";
 export function Operations() {
   const { user } = useAuth();
   const query = trpc.reconciliation.overview.useQuery(undefined, {
@@ -169,7 +170,8 @@ export function ErrorReports() {
                 title={<> {item.message} </>}
               >
                 <p>
-                  {bookingDate(item.createdAt)} · {item.boundary || "App"} ·{" "}
+                  {bookingDate(item.createdAt, deviceZone())} ·{" "}
+                  {item.boundary || "App"} ·{" "}
                   {item.appVersion || "Unknown version"}
                 </p>
                 <p className="v3-muted">{item.url}</p>

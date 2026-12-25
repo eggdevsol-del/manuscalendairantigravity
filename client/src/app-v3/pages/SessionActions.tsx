@@ -11,6 +11,7 @@ import {
   useOutsideHours,
 } from "../components/OutsideHoursConfirm";
 import { outsideHoursKey } from "@shared/businessHours";
+import { linkSentWords, reachOf } from "@shared/paymentLinkReach";
 import {
   availableSessionActions,
   type SessionActionMode,
@@ -23,6 +24,7 @@ interface Session {
   timeZone: string;
   status: string;
   remainingCents: number;
+  clientName?: string | null;
   sessionPlanId?: number | null;
   pendingRequest?: {
     id: number;
@@ -154,6 +156,10 @@ export function SessionActions({
               tone: "attention",
               ms: 8000,
             });
+          else if (reachOf(result)) {
+            const first = s.clientName?.trim().split(/\s+/)[0] || "your client";
+            toast(`Sitting finished. ${linkSentWords(first, reachOf(result))}`);
+          }
         } else
           await update.mutateAsync({
             id: s.id,

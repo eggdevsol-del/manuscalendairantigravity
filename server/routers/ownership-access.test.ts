@@ -13,7 +13,17 @@ const m = vi.hoisted(() => ({
     update: () => ({
       set: () => ({ where: async () => [{ affectedRows: 0 }] }),
     }),
-  },
+    // deleteProposal reads the quote again under its lock
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          for: async () => [await m.getMessageById()],
+          limit: async () => [],
+        }),
+      }),
+    }),
+    insert: () => ({ values: async () => [{ insertId: 1 }] }),
+  } as any,
   getMessageById: vi.fn(),
   getAppointment: vi.fn(),
   updateAppointment: vi.fn(),

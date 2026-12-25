@@ -85,11 +85,20 @@ export function resetRefundGuard(): void {
   refundsSent.clear();
 }
 
-/** What the artist keeps of money already paid, after the artist fee of their plan, as payouts work it out. */
-export function keptCents(paidCents: number, tier: PaymentTier): number {
-  return paidCents > 0
+/**
+ * What the artist keeps of money already paid: all of it, less the plan fee the payment records say was
+ * taken. Cash, bank and imported money had none. Without that figure (an older server's answer), the fee
+ * of their plan on the whole amount.
+ */
+export function keptCents(
+  paidCents: number,
+  planFeeCents: number | undefined,
+  tier: PaymentTier
+): number {
+  if (paidCents <= 0) return 0;
+  return planFeeCents === undefined
     ? calculateTransactionFees(paidCents, tier).artistPayoutCents
-    : 0;
+    : Math.min(paidCents, Math.max(0, paidCents - planFeeCents));
 }
 
 /**
@@ -169,14 +178,22 @@ export function MoreSheet({
 }
 
 type Done =
-  | { kind: "cancel"; count: number; keptCents: number; freed: boolean }
-  | { kind: "noshow"; keptCents: number; told: boolean }
+  | {
+      kind: "cancel";
+      count: number;
+      keptCents: number;
+      afterFees: string;
+      freed: boolean;
+    }
+  | { kind: "noshow"; keptCents: number; afterFees: string; told: boolean }
   | {
       kind: "refund";
       success: boolean;
       status: string | null;
       amountCents: number;
       currency: string;
+      /** The client was sent a message about it. */
+      told: boolean;
     }
   | {
       kind: "cancelrefund";
@@ -245,7 +262,12 @@ function MoreBody({
   const ledger = depositPayment(v, data.summary);
   const later = laterSittings(v, data.summary, now);
   const paid = s.paidCents;
-  const kept = keptCents(paid, data.tier);
+  const kept = keptCents(
+    paid,
+    data.summary?.sessions?.find(x => x.id === v.id)?.planFeeCents,
+    data.tier
+  );
+  const afterFees = kept < paid ? " after fees" : "";
   const live = s.status === "confirmed" || s.status === "pending";
 
   const offered: MoreMode[] = [
@@ -349,11 +371,12 @@ function MoreBody({
     onDone: (r, x) => {
       setDone(
         x.kind === "noshow"
-          ? { kind: "noshow", keptCents: kept, told: !!x.tell }
+          ? { kind: "noshow", keptCents: kept, afterFees, told: !!x.tell }
           : {
               kind: "cancel",
               count: typeof r === "number" && r > 0 ? r : x.ids.length,
               keptCents: kept,
+              afterFees,
               freed: s.end > Date.now(),
             }
       );
@@ -383,6 +406,7 @@ function MoreBody({
         status: r.status ?? null,
         amountCents: r.amountCents,
         currency: r.currency,
+        told: r.told === true,
       });
       // the payment history and the booking change when Stripe's confirmation arrives
       [0, 600, 1500].forEach(delay =>
@@ -524,7 +548,7 @@ function MoreBody({
         ? `Cancel, keep the ${formatAudShort(paid)} deposit`
         : `Cancel ${what}`,
       sub: paid
-        ? `You keep ${formatAud(kept)} after fees.${ledger ? (bundled == null ? " To give it back, choose Cancel and refund." : " To give it back, choose Refund as well.") : ""}`
+        ? `You keep ${formatAud(kept)}${afterFees}.${ledger ? (bundled == null ? " To give it back, choose Cancel and refund." : " To give it back, choose Refund as well.") : ""}`
         : "Nothing has been paid, so there is nothing to refund.",
     });
   if (canCancel && ledger)
@@ -611,7 +635,7 @@ function MoreBody({
         : mode === "cancelrefund" && finishing
           ? `Nothing more is sent to Stripe.${v.conversationId ? ` ${first} sees a message in your thread.` : ""}`
           : mode === "refund" || mode === "cancelrefund"
-            ? `Sent once to Stripe. A refund cannot be taken back.${mode === "cancelrefund" && v.conversationId ? ` ${first} sees a message in your thread.` : ""}`
+            ? `Sent once to Stripe. A refund cannot be taken back.${v.conversationId ? ` ${first} sees a message in your thread.` : ""}`
             : undefined;
 
   return (
@@ -882,14 +906,14 @@ function Result({
   let sub: string | null = null;
   if (done.kind === "noshow") {
     title = "Marked as a no-show.";
-    sub = `${done.keptCents ? `You keep ${formatAud(done.keptCents)} after fees. ` : ""}The rest of the time is free to book. ${done.told ? `${first} sees a message in your thread.` : `Nothing was sent to ${first}.`}`;
+    sub = `${done.keptCents ? `You keep ${formatAud(done.keptCents)}${done.afterFees}. ` : ""}The rest of the time is free to book. ${done.told ? `${first} sees a message in your thread.` : `Nothing was sent to ${first}.`}`;
   } else if (done.kind === "cancel") {
     title =
       done.count > 1
         ? `${done.count} sittings cancelled.`
         : "Sitting cancelled.";
     sub =
-      `${done.count > 1 ? "Deposits paid on them stay with you. " : done.keptCents ? `You keep ${formatAud(done.keptCents)} of the deposit after fees. ` : ""}${v.conversationId ? `${first} sees a message in your thread.` : ""}`.trim();
+      `${done.count > 1 ? "Deposits paid on them stay with you. " : done.keptCents ? `You keep ${formatAud(done.keptCents)} of the deposit${done.afterFees}. ` : ""}${v.conversationId ? `${first} sees a message in your thread.` : ""}`.trim();
   } else if (done.kind === "cancelrefund") {
     const money = amountWords(done.amountCents, done.currency);
     title = `Sitting cancelled${done.status === "succeeded" ? " and" : "."} ${refundWords(done.status, money)}.`;
@@ -899,6 +923,9 @@ function Result({
       ? `Stripe accepted the refund of ${amountWords(done.amountCents, done.currency)}.`
       : `${refundWords(done.status, amountWords(done.amountCents, done.currency))}.`;
     sub =
+      (done.told && v.conversationId
+        ? `${first} sees a message in your thread. `
+        : "") +
       "Payments and this booking change when Stripe confirms it. The client’s bank decides when the money arrives." +
       (canCancel ? " The sitting is still booked." : "");
   }

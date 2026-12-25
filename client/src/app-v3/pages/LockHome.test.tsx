@@ -14,7 +14,7 @@ const m = vi.hoisted(() => ({
 vi.mock("../flow/quote", () => ({ openQuote: m.openQuote }));
 vi.mock("../flow/sitting", () => ({ openSitting: m.openSitting }));
 vi.mock("@/_core/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { id: "me", name: "Jess Hartley" } }),
+  useAuth: () => ({ user: { id: "me", name: "Jess Hartley", role: "artist" } }),
 }));
 vi.mock("@/lib/trpc", () => {
   const answer = (key: string) => {
@@ -45,6 +45,7 @@ vi.mock("@/lib/trpc", () => {
       appointments: { getArtistCalendar: q("calendar"), update: mutation() },
       artistSettings: { get: q("settings") },
       funnel: { getLeads: q("leads") },
+      consultations: { list: q("consultations") },
       conversations: { list: q("conversations"), getClients: q("clients") },
       payouts: { nextPayout: q("payout"), earningsBreakdown: q("earnings") },
       suppliers: { getSuppliers: q("suppliers") },
@@ -227,12 +228,13 @@ const full = (): Record<string, Answer> => ({
 });
 
 function mount() {
-  const location = memoryLocation({ path: "/dashboard" });
-  return render(
+  const location = memoryLocation({ path: "/dashboard", record: true });
+  const view = render(
     <Router hook={location.hook} searchHook={location.searchHook}>
       <LockHome />
     </Router>
   );
+  return { ...view, location };
 }
 const group = (title: string) =>
   Array.from(document.querySelectorAll(".tf-home-group-title"))
@@ -317,6 +319,54 @@ describe("artist Home", () => {
     );
     expect(m.openQuote).toHaveBeenCalledWith({ leadId: 21 });
     expect(screen.queryByText(/lapsed/i)).toBeNull();
+  });
+
+  it("shows a signed-in client's request too, once each, and opens their conversation", () => {
+    const signedIn = {
+      id: 21,
+      leadId: null,
+      conversationId: 77,
+      clientId: "mia",
+      client: { id: "mia", name: "Mia Lind" },
+      subject: "Booking request from Mia Lind",
+      // as consultations.create writes it
+      description:
+        "Style: Fine line\nPlacement: Forearm\nSize: Small\nTimeframe: This month\n\nDescription:\nA wren on a branch",
+      status: "pending",
+      // looked at in the chat, not answered: it still waits
+      viewed: 1,
+      createdAt: iso(7, 40),
+    };
+    m.answers.consultations = {
+      data: [
+        signedIn,
+        // the public form's request again, as its consultation
+        { ...signedIn, id: 90, leadId: 21, conversationId: 78, client: null },
+      ],
+    };
+    const { location } = mount();
+    const requests = screen.getByRole("region", { name: "Requests" });
+    expect(within(requests).getByText("2 new")).toBeTruthy();
+    expect(within(requests).getByText(/A wren on a branch/)).toBeTruthy();
+    m.openQuote.mockClear();
+    fireEvent.click(
+      within(requests).getByRole("button", {
+        name: "Request from Mia Lind, small, this month, 1 h ago. Open it",
+      })
+    );
+    expect(m.openQuote).not.toHaveBeenCalled();
+    expect(location.history.at(-1)).toBe("/chat/77?consultationId=21");
+  });
+
+  it("says some requests did not load when only one of the lists did", () => {
+    m.answers.consultations = { error: new Error("offline") };
+    mount();
+    const requests = screen.getByRole("region", { name: "Requests" });
+    expect(within(requests).getByText("1 new")).toBeTruthy();
+    fireEvent.click(
+      within(requests).getByRole("button", { name: "Try again" })
+    );
+    expect(m.refetch.consultations).toHaveBeenCalled();
   });
 
   it("asks for the calendar as far back as Money does, so a finished sitting that still owes is seen", () => {

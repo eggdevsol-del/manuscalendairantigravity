@@ -19,7 +19,7 @@ describe("depositExample", () => {
     const free = depositExample(25, "free");
     expect(free.clientPaysCents).toBe(20680);
     expect(free.artistFeeCents).toBe(400);
-    expect(free.artistFeeLabel).toBe("Tattoi fee on your plan, 2%");
+    expect(free.artistFeeLabel).toBe("Artist fee on your plan, 2%");
     expect(free.artistKeepsCents).toBe(19600);
   });
 

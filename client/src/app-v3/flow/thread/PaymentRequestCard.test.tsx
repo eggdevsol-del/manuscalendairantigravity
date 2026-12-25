@@ -325,3 +325,14 @@ describe("Balance request card, the artist's side", () => {
     ).toBeNull();
   });
 });
+
+it.each([
+  ["cancelled", "Nothing to pay. This sitting is cancelled."],
+  ["no-show", "Nothing to pay. This sitting was marked as a no-show."],
+])("offers no payment on a %s sitting", (status, words) => {
+  m.sessions = [sitting({ status })];
+  show("client");
+  expect(screen.getByText(words)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Review and pay/ })).toBeNull();
+  expect(m.infoCalls).toBe(0);
+});

@@ -130,6 +130,11 @@ export const bookingRouter = router({
 
         if (resolvedArtistId !== ctx.user.id)
           throw new TRPCError({ code: "FORBIDDEN" });
+        const artistSettings = await db.getArtistSettings(resolvedArtistId);
+        // hours and offer months are read on the artist's saved clock, whatever zone was sent
+        const timeZone = getBusinessTimezone(
+          artistSettings?.timeZone || undefined
+        );
         let rules: z.infer<typeof offerRulesSchema> | undefined;
         if (input.offerId) {
           requireOffersEnabled();
@@ -173,14 +178,13 @@ export const bookingRouter = router({
             new Date(
               +fromZonedTime(
                 next.toISOString().slice(0, 10) + "T00:00:00",
-                input.timeZone
+                timeZone
               ) - 1
             )
           );
         }
         for (const limit of limits)
           if (!completedBy || limit < completedBy) completedBy = limit;
-        const artistSettings = await db.getArtistSettings(resolvedArtistId);
 
         if (!artistSettings) {
           throw new TRPCError({
@@ -233,7 +237,7 @@ export const bookingRouter = router({
           sittingMonths: rules?.sittingMonths,
           workSchedule,
           existingAppointments,
-          timeZone: input.timeZone,
+          timeZone,
         });
 
         const totalCost = input.price * input.sittings;
@@ -415,8 +419,7 @@ export const bookingRouter = router({
           start: appt.startTime,
           end: appt.endTime,
         })),
-        input.confirmedOutsideHours,
-        input.timeZone
+        input.confirmedOutsideHours
       );
 
       // Check for collisions
@@ -524,7 +527,7 @@ export const bookingRouter = router({
       await db.createMessage({
         conversationId: input.conversationId,
         senderId: conversation.artistId,
-        content: "Project Proposal", // Fallback text
+        content: "Quote", // Fallback text
         messageType: "appointment_request",
         metadata: proposalMetadata,
         readBy: null,

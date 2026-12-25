@@ -25,6 +25,25 @@ import {
 } from "./bookingAvailability";
 import { PRACTICE_CHAPTERS } from "./practice";
 import { calculateTransactionFees, resolvePaymentTier } from "./fees";
+import { RESCHEDULE_HOLD_HOURS } from "./reschedule";
+import { bookingProjectKey } from "./clientBookingGroups";
+import {
+  ARRIVED_STATES,
+  LINK_LIFE_MS,
+  finishSitting,
+  isBooked,
+  keepSittings,
+  openRequest,
+  paymentRequests,
+  planMoney,
+  practiceSessions,
+  setQuoteMoney,
+  setQuoteStatus,
+  setRequests,
+  setSittingPrice,
+  settleBooking,
+} from "./practiceSittings";
+export { practiceSessions } from "./practiceSittings";
 import { OutsideHoursError, unconfirmedOutsideHours } from "./businessHours";
 import { healingDay, STANDARD_PLAN_DAYS } from "./healingDay";
 import { isWallpaperId } from "./wallpapers";
@@ -54,10 +73,13 @@ import {
   createClient,
   formatWhen,
   freeStarts,
+  closeProposal,
   getMove,
-  isBooked,
   listMoves,
+  liveMoves,
   markNoShow,
+  moveSitting,
+  paymentCard,
   planSignature,
   planStatus,
   practiceBusy,
@@ -65,6 +87,8 @@ import {
   remindQuote,
   removeClient,
   resolveMove,
+  revisedPrice,
+  sendLink,
   setClientTag,
   tagsOf,
   threadLine,
@@ -72,8 +96,10 @@ import {
 } from "./practiceTwins";
 import {
   refundLedgerRow,
+  payoutCents,
   practiceLedger,
   practiceUsualOrder,
+  renameProject,
   savePracticeUsualOrder,
 } from "./practiceBusinessControls";
 export { PracticeRefusal } from "./practiceTwins";
@@ -83,8 +109,6 @@ const confirmedKeys = (raw: any): string[] =>
   Array.isArray(raw?.confirmedOutsideHours)
     ? raw.confirmedOutsideHours.filter((k: unknown) => typeof k === "string")
     : [];
-const splitCents = (total: number, count: number, index: number) =>
-  Math.floor(total / count) + (index < total % count ? 1 : 0);
 export const CONTROL_QUERIES = [
   ...BUSINESS_QUERIES,
   "artistSettings.getStripeConnectStatus",
@@ -172,146 +196,11 @@ export const CONTROL_MUTATIONS = [
   // batch 10: the artist's usual supply order
   "supplierOrders.setUsualOrder",
 ] as const;
-/** Booking states with the client in the chair: the server reads these as confirmed and arrived. */
-const ARRIVED_STATES = ["arrived", "in progress", "in_progress"];
-/**
- * What the server keeps for an arrival and a finish (appointments.clientArrived and actualStartTime;
- * a finish sets status completed and actualEndTime). Arrival stays recorded after the balance request
- * and the finish, as it does on the server; Undo clears clientArrived but, like the server, leaves the
- * start time. Practice tracks one sitting at a time: the one marked, else the first.
- */
-function arrivalOf(s: PracticeState, id: number, startsAt: string) {
-  const box = s.sandbox ?? {};
-  const status = s.booking.status;
-  const arrival = box.arrival as
-    | { id: number; at: string; undone?: boolean }
-    | undefined;
-  const finished = box.finished as { id: number; at: string } | undefined;
-  const inChair = ARRIVED_STATES.includes(status);
-  const recorded = !!arrival && !arrival.undone;
-  const arrived = inChair
-    ? (recorded ? arrival!.id : 1) === id
-    : recorded && arrival!.id === id && status !== "cancelled";
-  const done =
-    !!finished &&
-    finished.id === id &&
-    ["awaiting final payment", "completed"].includes(status);
-  return {
-    arrived,
-    done,
-    clientArrived: arrived ? 1 : 0,
-    actualStartTime:
-      arrival?.id === id ? arrival.at : arrived ? startsAt : null,
-    actualEndTime: done ? finished!.at : null,
-  };
-}
 /** Arrival and finish times: the server's calendar rows carry them, its project summary does not. */
 const withoutArrival = (sessions: ReturnType<typeof practiceSessions>) =>
   sessions.map(
     ({ clientArrived, actualStartTime, actualEndTime, ...row }) => row
   );
-export function practiceSessions(s: PracticeState) {
-  const count = s.booking.dates.length;
-  const items = s.sandbox?.plans?.[0]?.items ?? [];
-  const preservePrices =
-    items.length === count &&
-    items.reduce((sum: number, item: any) => sum + item.estimateCents, 0) ===
-      s.booking.price;
-  const preserveDeposits =
-    items.length === count &&
-    items.reduce((sum: number, item: any) => sum + item.depositCents, 0) ===
-      s.booking.deposit;
-  // what was recorded or refunded on one sitting stays on that sitting; the rest is shared out
-  const own = (s.sandbox?.sittingMoney ?? {}) as Record<string, number>;
-  const shared =
-    s.booking.paid -
-    Object.values(own).reduce((sum, cents) => sum + (Number(cents) || 0), 0);
-  const paidOf = (i: number) =>
-    Math.max(0, splitCents(shared, count, i) + (Number(own[i + 1]) || 0));
-  return s.booking.dates.map((date, i) => {
-    // a sitting whose times appointments.update changed (Add an hour) keeps them
-    const changed = s.sandbox?.sittingTimes?.[i + 1];
-    // a sitting cancelled or marked a no-show on its own
-    const override = s.sandbox?.sittingStatus?.[i + 1] as string | undefined;
-    const startsAt =
-      changed?.startsAt ??
-      s.sandbox?.plans?.[0]?.items?.[i]?.startsAt ??
-      `${date}T09:00:00+10:00`;
-    const endsAt =
-      changed?.endsAt ??
-      s.sandbox?.plans?.[0]?.items?.[i]?.endsAt ??
-      `${date}T17:00:00+10:00`;
-    const arrival = arrivalOf(s, i + 1, startsAt);
-    return {
-      id: i + 1,
-      artistId: PRACTICE_ARTIST,
-      clientId: PRACTICE_CLIENT,
-      conversationId: 1,
-      sessionPlanId: s.sandbox?.plans?.[0]?.id ?? 1,
-      sessionIndex: i + 1,
-      sessionTotal: count,
-      projectName: s.sandbox?.projectName ?? "Botanical forearm",
-      title: s.sandbox?.projectName ?? "Full-day tattoo",
-      startsAt,
-      endsAt,
-      startTime: startsAt,
-      endTime: endsAt,
-      timeZone: s.sandbox?.timeZone ?? "Australia/Brisbane",
-      status: override
-        ? override
-        : arrival.done
-        ? "completed"
-        : [
-              ...ARRIVED_STATES,
-              "awaiting final payment",
-              "change awaiting client approval",
-            ].includes(s.booking.status)
-          ? "confirmed"
-          : s.booking.status === "completed"
-            ? "completed"
-            : s.booking.status === "cancelled" ||
-                s.booking.status === "declined"
-              ? "cancelled"
-              : "confirmed",
-      estimateCents: preservePrices
-        ? items[i].estimateCents
-        : splitCents(s.booking.price, count, i),
-      expectedCents: preservePrices
-        ? items[i].estimateCents
-        : splitCents(s.booking.price, count, i),
-      paidCents: paidOf(i),
-      remainingCents:
-        (preservePrices
-          ? items[i].estimateCents
-          : splitCents(s.booking.price, count, i)) - paidOf(i),
-      depositCents: preserveDeposits
-        ? items[i].depositCents
-        : splitCents(s.booking.deposit, count, i),
-      durationMinutes: changed
-        ? Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60000)
-        : (s.sandbox?.plans?.[0]?.items?.[i]?.durationMinutes ?? 480),
-      formsStatus: s.booking.forms,
-      // the link is on the sitting it was sent for
-      pendingRequest:
-        s.booking.status === "awaiting final payment" &&
-        (s.sandbox?.request?.appointmentId ?? 1) === i + 1
-          ? {
-              id: 1,
-              amountCents: s.booking.price - s.booking.paid,
-              expiresAt: null,
-              // the artist's tracking, as projects.summary gives it: when it went and how often
-              createdAt: s.sandbox?.request?.firstSentAt ?? null,
-              lastSentAt: s.sandbox?.request?.sentAt ?? null,
-              sendCount: s.sandbox?.request?.sendCount ?? 1,
-              seenAt: null,
-            }
-          : null,
-      clientArrived: arrival.clientArrived,
-      actualStartTime: arrival.actualStartTime,
-      actualEndTime: arrival.actualEndTime,
-    };
-  });
-}
 const conversation = (s: PracticeState) => ({
   id: 1,
   artistId: PRACTICE_ARTIST,
@@ -651,6 +540,39 @@ const contextOf = (s: PracticeState) => {
     settings: { ...defaultSettings, ...box.settings },
   };
 };
+/** The practice artist's saved zone, or the default when none is saved, as the server reads it. */
+const artistZoneOf = (s: PracticeState) =>
+  getBusinessTimezone(contextOf(s).settings.timeZone);
+/**
+ * What the client is asked to agree to when the artist moves a sitting outside its offer's dates, as
+ * server/services/rescheduleApproval.ts writes it: whole start and end times, the sitting's own clock,
+ * and that sitting's own money.
+ */
+function proposalTerms(
+  sitting: ReturnType<typeof practiceSessions>[number],
+  start: number,
+  estimateCents: number,
+  offer?: any
+) {
+  const oldStart = Date.parse(sitting.startsAt);
+  const oldEnd = Date.parse(sitting.endsAt);
+  return {
+    oldEstimateCents: sitting.estimateCents,
+    estimateCents,
+    paidCents: sitting.paidCents,
+    remainingCents: Math.max(0, estimateCents - sitting.paidCents),
+    removedDiscountCents: Math.max(0, estimateCents - sitting.estimateCents),
+    oldStart: new Date(oldStart).toISOString(),
+    oldEnd: new Date(oldEnd).toISOString(),
+    newStart: new Date(start).toISOString(),
+    newEnd: new Date(start + oldEnd - oldStart).toISOString(),
+    timeZone: sitting.timeZone,
+    sessionIndex: sitting.sessionIndex,
+    offerName: offer?.rules?.name ?? null,
+    itemId: null,
+    kind: offer?.rules?.kind ?? "reschedule",
+  };
+}
 /** An instant as ISO, or null when it is missing or not a time (the server's isoOrNull). */
 const isoOrNull = (value: unknown) => {
   if (value == null || value === "") return null;
@@ -664,14 +586,10 @@ const isoOrNull = (value: unknown) => {
  */
 const planView = (s: PracticeState, plan: any) => {
   const status = planStatus(s, plan);
-  const depositTotalCents =
-    plan === s.sandbox?.plans?.[0] ? s.booking.deposit : plan.depositTotalCents;
+  const { price, deposit: depositTotalCents } = planMoney(s, plan);
   return {
     ...plan,
-    totalEstimateCents:
-      plan === s.sandbox?.plans?.[0]
-        ? s.booking.price
-        : plan.totalEstimateCents,
+    totalEstimateCents: price,
     depositTotalCents,
     // as sessionPlans.create stores it: the client's booking fee on the deposit, on the artist's plan
     platformFeeCents:
@@ -731,7 +649,7 @@ function offerSummaryOf(s: PracticeState, plan: any) {
  * first sitting.
  */
 function unsignedFormsOf(s: PracticeState, plan: any) {
-  if (plan !== s.sandbox?.plans?.[0] || !isBooked(s))
+  if (plan !== s.sandbox?.plans?.[0] || planStatus(s, plan) !== "accepted")
     return { unsignedFormCount: 0, unsignedFormAppointmentId: null };
   const now = Date.now();
   const waiting =
@@ -739,6 +657,7 @@ function unsignedFormsOf(s: PracticeState, plan: any) {
       ? practiceSessions(s).filter(
           a =>
             a.id === 1 &&
+            a.sessionPlanId === plan.id &&
             ["pending", "confirmed"].includes(a.status) &&
             Date.parse(a.startsAt) > now
         )
@@ -767,6 +686,55 @@ const planDetail = (s: PracticeState, plan: any) => ({
   replacedBy: replacedByOf(s, plan),
   ...unsignedFormsOf(s, plan),
 });
+/** The plan fee on a sitting's payments, a shared deposit's fee split by each sitting's own deposit. */
+function planFeeOf(s: PracticeState, id: number) {
+  const rows = practiceSessions(s);
+  const weigh = (ids: number[]) =>
+    rows
+      .filter(a => ids.includes(a.id))
+      .reduce((sum, a) => sum + a.depositCents, 0);
+  const cents = practiceLedger(s, contextOf(s))
+    .filter(e => (e.bookingIds ?? []).includes(id))
+    .reduce((sum, e) => {
+      const all = weigh(e.bookingIds);
+      const share =
+        e.bookingIds.length === 1
+          ? 1
+          : all > 0
+            ? weigh([id]) / all
+            : 1 / e.bookingIds.length;
+      return sum + (e.artistFeeCents ?? 0) * share;
+    }, 0);
+  return Math.max(0, Math.round(cents));
+}
+/** projects.summary's payment history: the practice ledger's own rows, oldest first. */
+const paymentHistory = (s: PracticeState) => {
+  const keys = new Map(
+    practiceSessions(s).map(a => [a.id, bookingProjectKey(a)])
+  );
+  return practiceLedger(s, contextOf(s))
+    .filter(e => ["deposit", "balance", "refund"].includes(e.type))
+    .sort(
+      (a, b) =>
+        Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id - b.id
+    )
+    .map(e => ({
+      id: e.id as number,
+      bookingId: (e.bookingId ?? null) as number | null,
+      type: e.type as string,
+      amountCents: e.amountCents as number,
+      platformFeeCents: e.platformFeeCents as number,
+      method: (e.paymentMethod ?? null) as string | null,
+      createdAt: e.createdAt as string,
+      sittingIds: (e.bookingIds ?? []) as number[],
+      // the projects it paid for, so each project lists its own payments
+      projectKeys: [
+        ...new Set(
+          ((e.bookingIds ?? []) as number[]).flatMap(id => keys.get(id) ?? [])
+        ),
+      ],
+    }));
+};
 const DAY_MS = 86400000;
 /**
  * aftercare.checkIns on a practice sitting: the fixture check-ins once it is finished, only for the
@@ -841,12 +809,17 @@ export function queryPracticeControl(
     case "artistSettings.getStripeOnboardingConfig":
       return { publishableKey: null };
     case "artistSettings.getPayoutSchedule":
+      // as the server: no schedule and no balance until a bank account is connected
+      if (!box.bankConnected) return null;
       return {
         interval: "daily",
         weeklyAnchor: "monday",
         monthlyAnchor: 1,
         delayDays: 2,
-        availableBalance: s.booking.paid,
+        availableBalance: Math.max(
+          0,
+          payoutCents(practiceLedger(s, contextOf(s)))
+        ),
         pendingBalance: 0,
         currency: "aud",
         bankLast4: "0000",
@@ -856,7 +829,13 @@ export function queryPracticeControl(
     case "auth.me":
       return { ...artist, ...box.artist };
     case "artistSettings.get":
-      return { ...defaultSettings, ...box.settings };
+      return {
+        ...defaultSettings,
+        // as the server saves them once Stripe has checked the bank account
+        stripeConnectAccountId: box.bankConnected ? "practice" : null,
+        stripeConnectOnboardingComplete: box.bankVerified ? 1 : 0,
+        ...box.settings,
+      };
     case "artistSettings.getPublicByArtistId": {
       // the practice artist is the only one here, and reads their own page: the full booking shape,
       // with their own wallpaper whether or not it is shared (getPublicByArtistId for self)
@@ -926,6 +905,8 @@ export function queryPracticeControl(
       const list = audience(s, input);
       return {
         count: list.length,
+        // who it is, as the server lists them: the picker reads this
+        clientIds: list.map((p: any) => p.id as string),
         pushCount: list.length,
         smsCount: list.length,
         pushAvailable: true,
@@ -942,41 +923,22 @@ export function queryPracticeControl(
         artist,
         client: { ...PRACTICE_CLIENTS[0], name: s.client.name },
         location: "Taylor Studio",
-        sessions: [
-          "proposal sent",
-          "declined",
-          "draft",
-          "withdrawn",
-        ].includes(s.booking.status)
-          ? []
-          : withoutArrival(practiceSessions(s)),
+        // the clock every time in this conversation is said on, for whoever is reading
+        artistTimeZone: artistZoneOf(s),
+        sessions: isBooked(s)
+          ? withoutArrival(practiceSessions(s)).map(a => ({
+              ...a,
+              // the plan fee taken on what was paid for this sitting: what they keep is the rest
+              planFeeCents: planFeeOf(s, a.id),
+            }))
+          : [],
         plans: box.plans ?? [],
-        payments: s.booking.paid
-          ? [
-              {
-                id: 1,
-                appointmentId: 1,
-                amountCents: s.booking.paid,
-                type: "deposit",
-                method: "simulated",
-                createdAt: new Date().toISOString(),
-              },
-            ]
-          : [],
-        // the payment history as the server sends it: the card deposit and the sitting it pays for,
-        // so Refund and Cancel and refund work on it (ledger row 1, practice payouts)
-        history: s.booking.paid
-          ? [
-              {
-                id: 1,
-                type: "deposit",
-                amountCents: s.booking.paid,
-                method: "card",
-                createdAt: new Date().toISOString(),
-                sittingIds: [1],
-              },
-            ]
-          : [],
+        payments: paymentHistory(s).map(row => ({
+          ...row,
+          appointmentId: row.bookingId,
+        })),
+        // one row for each payment and refund, oldest first, with the sittings it was for
+        history: paymentHistory(s),
         forms:
           s.booking.forms === "signed"
             ? [
@@ -1074,28 +1036,46 @@ export function queryPracticeControl(
       }
       // the artist's own proposal, as the server sends it: the client answers, so the artist sees it
       // waiting, and may withdraw it while it waits.
-      const zone = box.settings?.timeZone ?? "Australia/Brisbane";
-      const estimate = s.booking.proposedPrice ?? s.booking.price;
+      const proposal = box.proposal;
+      const waiting = liveMoves(s, contextOf(s)).some(m => m.id === 1);
+      const sitting =
+        practiceSessions(s).find(
+          a =>
+            a.id ===
+            (proposal?.appointmentId ?? (box.rescheduleIndex ?? 0) + 1)
+        ) ?? practiceSessions(s)[0];
+      // with nothing proposed the card has only the sitting as it is
+      const newStart = box.rescheduleStart ?? sitting.startsAt;
       return {
         id: 1,
-        status: s.booking.proposedDate ? "pending" : "withdrawn",
-        expiresAt: new Date(Date.now() + 24 * 3600000).toISOString(),
+        status:
+          proposal && proposal.status !== "pending"
+            ? proposal.status
+            : waiting
+              ? "pending"
+              : proposal
+                ? "expired"
+                : "withdrawn",
+        expiresAt:
+          proposal?.expiresAt ??
+          new Date(
+            Math.min(
+              Date.now() + RESCHEDULE_HOLD_HOURS * 3600000,
+              Date.parse(newStart)
+            )
+          ).toISOString(),
         isClient: false,
         initiator: "artist",
         canAnswer: false,
-        canWithdraw: !!s.booking.proposedDate,
-        terms: {
-          kind: "reschedule",
-          oldStart: s.booking.dates[0],
-          newStart: s.booking.proposedDate ?? s.booking.dates[0],
-          timeZone: zone,
-          sessionIndex: 1,
-          oldEstimateCents: s.booking.price,
-          estimateCents: estimate,
-          paidCents: s.booking.paid,
-          remainingCents: Math.max(0, estimate - s.booking.paid),
-          removedDiscountCents: Math.max(0, estimate - s.booking.price),
-        },
+        canWithdraw: waiting,
+        terms:
+          proposal?.terms ??
+          proposalTerms(
+            sitting,
+            Date.parse(newStart),
+            sitting.estimateCents,
+            box.issued?.find((o: any) => o.planId === sitting.sessionPlanId)
+          ),
       };
     }
     case "reschedules.list":
@@ -1136,11 +1116,90 @@ export function queryPracticeControl(
           startTime: new Date(a.startsAt),
           endTime: new Date(a.endsAt),
         })),
-        timeZone: input.timeZone ?? "Australia/Brisbane",
+        timeZone: artistZoneOf(s),
       });
       return { dates: dates.map(d => d.toISOString()) };
     }
   }
+}
+/** What the practice says instead of a real link: no card can be charged from it. */
+const PRACTICE_PAY_URL = "https://www.tattoi.app/pay/practice";
+/** The card is in the practice thread. No email or alert ever leaves practice, so none is claimed. */
+const PRACTICE_REACH = { conversation: true, email: false, alert: false };
+const NO_SHOW_NOTHING_TO_PAY =
+  "This sitting was marked as a no-show, so there is nothing to pay.";
+/** What holds a time, in the words the server uses (busyTime.conflictMessage). */
+const clashWords = (kind: string) =>
+  kind === "hold"
+    ? "This time is held for a move request."
+    : kind === "quote"
+      ? "This time is held for another client's quote."
+      : kind === "offer"
+        ? "This time has been offered to someone on your waitlist."
+        : "This time is already booked.";
+/**
+ * dashboard.requestPayment: finishes the sitting when asked to, and sends one link for what is left.
+ * With nothing left there is no link (requestId null); with one already open it is handed back when
+ * finishing, and refused otherwise.
+ */
+function requestPayment(s: PracticeState, raw: any) {
+  const v = z
+    .object({
+      appointmentId: z.number(),
+      amountCents: z.number().int().min(1),
+      completeSession: z.boolean().default(false),
+    })
+    .parse(raw);
+  const sitting = practiceSessions(s).find(a => a.id === v.appointmentId);
+  if (!sitting || !isBooked(s))
+    throw refusal("NOT_FOUND", "Appointment not found");
+  if (sitting.status === "cancelled")
+    throw refusal("CONFLICT", WORDS.sittingCancelled);
+  if (sitting.status === "no-show")
+    throw refusal("CONFLICT", NO_SHOW_NOTHING_TO_PAY);
+  if (v.completeSession) {
+    if (
+      !["confirmed", "completed"].includes(sitting.status) ||
+      Date.parse(sitting.startsAt) > Date.now()
+    )
+      throw refusal(
+        "BAD_REQUEST",
+        "Only a started, confirmed sitting can be finished."
+      );
+    finishSitting(s, sitting.id);
+    if (ARRIVED_STATES.includes(s.booking.status))
+      s.booking.status = "confirmed";
+  }
+  const link = (requestId: number | null) => ({
+    success: true,
+    requestId,
+    token: requestId === null ? null : "practice",
+    paymentUrl: requestId === null ? null : PRACTICE_PAY_URL,
+  });
+  const open = openRequest(s, sitting.id);
+  if (open) {
+    if (!v.completeSession)
+      throw refusal(
+        "CONFLICT",
+        "A payment request is already pending for this session"
+      );
+    settleBooking(s);
+    return link(open.id);
+  }
+  const remaining = Math.max(0, sitting.remainingCents);
+  if (v.completeSession && remaining === 0) {
+    settleBooking(s);
+    return link(null);
+  }
+  const amountCents = v.completeSession ? remaining : v.amountCents;
+  if (amountCents <= 0 || amountCents > remaining)
+    throw refusal(
+      "CONFLICT",
+      "The sitting balance has changed. Refresh before requesting payment."
+    );
+  const id = sendLink(s, sitting, amountCents);
+  settleBooking(s);
+  return { ...link(id), reached: PRACTICE_REACH };
 }
 export function mutatePracticeControl(
   original: PracticeState,
@@ -1299,7 +1358,10 @@ export function mutatePracticeControl(
       break;
     case "messages.declineProposal":
     case "sessionPlans.decline":
-      s.booking.status = "declined";
+      // only a quote still waiting: a paid sitting is never declined away
+      if (!["pending", "lapsed"].includes(planStatus(s) ?? ""))
+        throw refusal("BAD_REQUEST", WORDS.planNotPending);
+      setQuoteStatus(s, "declined");
       break;
     case "sessionPlans.remind":
       // as the server: the quote records when it was reminded; nothing is sent from practice
@@ -1336,7 +1398,7 @@ export function mutatePracticeControl(
       // Same rule as the real app: a sitting outside hours books only once that sitting is confirmed.
       const outside = unconfirmedOutsideHours(
         b.settings?.workSchedule ?? defaultSettings.workSchedule,
-        timeZone,
+        artistZoneOf(s),
         v.sessions.map((a, i) => ({
           start: a.startsAt,
           end: new Date(+new Date(a.startsAt) + a.durationMinutes * 60000),
@@ -1407,14 +1469,46 @@ export function mutatePracticeControl(
         )
       )
         throw refusal("CONFLICT", WORDS.heldForOther);
-      const planId = replaces !== null ? current.id + 1 : (current?.id ?? 1);
+      // as the server: nothing already booked, held or offered may sit under the new dates
+      const clash = v.sessions.flatMap(a => {
+        const start = +new Date(a.startsAt);
+        const end = start + a.durationMinutes * 60000;
+        return practiceBusy(s, contextOf(s), {
+          excludePlanIds: current ? [current.id] : [],
+        }).filter(r => r.start < end && r.end > start);
+      })[0];
+      if (clash) throw refusal("CONFLICT", clashWords(clash.kind));
+      // sittings already booked stay exactly as they are; this quote is kept beside them until its
+      // deposit is paid (practiceSittings.bookQuote)
+      const beside = isBooked(s);
+      const booked = beside ? keepSittings(s) : [];
+      const accepted =
+        !!current && !["pending", "lapsed"].includes(currentStatus ?? "")
+          ? booked.some(row => row.planId === current.id)
+          : false;
+      const planId =
+        replaces !== null || accepted
+          ? current.id + 1
+          : (current?.id ??
+            Math.max(0, ...booked.map(row => row.planId ?? 0)) + 1);
+      const quotedMoney = planMoney(s, current);
+      if (accepted)
+        b.pastPlans = [
+          ...(b.pastPlans ?? []),
+          {
+            ...current,
+            totalEstimateCents: quotedMoney.price,
+            depositTotalCents: quotedMoney.deposit,
+            status: "accepted",
+          },
+        ];
       if (replaces !== null)
         b.pastPlans = [
           ...(b.pastPlans ?? []),
           {
             ...current,
-            totalEstimateCents: s.booking.price,
-            depositTotalCents: s.booking.deposit,
+            totalEstimateCents: quotedMoney.price,
+            depositTotalCents: quotedMoney.deposit,
             status: currentStatus === "lapsed" ? "lapsed" : "withdrawn",
             lapsedAt:
               currentStatus === "lapsed"
@@ -1422,23 +1516,25 @@ export function mutatePracticeControl(
                 : null,
           },
         ];
-      // a new quote's sittings start afresh: nothing cancelled, moved or paid on the old dates carries
-      delete b.sittingStatus;
-      delete b.sittingTimes;
-      delete b.sittingMoney;
-      delete b.moves;
-      s.booking.dates = v.sessions.map(a =>
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: timeZone,
-        }).format(new Date(a.startsAt))
-      );
-      s.booking.price = v.sessions.reduce((sum, a) => sum + a.estimateCents, 0);
-      s.booking.deposit = v.sessions.reduce(
-        (sum, a) => sum + a.depositCents,
-        0
-      );
-      s.booking.paid = 0;
-      s.booking.status = "proposal sent";
+      const price = v.sessions.reduce((sum, a) => sum + a.estimateCents, 0);
+      const deposit = v.sessions.reduce((sum, a) => sum + a.depositCents, 0);
+      if (beside) b.quote = { status: "proposal sent", price, deposit };
+      else {
+        // nothing is booked: the quote is the booking, and starts afresh
+        delete b.sittingStatus;
+        delete b.sittingTimes;
+        delete b.sittingMoney;
+        delete b.sittings;
+        delete b.moves;
+        s.booking.dates = v.sessions.map(a =>
+          new Intl.DateTimeFormat("en-CA", {
+            timeZone: timeZone,
+          }).format(new Date(a.startsAt))
+        );
+        setQuoteMoney(s, price, deposit);
+        s.booking.paid = 0;
+        s.booking.status = "proposal sent";
+      }
       b.originalPrices = v.sessions.map(a => a.estimateCents);
       b.originalDeposits = v.sessions.map(a => a.depositCents);
       const offer = b.issued?.find((o: any) => o.id === raw.offerId);
@@ -1462,8 +1558,11 @@ export function mutatePracticeControl(
           offer.remainingValue,
           v.sessions.map((a, i) => ({ ...a, id: i + 1, sessionIndex: i + 1 }))
         );
-        s.booking.price = q.items.reduce((sum, a) => sum + a.estimateCents, 0);
-        s.booking.deposit = q.items.reduce((sum, a) => sum + a.depositCents, 0);
+        setQuoteMoney(
+          s,
+          q.items.reduce((sum, a) => sum + a.estimateCents, 0),
+          q.items.reduce((sum, a) => sum + a.depositCents, 0)
+        );
         v.sessions = v.sessions.map((a, i) => ({ ...a, ...q.items[i] }));
         applied = {
           offerId: offer.id,
@@ -1475,6 +1574,7 @@ export function mutatePracticeControl(
       // without one carries none
       b.appliedOffer = applied;
       const messageId = s.messages.length + 1;
+      const total = b.quote ?? s.booking;
       const plan = {
         id: planId,
         messageId,
@@ -1484,8 +1584,8 @@ export function mutatePracticeControl(
         conversationId: 1,
         projectName: v.serviceName,
         status: "pending",
-        totalEstimateCents: s.booking.price,
-        depositTotalCents: s.booking.deposit,
+        totalEstimateCents: total.price,
+        depositTotalCents: total.deposit,
         items: v.sessions.map((a, i) => ({
           ...a,
           endsAt: new Date(
@@ -1527,7 +1627,7 @@ export function mutatePracticeControl(
       };
       s.messages.push({
         from: "Artist",
-        text: `Practice proposal sent: ${v.sessions.length} sittings · $${s.booking.price / 100}`,
+        text: `Practice quote sent: ${v.sessions.length} sittings · $${total.price / 100}`,
       });
       data = { sessionPlanId: planId, messageId };
       if (replaces !== null)
@@ -1589,7 +1689,7 @@ export function mutatePracticeControl(
       break;
     case "projects.rename":
     case "projects.nameProject":
-      b.projectName = raw.name;
+      renameProject(s, raw);
       data = { projectName: raw.name };
       break;
     case "forms.updateTemplates":
@@ -1681,17 +1781,20 @@ export function mutatePracticeControl(
           )
         )
           throw refusal("CONFLICT", "This time is already booked.");
-        b.sittingTimes = {
-          ...b.sittingTimes,
-          [id]: { startsAt: start.toISOString(), endsAt: end.toISOString() },
-        };
+        moveSitting(s, sitting, +start, +end);
         // the artist's own change answers a move request still waiting on it
         closeMoves(s, id);
       }
-      if (raw.status) s.booking.status = raw.status;
+      if (raw.price !== undefined) {
+        // as the server's revisedBookingPrice: this sitting's own price, never below what is paid
+        if (!sittingNow) throw refusal("NOT_FOUND", "Appointment not found");
+        setSittingPrice(s, id, revisedPrice(raw.price, sittingNow.paidCents));
+      }
       if (raw.clientArrived) {
         // the server stores clientArrived = 1 and the arrival time; status stays confirmed
         s.booking.status = "arrived";
+        if (b.arrival && b.arrival.id !== id)
+          b.arrivals = { ...b.arrivals, [b.arrival.id]: b.arrival };
         b.arrival = {
           id,
           at: raw.actualStartTime ?? new Date().toISOString(),
@@ -1707,8 +1810,13 @@ export function mutatePracticeControl(
         if (ARRIVED_STATES.includes(s.booking.status))
           s.booking.status = "confirmed";
       }
-      if (raw.status === "completed" || raw.actualEndTime)
-        b.finished = { id, at: raw.actualEndTime ?? new Date().toISOString() };
+      if (raw.status === "completed" || raw.actualEndTime) {
+        finishSitting(s, id, raw.actualEndTime);
+        // the client has left the chair; the other sittings go on as they were
+        if (ARRIVED_STATES.includes(s.booking.status))
+          s.booking.status = "confirmed";
+      }
+      settleBooking(s);
       break;
     }
     case "appointments.cancelSession": {
@@ -1776,32 +1884,30 @@ export function mutatePracticeControl(
       data = cancelProject(s, contextOf(s), raw);
       break;
     case "dashboard.requestPayment":
-      s.booking.status = "awaiting final payment";
-      // finishing with the request: the server sets status completed and actualEndTime
-      if (raw.completeSession)
-        b.finished = {
-          id: Number(raw.appointmentId) || 1,
-          at: new Date().toISOString(),
-        };
-      {
-        const sentAt = new Date().toISOString();
-        b.request = {
-          appointmentId: Number(raw.appointmentId) || 1,
-          firstSentAt: sentAt,
-          sentAt,
-          sendCount: 1,
-        };
-      }
-      data = { id: 1, success: true };
+      data = requestPayment(s, raw);
       break;
     case "dashboard.resendPaymentRequest": {
       // the server's limits: an hour between sends and five sends in all; nothing reaches anyone
-      if (s.booking.status === "completed" && s.booking.paid >= s.booking.price)
-        throw refusal("CONFLICT", "Already paid.");
-      if (s.booking.status !== "awaiting final payment")
+      const requests = paymentRequests(s);
+      const wanted = Number(raw?.requestId);
+      const request =
+        wanted > 0 ? requests.find(r => r.id === wanted) : requests.at(-1);
+      if (!request)
+        throw refusal("NOT_FOUND", "That payment link was not found.");
+      if (request.status === "paid") throw refusal("CONFLICT", "Already paid.");
+      if (request.status === "cancelled")
         throw refusal("CONFLICT", "This link was closed. Send a new one.");
+      const owing = practiceSessions(s).find(
+        a => a.id === request.appointmentId
+      );
+      if (owing?.status === "cancelled")
+        throw refusal("CONFLICT", WORDS.sittingCancelled);
+      if (owing?.status === "no-show")
+        throw refusal("CONFLICT", NO_SHOW_NOTHING_TO_PAY);
+      if (!owing || request.amountCents > owing.remainingCents)
+        throw refusal("CONFLICT", "The balance changed. Send a new link.");
       const now = new Date();
-      const last = b.request?.sentAt ? new Date(b.request.sentAt) : null;
+      const last = request.sentAt ? new Date(request.sentAt) : null;
       if (last && now.getTime() - last.getTime() < 60 * 60 * 1000) {
         const next = new Date(last.getTime() + 60 * 60 * 1000);
         throw refusal(
@@ -1809,108 +1915,201 @@ export function mutatePracticeControl(
           `This link was sent less than an hour ago. You can send it again from ${formatWhen(next, contextOf(s).settings.timeZone ?? b.timeZone, "time")}.`
         );
       }
-      const sendCount = (b.request?.sendCount ?? 1) + 1;
+      const sendCount = request.sendCount + 1;
       if (sendCount > 5)
         throw refusal(
           "TOO_MANY_REQUESTS",
           "This link has been sent 5 times. Message them in the thread instead."
         );
+      if (
+        requests.some(
+          r =>
+            r.id !== request.id &&
+            r.appointmentId === request.appointmentId &&
+            r.status === "pending"
+        )
+      )
+        throw refusal(
+          "CONFLICT",
+          "A newer link is waiting for this sitting. Send that one again instead."
+        );
       const sentAt = now.toISOString();
-      b.request = {
-        appointmentId: b.request?.appointmentId ?? 1,
-        firstSentAt: b.request?.firstSentAt ?? sentAt,
-        sentAt,
-        sendCount,
-      };
+      const expiresAt = new Date(+now + LINK_LIFE_MS).toISOString();
+      setRequests(
+        s,
+        requests.map(r =>
+          r.id === request.id
+            ? {
+                ...r,
+                status: "pending" as const,
+                firstSentAt: r.firstSentAt ?? sentAt,
+                sentAt,
+                sendCount,
+                expiresAt,
+              }
+            : r
+        )
+      );
+      paymentCard(s, owing, request.id, request.amountCents);
       s.notifications.push(
         "Push preview · A new payment link for your sitting. No notification sent."
       );
       data = {
-        paymentUrl: "https://www.tattoi.app/pay/practice",
-        expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString(),
+        paymentUrl: PRACTICE_PAY_URL,
+        expiresAt,
         lastSentAt: sentAt,
         sendCount,
+        reached: PRACTICE_REACH,
       };
       break;
     }
     case "appointments.reschedule": {
       const start = z.coerce.date().parse(raw.newStartTime);
-      if (start <= new Date()) throw new Error("Choose a future time.");
-      const sessions = practiceSessions(s);
-      const selected = sessions.find(
+      const selected = practiceSessions(s).find(
         a => a.id === (raw.appointmentId ?? raw.id)
       );
-      if (!selected) throw new Error("Practice sitting not found.");
-      const end = +start + selected.durationMinutes * 60000;
+      if (!selected) throw refusal("NOT_FOUND", "Appointment not found");
+      if (!isBooked(s) || selected.status !== "confirmed")
+        throw refusal(
+          "BAD_REQUEST",
+          "Only confirmed sittings can be rescheduled."
+        );
+      const length =
+        Date.parse(selected.endsAt) - Date.parse(selected.startsAt);
+      const end = +start + length;
+      if (+start === Date.parse(selected.startsAt))
+        throw refusal(
+          "BAD_REQUEST",
+          "Choose a different date or time to reschedule."
+        );
+      if (
+        +start <= Date.now() ||
+        (raw.newEndTime !== undefined && +new Date(raw.newEndTime) !== end)
+      )
+        throw refusal(
+          "BAD_REQUEST",
+          "Choose a future time and keep the sitting duration unchanged."
+        );
       const outside = unconfirmedOutsideHours(
         b.settings?.workSchedule ?? defaultSettings.workSchedule,
-        selected.timeZone,
+        artistZoneOf(s),
         [{ start, end: new Date(end), sessionIndex: selected.sessionIndex }],
         confirmedKeys(raw)
       );
       if (outside.length) throw new OutsideHoursError(outside);
       // as the server's writers check it: other sittings, held moves, held quotes and live offers;
       // never the sitting's own time or its own move request
-      if (
-        practiceBusy(s, contextOf(s), {
-          excludeAppointmentId: selected.id,
-        }).some(r => r.start < end && r.end > +start)
-      )
-        throw refusal("CONFLICT", "That slot is already booked.");
-      b.rescheduleIndex = selected.sessionIndex - 1;
-      b.rescheduleStart = start.toISOString();
-      const repriced =
-        s.booking.price -
-        selected.estimateCents +
-        (b.originalPrices?.[selected.sessionIndex - 1] ??
-          Math.round(selected.estimateCents / 0.8));
-      s.booking.proposedDate = new Intl.DateTimeFormat("en-CA", {
-        timeZone: selected.timeZone,
-      }).format(start);
-      const promo = b.issued?.[0];
-      if (
-        promo &&
-        offerEligibility(
-          promo.rules,
-          promo.issuedAt,
-          new Date().toISOString(),
+      const clash = practiceBusy(s, contextOf(s), {
+        excludeAppointmentId: selected.id,
+      }).find(r => r.start < end && r.end > +start);
+      if (clash) throw refusal("CONFLICT", clashWords(clash.kind));
+      // only the offer the sitting was booked with restricts its dates
+      const promo = b.issued?.find(
+        (o: any) =>
+          o.planId !== undefined && o.planId === selected.sessionPlanId
+      );
+      const outsideOffer =
+        !!promo &&
+        !!offerEligibility(
+          { ...promo.rules, expiresAt: null, eligibility: "unpaid" },
+          start.toISOString(),
+          start.toISOString(),
           [start.toISOString()],
           Date.now(),
           selected.timeZone
-        ) &&
-        !raw.allowOutsideOfferDates
-      ) {
+        );
+      if (outsideOffer && !raw.allowOutsideOfferDates) {
+        const original =
+          b.sittings?.[selected.id - 1]?.originalEstimateCents ??
+          b.originalPrices?.[selected.id - 1] ??
+          selected.estimateCents;
+        const terms = proposalTerms(
+          selected,
+          +start,
+          promo.rules.kind === "discount"
+            ? Math.max(original, selected.estimateCents)
+            : selected.estimateCents,
+          promo
+        );
         if (!raw.requestApproval) {
           data = {
+            success: false,
             requiresApproval: true,
-            terms: {
-              oldEstimateCents: s.booking.price,
-              estimateCents: repriced,
-              paidCents: s.booking.paid,
-              remainingCents: repriced - s.booking.paid,
-            },
+            depositForfeited: false,
+            terms,
           };
           break;
         }
-        s.booking.proposedPrice = repriced;
-      }
-      if (s.booking.proposedPrice !== undefined) {
-        s.booking.status = "change awaiting client approval";
-        data = { requiresApproval: false, requestId: 1 };
-      } else {
-        s.booking.dates[selected.sessionIndex - 1] = s.booking.proposedDate!;
-        if (b.plans?.[0]?.items?.[selected.sessionIndex - 1]) {
-          const item = b.plans[0].items[selected.sessionIndex - 1];
-          item.startsAt = start.toISOString();
-          item.endsAt = new Date(end).toISOString();
+        const waiting = liveMoves(s, contextOf(s)).find(
+          m => m.appointmentId === selected.id
+        );
+        const asked = {
+          success: true,
+          requiresApproval: true,
+          depositForfeited: false,
+          requestId: 1,
+        };
+        if (waiting) {
+          // the same proposal sent twice is the one already waiting
+          if (waiting.initiator === "artist" && +start === Date.parse(waiting.startsAt)) {
+            data = asked;
+            break;
+          }
+          throw refusal(
+            "CONFLICT",
+            waiting.initiator === "client"
+              ? "Your client has asked to move this sitting. Agree or decline that first."
+              : "A reschedule request is already awaiting the client. Withdraw it before sending another."
+          );
         }
-        delete s.booking.proposedDate;
-        s.booking.status = "confirmed";
-        // the artist's own move answers a move request still waiting on the sitting
-        closeMoves(s, selected.id);
-        s.notifications.push("Reschedule confirmation · Push/SMS preview only");
-        data = { requiresApproval: false, success: true };
+        b.proposal = {
+          appointmentId: selected.id,
+          status: "pending",
+          terms,
+          expiresAt: new Date(
+            Math.min(Date.now() + RESCHEDULE_HOLD_HOURS * 3600000, +start)
+          ).toISOString(),
+        };
+        b.rescheduleIndex = selected.id - 1;
+        b.rescheduleStart = start.toISOString();
+        s.booking.proposedDate = new Intl.DateTimeFormat("en-CA", {
+          timeZone: selected.timeZone,
+        }).format(start);
+        s.booking.proposedPrice =
+          s.booking.price - selected.estimateCents + terms.estimateCents;
+        s.booking.status = "change awaiting client approval";
+        threadLine(
+          s,
+          "Please review the proposed date and promotion change. Your original sitting stays booked until you accept.",
+          { type: "reschedule_request", requestId: 1 }
+        );
+        s.notifications.push(
+          "Push preview · Your artist proposed a new sitting date. No notification sent."
+        );
+        data = asked;
+        break;
       }
+      // the artist's own move answers any request still waiting on the sitting, theirs or the client's
+      const closed =
+        closeMoves(s, selected.id) +
+        (b.proposal?.status === "pending" &&
+        b.proposal.appointmentId === selected.id
+          ? 1
+          : 0);
+      if (b.proposal?.appointmentId === selected.id && closed)
+        closeProposal(s, "withdrawn");
+      moveSitting(s, selected, +start, end);
+      const zone = selected.timeZone;
+      threadLine(
+        s,
+        `Sitting ${selected.sessionIndex || 1} rescheduled from ${formatWhen(selected.startsAt, zone)} to ${formatWhen(start, zone)} (${zone}). Existing payments and pricing are unchanged.${outsideOffer ? " Your artist approved keeping the promotion outside its original sitting dates." : ""}${closed ? " The move request is closed." : ""}`
+      );
+      s.notifications.push("Reschedule confirmation · Push/SMS preview only");
+      data = {
+        success: true,
+        requiresApproval: false,
+        depositForfeited: false,
+      };
       break;
     }
     case "designBrief.generate":
@@ -1940,7 +2139,8 @@ export function mutatePracticeControl(
   else if (
     path === "appointments.reschedule" &&
     current?.id === "date" &&
-    !data.requiresApproval
+    // sent to the client, or moved: the first answer only shows the new terms
+    !(data.requiresApproval && !data.success)
   )
     s.cursor++;
   if (

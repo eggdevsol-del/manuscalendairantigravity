@@ -3,7 +3,9 @@ import { and, asc, eq, inArray, or } from "drizzle-orm";
 import {
   clientOffers,
   refundTargets,
-  notificationOutbox,
+  offerApplications,
+  offerBalanceCheckouts,
+  conversations,
   paymentLedger,
   appointments,
   sessionPlans,
@@ -19,6 +21,8 @@ import {
   type SittingAllocation,
 } from "../domain/refunds";
 import type { getDb } from "./core";
+import { queuePush } from "./notify";
+import { alertSafely, audText, payerName } from "./paymentAlerts";
 // ./stripe loads this module too (the webhook): only read inside functions, so the cycle is safe
 import { stripe } from "./stripe";
 
@@ -264,7 +268,7 @@ export async function reconcileChargeRefund(
       if(gift.reservedPlanId||gift.reservedBalanceId)throw new Error("Release the voucher checkout before reconciling this refund.");
       const unspent=Math.min(delta,gift.remainingValue);
       await db.update(clientOffers).set({remainingValue:gift.remainingValue-unspent}).where(eq(clientOffers.id,gift.id));
-      if(delta>unspent)await db.insert(notificationOutbox).values({eventType:"push_message",status:"pending",payloadJson:JSON.stringify({targetUserId:gift.artistId,title:"Voucher refund needs review",body:"The refunded voucher has spent credit. Review its redeemed bookings before settling any further refund.",url:"/business"})});
+      if (delta > unspent) await tellSpentVoucherRefunded(db, gift, delta - unspent);
     }
     const plan = await db.query.sessionPlans.findFirst({
       where: eq(sessionPlans.stripeSessionId, paymentId),
@@ -347,6 +351,85 @@ export async function reconcileChargeRefund(
       }),
     });
   }
+}
+
+/**
+ * Tells the artist a refunded voucher had already been spent: whose, which voucher and how much. It opens
+ * the conversation with that client, else the one the voucher was used in, else Money.
+ */
+async function tellSpentVoucherRefunded(
+  db: Db,
+  gift: typeof clientOffers.$inferSelect,
+  spentCents: number
+) {
+  await alertSafely("spent voucher refunded", async () => {
+    let voucher = "";
+    try {
+      const rules = JSON.parse(gift.rulesJson);
+      if (typeof rules?.name === "string") voucher = rules.name.trim();
+    } catch {
+      // a voucher whose rules cannot be read is still named by its client
+    }
+    const [thread] = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        and(
+          eq(conversations.artistId, gift.artistId),
+          eq(conversations.clientId, gift.clientId)
+        )
+      )
+      .limit(1);
+    const conversationId = thread?.id ?? (await redeemedIn(db, gift.id));
+    const name = await payerName(db, gift.clientId);
+    await queuePush(db, {
+      toUserId: gift.artistId,
+      fromUserId: gift.artistId,
+      title: "Voucher refund needs review",
+      body: `${name}’s voucher${voucher ? ` “${voucher}”` : ""} was refunded, but ${audText(spentCents)} of it was already spent. Check the bookings it paid for before refunding anything else.`,
+      url: conversationId ? `/chat/${conversationId}` : "/money",
+      data: { type: "voucher_refund_review", offerId: gift.id },
+    });
+  });
+}
+
+/** The conversation of a booking this voucher paid towards, or null. */
+async function redeemedIn(db: Db, offerId: number): Promise<number | null> {
+  const [balance] = await db
+    .select({ bookingId: offerBalanceCheckouts.bookingId })
+    .from(offerBalanceCheckouts)
+    .where(
+      and(
+        eq(offerBalanceCheckouts.offerId, offerId),
+        eq(offerBalanceCheckouts.status, "paid")
+      )
+    )
+    .limit(1);
+  if (balance) {
+    const [booking] = await db
+      .select({ conversationId: appointments.conversationId })
+      .from(appointments)
+      .where(eq(appointments.id, balance.bookingId))
+      .limit(1);
+    if (booking?.conversationId) return booking.conversationId;
+  }
+  const [used] = await db
+    .select({ planId: offerApplications.planId })
+    .from(offerApplications)
+    .where(
+      and(
+        eq(offerApplications.offerId, offerId),
+        eq(offerApplications.status, "redeemed")
+      )
+    )
+    .limit(1);
+  if (!used) return null;
+  const [plan] = await db
+    .select({ conversationId: sessionPlans.conversationId })
+    .from(sessionPlans)
+    .where(eq(sessionPlans.id, used.planId))
+    .limit(1);
+  return plan?.conversationId ?? null;
 }
 
 /**

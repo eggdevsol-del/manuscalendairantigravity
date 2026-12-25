@@ -14,6 +14,8 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { getAssetUrl } from "@/lib/assets";
 import { isNativeApp } from "@/lib/platform";
 import { trpc } from "@/lib/trpc";
+import { useInboxRequests } from "@/features/chat/hooks/useInboxRequests";
+import { requestRow, type RequestRow } from "@/features/chat/requestRow";
 import {
   OFFER_FREQUENCIES,
   feasibleOfferFrequencies,
@@ -84,6 +86,7 @@ import {
   withOverrides,
   withServerBusy,
   type QuoteDates,
+  type QuoteRequest,
   type QuoteService,
   type RhythmChoice,
 } from "./quotePlan";
@@ -116,6 +119,8 @@ interface Sending {
   leadId: number | null;
   /** The request's status when the quote was sent: only one still waiting for a quote is marked quoted. */
   leadStatus: string | null;
+  /** A signed-in client's request this quote answers: it leaves the new requests once sent. */
+  consultationId: number | null;
   first: string;
   input: {
     offerId?: number;
@@ -184,6 +189,8 @@ export function QuoteForm({
   mode = "sheet",
   conversationId: givenConversation = null,
   leadId: givenLead = null,
+  consultationId: givenConsultation = null,
+  request = null,
   clientId: givenClient = null,
   day: givenDay = null,
   start: givenStart = null,
@@ -211,6 +218,10 @@ export function QuoteForm({
   const [pickedClient, setPickedClient] = useState<string | null>(
     draft?.clientId ?? givenClient ?? null
   );
+  // a signed-in client's request has no lead: it is picked by its own id and lives in their conversation
+  const [consultationId, setConsultationId] = useState<number | null>(
+    draft?.consultationId ?? givenConsultation ?? null
+  );
   const free = !givenConversation && !givenLead && !givenClient;
 
   const settings = trpc.artistSettings.get.useQuery();
@@ -230,9 +241,12 @@ export function QuoteForm({
   const clients = trpc.conversations.getClients.useQuery(undefined, {
     enabled: free,
   });
-  const leads = trpc.funnel.getLeads.useQuery(
-    { status: "new", limit: 20, offset: 0 },
-    { enabled: free }
+  // every request still waiting for an answer: the public form's and signed-in clients', each once
+  const reading = free || !!givenConsultation;
+  const inbox = useInboxRequests({ enabled: reading, includeSeen: true });
+  const requests = useMemo(
+    () => (reading ? inbox.requestItems.map(requestRow) : []),
+    [reading, inbox.requestItems]
   );
   const [range] = useState(() => ({
     startDate: new Date(Date.now() - DAY_MS),
@@ -262,6 +276,11 @@ export function QuoteForm({
     (c: Row | null) => c && c.id === pickedClient
   ) as Row | undefined;
   const leadRow = lead.data as Row | undefined;
+  const requestShown =
+    leadRow ??
+    (consultationId
+      ? requests.find(r => r.consultationId === consultationId)
+      : undefined);
   const other = (conversation.data as Row | undefined)?.otherUser as
     | Row
     | undefined;
@@ -333,8 +352,9 @@ export function QuoteForm({
   const [error, setError] = useState(notice ?? "");
   const [refused, setRefused] = useState(givenRefused ?? []);
 
-  const defaultService: QuoteService | null = leadRow
-    ? serviceForRequest(services, leadRow as never)
+  const asked = request ?? (requestShown as QuoteRequest | undefined);
+  const defaultService: QuoteService | null = asked
+    ? serviceForRequest(services, asked)
     : (services[0] ?? null);
   const service =
     services.find(s => s.index === serviceIndex) ?? defaultService;
@@ -653,6 +673,14 @@ export function QuoteForm({
             () => true,
             () => false
           );
+      // a quote answers a signed-in client's request, as a reply to it does
+      if (sending.consultationId)
+        marked = await utils.client.consultations.update
+          .mutate({ id: sending.consultationId, status: "responded" })
+          .then(
+            () => true,
+            () => false
+          );
       if (sending.keys.length)
         void utils.client.savedDays.forget
           .mutate({ keys: sending.keys.slice(0, 4) })
@@ -664,6 +692,7 @@ export function QuoteForm({
         utils.projects.summary.invalidate({ conversationId: target }),
         utils.conversations.list.invalidate(),
         utils.funnel.getLeads.invalidate(),
+        utils.consultations.list.invalidate(),
         sending.leadId
           ? utils.funnel.getLead.invalidate({ leadId: sending.leadId })
           : undefined,
@@ -757,6 +786,7 @@ export function QuoteForm({
   const draftNow = (): QuoteDraft => ({
     conversationId,
     leadId,
+    consultationId,
     clientId,
     serviceIndex: service?.index ?? 0,
     count: sittings,
@@ -776,6 +806,13 @@ export function QuoteForm({
       clientId,
       leadId,
       leadStatus: (leadRow?.status as string | undefined) ?? null,
+      // one already answered, withdrawn or closed keeps its status
+      consultationId:
+        inbox.isLoading ||
+        inbox.missing ||
+        requests.some(r => r.consultationId === consultationId)
+          ? consultationId
+          : null,
       first: first === "your client" ? "your client" : first,
       input: {
         offerId: offer?.id,
@@ -800,6 +837,8 @@ export function QuoteForm({
       reopen: {
         conversationId: givenConversation,
         leadId: givenLead,
+        consultationId: givenConsultation,
+        request,
         replacesPlanId,
         day: givenDay,
         start: givenStart,
@@ -814,7 +853,7 @@ export function QuoteForm({
   // ── title ─────────────────────────────────────────────────
   const title = !known
     ? "New quote"
-    : leadRow
+    : requestShown
       ? `Quote for ${first}`
       : `Book in ${first}`;
   useEffect(() => {
@@ -973,24 +1012,26 @@ export function QuoteForm({
       {picking ? (
         <WhoPicker
           clients={(clients.data ?? []) as (Row | null)[]}
-          leads={
-            ((leads.data as { leads?: Row[] } | undefined)?.leads ??
-              []) as Row[]
-          }
+          requests={requests}
+          missing={inbox.missing}
+          onRetry={() => void inbox.refetch()}
           now={now}
           zone={zone}
           search={search}
           onSearch={setSearch}
-          loading={clients.isLoading || leads.isLoading}
-          onLead={id => {
-            setLeadId(id);
+          loading={clients.isLoading || inbox.isLoading}
+          onRequest={r => {
+            if (r.consultationId) {
+              setConsultationId(r.consultationId);
+              setPickedConversation(r.conversationId ?? null);
+            } else setLeadId(r.id);
             setServiceIndex(null);
           }}
           onClient={id => setPickedClient(id)}
         />
-      ) : leadRow ? (
+      ) : requestShown ? (
         <RequestBlock
-          lead={leadRow}
+          lead={requestShown}
           now={now}
           zone={zone}
           name={name}
@@ -1000,6 +1041,7 @@ export function QuoteForm({
             free
               ? () => {
                   setLeadId(null);
+                  setConsultationId(null);
                   setPickedClient(null);
                   setPickedConversation(null);
                   setServiceIndex(null);
@@ -1023,6 +1065,7 @@ export function QuoteForm({
                 className="tf-quote-link tf-quote-change"
                 aria-label="Change who this is for"
                 onClick={() => {
+                  setConsultationId(null);
                   setPickedClient(null);
                   setPickedConversation(null);
                 }}
@@ -1486,10 +1529,10 @@ export function QuoteForm({
             </div>
             <div className="tf-cap">
               {money.artistFeeCents > 0
-                ? `${formatAud(money.artistFeeCents)} Tattoi fee${native ? "" : ` on ${PAYMENT_TIERS[tier].label}`}. `
+                ? `${formatAud(money.artistFeeCents)} artist fee${native ? "" : ` on ${PAYMENT_TIERS[tier].label}`}. `
                 : native
                   ? ""
-                  : `No Tattoi fee on ${PAYMENT_TIERS[tier].label}. `}
+                  : `No artist fee on ${PAYMENT_TIERS[tier].label}. `}
               {formatAud(Math.max(0, money.totalCents - money.depositCents))}{" "}
               still to come{" "}
               {sittings > 1 ? "on the sitting days" : "on the day"}
@@ -1799,28 +1842,33 @@ function RequestBlock({
 /** Who the quote is for, when the sheet was opened from a free slot: new requests, then clients. */
 function WhoPicker({
   clients,
-  leads,
+  requests,
+  missing,
+  onRetry,
   now,
   zone,
   search,
   onSearch,
   loading,
-  onLead,
+  onRequest,
   onClient,
 }: {
   clients: (Row | null)[];
-  leads: Row[];
+  requests: RequestRow[];
+  /** Some requests could not be read. */
+  missing: boolean;
+  onRetry: () => void;
   now: number;
   /** The artist's zone. */
   zone: string;
   search: string;
   onSearch: (value: string) => void;
   loading: boolean;
-  onLead: (id: number) => void;
+  onRequest: (request: RequestRow) => void;
   onClient: (id: string) => void;
 }) {
   // a request with no conversation cannot take a quote, so it is not offered here
-  const cards = leads.filter(l => l && l.conversationId);
+  const cards = requests.filter(l => l && l.conversationId);
   const asked = new Set(cards.map(l => l.clientId).filter(Boolean));
   const q = search.trim().toLowerCase();
   const people = clients
@@ -1850,7 +1898,7 @@ function WhoPicker({
               : undefined;
             return (
               <Postcard
-                key={String(l.id)}
+                key={l.consultationId ? `consultation-${l.id}` : `lead-${l.id}`}
                 mini
                 src={photo ? getAssetUrl(photo) : null}
                 hue={hueOf(name)}
@@ -1859,7 +1907,7 @@ function WhoPicker({
                 sub={sub}
                 tag={at != null ? fmtAgo(at, now, zone) : undefined}
                 label={`Quote for ${name}, ${sub.toLowerCase()}`}
-                onClick={() => onLead(Number(l.id))}
+                onClick={() => onRequest(l)}
               />
             );
           })}
@@ -1870,10 +1918,17 @@ function WhoPicker({
           ? "Getting your clients…"
           : cards.length
             ? "Or someone you already know"
-            : clients.length
-              ? "No requests are waiting. Pick someone you already know"
-              : "Clients appear here after they send a booking request."}
+            : missing
+              ? "Your requests did not load."
+              : clients.length
+                ? "No requests are waiting. Pick someone you already know"
+                : "Clients appear here after they send a booking request."}
       </p>
+      {missing && !loading ? (
+        <Button small onClick={onRetry}>
+          {cards.length ? "Load the rest of your requests" : "Try again"}
+        </Button>
+      ) : null}
       {clients.length > 8 ? (
         <TextField
           label="Search your clients"

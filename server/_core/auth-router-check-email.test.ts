@@ -42,3 +42,18 @@ describe("auth.checkEmailExists", () => {
     });
   });
 });
+
+describe("auth.login for an account with no password", () => {
+  it("names the two ways in that exist", async () => {
+    mocks.getUserByEmail.mockResolvedValue({ ...holder, password: null });
+    await expect(
+      authRouter
+        .createCaller({ req: {}, res: {}, user: null } as any)
+        .login({ email: "taken@example.test", password: "anything-1" })
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message:
+        "This account has no password yet. Continue with Google, or use Forgot password to set one.",
+    });
+  });
+});

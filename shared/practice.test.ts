@@ -563,7 +563,11 @@ describe("practice twins of the batch 6 to 10 fields", () => {
   it("counts a form still to sign once the deposit books the sitting", () => {
     vi.useFakeTimers({ now: THURSDAY, toFake: ["Date"] });
     const s = quoted(null);
+    // the quote's deposit is paid and its sitting is the only one booked
+    delete s.sandbox!.quote;
+    delete s.sandbox!.sittings;
     s.booking.status = "confirmed";
+    s.booking.dates = ["2026-12-21"];
     s.booking.forms = "issued";
     expect(
       queryPracticeControl(s, "sessionPlans.getById", { sessionPlanId: 1 })

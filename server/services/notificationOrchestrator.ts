@@ -61,8 +61,8 @@ export class NotificationOrchestrator {
     if (payload.artistId) {
       const artistPushPayload = {
         targetUserId: payload.artistId,
-        title: "Proposal Accepted! 🎉",
-        body: "A client just accepted your project proposal and confirmed their booking.",
+        title: "Quote accepted",
+        body: "A client accepted your quote and confirmed their booking.",
         url: `/chat/${payload.conversationId}`,
         data: {
           type: "proposal_accepted_artist",

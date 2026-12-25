@@ -153,3 +153,34 @@ it("keeps the artist's clock while a gift voucher is bought, and once it is read
     sheet().getByText(/Confirm by Tue 17 Feb, 8:59 pm/)
   ).toBeInTheDocument();
 });
+it("saves an older offer that ends partway through a day to the end of that day, never earlier", () => {
+  // 2 pm on 17 February in Sydney
+  m.campaigns = [
+    { id: 3, rules: { ...rules, expiresAt: "2027-02-17T03:00:00.000Z" } },
+  ];
+  render(<PromotionsManager />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save promotion" }));
+  expect(m.save).toHaveBeenCalledWith({ id: 3, rules });
+});
+it("previews the very card the client is sent, image, words and deadline", () => {
+  m.campaigns = [
+    {
+      id: 3,
+      rules: {
+        ...rules,
+        description: "For new clients this summer.",
+        backgroundImageUrl: "https://example.com/koi.jpg",
+      },
+    },
+  ];
+  render(<PromotionsManager />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const preview = within(screen.getByRole("figure"));
+  const editor = preview.getByText("Summer offer").closest("article")!;
+  expect(preview.getByText("For new clients this summer.")).toBeInTheDocument();
+  expect(
+    preview.getByText(/Confirm by Wed 17 Feb, 11:59 pm/)
+  ).toBeInTheDocument();
+  expect(editor.outerHTML).toContain("koi.jpg");
+});

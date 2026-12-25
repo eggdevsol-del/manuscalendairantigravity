@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   nextProjectSitting,
+  notConfirmedYet,
   orderedProjectGroups,
   projectProgress,
 } from "./projectProgress";
@@ -95,6 +96,39 @@ describe("project order and identity", () => {
         0
       )?.id
     ).toBe(4));
+});
+
+describe("the next sitting", () => {
+  const now = Date.parse("2026-10-20T00:00:00Z");
+  it("is never one that has ended, even if nobody marked it finished", () => {
+    const past = sitting(1, { endsAt: "2026-10-11T04:00:00Z" });
+    expect(nextProjectSitting([past], now)).toBeUndefined();
+    expect(
+      nextProjectSitting(
+        [past, sitting(2, { startsAt: "2026-11-01T00:00:00Z" })],
+        now
+      )?.id
+    ).toBe(2);
+  });
+  it("is still one under way until it ends", () =>
+    expect(
+      nextProjectSitting(
+        [
+          sitting(1, {
+            startsAt: "2026-10-19T22:00:00Z",
+            endsAt: "2026-10-20T02:00:00Z",
+          }),
+        ],
+        now
+      )?.id
+    ).toBe(1));
+  it("is not confirmed while pending with no deposit", () => {
+    expect(notConfirmedYet({ status: "pending" })).toBe(true);
+    expect(
+      notConfirmedYet({ status: "pending", paymentStatus: "deposit_paid" })
+    ).toBe(false);
+    expect(notConfirmedYet({ status: "confirmed" })).toBe(false);
+  });
 });
 
 it("keeps a moved sitting in its original project and progress", () => {

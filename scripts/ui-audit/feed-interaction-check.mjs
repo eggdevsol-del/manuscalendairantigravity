@@ -224,8 +224,8 @@ try {
   await page.waitForTimeout(200);
   assert(
     await page
-      .locator(".client-home-header")
-      .evaluate(el => !el.classList.contains("header-hidden")),
+      .locator(".discover-bar")
+      .evaluate(el => !el.classList.contains("is-hidden")),
     "header continues responding after focus unmount"
   );
   assert(errors.length === 0, "no browser exceptions");

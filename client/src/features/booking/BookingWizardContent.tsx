@@ -33,6 +33,7 @@ import {
   CONSUMER_RIGHTS_LINE,
   type CancellationPolicy,
 } from "@shared/cancellationPolicy";
+import { linkSentWords, reachOf } from "@shared/paymentLinkReach";
 import { Calendar as CalendarPicker } from "@/components/ui/calendar";
 import {
   formatLocalTime,
@@ -235,7 +236,7 @@ export function BookingWizardContent({
   };
   const feeSummary = (fees: TransactionFees | null) => fees && <dl className="v3-facts" aria-label="Payment total">
     <div><dt>Amount</dt><dd>${(fees.baseAmountCents / 100).toFixed(2)}</dd></div>
-    <div><dt>Platform fee</dt><dd>${(fees.platformFeeCents / 100).toFixed(2)}</dd></div>
+    <div><dt>Booking fee</dt><dd>${(fees.platformFeeCents / 100).toFixed(2)}</dd></div>
     <div><dt>Total · AUD</dt><dd>${(fees.clientTotalCents / 100).toFixed(2)}</dd></div>
   </dl>;
 
@@ -364,12 +365,12 @@ export function BookingWizardContent({
       if (conversationId) {
         utils.messages.list.invalidate({ conversationId });
       }
-      toast.success("Proposal Sent Successfully");
+      toast.success("Quote sent");
       onClose();
       onBookingSuccess();
     },
     onError: err => {
-      toast.error("Failed to send proposal: " + err.message);
+      toast.error("The quote was not sent: " + err.message);
     },
   });
 
@@ -378,18 +379,19 @@ export function BookingWizardContent({
       if (conversationId) {
         utils.messages.list.invalidate({ conversationId });
       }
-      toast.success("Session plan sent!");
+      toast.success("Quote sent");
       onClose();
       onBookingSuccess();
     },
     onError: err => {
-      toast.error("Failed to send session plan: " + err.message);
+      toast.error("The quote was not sent: " + err.message);
     },
   });
 
-  const requestBalanceMutation = trpc.messages.requestBalance.useMutation({
-    onSuccess: () => {
-      toast.success("Final balance request sent!");
+  // the same request Money sends, for the sitting that is open
+  const requestBalanceMutation = trpc.dashboard.requestPayment.useMutation({
+    onSuccess: result => {
+      toast.success(linkSentWords(clientNameOverride?.trim().split(/\s+/)[0] || "your client", reachOf(result)));
       if (conversationId) {
         utils.messages.list.invalidate({ conversationId });
       }
@@ -410,6 +412,10 @@ export function BookingWizardContent({
       toast.error(err.message || "Failed to send additional request");
     }
   });
+
+  const confirmDepositMutation = trpc.appointments.confirmDeposit.useMutation();
+  // not sendMessageMutation, which reports a quote sent and closes the sheet
+  const depositMessageMutation = trpc.messages.send.useMutation();
 
   const createClientMutation = trpc.conversations.createClient.useMutation();
 
@@ -462,22 +468,6 @@ export function BookingWizardContent({
     };
     reader.readAsDataURL(file);
   };
-
-  const updateAppointmentMutation = trpc.appointments.update.useMutation({
-    onSuccess: () => {
-      if (conversationId) {
-        utils.messages.list.invalidate({ conversationId });
-      }
-      if (selectedAppointmentRaw?.id) {
-        utils.appointments.getByConversation.invalidate(conversationId);
-        utils.appointments.getArtistCalendar.invalidate();
-      }
-      onBookingSuccess();
-    },
-    onError: err => {
-      toast.error("Failed to update appointment: " + err.message);
-    },
-  });
 
   const resolveMysteryMutation = trpc.appointments.resolveMysteryAppointments.useMutation({
     onSuccess: () => {
@@ -695,6 +685,17 @@ export function BookingWizardContent({
 
   // Balance payment: include platform fee (3.4%, min $5) in display
   const balanceCents = selectedAppointmentRaw?.remainingBalanceCents || 0;
+  // a cancelled sitting or a no-show has nothing more to pay
+  const closed = (status?: string) => ["cancelled", "no-show"].includes(status || "");
+  const sittingClosed = closed(selectedAppointmentRaw?.status);
+  // the sitting that is open, else (a quote opened from its message) the quote's first one still owing
+  const owingSitting: { id: number; cents: number } | undefined = selectedAppointmentRaw
+    ? !sittingClosed && balanceCents > 0
+      ? { id: selectedAppointmentRaw.id, cents: balanceCents }
+      : undefined
+    : (project?.sessions ?? [])
+        .filter(s => !closed(s.status) && s.remainingCents > 0 && proposalIds.includes(s.id))
+        .map(s => ({ id: s.id, cents: s.remainingCents }))[0];
   const balanceFeeCents = balanceCents > 0 ? calculateTransactionFees(balanceCents, "free").platformFeeCents : 0;
   const balanceTotalDollars = ((balanceCents + balanceFeeCents) / 100).toFixed(2);
 
@@ -721,7 +722,7 @@ export function BookingWizardContent({
         <div className="flex flex-col items-center justify-center py-10 gap-3">
           <Loader2 className="w-6 h-6 animate-spin text-primary" />
           <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
-            Loading Proposal
+            Loading quote
           </span>
         </div>
       )}
@@ -733,7 +734,7 @@ export function BookingWizardContent({
           <>
             <motion.div variants={fab.animation.item}>
               <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-primary/70 mb-0.5">
-                {clientNameOverride || "Project Proposal"}
+                {clientNameOverride || "Quote"}
               </p>
               <h3 className="text-sm font-bold text-foreground leading-tight">
                 {proposalMeta.serviceName}
@@ -866,7 +867,7 @@ export function BookingWizardContent({
                   onClick={onCancelProposal}
                   className="w-full py-2 rounded-[16px] text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 bg-secondary/50 text-muted-foreground hover:bg-[var(--color-status-danger-bg)] hover:text-[var(--color-status-danger-text)]"
                 >
-                  Cancel Proposal
+                  Withdraw quote
                 </button>
               </motion.div>
             )}
@@ -1022,46 +1023,40 @@ export function BookingWizardContent({
                         toast.error("No pending appointments found to confirm!");
                         return;
                       }
+                      const messageConversation = selectedProposal.message.conversationId;
 
                       try {
-                        const newMeta = JSON.stringify({
-                          ...proposalMeta,
-                          status: "confirmed"
-                        });
-
-                        await updateMetadataMutation.mutateAsync({
+                        // records the money, books this quote's sittings and marks it confirmed, all at once
+                        await confirmDepositMutation.mutateAsync({
+                          conversationId: messageConversation,
                           messageId: selectedProposal.message.id,
-                          metadata: newMeta
+                          ...(proposalMeta.receiptUrl ? { paymentProof: proposalMeta.receiptUrl } : {}),
                         });
-
-                        for (const appId of proposalMeta.appointmentIds) {
-                          await updateAppointmentMutation.mutateAsync({
-                            id: appId,
-                            status: "confirmed"
-                          });
-                        }
-
-                        await sendMessageMutation.mutateAsync({
-                          conversationId: selectedProposal.message.conversationId,
-                          content: "I have confirmed your deposit. Your dates are officially booked! 🎉",
-                          messageType: "text"
-                        });
-
-                        if (onUpdateProposalState) {
-                          onUpdateProposalState(JSON.parse(newMeta));
-                        }
-
-                        toast.success("Deposit confirmed! Appointments are locked.");
-                        onBookingSuccess();
-                        // View stays open showing the new Confirmed state
                       } catch (err: any) {
-                        toast.error("Error confirming deposit");
+                        toast.error(err?.message || "The deposit was not confirmed. Try again.");
+                        return;
+                      }
+                      onUpdateProposalState?.({ ...proposalMeta, status: "confirmed" });
+                      utils.messages.list.invalidate({ conversationId: messageConversation });
+                      utils.appointments.getByConversation.invalidate(messageConversation);
+                      utils.appointments.getArtistCalendar.invalidate();
+                      toast.success("Deposit recorded. The dates are booked.");
+                      onBookingSuccess();
+                      // View stays open showing the new Confirmed state
+                      try {
+                        await depositMessageMutation.mutateAsync({
+                          conversationId: messageConversation,
+                          content: "I have confirmed your deposit. Your dates are booked.",
+                          messageType: "text",
+                        });
+                      } catch {
+                        toast.error("The deposit is recorded, but the message did not send. Let them know yourself.");
                       }
                     }}
-                    disabled={updateMetadataMutation.isPending || updateAppointmentMutation.isPending}
+                    disabled={confirmDepositMutation.isPending}
                     className="w-full py-3 mt-1 rounded-[16px] text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 bg-[var(--color-success)] text-white hover:bg-[var(--color-success)] flex items-center justify-center gap-2 shadow-[0_0_15px_rgba(var(--primary-rgb),0.15)]"
                   >
-                    {updateMetadataMutation.isPending || updateAppointmentMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    {confirmDepositMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                     Confirm Deposit
                   </button>
                 </div>
@@ -1144,7 +1139,7 @@ export function BookingWizardContent({
                   </div>
                 )}
 
-                {isArtist && (
+                {isArtist && (selectedAppointmentRaw?.paymentStatus === "fully_paid" ? !sittingClosed : !!owingSitting) && (
                   <button
                     onClick={() => {
                       if (!selectedProposal || !selectedProposal.message.conversationId) return;
@@ -1162,9 +1157,10 @@ export function BookingWizardContent({
                           amountDollars: amount,
                           description: desc,
                         });
-                      } else {
+                      } else if (owingSitting) {
                         requestBalanceMutation.mutate({
-                          conversationId: selectedProposal.message.conversationId,
+                          appointmentId: owingSitting.id,
+                          amountCents: owingSitting.cents,
                         });
                       }
                     }}
@@ -1986,7 +1982,7 @@ export function BookingWizardContent({
                     </div>
                     <div className="text-center">
                       <h3 className="text-sm font-bold text-foreground uppercase tracking-widest mb-1">
-                        Proposal Sent!
+                        Quote sent
                       </h3>
                       <p className="text-[10px] text-muted-foreground">
                         The client has been notified to review and confirm.

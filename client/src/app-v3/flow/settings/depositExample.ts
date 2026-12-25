@@ -7,8 +7,7 @@ import {
 } from "@shared/fees";
 import { formatAudShort } from "../money";
 
-/** The deposit an artist can choose in the app: 10% to 50%, in steps of 5. The server accepts a wider range. */
-export const DEPOSIT_RANGE = { min: 10, max: 50, step: 5 } as const;
+export { DEPOSIT_RANGE } from "@shared/depositRange";
 
 /** The sitting the Deposit card works its example on. */
 export const EXAMPLE_SITTING_CENTS = 80000;
@@ -61,7 +60,7 @@ export function depositExample(
     clientPaysCents: fees.clientTotalCents,
     onDayCents: split.balancePerSittingCents,
     artistFeeCents: fees.artistFeeCents,
-    artistFeeLabel: `Tattoi fee on your plan, ${percentWords(config.artistFeeRate)}`,
+    artistFeeLabel: `Artist fee on your plan, ${percentWords(config.artistFeeRate)}`,
     artistKeepsCents: fees.artistPayoutCents,
   };
 }

@@ -5,6 +5,8 @@ import {
 } from "../services/businessHoursGuard";
 import { requireConversationAccess } from "../services/access";
 import { messagingBlocked } from "../services/safety";
+import { queuePush } from "../services/notify";
+import { tellPaymentLink } from "../services/paymentLinkSend";
 import {
   emailAnswer,
   NOBODY_TO_ANSWER,
@@ -21,7 +23,7 @@ import { eventBus } from "../_core/eventBus";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { notificationOutbox, appointments } from "../../drizzle/schema";
-import { and, eq, gt, ne } from "drizzle-orm";
+import { and, eq, gt, notInArray } from "drizzle-orm";
 
 const CLIENT_MESSAGE_TYPES = ["text", "image"];
 // A proposal is open until it is confirmed, declined or revoked.
@@ -311,8 +313,7 @@ export const messagesRouter = router({
                   sessionIndex: i + 1,
                 };
               }),
-              input.confirmedOutsideHours,
-              typeof metaObj.timeZone === "string" ? metaObj.timeZone : null
+              input.confirmedOutsideHours
             );
             const searchStart = new Date();
             searchStart.setHours(0, 0, 0, 0);
@@ -387,14 +388,14 @@ export const messagesRouter = router({
                 conversationId: input.conversationId,
                 artistId: conversation.artistId,
                 clientId: conversation.clientId || "",
-                title: metaObj.serviceName || "Project Proposal",
-                description: "Pending Proposal Dates",
+                title: metaObj.serviceName || "Tattoo session",
+                description: "Dates in this quote",
                 startTime: startTime
                   .toISOString()
                   .slice(0, 19)
                   .replace("T", " "),
                 endTime: endTime.toISOString().slice(0, 19).replace("T", " "),
-                serviceName: metaObj.serviceName || "Project Proposal",
+                serviceName: metaObj.serviceName || "Tattoo session",
                 price: safePrice,
                 depositAmount: allocatedDepositDollars,
                 totalExpectedAmountCents: expectedCents,
@@ -632,7 +633,7 @@ export const messagesRouter = router({
       if (!isReceiptUrl(requested.receiptUrl))
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: "A receipt cannot be added to this proposal.",
+          message: "A receipt cannot be added to this quote.",
         });
       // The row is locked so a deposit confirmed at the same moment (card
       // payment or the artist) is seen here and never put back to unpaid.
@@ -646,7 +647,7 @@ export const messagesRouter = router({
         if (!locked || !OPEN_PROPOSAL_STATUSES.includes(current.status))
           throw new TRPCError({
             code: "BAD_REQUEST",
-            message: "A receipt cannot be added to this proposal.",
+            message: "A receipt cannot be added to this quote.",
           });
         await tx
           .update(messages)
@@ -663,6 +664,10 @@ export const messagesRouter = router({
       return { success: true };
     }),
 
+  /**
+   * The older "Request Final Balance" button, for apps and tabs opened before the button moved to
+   * dashboard.requestPayment (the action Money uses). It asks for the earliest sitting still owing.
+   */
   requestBalance: protectedProcedure
     .input(
       z.object({
@@ -692,7 +697,8 @@ export const messagesRouter = router({
         where: and(
           eq(appointments.conversationId, input.conversationId),
           gt(appointments.remainingBalanceCents, 0),
-          ne(appointments.status, "cancelled")
+          // a no-show keeps what was paid: the payment page says there is nothing to pay
+          notInArray(appointments.status, ["cancelled", "no-show"])
         ),
         orderBy: [appointments.startTime],
       });
@@ -762,64 +768,21 @@ export const messagesRouter = router({
         "https://www.tattoi.app";
       const checkoutLink = `${appUrl}/balance/${nextSitting.id}?token=${token}`;
 
-      // Format sitting date for the card
-      const sittingDate = nextSitting.startTime
-        ? new Date(nextSitting.startTime).toLocaleDateString("en-US", {
-            weekday: "short",
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          })
-        : undefined;
-      const sittingTime = nextSitting.startTime
-        ? new Date(nextSitting.startTime).toLocaleTimeString("en-US", {
-            hour: "numeric",
-            minute: "2-digit",
-          })
-        : undefined;
-
-      await db.createMessage({
-        conversationId: input.conversationId,
-        senderId: ctx.user.id,
-        content: `Payment request: ${cardTotalWords(effectiveBalance)}, to pay the balance for ${nextSitting.title || "your sitting"} by card.`,
-        messageType: "system",
-        metadata: JSON.stringify({
-          type: "payment_request",
-          amountCents: effectiveBalance,
-          bookingId: nextSitting.id,
-          sittingTitle: nextSitting.title || "Final Balance",
-          sittingDate,
-          sittingTime,
-          checkoutUrl: checkoutLink,
-        }),
-      });
-
-      // Push notification via outbox. The payment record above is kept either
-      // way, but a blocked sender must not reach the other person's phone. If
-      // the block cannot be checked, nothing is queued.
-      try {
-        if (
-          conversation.clientId &&
-          (await messagingBlocked(dbInst, ctx.user.id, conversation.clientId))
-        )
-          return { success: true };
-        await dbInst.insert(notificationOutbox).values({
-          eventType: "balance.requested",
-          payloadJson: JSON.stringify({
-            clientId: conversation.clientId,
+      const clientId = conversation.clientId;
+      if (clientId)
+        await dbInst.transaction(tx =>
+          tellPaymentLink(tx, {
             artistId: ctx.user.id,
-            conversationId: input.conversationId,
-            appointmentId: nextSitting.id,
+            artistName: ctx.user.name,
+            sitting: {
+              ...nextSitting,
+              clientId,
+              conversationId: input.conversationId,
+            },
             amountCents: effectiveBalance,
-          }),
-          status: "pending",
-        });
-      } catch (err) {
-        console.error(
-          "[Outbox] Failed to insert balance.requested event:",
-          err
+            url: checkoutLink,
+          })
         );
-      }
 
       return { success: true };
     }),
@@ -856,7 +819,7 @@ export const messagesRouter = router({
         where: and(
           eq(appointments.conversationId, input.conversationId),
           eq(appointments.paymentStatus, "fully_paid"),
-          ne(appointments.status, "cancelled")
+          notInArray(appointments.status, ["cancelled", "no-show"])
         ),
         orderBy: [appointments.startTime],
       });
@@ -904,32 +867,24 @@ export const messagesRouter = router({
         }),
       });
 
-      // Push notification via outbox. The payment record above is kept either
-      // way, but a blocked sender must not reach the other person's phone. If
-      // the block cannot be checked, nothing is queued.
+      // The payment record above is kept either way; queuePush sends nothing between two people when
+      // one has blocked the other, and a failed alert does not undo the request.
       try {
-        if (
-          conversation.clientId &&
-          (await messagingBlocked(dbInst, ctx.user.id, conversation.clientId))
-        )
-          return { success: true };
-        await dbInst.insert(notificationOutbox).values({
-          eventType: "additional.requested",
-          payloadJson: JSON.stringify({
-            clientId: conversation.clientId,
-            artistId: ctx.user.id,
-            conversationId: input.conversationId,
-            appointmentId: fullyPaidAppointment.id,
-            amountCents,
-            description: input.description,
-          }),
-          status: "pending",
-        });
+        if (conversation.clientId)
+          await queuePush(dbInst, {
+            toUserId: conversation.clientId,
+            fromUserId: ctx.user.id,
+            title: "Payment request",
+            body: `Pay ${cardTotalWords(amountCents)}, for ${input.description}`,
+            url: checkoutLink,
+            data: {
+              type: "payment_request",
+              appointmentId: fullyPaidAppointment.id,
+              conversationId: input.conversationId,
+            },
+          });
       } catch (err) {
-        console.error(
-          "[Outbox] Failed to insert additional.requested event:",
-          err
-        );
+        console.error("[Outbox] Could not queue the additional charge alert:", err);
       }
 
       return { success: true };

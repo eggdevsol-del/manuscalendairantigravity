@@ -536,7 +536,7 @@ export const conversationsRouter = router({
       if (ctx.user.id !== conversation.artistId) {
         throw new TRPCError({
           code: "FORBIDDEN",
-          message: "Only artists can pin consultations",
+          message: "Only the artist can pin a request.",
         });
       }
 

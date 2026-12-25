@@ -10,14 +10,21 @@ vi.mock("../db", () => ({
     artistId: "artist",
     clientId: "client",
   }),
-  getUser: async (id: string) => ({
-    id,
-    name: id,
-    role: id,
-    password: "secret-hash",
-    email: "private@example.test",
-    signature: "private-signature",
-  }),
+  getQuotedSince: async () => new Set<number>(),
+  getConsultationPeople: async (ids: string[]) =>
+    new Map(
+      ids.map(id => [
+        id,
+        {
+          id,
+          name: id,
+          role: id,
+          password: "secret-hash",
+          email: "private@example.test",
+          signature: "private-signature",
+        },
+      ])
+    ),
   getConversationById: async () => mocks.conversation,
   updateConsultation: mocks.update,
 }));

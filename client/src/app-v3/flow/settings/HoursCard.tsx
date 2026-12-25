@@ -12,7 +12,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { useArtistSetup } from "@/features/onboarding/ArtistSetupContext";
 import { trpc } from "@/lib/trpc";
 import { readSchedule, type WorkDay } from "../../data/schedule";
-import { Button, Toggle } from "../controls";
+import { Button, TextField, Toggle } from "../controls";
 import { cx } from "../cx";
 import * as scheduling from "../scheduling";
 import { toast } from "../Toast";
@@ -25,10 +25,12 @@ import {
   changedDays,
   clearBreaks,
   clockWords,
+  closeMinutes,
   copyHours,
   dayProblem,
   weekProblem,
   dayType,
+  fieldClock,
   hoursWords,
   mergeSchedule,
   nextType,
@@ -88,7 +90,8 @@ type Held = { prev: WorkDay[]; next: WorkDay[]; text: string; undone: string };
 
 /**
  * Settings: the working week. Seven bars, one a day, on a 6:00 am to 10:00 pm track: drag the top or
- * the bottom of a bar, or the bar itself. The day's name says what it is for; a tap changes it.
+ * the bottom of a bar, or the bar itself. The day's name says what it is for; a tap changes it. The
+ * picked day's exact times can be typed below, to any minute and up to midnight; the bars then widen.
  *
  * Outside setup every change is saved on release (keys and taps once they pause), one save at a time,
  * the newest last, on top of the week as stored: personal days, extra breaks and older fields all go
@@ -148,6 +151,12 @@ export function HoursCard({
     end: number;
   } | null>(null);
   const [lost, setLost] = useState<Record<number, Break[]>>({});
+  // the picked day's times as typed, until they are left and make a day that can be saved
+  const [typed, setTyped] = useState<{
+    i: number;
+    start?: string;
+    end?: string;
+  } | null>(null);
   const [error, setError] = useState("");
   const [continuing, setContinuing] = useState(false);
   const shownRaw = useRef<string | null | undefined>(undefined);
@@ -221,10 +230,17 @@ export function HoursCard({
     }
   }, [row, storedRaw, saver.busy, held.pending, inSetup]);
 
-  /** Put a changed week on screen and, outside setup, send it. */
+  // another day picked: times typed on the last one are saved, or let go when they make no day
+  useEffect(() => {
+    if (!typed || typed.i === sel || commitTyped(true)) return;
+    setTyped(null);
+    setError("");
+  }, [sel, typed]);
+
+  /** Put a changed week on screen and, outside setup, send it. False when it cannot be saved. */
   const apply = (next: WorkDay[], soon = false) => {
     const now = daysRef.current;
-    if (!now || unreadable) return;
+    if (!now || unreadable) return false;
     const problem =
       changedDays(now, next)
         .map(i => dayProblem(next[i]))
@@ -232,13 +248,14 @@ export function HoursCard({
       weekProblem(rawRef.current, mergeSchedule(rawRef.current, next));
     if (problem) {
       setError(problem);
-      return;
+      return false;
     }
     setError("");
     if (held.state === "held") held.flush();
     setDays(next);
     daysRef.current = next;
     if (!inSetup) saver.save(mergeSchedule(rawRef.current, next), { soon });
+    return true;
   };
 
   const zone = scheduling.scheduleZone(row?.timeZone);
@@ -362,10 +379,39 @@ export function HoursCard({
 
   const commitHours = (i: number, start: number, end: number) => {
     const now = daysRef.current;
-    if (!now) return;
+    if (!now) return false;
     const { day, lost: away } = withHours(now[i], start, end, lost[i]);
+    if (!apply(now.map((d, n) => (n === i ? day : d)))) return false;
     setLost(l => ({ ...l, [i]: away }));
-    apply(now.map((d, n) => (n === i ? day : d)));
+    return true;
+  };
+  /**
+   * Save the typed times once they make a day. Times that do not are kept as typed, and `quiet` leaves
+   * them unremarked while the other one is still being set. False only when they cannot be saved.
+   */
+  const commitTyped = (quiet = false): boolean => {
+    const now = daysRef.current;
+    if (!typed || !now) return true;
+    const was = {
+      start: toMinutes(now[typed.i].start),
+      end: toMinutes(now[typed.i].end),
+    };
+    // a field left empty goes back to what is saved
+    const start = (typed.start ? toMinutes(typed.start) : null) ?? was.start;
+    const end = (typed.end ? closeMinutes(typed.end) : null) ?? was.end;
+    if (start === null || end === null) {
+      if (!quiet) setError(`Choose both times for ${LONG[typed.i]}.`);
+      return false;
+    }
+    if (start === was.start && end === was.end) {
+      setTyped(null);
+      setError("");
+      return true;
+    }
+    if (quiet && end <= start) return false;
+    if (!commitHours(typed.i, start, end)) return false;
+    setTyped(null);
+    return true;
   };
 
   const onDown = (
@@ -556,6 +602,10 @@ export function HoursCard({
   };
 
   const finish = async () => {
+    // times typed that cannot be saved are never passed over in silence
+    if (!commitTyped()) return;
+    const days = daysRef.current;
+    if (!days) return;
     if (!days.some(d => d.enabled)) {
       setError("Choose at least one working day to continue.");
       return;
@@ -656,7 +706,7 @@ export function HoursCard({
             (_, k) => from + k * 240
           ).map(m => (
             <span key={m} style={{ top: y(m) }}>
-              {clockWords(m).replace(":00", "")}
+              {clockWords(m % 1440).replace(":00", "")}
             </span>
           ))}
         </div>
@@ -782,6 +832,33 @@ export function HoursCard({
         <p className="tf-set-read-line">
           <b>{LONG[sel]}</b> <span>{read}</span>
         </p>
+        {type !== "off" && !unreadable ? (
+          <div
+            className="tf-set-exact"
+            role="group"
+            aria-label={`${LONG[sel]}, exact times`}
+            onBlur={e =>
+              void commitTyped(
+                e.currentTarget.contains(e.relatedTarget as Node | null)
+              )
+            }
+          >
+            <TextField
+              label="Opens"
+              type="time"
+              value={typed?.start ?? fieldClock(opens)}
+              onChange={start => setTyped(t => ({ ...t, i: sel, start }))}
+              onEnter={() => void commitTyped()}
+            />
+            <TextField
+              label="Closes"
+              type="time"
+              value={typed?.end ?? fieldClock(closes)}
+              onChange={end => setTyped(t => ({ ...t, i: sel, end }))}
+              onEnter={() => void commitTyped()}
+            />
+          </div>
+        ) : null}
         {type === "work" && !unreadable ? (
           <div className="tf-line tf-line--between tf-set-ctl">
             <span className="tf-set-lab" id={`${titleId}-brk`}>

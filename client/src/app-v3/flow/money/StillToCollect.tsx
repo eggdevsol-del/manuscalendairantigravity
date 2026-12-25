@@ -1,5 +1,6 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useLocation } from "wouter";
+import { linkSentWords, reachOf } from "@shared/paymentLinkReach";
 import { trpc } from "@/lib/trpc";
 import { AvatarOrb } from "../Ring";
 import { Button, Card, SectionLabel, StatusLine } from "../controls";
@@ -232,7 +233,7 @@ export function StillToCollect({
       return () => toggle(setSending, v.s.id, false);
     },
     text: v => `Sending ${v.s.first} a link for ${formatAudShort(v.cents)}`,
-    doneText: v => `Payment link sent to ${v.s.first}`,
+    doneText: (v, result) => linkSentWords(v.s.first, reachOf(result)),
     undoneText: "Nothing was sent",
     // a link sent elsewhere in the meantime is refused (CONFLICT): show it as it is now
     onError: (error, v) => {

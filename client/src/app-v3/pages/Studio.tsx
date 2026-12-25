@@ -349,7 +349,7 @@ function StudioWorkspace() {
                             <ActionLink
                               href={`/projects/${appointment.conversationId}?session=${appointment.id}`}
                             >
-                              Open booking workspace
+                              Open booking
                             </ActionLink>
                           ) : (
                             <p className="v3-muted">

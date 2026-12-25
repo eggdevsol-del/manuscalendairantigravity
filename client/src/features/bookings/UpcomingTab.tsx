@@ -57,7 +57,7 @@ export function UpcomingTab() {
           </div>
           <p className="flex gap-3 items-center text-sm">
             <CalendarDays size={18} />
-            {bookingDate(a.startsAt)}
+            {bookingDate(a.startsAt, a.timeZone)}
           </p>
           {a.studioName && (
             <p className="text-sm text-muted-foreground">{a.studioName}</p>

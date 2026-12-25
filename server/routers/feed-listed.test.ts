@@ -48,6 +48,19 @@ describe("the artists clients can find", () => {
     expect(m.statements[0].sql).toContain(WITH_LINK);
   });
 
+  it("gives an artist's work by the same rule, and none of an unfinished artist's", async () => {
+    await expect(
+      caller("client").getArtistFeed({ artistId: "mia" })
+    ).resolves.toEqual({ cards: [] });
+    // nothing past the first question is asked: the work itself is never read
+    expect(m.statements).toHaveLength(1);
+    const [{ sql, params }] = m.statements;
+    expect(sql).toContain(
+      `(\`users\`.\`id\` = ? and (${FINISHED} or \`users\`.\`id\` = ?))`
+    );
+    expect(params.slice(0, 3)).toEqual(["mia", 1, "client"]);
+  });
+
   it("opens a profile by the rule of the list, and an artist's own whatever its state", async () => {
     await expect(
       caller("client").getArtistPublicProfile({ artistId: "mia" })

@@ -1,6 +1,6 @@
 import { CalendarClock, ArrowRight } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { Action, Panel, Feedback } from "../design/primitives";
+import { Action, Feedback, Panel, Problem } from "../design/primitives";
 import { bookingDate, money } from "@/features/workspace/bookingPresentation";
 export function RescheduleRequestCard({
   id,
@@ -94,7 +94,7 @@ export function RescheduleRequestCard({
                 : `${data.status.charAt(0).toUpperCase() + data.status.slice(1)} — this request made no change to the original booking.`}
             </p>
           )}
-          <Feedback error={resolve.error} />
+          <Problem error={resolve.error} />
         </>
       )}
     </Panel>

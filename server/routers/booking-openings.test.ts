@@ -198,6 +198,33 @@ describe("booking.publicOpenings", () => {
     ).toEqual([]);
   });
 
+  it("finds times for a service past the twelfth, though the next openings stop at twelve", async () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      name: `Service ${i + 1}`,
+      duration: 120,
+    }));
+    const late = row({ services: JSON.stringify(many) });
+    world(late);
+    for (const serviceName of ["Service 13", "Service 30"]) {
+      const result = await anyone.publicOpenings({
+        slug: "mia-rossi",
+        serviceName,
+      });
+      expect(result!.services).toHaveLength(12);
+      expect(result!.starts!.map(local)).toContain("Tue 2, 09:00");
+      // and the time picked is taken: by the request form's check and by the one under the lock
+      const start = new Date(result!.starts![0]);
+      expect(await currentOpening(f.db, late, serviceName, start, NOW)).toEqual(
+        {
+          minutes: 120,
+        }
+      );
+      expect(
+        await openingStillFree(f.db, late, serviceName, start, NOW)
+      ).toEqual({ minutes: 120 });
+    }
+  });
+
   it("gives starts on the artist's clock, at most three a day, a day ahead and 14 days out at most", async () => {
     const zone = process.env.TZ;
     try {

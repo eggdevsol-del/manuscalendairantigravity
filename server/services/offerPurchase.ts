@@ -27,7 +27,10 @@ export async function purchaseVoucher(db: any, id: number, userId: string) {
       message: "This voucher is already purchased or unavailable.",
     });
   if (r.currency !== "AUD")
-    throw new Error("This checkout currently supports AUD.");
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "This voucher can only be bought in Australian dollars.",
+    });
   const settings = await db.query.artistSettings.findFirst({
     where: eq(s.artistSettings.userId, o.artistId),
   });
@@ -35,17 +38,25 @@ export async function purchaseVoucher(db: any, id: number, userId: string) {
     !settings?.stripeConnectAccountId ||
     !(await artistCanAcceptPayments(settings))
   )
-    throw new Error("The artist must finish payment setup first.");
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "This artist has not finished setting up payments, so the voucher cannot be bought yet.",
+    });
   const tier = await effectivePaymentTier(settings),
     fees = calculateTransactionFees(r.value, tier);
   if (o.purchasePaymentId) {
     const p = await stripe.paymentIntents.retrieve(o.purchasePaymentId);
     if (p.status === "processing" || p.status === "succeeded")
-      throw new Error("Your purchase is confirming. Do not pay again.");
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "Your purchase is confirming. Do not pay again.",
+      });
     if (p.status === "canceled")
-      throw new Error(
-        "This voucher checkout was cancelled. Ask for a new voucher."
-      );
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "This voucher checkout was cancelled. Ask for a new voucher.",
+      });
     return {
       clientSecret: p.client_secret!,
       fees: calculateTransactionFees(
@@ -148,8 +159,8 @@ export async function fulfillVoucherPurchase(db: any, p: Stripe.PaymentIntent) {
       payloadJson: JSON.stringify({
         targetUserId: o.clientId,
         title: "Your gift voucher is ready",
-        body: "Use it on an eligible booking or transfer it from My Tattoos.",
-        url: "/bookings",
+        body: "Use it on an eligible booking, or transfer it from Vouchers and offers in All bookings.",
+        url: "/bookings#vouchers",
       }),
     });
 }

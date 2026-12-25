@@ -5,6 +5,8 @@ import {
 } from "../services/conversationOffers";
 import {
   deliveryAvailability,
+  deliveryNote,
+  PHONE_HELP,
   queueOfferDelivery,
   requestSmsCode,
   verifySmsCode,
@@ -31,12 +33,14 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, ne, or, desc, inArray } from "drizzle-orm";
 import { router, protectedProcedure } from "../_core/trpc";
 import { withDatabaseTransaction } from "../services/core";
+import { queuePush } from "../services/notify";
 import { requireArtist } from "../services/access";
 import * as s from "../../drizzle/schema";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
 import {
   offerRulesSchema,
   audienceSchema,
+  endOfOfferDay,
   type OfferRules,
   OFFER_TERMS,
 } from "../../shared/offerRules";
@@ -155,6 +159,7 @@ async function requirePromotionArtist(user: { id: string; role: string }) {
       code: "FORBIDDEN",
       message: "Your subscription does not include promotions.",
     });
+  return settings;
 }
 const offerProcedure = protectedProcedure.use(({ next }) => {
   requireOffersEnabled();
@@ -209,10 +214,10 @@ export const offersRouter = router({
       })
     ),
   requestSmsCode: offerProcedure
-    .input(z.object({ phone: z.string().regex(/^\+[1-9]\d{7,14}$/) }))
+    .input(z.object({ phone: z.string().regex(/^\+[1-9]\d{7,14}$/, PHONE_HELP) }))
     .mutation(({ ctx, input }) => requestSmsCode(ctx.user.id, input.phone)),
   verifySmsCode: offerProcedure
-    .input(z.object({ code: z.string().regex(/^\d{6}$/) }))
+    .input(z.object({ code: z.string().regex(/^\d{6}$/, "Enter the six-digit code.") }))
     .mutation(({ ctx, input }) => verifySmsCode(ctx.user.id, input.code)),
   deliveries: offerProcedure
     .input(z.object({ id: z.number().int().positive() }))
@@ -220,7 +225,7 @@ export const offersRouter = router({
       withDatabaseTransaction(async db => {
         requireArtist(ctx.user);
         await campaign(db, input.id, ctx.user.id);
-        return db
+        const rows = await db
           .select({
             id: s.offerDeliveries.id,
             channel: s.offerDeliveries.channel,
@@ -235,6 +240,7 @@ export const offersRouter = router({
             eq(s.clientOffers.id, s.offerDeliveries.offerId)
           )
           .where(eq(s.clientOffers.campaignId, input.id));
+        return rows.map(row => ({ ...row, error: deliveryNote(row) }));
       })
     ),
   retryDelivery: offerProcedure
@@ -256,11 +262,15 @@ export const offersRouter = router({
           throw new TRPCError({ code: "FORBIDDEN" });
         if (d.status !== "failed" || d.attempts >= 5)
           fail(
-            "Only confirmed failed deliveries can be retried, up to five attempts."
+            "This one cannot be sent again."
           );
         const available = deliveryAvailability();
         if (!available[d.channel === "sms" ? "smsAvailable" : "pushAvailable"])
-          fail("This delivery provider is not configured.");
+          fail(
+            d.channel === "sms"
+              ? "Text messages are not available yet."
+              : "Phone alerts are not available yet."
+          );
         await db
           .update(s.offerDeliveries)
           .set({ status: "pending", error: null, updatedAt: now() })
@@ -429,13 +439,22 @@ export const offersRouter = router({
     )
     .mutation(({ ctx, input }) =>
       withDatabaseTransaction(async db => {
-        await requirePromotionArtist(ctx.user);
-        const r = input.rules;
+        const settings = await requirePromotionArtist(ctx.user);
+        // an offer ends with its last day on the artist's calendar, whatever time an older screen sent
+        const r: OfferRules = input.rules.expiresAt
+          ? {
+              ...input.rules,
+              expiresAt: endOfOfferDay(
+                input.rules.expiresAt,
+                getBusinessTimezone(settings?.timeZone)
+              ),
+            }
+          : input.rules;
         if (r.funding === "sale" && r.value < 100)
           fail("Sold gift vouchers must be at least AUD $1.");
         if (r.currency !== "AUD")
           fail(
-            "NZD checkout is not enabled yet. Create this test offer in AUD."
+            "Offers are in Australian dollars only for now."
           );
         if (r.expiresAt && +new Date(r.expiresAt) <= Date.now())
           fail("Choose an expiry in the future.");
@@ -531,9 +550,9 @@ export const offersRouter = router({
         await requirePromotionArtist(ctx.user);
         const availability = deliveryAvailability();
         if (input.channels.sms && !availability.smsAvailable)
-          fail("SMS provider is not configured.");
+          fail("Text messages are not available yet. Untick them to continue.");
         if (input.channels.push && !availability.pushAvailable)
-          fail("Push provider is not configured.");
+          fail("Phone alerts are not available yet. Untick them to continue.");
         const c = await campaign(db, input.id, ctx.user.id);
         if (c.archived) fail("This promotion is archived.");
         const rules = parse(c.rulesJson);
@@ -574,7 +593,7 @@ export const offersRouter = router({
             conversationId: conversation.id,
             senderId: ctx.user.id,
             messageType: "system",
-            content: `I’ve sent you “${rules.name}”. ${rules.funding === "sale" ? "Purchase your gift card" : "View your offer"} in My Tattoos.`,
+            content: `I’ve sent you “${rules.name}”. ${rules.funding === "sale" ? "Buy your gift card" : "See your offer"} under Vouchers and offers in All bookings.`,
             metadata: JSON.stringify({
               type: "promotion_sent",
               campaignId: c.id,
@@ -688,15 +707,12 @@ export const offersRouter = router({
               offerId: offer.id,
             }),
           });
-          await db.insert(s.notificationOutbox).values({
-            eventType: "push_message",
-            status: "pending",
-            payloadJson: JSON.stringify({
-              targetUserId: offer.artistId,
-              title: "Promotion enquiry",
-              body: `A client would like to use ${r.name}.`,
-              url: `/chat/${conversationId}`,
-            }),
+          await queuePush(db, {
+            toUserId: offer.artistId,
+            fromUserId: ctx.user.id,
+            title: "Promotion request",
+            body: `A client would like to use ${r.name}.`,
+            url: `/chat/${conversationId}`,
           });
           await db
             .update(s.clientOffers)
@@ -754,15 +770,12 @@ export const offersRouter = router({
           .update(s.clientOffers)
           .set({ transferTo: user.id })
           .where(eq(s.clientOffers.id, o.id));
-        await db.insert(s.notificationOutbox).values({
-          eventType: "push_message",
-          status: "pending",
-          payloadJson: JSON.stringify({
-            targetUserId: user.id,
-            title: "A gift voucher is waiting",
-            body: "Accept or decline your gift in My Tattoos.",
-            url: "/bookings",
-          }),
+        await queuePush(db, {
+          toUserId: user.id,
+          fromUserId: ctx.user.id,
+          title: "A gift voucher is waiting",
+          body: "Accept or decline it under Vouchers and offers in All bookings.",
+          url: "/bookings#vouchers",
         });
         return { success: true };
       })
@@ -791,15 +804,12 @@ export const offersRouter = router({
           +new Date(terms.expiresAt) <= Date.now()
         )
           fail("This gift expired before it was accepted.");
-        await db.insert(s.notificationOutbox).values({
-          eventType: "push_message",
-          status: "pending",
-          payloadJson: JSON.stringify({
-            targetUserId: o.clientId,
-            title: input.accept ? "Gift accepted" : "Gift transfer cancelled",
-            body: terms.name,
-            url: "/bookings",
-          }),
+        await queuePush(db, {
+          toUserId: o.clientId,
+          fromUserId: ctx.user.id,
+          title: input.accept ? "Gift accepted" : "Gift transfer cancelled",
+          body: terms.name,
+          url: "/bookings#vouchers",
         });
         await db
           .update(s.clientOffers)

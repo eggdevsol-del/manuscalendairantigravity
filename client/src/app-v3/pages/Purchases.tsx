@@ -20,6 +20,7 @@ import { LiveStage } from "../design/live";
 import { OrderTrack } from "../components/DetailStages";
 import { useSearch } from "wouter";
 import { Button, Card, FlowScreen, TextField, TopBar } from "../flow";
+import { deviceZone } from "../flow/home/zoneTime";
 import {
   LoadState,
   OrdersCard,
@@ -75,7 +76,7 @@ export default function Purchases() {
                       : "Sent"
                     : "Paid"
                 }
-                detail={`Ordered ${new Date(order.createdAt).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })} · ${money(order.totalAmountCents, order.currency)} ${order.currency.toUpperCase()}`}
+                detail={`Ordered ${new Date(order.createdAt).toLocaleDateString("en-AU", { weekday: "long", day: "numeric", month: "long" })} · ${money(order.totalAmountCents + (order.platformFeeCents || 0), order.currency)} ${order.currency.toUpperCase()}`}
                 steps={[
                   "Ordered",
                   "Paid",
@@ -87,7 +88,8 @@ export default function Purchases() {
           <Panel>
             <Status>{order.status}</Status>
             <p>
-              {bookingDate(order.createdAt)} · {order.fulfillmentMethod}
+              {bookingDate(order.createdAt, deviceZone())} ·{" "}
+              {order.fulfillmentMethod}
             </p>
             {order.items.map(item => (
               <Row
@@ -134,6 +136,24 @@ export default function Purchases() {
                   {order.currency.toUpperCase()}
                 </dd>
               </div>
+              {order.platformFeeCents > 0 && (
+                <div>
+                  <dt>Platform fee</dt>
+                  <dd>{money(order.platformFeeCents, order.currency)}</dd>
+                </div>
+              )}
+              <div>
+                <dt>Total charged</dt>
+                <dd>
+                  <strong>
+                    {money(
+                      order.totalAmountCents + (order.platformFeeCents || 0),
+                      order.currency
+                    )}{" "}
+                    {order.currency.toUpperCase()}
+                  </strong>
+                </dd>
+              </div>
               {order.trackingNumber && (
                 <div>
                   <dt>{order.carrier || "Tracking number"}</dt>
@@ -164,7 +184,7 @@ export default function Purchases() {
             <Row
               key={order.id}
               title={`Order #${order.id}`}
-              detail={`${order.items.map(item => item.name).join(", ")} · ${bookingDate(order.createdAt)}`}
+              detail={`${order.items.map(item => item.name).join(", ")} · ${bookingDate(order.createdAt, deviceZone())}`}
               trailing={<Status>{order.status}</Status>}
               onClick={() => setSelected(order.id)}
             />

@@ -572,6 +572,7 @@ describe("the artist list every signed-in person can read", () => {
       businessAddress: "12 Smith St, Fitzroy",
       lat: "-37.7982345",
       lng: "144.9781234",
+      showCity: 1,
       showStudioAddress: 0,
       funnelEnabled: 0,
     },
@@ -583,6 +584,7 @@ describe("the artist list every signed-in person can read", () => {
       businessAddress: "3 Elizabeth St, Hobart",
       lat: "-42.8821377",
       lng: "147.3271949",
+      showCity: 1,
       showStudioAddress: 1,
       funnelEnabled: 1,
     },
@@ -595,7 +597,7 @@ describe("the artist list every signed-in person can read", () => {
       funnelEnabled: null,
     },
   ];
-  const listDb = () => {
+  const listDb = (listed: Row[] = artists) => {
     const statements: string[] = [];
     const database = drizzle(
       async query => {
@@ -608,7 +610,7 @@ describe("the artist list every signed-in person can read", () => {
             .matchAll(/`(\w+)`(?=,|$)/g),
         ].map(m => m[1]);
         return {
-          rows: artists.map(a => columns.map(c => (a as Row)[c] ?? null)),
+          rows: listed.map(a => columns.map(c => a[c] ?? null)),
         };
       },
       { schema, mode: "default" }
@@ -680,6 +682,46 @@ describe("the artist list every signed-in person can read", () => {
       businessAddress: null,
       lat: null,
       lng: null,
+    });
+  });
+
+  it("sends no city, and no map point or distance that gives it away, when Show city is off", async () => {
+    const place = {
+      city: "Hobart",
+      businessAddress: "3 Elizabeth St, Hobart",
+      lat: "-42.8821377",
+      lng: "147.3271949",
+      showCity: 0,
+    };
+    const { database } = listDb([
+      { ...place, id: "away", name: "Rory", showStudioAddress: 0 },
+      { ...place, id: "studio", name: "Jo", showStudioAddress: 1 },
+    ]);
+    mocks.getDb.mockResolvedValue(database);
+    const list = (await authRouter
+      .createCaller({
+        user: { id: "client", role: "client" },
+        req: {},
+        res: {},
+      } as any)
+      .listArtists({ lat: -42.9, lng: 147.3, sortBy: "distance" })) as Row[];
+    const byId = new Map(list.map(a => [a.id, a]));
+    const away = byId.get("away")!;
+    expect(away).toMatchObject({
+      name: "Rory",
+      city: null,
+      businessAddress: null,
+      lat: null,
+      lng: null,
+      distance: null,
+    });
+    expect(JSON.stringify(away)).not.toContain("Hobart");
+    expect(away).not.toHaveProperty("showCity");
+    // the studio address is its own switch: turned on, it still shows, and so does its place
+    expect(byId.get("studio")).toMatchObject({
+      city: null,
+      businessAddress: "3 Elizabeth St, Hobart",
+      lat: "-42.8821377",
     });
   });
 });

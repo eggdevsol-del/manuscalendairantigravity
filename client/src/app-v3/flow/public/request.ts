@@ -9,6 +9,7 @@
  */
 import { isAdult, parseDateOfBirth, UNDERAGE_MESSAGE } from "@shared/age";
 import { OPENING_GONE, REQUESTS_PAUSED } from "@shared/publicOpenings";
+import { REQUEST_SIZES, requestedServiceLine } from "@shared/requestDetails";
 import { dayKeyOf, dayLabel, timeLabel } from "../scheduling";
 
 export { OPENING_GONE, REQUESTS_PAUSED };
@@ -24,15 +25,8 @@ export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 export const MIN_IDEA = 10;
 export const MAX_IDEA = 2000;
 
-/** Sizes as chips: the value is what the artist reads, the sub line is the guide under the chip. */
-export const SIZES = [
-  { value: "Tiny (under 5 cm)", label: "Tiny", sub: "under 5 cm" },
-  { value: "Small (5-10 cm)", label: "Small", sub: "5-10 cm" },
-  { value: "Medium (10-20 cm)", label: "Medium", sub: "10-20 cm" },
-  { value: "Large (20-30 cm)", label: "Large", sub: "20-30 cm" },
-  { value: "Half sleeve", label: "Half sleeve", sub: "upper or lower" },
-  { value: "Full sleeve", label: "Full sleeve", sub: "shoulder to wrist" },
-] as const;
+/** The sizes, shared with the quote that starts from them. */
+export const SIZES = REQUEST_SIZES;
 export const WHEN = [
   "As soon as possible",
   "Within a month",
@@ -320,7 +314,7 @@ export function sendHint(
 
 /* ---------------------------------------------------------------- what is sent */
 function ideaWithService(d: RequestDraft): string {
-  return [d.idea.trim(), d.service && "Requested service: " + d.service]
+  return [d.idea.trim(), d.service && requestedServiceLine(d.service)]
     .filter(Boolean)
     .join("\n");
 }

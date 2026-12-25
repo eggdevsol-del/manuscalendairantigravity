@@ -36,6 +36,9 @@ export interface QuoteMocks {
   plans: Record<string, unknown>[];
   clients: Record<string, unknown>[];
   leads: Record<string, unknown>[];
+  /** Signed-in clients' requests (consultations.list). */
+  consultations?: Record<string, unknown>[];
+  updateConsultation?: ReturnType<typeof vi.fn>;
   saved: Record<string, string>;
   create: ReturnType<typeof vi.fn>;
   updateLead: ReturnType<typeof vi.fn>;
@@ -74,6 +77,8 @@ export function freshMocks(m: QuoteMocks) {
   m.plans = [];
   m.clients = [];
   m.leads = [];
+  m.consultations = [];
+  m.updateConsultation = vi.fn().mockResolvedValue({});
   m.saved = {};
   m.create = vi.fn().mockResolvedValue({ sessionPlanId: 70, messageId: 3 });
   m.updateLead = vi.fn().mockResolvedValue({ success: true });
@@ -106,6 +111,7 @@ export function trpcModule(m: QuoteMocks) {
         getLead: q(() => m.lead),
         getLeads: q(() => ({ leads: m.leads, total: m.leads.length })),
       },
+      consultations: { list: q(() => m.consultations ?? []) },
       conversations: {
         getById: q(() => m.conversation),
         getClients: q(() => m.clients),
@@ -129,6 +135,7 @@ export function trpcModule(m: QuoteMocks) {
         client: {
           sessionPlans: { create: { mutate: m.create } },
           funnel: { updateLeadStatus: { mutate: m.updateLead } },
+          consultations: { update: { mutate: m.updateConsultation } },
           conversations: { getOrCreate: { mutate: m.getOrCreate } },
           savedDays: { forget: { mutate: m.forget } },
         },
@@ -138,6 +145,7 @@ export function trpcModule(m: QuoteMocks) {
         projects: { summary: inv },
         conversations: { list: inv },
         funnel: { getLeads: inv, getLead: inv },
+        consultations: { list: inv },
         savedDays: { list: inv },
         appointments: { getArtistCalendar: inv },
         artistSettings: { get: inv },

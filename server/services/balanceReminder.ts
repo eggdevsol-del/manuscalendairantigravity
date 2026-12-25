@@ -12,6 +12,8 @@
  * hour is not skipped: it gets the link two hours before it starts, but not before 7 am (or the
  * artist's own hour when that is earlier). Runs on every scheduler tick.
  *
+ * Blocks: nothing is sent while either person has blocked the other.
+ *
  * Once: each sitting is claimed in the database before anything is sent, with
  *   UPDATE appointments SET reminderSent = 2 WHERE id = ? AND (reminderSent IS NULL OR reminderSent = 0) ...
  * so two server instances, a restart or an overlapping run never send it twice. After sending it becomes
@@ -38,6 +40,7 @@ import {
 } from "./offerDelivery";
 import { sendPushNotification } from "./pushService";
 import { offersEnabled } from "./offerAvailability";
+import { messagingBlocked } from "./safety";
 import { formatLocalTime } from "../../shared/utils/timezone";
 import {
   balanceDueWords,
@@ -208,6 +211,10 @@ export async function sendMorningBalanceReminders(
     // The claim: only one run gets 1 row back, and only while the sitting is as it was read.
     let claimed = false;
     try {
+      // The reminder goes out for the artist, so a block on either side stops it, like every other
+      // alert between them. Nothing is claimed: unblocking today still sends it.
+      if (await messagingBlocked(db, booking.artistId, booking.clientId))
+        continue;
       claimed =
         changed(
           await db

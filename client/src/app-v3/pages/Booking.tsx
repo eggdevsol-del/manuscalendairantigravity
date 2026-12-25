@@ -4,6 +4,7 @@ import { ProjectProgress } from "../components/ProjectProgress";
 import { ProjectSittings } from "../components/ProjectSittings";
 import {
   nextProjectSitting,
+  notConfirmedYet,
   orderedProjectGroups,
 } from "../data/projectProgress";
 import { SittingCard } from "../components/SittingCard";
@@ -14,6 +15,27 @@ import { projectKey, projectSessions } from "../data/projectSessions";
 import { projectTitle } from "../design/lockHome";
 import { cardTotalWords } from "@shared/cardTotalWords";
 
+/** A payment's amount. A client reads what their card was charged, or got back, with its booking fee named;
+ *  the artist reads their own part, as before. */
+function Charged({
+  entry: { amountCents, platformFeeCents },
+  client,
+}: {
+  entry: { amountCents: number; platformFeeCents?: number | null };
+  client: boolean;
+}) {
+  const fee = client ? platformFeeCents || 0 : 0;
+  return (
+    <strong>
+      {money(amountCents + fee)}
+      {fee ? (
+        <small className="v3-charged-fee">
+          includes {money(Math.abs(fee))} booking fee
+        </small>
+      ) : null}
+    </strong>
+  );
+}
 /** A project's name: the first real one given, or "Tattoo project". Placeholders such as "N/A" don't count. */
 const nameOf = (...names: (string | null | undefined)[]) =>
   projectTitle(...names) ?? "Tattoo project";
@@ -29,6 +51,7 @@ import {
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { isConversationClient } from "@/features/chat/conversationRole";
+import { useNav } from "../flow/nav";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { FormsSheet } from "../flow/client/FormsSheet";
 import { ClientAftercare } from "../flow/client/ClientAftercare";
@@ -39,6 +62,7 @@ import { SessionPlanCheckoutSheet } from "./Checkout";
 import { BalanceCheckoutSheet } from "./Checkout";
 import {
   bookingDate,
+  formLabel,
   money,
   instant,
   readerElsewhere,
@@ -168,6 +192,7 @@ export function BookingProject({
   const id = conversationId || Number(params?.id);
   const search = useSearch();
   const [, go] = useLocation();
+  const nav = useNav();
   const [inlineSearch, setInlineSearch] = useState("");
   const qs = new URLSearchParams(embedded ? inlineSearch : search);
   const selectedId = focused ? Number(qs.get("session")) || null : null;
@@ -290,15 +315,22 @@ export function BookingProject({
     if (embedded) setInlineSearch(q.toString());
     else go(`/projects/${id}?${q}`);
   };
+  /** Back to the page Messages was opened from; opened by a link, this page without them. */
+  const closeMessages = () => {
+    if (embedded) navigate("Overview");
+    else if (!nav?.cameFrom(`/projects/${id}`) || !nav.step()) {
+      const q = new URLSearchParams(search);
+      q.delete("view");
+      go(`/projects/${id}?${q}`, { replace: true });
+    }
+  };
   const overview = data && (
     <div className="v3-grid">
       <div className="v3-stack">
         {client &&
           pending.map(p => (
             <Panel tone="attention" key={p.id}>
-              <h2>
-                {projectTitle(p.projectName) ?? "Review your booking proposal"}
-              </h2>
+              <h2>{projectTitle(p.projectName) ?? "Review your quote"}</h2>
               <p>
                 {p.paymentState
                   ? "Your payment is being checked. Do not pay again while we confirm the booking."
@@ -368,7 +400,7 @@ export function BookingProject({
                   <Row
                     key={f.id}
                     title={f.title}
-                    detail={statusLabel(f.status)}
+                    detail={formLabel(f.status)}
                     icon={f.status === "signed" ? <CheckCircle2 /> : <Circle />}
                     onClick={
                       client && f.status !== "signed"
@@ -400,7 +432,7 @@ export function BookingProject({
           <Panel>
             <h2>Your request is with your artist</h2>
             <p>
-              Your proposal and appointment details will appear here when ready.
+              Your quote and appointment details will appear here when ready.
             </p>
           </Panel>
         )}
@@ -571,9 +603,11 @@ export function BookingProject({
                   <div className="simple-between">
                     <span className="simple-eyebrow">Next sitting</span>
                     <Status>
-                      {next.rescheduled
-                        ? "Rescheduled"
-                        : statusLabel(next.status)}
+                      {notConfirmedYet(next)
+                        ? "Not confirmed yet"
+                        : next.rescheduled
+                          ? "Rescheduled"
+                          : statusLabel(next.status)}
                     </Status>
                   </div>
                   <h2>
@@ -633,7 +667,9 @@ export function BookingProject({
             )}
             <SheetShell
               isOpen={tab === "Messages"}
-              onClose={() => navigate("Overview")}
+              // it is named in the address, so it already has a history entry: Back steps over it
+              trapBack={embedded}
+              onClose={closeMessages}
               title="Project messages"
             >
               {tab === "Messages" && <Thread id={id} />}
@@ -763,7 +799,7 @@ export function BookingProject({
                         key={h.id}
                         title={statusLabel(h.type)}
                         detail={h.createdAt && paidAt(h.createdAt)}
-                        trailing={<strong>{money(h.amountCents)}</strong>}
+                        trailing={<Charged entry={h} client={client} />}
                       />
                     ))}
                   </DetailsSheet>
@@ -813,7 +849,7 @@ export function BookingProject({
                         key={h.id}
                         title={<span title={label}>{label}</span>}
                         detail={<span title={detail}>{detail}</span>}
-                        trailing={<strong>{money(h.amountCents)}</strong>}
+                        trailing={<Charged entry={h} client={client} />}
                       />
                     );
                   })}
@@ -907,20 +943,17 @@ export function BookingProject({
 function EarlierAppointment({ conversationId }: { conversationId: number }) {
   const join = trpc.waitlist.join.useMutation();
   return (
-    <DetailsSheet
-      className="v3-divider"
-      title={<> Want an earlier appointment? </>}
-    >
+    <DetailsSheet className="v3-divider" title={<> Earlier-time offers </>}>
       <p className="v3-muted">
-        Join your artist’s cancellation waitlist. Your existing booking stays in
-        place.
+        If an earlier time opens, your artist can offer it to you. Your booking
+        stays as it is unless you take one.
       </p>
       <Action
         tone="secondary"
         disabled={join.isPending || join.isSuccess}
         onClick={() => join.mutate({ conversationId })}
       >
-        {join.isSuccess ? "You’re on the waitlist" : "Join waitlist"}
+        {join.isSuccess ? "Earlier time is on" : "Turn on Earlier time"}
       </Action>
       {join.error && <p role="alert">{join.error.message}</p>}
     </DetailsSheet>

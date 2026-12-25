@@ -1,0 +1,128 @@
+/* The artist map. Map tiles can be any colour, so nothing drawn on them is see-through: every surface
+   takes the wallpaper's own sheet colour, whole, and its words the ink made for that colour. */
+.tf-root.am-map {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  overflow: hidden;
+  background: rgb(var(--sheet-rgb));
+}
+.tf-root.am-map:focus {
+  outline: none;
+}
+/* Leaflet stacks its own panes up to 1000: kept to itself, under everything drawn on the map */
+.am-map .am-canvas {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+}
+.am-map .am-solid {
+  background: rgb(var(--sheet-rgb));
+  color: var(--ink);
+  border-radius: var(--r-inner);
+  box-shadow:
+    0 0 0 1px var(--hair) inset,
+    var(--shadow-float);
+}
+.am-map .am-top {
+  position: absolute;
+  top: calc(var(--safe-top) + 6px);
+  left: max(16px, var(--app-safe-left, 0px));
+  right: max(16px, var(--app-safe-right, 0px));
+  max-width: 440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* the gaps between are still map */
+  pointer-events: none;
+}
+.am-map .am-top > * {
+  pointer-events: auto;
+}
+.am-map .am-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 16px 4px 4px;
+}
+.am-map .am-title {
+  font-family: var(--font);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+/* the class is repeated to outrank the kit's own input and chip rules */
+.tf-root.am-map .am-search .tf-input.tf-input.tf-input {
+  background: rgb(var(--sheet-rgb));
+  border-radius: var(--r-pill);
+  padding: 12px 18px;
+  box-shadow:
+    0 0 0 1px var(--hair) inset,
+    var(--shadow-float);
+}
+.tf-root.am-map .am-search .tf-input.tf-input.tf-input:focus-visible {
+  box-shadow: 0 0 0 2px var(--ink) inset;
+}
+.tf-root.am-map .am-styles .tf-chip[aria-pressed="false"] {
+  background: rgb(var(--sheet-rgb));
+}
+.am-map .am-note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 16px;
+}
+.am-map .am-low {
+  position: absolute;
+  left: max(16px, var(--app-safe-left, 0px));
+  right: max(16px, var(--app-safe-right, 0px));
+  /* clear of the map's own credit line */
+  bottom: calc(var(--safe-bottom) + 22px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+}
+.am-map .am-low > * {
+  pointer-events: auto;
+}
+.am-map .am-key {
+  list-style: none;
+  margin: 0;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-sub);
+}
+.am-map .am-key li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.am-map .am-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--paid);
+}
+.am-map .am-dot--mine {
+  background: var(--tf-accent);
+}
+.am-map .am-scrim {
+  position: absolute;
+  inset: 0;
+}
+.am-map .am-picked {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 16px 16px calc(var(--safe-bottom) + 6px);
+  border-radius: var(--r-card) var(--r-card) 0 0;
+}

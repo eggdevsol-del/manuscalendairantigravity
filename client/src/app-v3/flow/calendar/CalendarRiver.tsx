@@ -240,6 +240,7 @@ function useNowLine(
  * Time that takes room in the day without being a booked sitting: a quote waiting for its deposit
  * (with "held until …" when the quote holds its dates), a time held for a move request, or an event
  * from a connected calendar. Quiet, and not a button: the time is not free, and nothing here is booked.
+ * A quote that holds nothing is one light line instead: the free time around it is drawn as free.
  */
 function HeldBlock({
   busy,
@@ -255,8 +256,16 @@ function HeldBlock({
   className?: string;
 }) {
   const range = shortRange(busy.start, busy.end, zone);
-  const sub =
-    busy.kind === "pending"
+  if (busy.unheld)
+    return (
+      <p className={cx("tf-cal-quoted", className)}>
+        <i className="tf-dot tf-dot--ring" aria-hidden="true" />
+        {`${busy.who ? `Quoted to ${busy.who}` : "A quoted time"}, ${range}, not held`}
+      </p>
+    );
+  const sub = busy.bookNow
+    ? `${busy.who ? `${busy.who}, ` : ""}${range}, held while they pay`
+    : busy.kind === "pending"
       ? `${busy.who ? `${busy.who}’s quote` : "A quote"}, ${range}${
           busy.heldUntil
             ? `, held until ${scheduling.whenLabel(busy.heldUntil, zone, Date.now())}`
@@ -603,7 +612,15 @@ export function daySignature(day: DayModel): string {
               g.offer.slot?.discountCents ?? null,
             ]
           : g.kind === "busy"
-            ? [g.kind, g.s, g.e, g.busy.title]
+            ? [
+                g.kind,
+                g.s,
+                g.e,
+                g.busy.title,
+                g.busy.who,
+                g.busy.unheld,
+                g.busy.heldUntil,
+              ]
             : g.kind === "break"
               ? [g.kind, g.s, g.e]
               : [g.kind, g.s, g.e, g.minutes, g.worthCents]

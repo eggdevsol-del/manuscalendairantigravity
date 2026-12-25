@@ -55,6 +55,13 @@ export interface InstagramProvider {
 
 // ── RapidAPI Implementation ────────────────────────
 
+/** The provider refused or failed. Its own reply is logged, never passed on. */
+export class InstagramProviderError extends Error {
+  constructor(readonly status: number) {
+    super(`Instagram provider answered ${status}`);
+  }
+}
+
 async function rapidApiRequest(endpoint: string, params: Record<string, string>) {
   const url = new URL(`https://${RAPIDAPI_HOST}${endpoint}`);
   for (const [k, v] of Object.entries(params)) {
@@ -72,7 +79,10 @@ async function rapidApiRequest(endpoint: string, params: Record<string, string>)
 
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`RapidAPI error ${response.status}: ${text}`);
+    console.error(
+      `[Instagram] Provider answered ${response.status}: ${text.slice(0, 500)}`
+    );
+    throw new InstagramProviderError(response.status);
   }
 
   return response.json();

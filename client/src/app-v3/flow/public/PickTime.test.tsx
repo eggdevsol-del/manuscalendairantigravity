@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -17,6 +18,8 @@ const m = vi.hoisted(() => ({
   create: vi.fn(),
   plan: null as any,
   native: false,
+  /** What the page asked to be read again, by its path. */
+  invalidated: [] as string[],
 }));
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ user: m.user, loading: false }),
@@ -62,7 +65,9 @@ vi.mock("@/lib/trpc", () => {
         if (key === "then") return undefined;
         return node([...path, key]);
       },
-      apply: () => undefined,
+      apply: () => {
+        if (path.at(-1) === "invalidate") m.invalidated.push(path.join("."));
+      },
     });
   return { trpc: node([]) };
 });
@@ -139,6 +144,7 @@ beforeEach(() => {
   m.user = client;
   m.openings = openingsFor([TUE_9, TUE_930, WED_1]);
   m.openingInputs = [];
+  m.invalidated = [];
   m.create.mockReset();
   m.plan = null;
   m.native = false;
@@ -373,6 +379,30 @@ describe("paying for the time picked", () => {
     await slide(/Slide to pay/);
     fireEvent.click(screen.getByRole("button", { name: "Send a request" }));
     expect(onRequest).toHaveBeenCalled();
+  });
+
+  it("reads the account again after a booking that gave a date of birth, and only then", async () => {
+    m.create.mockResolvedValue(booked);
+    m.plan = heldPlan();
+    m.user = { ...client, birthday: null };
+    sheet(client);
+    toPay();
+    tickTerms();
+    fireEvent.change(screen.getByLabelText("Date of birth"), {
+      target: { value: "1990-03-02" },
+    });
+    await slide(/Slide to pay/);
+    expect(m.create.mock.calls[0][0].birthdate).toBe("1990-03-02");
+    expect(m.invalidated).toContain("auth.me.invalidate");
+    cleanup();
+    m.invalidated = [];
+    m.user = client;
+    sheet(client);
+    toPay();
+    tickTerms();
+    await slide(/Slide to pay/);
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(m.invalidated).not.toContain("auth.me.invalidate");
   });
 
   it("asks an account with no date of birth for one, and sends it", async () => {

@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {describeControl,describeSurface} from './tourCopy';
 it.each([
  ['Save payout schedule','Apply the changes'],
- ['Pay deposit','platform fee'],
+ ['Pay deposit','booking fee'],
  ['Show password','Show or conceal'],
  ['Send message','real message'],
  ['Remove session 2','sittings in this draft'],

@@ -437,7 +437,7 @@ async function writeReminder(
       senderId: plan.artistId,
       text: by
         ? `Reminder: this quote holds its dates until ${by}. Pay the deposit to book them.`
-        : "Reminder: this quote is waiting for its deposit.",
+        : "Reminder: this quote is waiting for its deposit. Its dates are not held.",
       metadata: {
         type: "quote_reminder",
         sessionPlanId: plan.id,
@@ -451,7 +451,7 @@ async function writeReminder(
     title: "Your quote is waiting",
     body: by
       ? `Pay the deposit by ${by} to keep these dates.`
-      : "Your artist is holding a quote for you. Pay the deposit to book the dates.",
+      : "Your quote is waiting for its deposit. Its dates are not held, so someone else can still book them.",
     url: plan.conversationId ? `/chat/${plan.conversationId}` : "/bookings",
     data: { type: "quote_reminder", sessionPlanId: plan.id },
   });

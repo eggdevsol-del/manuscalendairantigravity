@@ -252,7 +252,7 @@ const clientGuides: Guide[] = [
     route: "/profile",
     steps: [
       "Keep your contact details up to date and review any forms your artist has issued.",
-      "Complete each required form carefully. For an earlier appointment, opt into the cancellation waitlist from your booking.",
+      "Complete each required form carefully. For an earlier appointment, open My booking and turn on Earlier time.",
     ],
   },
 ];

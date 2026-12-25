@@ -84,3 +84,7 @@ export function isAdult(
   const age = ageInYears(value, today);
   return age !== null && age >= MINIMUM_BOOKING_AGE;
 }
+
+/** Said to a client who tries to remove a date of birth they have given; it can still be corrected. */
+export const KEEP_DATE_OF_BIRTH =
+  "You can change your date of birth but not remove it. Bookings need it, because you must be 18 or over.";

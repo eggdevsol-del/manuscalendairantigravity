@@ -251,7 +251,7 @@ export function useChatController(conversationId: number) {
       const bookingDates = metadata.dates || metadata.proposedDates || [];
 
       if (!Array.isArray(bookingDates) || bookingDates.length === 0) {
-        toast.error("No dates found in proposal");
+        toast.error("No dates found in this quote");
         return;
       }
 
@@ -309,8 +309,8 @@ export function useChatController(conversationId: number) {
       if (!message?.id) return;
 
       setConfirmDialog({
-        title: "Revoke Proposal",
-        body: "Are you sure you want to revoke this proposal? This will cancel the associated appointment.",
+        title: "Withdraw quote",
+        body: "Withdraw this quote? The dates held with it will be cancelled.",
         pendingMessage: message,
         pendingMetadata: metadata,
       });

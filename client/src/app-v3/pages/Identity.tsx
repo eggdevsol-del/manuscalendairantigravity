@@ -46,7 +46,7 @@ function IdentityLayout({
             for your craft.
           </h2>
           <p>
-            Enquiries, appointments, conversations and payments. Together, so
+            Requests, appointments, conversations and payments. Together, so
             the details take care of less of your day.
           </p>
           <div className="v3-divider" />
@@ -600,7 +600,7 @@ function CompleteProfileForm({
           save.mutate({
             name: name.trim(),
             phone: phone.trim(),
-            birthday: birthday || undefined,
+            birthday,
           });
         }}
       >
@@ -620,6 +620,7 @@ function CompleteProfileForm({
             <input
               required
               type="tel"
+              maxLength={30}
               autoComplete="tel"
               value={phone}
               onChange={e => setPhone(e.target.value)}
@@ -631,6 +632,8 @@ function CompleteProfileForm({
               : "Date of birth (optional)"}
             <input
               type="date"
+              // a client who has given one can correct it but not remove it
+              required={user.role === "client" && !!user.birthday}
               value={birthday}
               max={new Date().toISOString().slice(0, 10)}
               onChange={e => setBirthday(e.target.value)}

@@ -25,6 +25,9 @@ vi.mock("@/lib/trpc", () => ({
     funnel: {
       getLeads: { useQuery: () => ({ data: { leads: [] }, error: null }) },
     },
+    consultations: {
+      list: { useQuery: () => ({ data: [], error: null }) },
+    },
     waitlist: {
       offer: { useMutation: () => ({ mutateAsync: m.offer }) },
       offerMany: { useMutation: () => ({ mutateAsync: m.offerMany }) },
@@ -327,6 +330,9 @@ describe("taking an offer back", () => {
     expect(
       screen.queryByRole("button", { name: "Take the offer back from Ben" })
     ).toBeNull();
+    // the server keeps the time for him while he pays
+    expect(screen.getByText(/^Held for Ben while they pay\./)).toBeTruthy();
+    expect(screen.queryByText(/stays open/)).toBeNull();
     expect(screen.queryByRole("button", { name: /from all/ })).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Take the offer back from Ana" })

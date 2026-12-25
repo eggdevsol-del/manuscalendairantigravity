@@ -19,6 +19,7 @@ import {
   splitRefundBySitting,
 } from "./refundReconciliation";
 import { baseOfRefund, sittingRefundShare, sittingRefundsSoFar } from "../domain/refunds";
+import { memoryDb } from "./testing/memoryDb";
 import { fakeDatabase, type FakeDatabase } from "./whereTestKit";
 
 beforeEach(() => {
@@ -802,5 +803,81 @@ describe("the refund of a deposit that booked nothing", () => {
       stripePaymentId: "pi_9",
     });
     expect(m.tables.appointments[0].totalPaidAmountCents).toBe(20000);
+  });
+});
+
+describe("a refunded voucher that was already spent", () => {
+  const world = (over: Record<string, any[]> = {}) =>
+    memoryDb({
+      payment_ledger: [
+        {
+          id: 1,
+          artistId: "artist",
+          clientId: "client",
+          bookingId: null,
+          amountCents: 20000,
+          platformFeeCents: 680,
+          artistFeeCents: 0,
+          transactionType: "voucher_sale",
+          stripePaymentId: "pi_gift",
+          paymentMethod: "card",
+        },
+      ],
+      client_offers: [
+        {
+          id: 3,
+          artistId: "artist",
+          clientId: "client",
+          rulesJson: JSON.stringify({ name: "Birthday A$200" }),
+          remainingValue: 12000,
+          purchasePaymentId: "pi_gift",
+          reservedPlanId: null,
+          reservedBalanceId: null,
+        },
+      ],
+      users: [{ id: "client", name: "Sam Hill" }],
+      conversations: [{ id: 11, artistId: "artist", clientId: "client" }],
+      notification_outbox: [],
+      ...over,
+    });
+  const refund = (memory: ReturnType<typeof world>) =>
+    reconcileChargeRefund(memory.db, {
+      id: "ch_gift",
+      payment_intent: "pi_gift",
+      amount: 20680,
+      amount_refunded: 20680,
+    } as any);
+  const alerts = (memory: ReturnType<typeof world>) =>
+    memory.tables.notification_outbox.map(r => JSON.parse(r.payloadJson));
+
+  it("names the client, the voucher and what was spent, and opens their conversation", async () => {
+    const memory = world();
+    await refund(memory);
+    expect(alerts(memory)).toEqual([
+      expect.objectContaining({
+        targetUserId: "artist",
+        title: "Voucher refund needs review",
+        body: "Sam Hill’s voucher “Birthday A$200” was refunded, but A$80.00 of it was already spent. Check the bookings it paid for before refunding anything else.",
+        url: "/chat/11",
+      }),
+    ]);
+    // Stripe repeats the event: the refund is already recorded, so nobody is told twice
+    await refund(memory);
+    expect(alerts(memory)).toHaveLength(1);
+  });
+
+  it("opens the conversation of the booking it was used on, else Money", async () => {
+    const used = world({
+      conversations: [],
+      offer_balance_checkouts: [
+        { id: 1, offerId: 3, bookingId: 5, status: "paid" },
+      ],
+      appointments: [{ id: 5, conversationId: 21 }],
+    });
+    await refund(used);
+    expect(alerts(used)[0].url).toBe("/chat/21");
+    const nowhere = world({ conversations: [] });
+    await refund(nowhere);
+    expect(alerts(nowhere)[0].url).toBe("/money");
   });
 });

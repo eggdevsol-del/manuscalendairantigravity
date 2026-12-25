@@ -22,6 +22,7 @@ const state = {
   },
 };
 const native = vi.hoisted(() => ({ on: false }));
+const stripe = vi.hoisted(() => ({ appearance: undefined as any }));
 vi.mock("@/lib/platform", () => ({ isNativeApp: () => native.on }));
 vi.mock("@/const", async importOriginal => ({
   ...(await importOriginal<typeof import("@/const")>()),
@@ -29,7 +30,10 @@ vi.mock("@/const", async importOriginal => ({
 }));
 vi.mock("@/lib/stripe", () => ({ getStripePromise: () => Promise.resolve({}) }));
 vi.mock("@stripe/react-stripe-js/checkout", () => ({
-  CheckoutElementsProvider: ({ children }: any) => children,
+  CheckoutElementsProvider: ({ children, options }: any) => {
+    stripe.appearance = options.elementsOptions.appearance;
+    return children;
+  },
   useCheckoutElements: () => state,
   PaymentElement: ({ onReady }: any) => {
     useEffect(() => {
@@ -186,4 +190,30 @@ describe("Custom Stripe checkout", () => {
     expect(error).toHaveBeenCalledTimes(2);
   });
 
+  it("paints card errors in the wallpaper's own warning colour, and follows a change of wallpaper", async () => {
+    const root = document.documentElement;
+    const style = document.createElement("style");
+    style.textContent = `:root { --attention: #ff9186; --destructive: #d43d36; }
+      :root[data-wall="white"] { --attention: #b42a22; }`;
+    document.head.append(style);
+    try {
+      render(
+        <DotsCheckout
+          clientSecret="cs_test_secret"
+          amountCents={0}
+          onComplete={() => {}}
+        />
+      );
+      const says = (colour: string) => {
+        expect(stripe.appearance.variables.colorDanger).toBe(colour);
+        expect(stripe.appearance.rules[".Error"].color).toBe(colour);
+      };
+      says("#ff9186");
+      root.setAttribute("data-wall", "white");
+      await waitFor(() => says("#b42a22"));
+    } finally {
+      root.removeAttribute("data-wall");
+      style.remove();
+    }
+  });
 });

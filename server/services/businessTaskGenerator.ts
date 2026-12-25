@@ -7,6 +7,7 @@
 
 import * as schema from "../../drizzle/schema";
 import { getBankDetailLabels } from "../../shared/utils/bankDetails";
+import { requestType } from "../../shared/requestDetails";
 import {
   formatLocalTime,
   getBusinessTimezone,
@@ -171,7 +172,9 @@ async function generateNewLeadTasks(
     baseScore += leadPriorityBoost;
 
     // Parse derived tags for display
-    const tags = lead.derivedTags ? JSON.parse(lead.derivedTags) : [];
+    const tags = (
+      lead.derivedTags ? (JSON.parse(lead.derivedTags) as string[]) : []
+    ).filter(tag => requestType(tag));
     const tagPreview = tags.slice(0, 3).join(" • ");
 
     const timeLabel =
@@ -184,8 +187,8 @@ async function generateNewLeadTasks(
     tasks.push({
       taskType: "new_lead",
       taskTier: "tier1",
-      title: `New lead: ${lead.clientName}`,
-      context: `${lead.projectType?.replace(/-/g, " ") || "Consultation"} • ${tagPreview} • ${timeLabel}`,
+      title: `New request: ${lead.clientName}`,
+      context: `${requestType(lead.projectType)?.replace(/-/g, " ") || "Tattoo request"} • ${tagPreview} • ${timeLabel}`,
       priorityScore: baseScore,
       priorityLevel: getPriorityLevel(baseScore),
       relatedEntityType: "lead",
@@ -252,7 +255,7 @@ async function generateLeadFollowUpTasks(
       baseScore += 50;
     }
 
-    const followUpMessage = `Hi ${firstName(lead.clientName)}, just following up on your ${lead.projectType?.replace(/-/g, " ") || "tattoo"} enquiry. Let me know if you have any questions or would like to go ahead with booking.`;
+    const followUpMessage = `Hi ${firstName(lead.clientName)}, just following up on your ${requestType(lead.projectType)?.replace(/-/g, " ") || "tattoo"} request. Let me know if you have any questions or would like to go ahead with booking.`;
 
     const contactDate = lead.lastContactedAt
       ? new Date(lead.lastContactedAt)
@@ -275,7 +278,7 @@ async function generateLeadFollowUpTasks(
       emailRecipient: lead.clientEmail || null,
       emailSubject: lead.clientPhone
         ? null
-        : `Following up on your tattoo inquiry`,
+        : `Following up on your tattoo request`,
       emailBody: lead.clientPhone ? null : followUpMessage,
       deepLink: `/conversations?leadId=${lead.id}`,
       conversationId: null,
@@ -335,7 +338,7 @@ async function generateNewConsultationTasks(
       taskTier: "tier1",
       title: isViewed
         ? `Respond to ${consult.client?.name || "Client"}`
-        : "New consultation request",
+        : "New request",
       context: `${consult.client?.name || "Client"}: ${consult.subject} • ${timeLabel}`,
       priorityScore: baseScore,
       priorityLevel: getPriorityLevel(baseScore),
@@ -617,10 +620,10 @@ async function generateFollowUpTasks(
       clientName: consult.client?.name || null,
       actionType: "in_app", // Default to in_app, but UI shows secondary actions
       smsNumber: consult.client?.phone || null,
-      smsBody: `Hi ${firstName(consult.client?.name)}, following up on your consultation. Let me know if you have any questions or would like to go ahead with booking.`,
+      smsBody: `Hi ${firstName(consult.client?.name)}, following up on your tattoo request. Let me know if you have any questions or would like to go ahead with booking.`,
       emailRecipient: consult.client?.email || null,
-      emailSubject: `Following up on your consultation`,
-      emailBody: `Hi ${firstName(consult.client?.name)},\n\nFollowing up on your consultation. Let me know if you have any questions or would like to go ahead with booking.`,
+      emailSubject: `Following up on your tattoo request`,
+      emailBody: `Hi ${firstName(consult.client?.name)},\n\nFollowing up on your tattoo request. Let me know if you have any questions or would like to go ahead with booking.`,
       deepLink: conversationId ? `/chat/${conversationId}` : `/conversations`,
       conversationId: conversationId ?? null,
       dueAt: null,

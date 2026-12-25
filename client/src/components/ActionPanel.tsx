@@ -10,7 +10,6 @@ export function ActionPanel() {
       isOpen={isFABOpen}
       onClose={() => setFABOpen(false)}
       title="Booking"
-      overlayId="workspace.booking-actions"
     >
       {fabChildren || (
         <div className="space-y-3">

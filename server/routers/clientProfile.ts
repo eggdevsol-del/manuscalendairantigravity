@@ -786,7 +786,7 @@ function getActionTitle(action: string) {
     case "confirmed":
       return "Appointment Confirmed";
     case "proposal_revoked":
-      return "Proposal Revoked";
+      return "Quote withdrawn";
     default:
       return "Appointment Update";
   }
@@ -807,7 +807,7 @@ function getActionDescription(action: string, appt: any) {
     case "confirmed":
       return `Deposit confirmed for ${appt.serviceName}`;
     case "proposal_revoked":
-      return `The artist revoked the project proposal`;
+      return `The artist withdrew the quote`;
     default:
       return `Action: ${action} on ${appt.serviceName}`;
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   allocateCents,
+  endOfOfferDay,
   offerEligibility,
   offerRulesSchema,
   quoteOffer,
@@ -162,5 +163,25 @@ describe("audience filters", () => {
     expect(audienceSchema.parse({}).hasUpcoming).toBeUndefined();
     expect(audienceSchema.parse({ hasUpcoming: false }).hasUpcoming).toBe(false);
     expect(() => audienceSchema.parse({ hasUpcoming: "no" })).toThrow();
+  });
+});
+
+describe("the end of an offer's last day", () => {
+  it("is the last second of that day on the artist's calendar, never earlier than it was", () => {
+    // saved at 2 pm on 17 February in Sydney
+    expect(endOfOfferDay("2027-02-17T03:00:00.000Z", "Australia/Sydney")).toBe(
+      "2027-02-17T12:59:59.000Z"
+    );
+    // the same instant is still 17 February in Perth, which ends three hours later
+    expect(endOfOfferDay("2027-02-17T03:00:00.000Z", "Australia/Perth")).toBe(
+      "2027-02-17T15:59:59.000Z"
+    );
+    // already the end: unchanged, even in its last second
+    for (const at of ["2027-02-17T12:59:59.000Z", "2027-02-17T12:59:59.999Z"])
+      expect(endOfOfferDay(at, "Australia/Sydney")).toBe(at);
+    // the day daylight saving ends is 25 hours long
+    expect(endOfOfferDay("2027-04-03T14:00:00.000Z", "Australia/Sydney")).toBe(
+      "2027-04-04T13:59:59.000Z"
+    );
   });
 });

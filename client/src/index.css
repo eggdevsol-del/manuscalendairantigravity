@@ -479,38 +479,6 @@
   box-shadow: none !important;
 }
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   ARTIST PORTFOLIO CARDS — Dark card with imagery
-   Artist cards use bg-[#111] with banner images. Ensure action buttons
-   remain legible on dark card backgrounds within the light artist app.
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-[class*="bg-[#111]"] [class*="bg-secondary"],
-[class*="bg-[#111]"] [class*="bg-secondary/50"] {
-  background-color: rgba(255, 255, 255, 0.15) !important;
-  color: #ffffff !important;
-}
-
-[class*="bg-[#111]"] [class*="bg-secondary"]:hover,
-[class*="bg-[#111]"] [class*="bg-secondary/50"]:hover {
-  background-color: rgba(255, 255, 255, 0.25) !important;
-}
-
-[class*="bg-[#111]"] [class*="text-foreground"] {
-  color: #ffffff !important;
-}
-
-[class*="bg-[#111]"] [class*="text-muted-foreground"] {
-  color: rgba(255, 255, 255, 0.7) !important;
-}
-
-[class*="bg-[#111]"] svg {
-  color: rgba(255, 255, 255, 0.9) !important;
-}
-/* the main button is white on most wallpapers: its icon takes the button's own text colour */
-[class*="bg-[#111]"] .bg-primary svg {
-  color: inherit !important;
-}
 /* Viewport contract: a full-screen root consumes safe areas once. Nested headers
    inherit zero; portalled roots establish their own safe area. Test overrides
    use these same variables without altering device-specific app code. */
@@ -635,7 +603,6 @@
 .app-safe-drawer[data-vaul-drawer-direction="bottom"] {
   max-height: calc(100dvh - var(--app-safe-top) - 16px);
 }
-.client-home-header,
 .artist-profile-header {
   padding-left: max(16px, var(--app-safe-left));
   padding-right: max(16px, var(--app-safe-right));

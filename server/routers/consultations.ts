@@ -28,35 +28,40 @@ export const consultationsRouter = router({
       );
 
       // Enrich with user details
-      const enriched = await Promise.all(
-        consultations.map(async c => {
-          const artist = c.artistId ? await db.getUser(c.artistId) : null;
-          const client = c.clientId ? await db.getUser(c.clientId) : null;
-          return {
-            ...c,
-            artist: artist
-              ? {
-                  id: artist.id,
-                  name: artist.name,
-                  avatar: artist.avatar,
-                  city: artist.city,
-                  bio: artist.bio,
-                  role: artist.role,
-                }
-              : null,
-            client: client
-              ? {
-                  id: client.id,
-                  name: client.name,
-                  avatar: client.avatar,
-                  city: client.city,
-                  bio: client.bio,
-                  role: client.role,
-                }
-              : null,
-          };
-        })
+      const people = await db.getConsultationPeople(
+        consultations.flatMap(c => [c.artistId, c.clientId])
       );
+      const quoted = await db.getQuotedSince(ctx.user.id, consultations);
+      const enriched = consultations.map(c => {
+        const artist = c.artistId ? people.get(c.artistId) : null;
+        const client = c.clientId ? people.get(c.clientId) : null;
+        return {
+          ...c,
+          /** The artist has sent this client a quote since they asked. */
+          quotedSince: quoted.has(c.id),
+          artist: artist
+            ? {
+                id: artist.id,
+                name: artist.name,
+                avatar: artist.avatar,
+                // they may have chosen to hide it, and no screen reads it here
+                city: null,
+                bio: artist.bio,
+                role: artist.role,
+              }
+            : null,
+          client: client
+            ? {
+                id: client.id,
+                name: client.name,
+                avatar: client.avatar,
+                city: client.city,
+                bio: client.bio,
+                role: client.role,
+              }
+            : null,
+        };
+      });
 
       return enriched;
     }),
@@ -131,7 +136,7 @@ export const consultationsRouter = router({
       if (!consultation) {
         throw new TRPCError({
           code: "NOT_FOUND",
-          message: "Consultation not found",
+          message: "Request not found.",
         });
       }
 
@@ -142,7 +147,7 @@ export const consultationsRouter = router({
       ) {
         throw new TRPCError({
           code: "FORBIDDEN",
-          message: "Not authorized to update this consultation",
+          message: "You can’t change this request.",
         });
       }
 
@@ -156,7 +161,7 @@ export const consultationsRouter = router({
           throw new TRPCError({
             code: "FORBIDDEN",
             message:
-              "The conversation must belong to this consultation’s artist and client.",
+              "The conversation must belong to this request’s artist and client.",
           });
       }
       const { id, ...updates } = input;

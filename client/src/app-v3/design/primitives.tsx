@@ -18,6 +18,8 @@ import {
   Settings,
 } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { useBack } from "../flow/nav";
+import { readableError } from "../flow/useConfirmed";
 
 const SectionPanelContext = createContext<string | undefined>(undefined);
 
@@ -59,6 +61,9 @@ export function Screen({
   const home = landingFor(user?.role);
   const [path] = useLocation();
   back ??= !setup && !publicView && user && path !== home ? home : undefined;
+  // Steps back to the page before, as Flow screens do. `back` is only where it goes when the page was
+  // opened straight from a link or an alert, with nothing behind it.
+  const goBack = useBack(back);
   return (
     <div
       data-tour-surface={title}
@@ -67,7 +72,15 @@ export function Screen({
       <header className={back ? "v3-header v3-header-with-back" : "v3-header"}>
         <div className="v3-masthead">
           {back && (
-            <Link className="simple-back" aria-label="Back" href={back}>
+            <Link
+              className="simple-back"
+              aria-label="Back"
+              href={back}
+              onClick={e => {
+                e.preventDefault();
+                goBack();
+              }}
+            >
               <ChevronLeft size={20} />
             </Link>
           )}
@@ -403,6 +416,14 @@ export function Feedback({
       </div>
     );
   return null;
+}
+
+/**
+ * Why something someone just tried did not work, in the server's own words when they are fit to read
+ * ("This event is sold out"). For an action; a page that did not load uses Feedback.
+ */
+export function Problem({ error }: { error?: unknown }) {
+  return error ? <p role="alert">{readableError(error)}</p> : null;
 }
 
 /** Keep the time together when a date wraps on a narrow screen. */

@@ -22,7 +22,7 @@ export default function MerchantShell() {
         <Switch>
           <Route path="/purchases" component={Purchases} />
           <Route path="/">
-            <Redirect to="/dashboard" />
+            <Redirect to="/dashboard" replace />
           </Route>
           <Route path="/dashboard" component={SupplierLockHome} />
           <Route path="/merchant/store" component={Dashboard} />
@@ -31,7 +31,7 @@ export default function MerchantShell() {
           <Route path="/settings" component={MerchantSettings} />
           <Route path="/account-settings" component={Settings} />
           <Route path="/onboarding/merchant">
-            <Redirect to="/settings" />
+            <Redirect to="/settings" replace />
           </Route>
           <Route path="/conversations" component={Conversations} />
           <Route path="/chat/:id" component={Chat} />
@@ -49,7 +49,7 @@ export default function MerchantShell() {
 function RedirectToDashboard() {
   const [, setLocation] = useLocation();
   React.useEffect(() => {
-    setLocation("/dashboard");
+    setLocation("/dashboard", { replace: true });
   }, [setLocation]);
   return null;
 }

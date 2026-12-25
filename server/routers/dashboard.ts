@@ -1,9 +1,11 @@
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { withDatabaseTransaction } from "../services/core";
 import { cancelOfferBalance } from "../services/offerBalance";
 import { closeOpenPaymentLinks, expireLapsedRequests, lapsedCloseRefused, paymentRequestLapsed, retirePaymentRequestCheckout, isStripeError } from "../services/paymentRequestClose";
 import { offersEnabled } from "../services/offerAvailability";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
-import { queuePush, formatWhen, toInstant } from "../services/notify";
+import { formatWhen, toInstant } from "../services/notify";
+import { tellPaymentLink } from "../services/paymentLinkSend";
 import { router, protectedProcedure } from "../_core/trpc";
 import { z } from "zod";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
@@ -27,7 +29,7 @@ import { sittingFinancials } from "../services/sittingFinancials";
 import { upcomingWeekWindow, upcomingSittings } from "../services/upcomingWeek";
 import { currencyForCountry } from "../services/exchangeRate";
 import { withProjectImages } from "../services/projectImages";
-import { cardTotalWords } from "../../shared/cardTotalWords";
+import { requestType } from "../../shared/requestDetails";
 
 export const dashboardRouter = router({
   getUpcomingWeek: protectedProcedure
@@ -378,7 +380,7 @@ export const dashboardRouter = router({
         } : null,
         // Lead/project details (if linked)
         project: lead ? {
-          projectType: lead.projectType,
+          projectType: requestType(lead.projectType),
           projectDescription: lead.projectDescription,
           stylePreferences: lead.stylePreferences,
           referenceImages: lead.referenceImages,
@@ -465,8 +467,8 @@ export const dashboardRouter = router({
 
   /**
    * requestPayment — Artist sends a Stripe payment request to the client.
-   * Creates a payment_requests row, generates an HMAC token, and sends
-   * a push notification. The client pays via /pay/{token}.
+   * Creates a payment_requests row, generates an HMAC token, and tells the
+   * client (paymentLinkSend.ts); `reached` says how. The client pays via /pay/{token}.
    */
   requestPayment: protectedProcedure
     .input(z.object({
@@ -490,6 +492,9 @@ export const dashboardRouter = router({
       if (!appointment) throw new TRPCError({ code: "NOT_FOUND", message: "Appointment not found" });
       if (appointment.artistId !== user.id) throw new TRPCError({ code: "FORBIDDEN" });
       if (!appointment.clientId) throw new TRPCError({ code: "BAD_REQUEST", message: "No client linked" });
+      // refused before a link is made: the payment page would tell the client there is nothing to pay
+      if (appointment.status === "cancelled") throw new TRPCError({ code: "CONFLICT", message: "This sitting is cancelled." });
+      if (appointment.status === "no-show") throw new TRPCError({ code: "CONFLICT", message: "This sitting was marked as a no-show, so there is nothing to pay." });
 
       if (input.completeSession) {
         const startsAt = new Date(appointment.startTime.includes("T") ? appointment.startTime : appointment.startTime.replace(" ", "T") + "Z").getTime();
@@ -570,14 +575,15 @@ export const dashboardRouter = router({
       const appUrl = process.env.VITE_APP_URL || process.env.APP_URL || "https://www.tattoi.app";
       const paymentUrl = `${appUrl}/pay/${token}`;
 
-      // A block between the two of them means no push, as for Send again; the link is still made.
-      await queuePush(db, { fromUserId: user.id, toUserId: appointment.clientId, title: "Payment Request", body: dueWords(amountCents, user.name), url: paymentUrl });
+      // A card in the conversation, an email and an alert, whichever can be used; the answer says which.
+      const reached = await tellPaymentLink(db, { artistId: user.id, artistName: user.name, sitting: appointment, amountCents, url: paymentUrl, requestId, expiresAt: tokenExpiry(token, sentAt) });
 
       return {
         success: true,
         requestId,
         token,
         paymentUrl,
+        reached,
       };
       });
     }),
@@ -585,8 +591,8 @@ export const dashboardRouter = router({
   /**
    * resendPaymentRequest — "Send again" on a payment link. The link is replaced, not repeated: a
    * new token is signed (the old link reads as expired from then on), any Checkout or offer
-   * checkout opened on the old link is closed first, and the client gets one push with the new
-   * link. Limited to once an hour and five sends in all, so a client is never spammed.
+   * checkout opened on the old link is closed first, and the client is told once about the
+   * new link, as for a first send (paymentLinkSend.ts). Limited to once an hour and five sends in all, so a client is never spammed.
    *
    * `sendCount` is how many times the screen saw the link sent when the artist tapped. A retry of a
    * send that went through but whose answer was lost (the row is one send further on, sent in the
@@ -705,19 +711,21 @@ export const dashboardRouter = router({
 
         const appUrl = process.env.VITE_APP_URL || process.env.APP_URL || "https://www.tattoi.app";
         const paymentUrl = `${appUrl}/pay/${token}`;
-        // A block between the two of them means no push; the link is still replaced.
-        await queuePush(db, {
-          fromUserId: user.id,
-          toUserId: request.clientId,
-          title: "Payment Request",
-          body: dueWords(request.amountCents, user.name),
+        const reached = await tellPaymentLink(db, {
+          artistId: user.id,
+          artistName: user.name,
+          sitting: { ...appointment, clientId: request.clientId },
+          amountCents: request.amountCents,
           url: paymentUrl,
+          requestId: request.id,
+          expiresAt,
         });
         return {
           paymentUrl,
           expiresAt: expiresAt.toISOString(),
           lastSentAt: now.toISOString(),
           sendCount,
+          reached,
         };
       });
     }),
@@ -734,7 +742,7 @@ const RESEND_LIMIT = 5;
 const RESEND_BUSY =
   "A card payment on this link is going through. Wait a minute and refresh before sending it again.";
 const RESEND_UNKNOWN =
-  "This payment link needs checking before it can be sent again. Contact support.";
+  `This payment link needs checking before it can be sent again. Email ${SUPPORT_EMAIL}.`;
 
 /** A moment as the database stores payment_requests times (UTC, "YYYY-MM-DD HH:MM:SS"). */
 function storedTime(moment: Date): string {
@@ -752,12 +760,3 @@ function tokenExpiry(token: string, sentAt: Date): Date {
     ? new Date(expiry)
     : new Date(sentAt.getTime() + LINK_LIFE_MS);
 }
-
-/**
- * The push body for a payment link, which is paid by card: "Pay A$155.10, including the A$5.10
- * booking fee, for your sitting with Sam".
- */
-function dueWords(amountCents: number, artistName: string | null | undefined): string {
-  return `Pay ${cardTotalWords(amountCents)}, for your sitting with ${artistName || "your artist"}`;
-}
-

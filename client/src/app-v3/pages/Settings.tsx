@@ -33,6 +33,7 @@ import {
   type IconName,
 } from "../flow";
 import { trpc } from "@/lib/trpc";
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
 import { parseSchedule } from "../design/calendarDays";
 
 /** The cards of the artist's Settings page, in order, with the chip that jumps to each. */
@@ -72,17 +73,20 @@ export default function Settings() {
   if (section === "profile") return <AccountEditor />;
   if (section === "notifications") return <Notifications />;
   if (section === "business" && artist) return <BusinessEditor />;
-  if (section === "work-hours" && artist) return <Redirect to="/work-hours" />;
-  if (section === "studio" && artist) return <Redirect to="/studio" />;
+  // each takes the old address's place, or Back would land on it and be sent forward again
+  if (section === "work-hours" && artist)
+    return <Redirect to="/work-hours" replace />;
+  if (section === "studio" && artist) return <Redirect to="/studio" replace />;
   if (section === "booking-link" && artist) return <BookingLink />;
   if (section === "regulation" && artist) return <Forms />;
   if (section === "travel" && artist) return <Travel />;
   if (section === "data-import" && artist) return <DataImport />;
   if (section === "instagram" && artist) return <InstagramImport />;
-  if (section === "how-tos") return <Redirect to={settingsPath} />;
+  if (section === "how-tos") return <Redirect to={settingsPath} replace />;
   if (section === "consultations" && artist) return <Consultations />;
   if (section === "danger-zone") return <AccountRemoval />;
-  if (section === "portfolio") return <Redirect to="/artist-profile" />;
+  if (section === "portfolio")
+    return <Redirect to="/artist-profile" replace />;
   return (
     <SettingsCards
       artist={artist}
@@ -112,11 +116,13 @@ function SettingsCards({
   };
   // a link to another card than the deposit (which brings itself into view once drawn) scrolls once
   const shown = useRef(false);
-  // the policy sits under the deposit, which grows as these arrive and would push it down the page
-  const forPolicy = { enabled: artist && show === "policy" };
-  const settings = trpc.artistSettings.get.useQuery(undefined, forPolicy);
-  const plan = trpc.billing.subscriptionStatus.useQuery(undefined, forPolicy);
-  const settling = forPolicy.enabled && (settings.isLoading || plan.isLoading);
+  // the cards above the one asked for grow as these arrive and would push it down the page
+  const below = {
+    enabled: artist && !!show && show !== "deposit" && show !== "booking",
+  };
+  const settings = trpc.artistSettings.get.useQuery(undefined, below);
+  const plan = trpc.billing.subscriptionStatus.useQuery(undefined, below);
+  const settling = below.enabled && (settings.isLoading || plan.isLoading);
   useEffect(() => {
     if (!user || shown.current || !show || show === "deposit") return;
     if (settling) return;
@@ -243,8 +249,8 @@ function MoreSettings({
             href: at("regulation"),
           },
           {
-            title: "Consultation requests",
-            sub: "The idea behind each appointment",
+            title: "Requests",
+            sub: "The idea behind each booking",
             icon: "message",
             href: at("consultations"),
           },
@@ -316,6 +322,15 @@ function MoreSettings({
             chevron
           />
         ))}
+        <a href={SUPPORT_MAILTO} className="tf-row">
+          <span className="tf-set-more-icon">
+            <Icon name="info" size={20} />
+          </span>
+          <span className="tf-row-main">
+            <span className="tf-row-title">Help</span>
+            <span className="tf-row-sub">Email {SUPPORT_EMAIL}</span>
+          </span>
+        </a>
         <Row
           onClick={() =>
             practice ? practice.simulate("App update preview") : forceUpdate()

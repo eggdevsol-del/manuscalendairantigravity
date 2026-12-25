@@ -226,7 +226,7 @@ export const authRouter = router({
         throw new TRPCError({
           code: "BAD_REQUEST",
           message:
-            "This account uses social login. Please use Google or Facebook to sign in.",
+            "This account has no password yet. Continue with Google, or use Forgot password to set one.",
         });
       }
 

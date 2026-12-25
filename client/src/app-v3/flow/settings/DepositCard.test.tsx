@@ -126,7 +126,7 @@ describe("DepositCard", () => {
     expect(screen.getByText("Deposit, 25%")).toBeVisible();
     expect(screen.getByText("Booking fee, 3.4%")).toBeVisible();
     expect(screen.getByText("You keep from the deposit")).toBeVisible();
-    expect(screen.queryByText(/Tattoi fee/)).toBeNull();
+    expect(screen.queryByText(/Artist fee/)).toBeNull();
     const el = bar();
     expect(el).toHaveAttribute("aria-valuenow", "25");
     expect(el).toHaveAttribute(
@@ -393,7 +393,7 @@ describe("DepositCard", () => {
       );
       expect(el).toHaveAccessibleDescription(/Fixed at 25% on Free\./);
       expect(figure()).toBe("A$206.80");
-      expect(screen.getByText("Tattoi fee on your plan, 2%")).toBeVisible();
+      expect(screen.getByText("Artist fee on your plan, 2%")).toBeVisible();
       expect(document.querySelector(".tf-kv--total .tf-sr")?.textContent).toBe(
         "A$196.00"
       );

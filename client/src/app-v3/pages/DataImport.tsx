@@ -4,6 +4,7 @@ import { useState } from "react";
 import Papa from "papaparse";
 import { trpc } from "@/lib/trpc";
 import { zoneName } from "@/features/workspace/bookingPresentation";
+import { DEPOSIT_RANGE, standardDepositAllowed } from "@shared/depositRange";
 import { getBusinessTimezone } from "@shared/utils/timezone";
 import {
   Action,
@@ -59,11 +60,12 @@ export default function DataImport() {
     [saveDefaultDeposit, setSaveDefaultDeposit] = useState(false),
     [replaceExisting, setReplaceExisting] = useState(false),
     [notice, setNotice] = useState("");
-  const deposit =
-    depositPercent ??
-    (settings.data as { depositPercentage?: number } | undefined)
-      ?.depositPercentage ??
-    25;
+  const savedDeposit = (
+    settings.data as { depositPercentage?: number } | undefined
+  )?.depositPercentage;
+  const deposit = depositPercent ?? savedDeposit ?? 25;
+  // one import can use any deposit; the standard one for new bookings has its own range
+  const canBeStandard = standardDepositAllowed(deposit, savedDeposit);
   const utils = trpc.useUtils();
   const preview = trpc.dataImport.preview.useMutation({
     onSuccess: setResults,
@@ -75,7 +77,9 @@ export default function DataImport() {
         setNotice(
           data.defaultDeposit.saved
             ? `${data.defaultDeposit.percent}% is now your standard deposit for new bookings.`
-            : `Your plan uses a fixed ${data.defaultDeposit.percent}% deposit for new bookings, so that didn’t change. The imported sittings use ${deposit}%.`
+            : data.defaultDeposit.reason === "plan"
+              ? `Your plan uses a fixed ${data.defaultDeposit.percent}% deposit for new bookings, so that didn’t change. The imported sittings use ${deposit}%.`
+              : `Your standard deposit is still ${data.defaultDeposit.percent}%. It can be from ${DEPOSIT_RANGE.min}% to ${DEPOSIT_RANGE.max}%. The imported sittings use ${deposit}%.`
         );
       void utils.artistSettings.invalidate();
       setResults(previous =>
@@ -177,7 +181,7 @@ export default function DataImport() {
           depositPercent: deposit,
           depositsPaid,
           replaceExisting,
-          saveDefaultDeposit,
+          saveDefaultDeposit: saveDefaultDeposit && canBeStandard,
         }
       : {}),
     rows: rows.map((row, index) => {
@@ -457,14 +461,16 @@ export default function DataImport() {
                       <input
                         type="checkbox"
                         role="switch"
-                        checked={saveDefaultDeposit}
+                        checked={saveDefaultDeposit && canBeStandard}
+                        disabled={!canBeStandard}
                         onChange={e => setSaveDefaultDeposit(e.target.checked)}
                       />
                       <span>
                         <b>Make {deposit}% my standard deposit</b>
                         <small>
-                          Used for new bookings made in Tattoi, if your plan
-                          lets you choose.
+                          {canBeStandard
+                            ? "Used for new bookings made in Tattoi, if your plan lets you choose."
+                            : `A standard deposit is from ${DEPOSIT_RANGE.min}% to ${DEPOSIT_RANGE.max}%. This import can still use ${deposit}%.`}
                         </small>
                       </span>
                     </label>

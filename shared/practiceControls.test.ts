@@ -148,8 +148,16 @@ describe("production controls connected to private practice state", () => {
       ...proposal,
       confirmedOutsideHours: [issues[0].key],
     });
-    expect(result.state.booking.status).toBe("proposal sent");
-    expect(result.state.booking.dates).toEqual(["2026-10-05"]);
+    // the quote waits beside the sitting already booked, which keeps its day
+    expect(
+      queryPracticeControl(result.state, "sessionPlans.getById", {
+        sessionPlanId: 1,
+      })
+    ).toMatchObject({
+      status: "pending",
+      items: [{ startsAt: proposal.sessions[0].startsAt }],
+    });
+    expect(result.state.booking).toEqual(s.booking);
   });
   it("creates a structured proposal using the real booking payload", () => {
     vi.useFakeTimers();
@@ -168,7 +176,14 @@ describe("production controls connected to private practice state", () => {
       ],
     });
     expect(result.data.sessionPlanId).toBe(1);
-    expect(result.state.booking.status).toBe("proposal sent");
+    expect(result.state.messages.at(-1)!.text).toBe(
+      "Practice quote sent: 1 sittings · $1000"
+    );
+    expect(
+      queryPracticeControl(result.state, "sessionPlans.getById", {
+        sessionPlanId: 1,
+      }).status
+    ).toBe("pending");
     const message = queryPracticeControl(result.state, "messages.list", {}).at(
       -1
     );
@@ -369,6 +384,7 @@ describe("practice arrival reads as the server reports it", () => {
     expect(sitting(s)).toMatchObject({ status: "confirmed", clientArrived: 1 });
   });
   it("finishing with the balance request completes the sitting and keeps the arrival", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-14T00:00:00Z") });
     const s = startPractice(seedPractice(), "session");
     const arrived = mutatePracticeControl(s, "appointments.update", {
       id: 1,

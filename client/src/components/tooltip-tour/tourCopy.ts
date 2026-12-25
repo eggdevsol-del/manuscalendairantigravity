@@ -32,7 +32,7 @@ const topics: [RegExp, string][] = [
   ],
   [
     /payment|balance|deposit|checkout/i,
-    "Review the itemised amount, platform fee and total before authorising payment. Confirmation comes from the payment service, not simply closing this screen.",
+    "Review the itemised amount, booking fee and total before authorising payment. Confirmation comes from the payment service, not simply closing this screen.",
   ],
   [
     /payout|bank|money/i,
@@ -72,7 +72,7 @@ const topics: [RegExp, string][] = [
   ],
   [
     /discover/i,
-    "Explore artists and their work, then open a profile to learn more or begin an enquiry.",
+    "Explore artists and their work, then open a profile to learn more or send a request.",
   ],
   [
     /notification|reminder|template/i,
@@ -145,7 +145,7 @@ const actions: [RegExp, string][] = [
   ],
   [
     /^continue to deposit$/i,
-    "Reopen this accepted offer’s deposit review. Check the date, amount and platform fee before paying.",
+    "Reopen this accepted offer’s deposit review. Check the date, amount and booking fee before paying.",
   ],
   [
     /^withdraw$|^leave waitlist$/i,
@@ -177,7 +177,7 @@ const actions: [RegExp, string][] = [
   ],
   [
     /^add service|^edit service/i,
-    "Open the service editor to review its name, price, duration and number of sittings. These values feed booking availability and proposals.",
+    "Open the service editor to review its name, price, duration and number of sittings. These values feed booking availability and quotes.",
   ],
   [
     /^add trip|^edit trip/i,
@@ -233,12 +233,12 @@ const actions: [RegExp, string][] = [
     "Review all proposed dates and amounts before accepting. Follow the displayed payment steps to secure the booking.",
   ],
   [
-    /platform fee/i,
-    "This is the platform fee included in the payment breakdown. Review the displayed total before paying.",
+    /booking fee/i,
+    "This is the booking fee included in the payment breakdown. Review the displayed total before paying.",
   ],
   [
     /^(pay(?:\s|$)|checkout|purchase(?:\s|$)|buy(?:\s|$)|continue to (?:payment|checkout))/i,
-    "Open or authorise the payment described by this control. Check the final breakdown, platform fee and total first. The tour does not pay for you.",
+    "Open or authorise the payment described by this control. Check the final breakdown, booking fee and total first. The tour does not pay for you.",
   ],
   [
     /refund/i,

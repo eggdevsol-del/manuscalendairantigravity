@@ -638,6 +638,18 @@ describe("the pinned line", () => {
     expect(pinnedLine({ ...base, sessions: [] }).text).toBe(
       "No sitting booked"
     );
+    const waiting = {
+      ...sitting,
+      status: "pending",
+      paymentStatus: "pending_deposit",
+    };
+    expect(
+      pinnedLine({ ...base, sessions: [waiting], next: waiting })
+    ).toMatchObject({
+      text: "Thu 24 Dec, 10:00 am, not confirmed yet",
+      tone: "waiting",
+      sessionId: 9,
+    });
   });
 });
 

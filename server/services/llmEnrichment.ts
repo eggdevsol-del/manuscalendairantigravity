@@ -70,7 +70,7 @@ TASK-TYPE GUIDANCE — match the message purpose to the task type:
 - post_appointment_thankyou: Thank you. Thank them for coming in, mention aftercare briefly if relevant.
 - healed_photo_request: Photo request. Ask if they'd be willing to share healed photos for portfolio.
 - birthday_outreach / tattoo_anniversary: Celebratory outreach. Brief warm message marking the occasion.
-- new_lead: Welcome message. Acknowledge their enquiry, let them know you'll review it.
+- new_lead: Welcome message. Acknowledge their request, let them know you'll review it.
 
 If the task type doesn't match any of the above, write a professional check-in relevant to the conversation context.`;
 
@@ -78,7 +78,7 @@ const CONVERSATION_STATE_SYSTEM_PROMPT = `You summarise the current state of a t
 You are given the FULL conversation with timestamps. Weight recent messages most heavily — they reflect the current state.
 Focus on: what the client wants, what's been agreed, current status, and what action is pending.
 NEVER imply the artist has done any work, created designs, drawn sketches, or prepared anything unless explicitly stated in the conversation.
-If the conversation is just starting, note the client's initial enquiry.
+If the conversation is just starting, note the client's first request.
 Note any time-sensitive context (e.g. upcoming appointments, deadlines).`;
 
 export async function compileDesignBrief(

@@ -8,6 +8,7 @@ import {
   Settings,
   Users,
   ListChecks,
+  TicketPercent,
 } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { StorePhone } from "../components/StoreParts";
@@ -64,6 +65,12 @@ export default function Business() {
           href="/artist-profile"
         />
         <Row
+          title="Offers and vouchers"
+          detail="Create, send and manage them"
+          icon={<TicketPercent />}
+          href="/offers"
+        />
+        <Row
           title="Shopfront"
           detail="Products, orders and events"
           icon={<Package />}
@@ -94,7 +101,7 @@ export default function Business() {
           detail="Your tasks and today's appointments"
           href="/dashboard"
         />
-        <Row title="Cancellation waitlist" href="/waitlist" />
+        <Row title="Waitlist" href="/waitlist" />
       </DetailsSheet>
     </Screen>
   );

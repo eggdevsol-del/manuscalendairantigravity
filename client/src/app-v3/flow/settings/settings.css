@@ -987,6 +987,11 @@
   color: var(--ink);
   font-weight: 600;
 }
+.tf-root .tf-set-exact {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 10px;
+}
 
 /* ---------------------------------------------------------------- services */
 .tf-root .tf-set-svc-pick {

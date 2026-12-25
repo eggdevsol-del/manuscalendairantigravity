@@ -2,16 +2,17 @@ import { useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { money } from "@/features/workspace/bookingPresentation";
-import type { OfferRules } from "@shared/offerRules";
-import { Action, Feedback, Panel, Screen, Section } from "../design/primitives";
+import { formatInTimeZone } from "date-fns-tz";
+import { endOfOfferDay, OFFERS_OFF, type OfferRules } from "@shared/offerRules";
+import { Action, Feedback, Panel, Problem, Screen, Section } from "../design/primitives";
 import { TouchSlider } from "../design/live";
-import { Voucher } from "../components/DetailStages";
 import { parseSchedule } from "../design/calendarDays";
-import { OfferAudience, PromotionsManager } from "../components/Offers";
+import { useArtistZone } from "../flow/home/useArtistZone";
+import { OfferAudience, OfferPreview, PromotionsManager } from "../components/Offers";
 
 const DAY = 86400000;
 
-/** Offers & vouchers, as in the prototype: slide to design a discount and watch the voucher change, then
+/** Offers and vouchers, as in the prototype: slide to design a discount and watch the client’s card change, then
  *  create it and choose who receives it. Your existing offers, with their full editor, sit below. */
 export default function Offers() {
   const { user } = useAuth();
@@ -23,26 +24,27 @@ export default function Offers() {
   const [days, setDays] = useState(30);
   const [created, setCreated] = useState<number | null>(null);
   const [sent, setSent] = useState("");
-  const name = settings.data?.displayName || user?.name || "Your studio";
   const services = parseSchedule(settings.data?.services) as {
     name: string;
     price: number;
   }[];
   const service = services.find(s => s.price > 0);
-  const until = new Date(Date.now() + days * DAY);
-  const untilText = until.toLocaleDateString("en-AU", {
-    day: "numeric",
-    month: "short",
-  });
+  // the last day is a day on the artist's own calendar, and the offer runs to the end of it
+  const { zone, ready } = useArtistZone();
+  const until = endOfOfferDay(
+    new Date(Date.now() + days * DAY).toISOString(),
+    zone
+  );
+  const untilText = formatInTimeZone(until, zone, "d MMM");
   const rules: OfferRules = {
     name: `${percent}% off your next sitting`,
-    description: `${percent}% off a sitting booked before ${untilText}.`,
+    description: `${percent}% off a sitting booked by ${untilText}.`,
     kind: "discount",
     valueType: "percentage",
     value: percent,
     currency: "AUD",
     eligibility: "new",
-    expiresAt: until.toISOString(),
+    expiresAt: until,
     sittingFrom: null,
     sittingUntil: null,
     backgroundImageUrl: "",
@@ -50,8 +52,9 @@ export default function Offers() {
   const whole = (c: number) => money(c).replace(/\.00$/, "");
   return (
     <Screen
-      title="Offers & vouchers"
-      subtitle="Slide to design an offer. The voucher updates as you go."
+      title="Offers and vouchers"
+      back="/business"
+      subtitle="Slide to design an offer. The card updates as you go."
     >
       <Feedback
         loading={offers.isLoading}
@@ -60,18 +63,15 @@ export default function Offers() {
       />
       {offers.data?.enabled === false ? (
         <Panel>
-          <h2>Promotions aren’t switched on yet</h2>
-          <p>This server needs promotions turned on before you can create offers.</p>
+          <p>{OFFERS_OFF}</p>
         </Panel>
       ) : (
         <>
-          <Voucher
-            label={rules.name}
-            from={name}
-            value={`${percent}% off`}
-            title="your next sitting"
-            valid={`Valid for ${days} days · until ${untilText}`}
-            foot={
+          <OfferPreview
+            rules={rules}
+            artist={user?.name}
+            timeZone={zone}
+            note={
               service
                 ? `On a ${whole(Math.round(service.price * 100))} ${service.name.toLowerCase()} the client saves ${whole(Math.round(service.price * percent))}`
                 : "Add a priced service to see what clients save"
@@ -121,9 +121,15 @@ export default function Offers() {
                 format={v => `${v} days`}
                 onChange={setDays}
               />
-              {save.error && <p role="alert">{save.error.message}</p>}
+              {settings.error && (
+                <Feedback
+                  error={settings.error}
+                  onRetry={() => settings.refetch()}
+                />
+              )}
+              <Problem error={save.error} />
               <Action
-                disabled={save.isPending}
+                disabled={save.isPending || !ready || !!settings.error}
                 onClick={async () => {
                   const result = await save.mutateAsync({ rules }).catch(() => null);
                   if (result) {

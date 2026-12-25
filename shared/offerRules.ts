@@ -1,4 +1,17 @@
 import { z } from "zod";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
+/** Said wherever offers are switched off on the server, on screen and as its refusal. */
+export const OFFERS_OFF = "Offers are not available right now.";
+/**
+ * An offer runs to the end of its last day, on the artist's calendar: the last second of the day this
+ * instant falls on in their zone. Never earlier than the instant itself, so an offer saved with a time
+ * partway through a day is only ever made longer.
+ */
+export function endOfOfferDay(expiresAt: string, timeZone: string): string {
+  const day = formatInTimeZone(expiresAt, timeZone, "yyyy-MM-dd");
+  const end = +fromZonedTime(`${day}T23:59:59`, timeZone);
+  return new Date(Math.max(end, +new Date(expiresAt))).toISOString();
+}
 export const OFFER_TERMS =
   "Vouchers are non-refundable except where required by applicable law. Promotional discounts have no cash value and cannot be exchanged for cash.";
 export const offerRulesSchema = z

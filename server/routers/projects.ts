@@ -5,13 +5,15 @@ import {
   paymentProjectKeys,
   paymentSessions,
   briefProjectKeys,
+  linkDepositRows,
+  sittingPlanFees,
 } from "../services/projectAttribution";
 import { persistProjectName } from "../services/projectNaming";
 import { withDatabaseTransaction } from "../services/core";
 import { readPresentedPlans } from "../services/sessionPlanPresentation";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { and, eq, inArray, ne, or, asc, desc } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, asc, desc } from "drizzle-orm";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../services/core";
 import { requireConversationAccess, requireArtist } from "../services/access";
@@ -708,7 +710,7 @@ export const projectsRouter = router({
       ];
       // Send/Seen tracking is the artist's alone: the client reading the same thread never gets it.
       const isArtist = ctx.user.id === conversation.artistId;
-      const [history, forms, requests, tracked] = await Promise.all([
+      const [history, forms, requests, tracked, unlinked] = await Promise.all([
         links.length
           ? db
               .select({
@@ -718,6 +720,8 @@ export const projectsRouter = router({
                 type: schema.paymentLedger.transactionType,
                 amountCents: schema.paymentLedger.amountCents,
                 platformFeeCents: schema.paymentLedger.platformFeeCents,
+                artistFeeCents: schema.paymentLedger.artistFeeCents,
+                metadata: schema.paymentLedger.metadata,
                 method: schema.paymentLedger.paymentMethod,
                 createdAt: schema.paymentLedger.createdAt,
               })
@@ -783,7 +787,41 @@ export const projectsRouter = router({
               .from(schema.paymentRequests)
               .where(inArray(schema.paymentRequests.appointmentId, ids))
           : [],
+        // deposits paid on an older quote or a deposit link are linked to no sitting, and the request
+        // names only the last one: read for the plan fees, never added to the history
+        isArtist && ids.length && conversation.clientId
+          ? db
+              .select({
+                id: schema.paymentLedger.id,
+                bookingId: schema.paymentLedger.bookingId,
+                stripePaymentId: schema.paymentLedger.stripePaymentId,
+                type: schema.paymentLedger.transactionType,
+                artistFeeCents: schema.paymentLedger.artistFeeCents,
+                metadata: schema.paymentLedger.metadata,
+              })
+              .from(schema.paymentLedger)
+              .where(
+                and(
+                  eq(schema.paymentLedger.artistId, conversation.artistId),
+                  eq(schema.paymentLedger.clientId, conversation.clientId),
+                  isNull(schema.paymentLedger.bookingId),
+                  inArray(schema.paymentLedger.transactionType, [
+                    "deposit",
+                    "refund",
+                  ])
+                )
+              )
+          : [],
       ]);
+      const planFees = sittingPlanFees(
+        [
+          ...history,
+          ...linkDepositRows(unlinked, conversation.id).filter(
+            r => !history.some(h => h.id === r.id)
+          ),
+        ],
+        sessions
+      );
       return {
         conversationId: conversation.id,
         artist: people.find(p => p.id === conversation.artistId),
@@ -819,7 +857,14 @@ export const projectsRouter = router({
               isArtist
             ),
             ...(isArtist
-              ? { latestRequest: latestRequestOf(tracked, s.id) }
+              ? {
+                  latestRequest: latestRequestOf(tracked, s.id),
+                  // the plan fee taken on what was paid for this sitting: what they keep is the rest.
+                  // Left out when a fee cannot be placed, and the screen works it out from their plan
+                  planFeeCents: planFees.untraced
+                    ? undefined
+                    : planFees.fees.get(s.id) || 0,
+                }
               : {}),
             // the newest link past its 48 hours and not yet closed: the artist sees "Link lapsed",
             // nobody is sent to it, and its token never leaves the server
@@ -850,18 +895,21 @@ export const projectsRouter = router({
           depositCents: p.depositTotalCents,
           createdAt: p.createdAt,
         })),
-        history: history.map(({ stripePaymentId, ...entry }) => ({
-          ...entry,
-          sittingIds: paymentSessions(
-            { ...entry, stripePaymentId },
-            sessions
-          ).map(s => s.id),
-          projectKeys: paymentProjectKeys(
-            { ...entry, stripePaymentId },
-            sessions,
-            plans
-          ),
-        })),
+        // the plan fee and the ledger's notes are the artist's own: neither leaves with the history
+        history: history.map(
+          ({ stripePaymentId, artistFeeCents, metadata, ...entry }) => ({
+            ...entry,
+            sittingIds: paymentSessions(
+              { ...entry, stripePaymentId },
+              sessions
+            ).map(s => s.id),
+            projectKeys: paymentProjectKeys(
+              { ...entry, stripePaymentId },
+              sessions,
+              plans
+            ),
+          })
+        ),
         forms,
         briefs: leads.map(({ paymentId, references, ...lead }) => {
           let images: string[] = [];

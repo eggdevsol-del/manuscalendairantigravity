@@ -29,6 +29,7 @@
  * (the thread line names the refund), and asks Stripe for the share last, so a refund that does not go
  * through rolls the whole cancel back.
  */
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
@@ -70,7 +71,7 @@ const NO_SHOW =
 const PAYMENT_BUSY =
   "A card payment for this sitting is going through. Wait a minute and refresh before cancelling.";
 const LINK_UNKNOWN =
-  "A payment link for this sitting needs checking before it can be cancelled. Contact support.";
+  `A payment link for this sitting needs checking before it can be cancelled. Email ${SUPPORT_EMAIL}.`;
 const STRIPE_DOWN =
   "Stripe could not be reached, so nothing was cancelled. Try again in a minute.";
 const UNDER_WAY =

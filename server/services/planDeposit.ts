@@ -94,7 +94,7 @@ export async function startPlanDeposit(
     throw new TRPCError({
       code: "BAD_REQUEST",
       message:
-        "A card deposit must be at least AUD $1. Ask your artist to revise the plan.",
+        "A card deposit must be at least AUD $1. Ask your artist to update the quote.",
     });
   const existingPayment = plan.stripeSessionId
     ? await stripe.paymentIntents.retrieve(plan.stripeSessionId)
@@ -111,7 +111,7 @@ export async function startPlanDeposit(
   if (existingPayment?.status === "canceled")
     throw new TRPCError({
       code: "CONFLICT",
-      message: "This checkout was cancelled. Ask your artist for a new plan.",
+      message: "This checkout was cancelled. Ask your artist for a new quote.",
     });
   const checkoutVersion = offersEnabled()
     ? await dbRef.query.offerPlanCheckoutVersions.findFirst({

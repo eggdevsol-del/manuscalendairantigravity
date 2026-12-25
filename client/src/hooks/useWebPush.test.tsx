@@ -111,3 +111,20 @@ describe("useWebPush in the iPhone and Android apps", () => {
     expect((await start()).current.status).toBe("unsupported");
   });
 });
+
+describe("useWebPush: what people read when it fails", () => {
+  it("keeps the technical reason for the log", async () => {
+    vi.clearAllMocks();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.test.mockRejectedValueOnce(new Error("Received unexpected response code 403"));
+    const { result } = renderHook(() => useWebPush());
+    await act(async () => {
+      await result.current.sendTestPush({ title: "a", body: "b" }).catch(() => {});
+    });
+    expect(toast.error).toHaveBeenCalledWith(
+      "The test could not be sent. Try again in a few minutes."
+    );
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+  });
+});

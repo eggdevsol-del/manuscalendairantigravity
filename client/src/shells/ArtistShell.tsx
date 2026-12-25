@@ -6,6 +6,7 @@ import { AnimatedSwitch } from "@/components/AnimatedSwitch";
 import { useAppointmentCheckIn } from "@/features/appointments/useAppointmentCheckIn";
 import { ArrivalToast } from "@/components/ArrivalToast";
 import { toast } from "@/app-v3/flow/Toast";
+import { openSitting } from "@/app-v3/flow/sitting/sittingStore";
 
 /** The server marks a no-show only once the sitting has started (server/services/noShow.ts). */
 export const NO_SHOW_TOO_EARLY =
@@ -99,7 +100,7 @@ function ArrivalOverlay() {
         });
         setDismissed(appointment.id);
       }}
-      onNoShow={() => {
+      onNo={() => {
         // the arrival question shows from 15 minutes before the start; a no-show can only be marked
         // once it has started, so before then it asks again later instead
         if (Date.now() < new Date(appointment.startTime).getTime()) {
@@ -107,14 +108,16 @@ function ArrivalOverlay() {
           snooze();
           return;
         }
-        updateAppointment.mutate(
-          { id: appointment.id, status: "no-show" },
-          {
-            onSuccess: () => setDismissed(appointment.id),
-            // the question stays up, so the artist can try again or answer otherwise
-            onError: error => toast(error.message, { tone: "attention" }),
-          }
-        );
+        // the sitting's own no-show step says what was paid and kept, can be undone, and offers to
+        // tell the client; closed without an answer, the question comes back in 10 minutes
+        openSitting({
+          appointmentId: appointment.id,
+          conversationId: appointment.conversationId ?? null,
+          startsAt: appointment.startTime,
+          row: appointment,
+          then: "noshow",
+        });
+        snooze();
       }}
       onDismiss={snooze}
     />
@@ -128,5 +131,5 @@ function GuideRecovery() {
     path?.startsWith("/") &&
     !path.startsWith("//") &&
     !path.startsWith("/practice");
-  return <Redirect to={safe ? path! : "/dashboard"} />;
+  return <Redirect to={safe ? path! : "/dashboard"} replace />;
 }

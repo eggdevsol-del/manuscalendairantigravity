@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { SUPPORT_EMAIL } from "../../shared/support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   entry: {} as any,
@@ -11,8 +12,15 @@ const mocks = vi.hoisted(() => ({
   supplierOrder: null as any,
   /** Refund rows already on the ledger for the payment. */
   refundRows: [] as any[],
+  /** The rows the client's message about a refund is written to. */
+  memory: null as any,
+  tellFails: false,
 }));
 vi.mock("./core", () => ({
+  withDatabaseTransaction: async (work: (tx: unknown) => unknown) => {
+    if (mocks.tellFails) throw new Error("database unavailable");
+    return mocks.memory.db.transaction(work);
+  },
   getDb: async () => ({
     query: {
       paymentLedger: {
@@ -52,6 +60,7 @@ import {
   sendCancelRefund,
 } from "./artistRefund";
 import { baseOfRefund } from "../domain/refunds";
+import { memoryDb } from "./testing/memoryDb";
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.entry = {
@@ -80,6 +89,24 @@ beforeEach(() => {
     application_fee: "fee_fixture",
   };
   mocks.refunds = [];
+  mocks.tellFails = false;
+  const sitting = (id: number, day: string) => ({
+    id,
+    artistId: "artist",
+    clientId: "client",
+    conversationId: 11,
+    status: "confirmed",
+    startTime: `${day} 00:00:00`,
+    endTime: `${day} 04:00:00`,
+    timeZone: "Australia/Brisbane",
+  });
+  mocks.memory = memoryDb({
+    appointments: [sitting(1, "2100-03-04"), sitting(2, "2100-03-11")],
+    conversations: [{ id: 11 }],
+    messages: [],
+    notification_outbox: [],
+    user_blocks: [],
+  });
   mocks.supplierOrder = null;
   mocks.refundRows = [];
   // Stripe lists a charge's refunds newest first, 20 to a page here
@@ -112,7 +139,7 @@ describe("artist refund review", () => {
     );
     mocks.originals.push({ ...mocks.entry, id: 2 });
     await expect(previewArtistRefund("artist", 1)).rejects.toThrow(
-      "reconciliation"
+      `Email ${SUPPORT_EMAIL} and quote payment`
     );
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -142,7 +169,7 @@ describe("artist refund review", () => {
   it("refuses deposits whose linked appointments cannot be reconciled", async () => {
     mocks.items = [];
     await expect(requestArtistRefund("artist", 1, 10200)).rejects.toThrow(
-      "appointment records"
+      "check this deposit’s sittings"
     );
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -628,5 +655,90 @@ describe("one sitting's share of a deposit paid for several sittings", () => {
       })
     ).rejects.toThrow("write failed");
     expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("telling the client about a refund without a cancel", () => {
+  const lines = () => mocks.memory.tables.messages;
+  const pushes = () =>
+    mocks.memory.tables.notification_outbox.map((r: any) =>
+      JSON.parse(r.payloadJson)
+    );
+  const one = () => {
+    mocks.entry = { ...mocks.entry, bookingId: 1 };
+    mocks.originals = [mocks.entry];
+  };
+
+  it("says what goes back to the card and that the sitting is still booked", async () => {
+    one();
+    const result = await requestArtistRefund("artist", 1, 10200);
+    const words =
+      "A$102.00 is being refunded to your card. Your sitting on Thu 4 Mar is still booked.";
+    expect(result.told).toBe(true);
+    expect(lines().map((l: any) => l.content)).toEqual([words]);
+    expect(pushes()).toEqual([
+      expect.objectContaining({
+        targetUserId: "client",
+        title: "Refund on its way",
+        body: words,
+        url: "/chat/11",
+      }),
+    ]);
+  });
+
+  it("names both sittings of a deposit paid for two, on their own clock", async () => {
+    await requestArtistRefund("artist", 1, 10200);
+    expect(lines()[0].content).toBe(
+      "A$102.00 is being refunded to your card. Your sittings on Thu 4 Mar and Thu 11 Mar are still booked."
+    );
+  });
+
+  it("does not call a cancelled sitting booked", async () => {
+    one();
+    mocks.memory.tables.appointments[0].status = "cancelled";
+    await requestArtistRefund("artist", 1, 10200);
+    expect(lines()[0].content).toBe("A$102.00 is being refunded to your card.");
+  });
+
+  it("tells them once when two taps are answered with the same refund", async () => {
+    mocks.create.mockResolvedValue({
+      id: "re_same",
+      amount: 10200,
+      currency: "aud",
+      status: "pending",
+    });
+    await requestArtistRefund("artist", 1, 10200);
+    await requestArtistRefund("artist", 1, 10200);
+    expect(lines()).toHaveLength(1);
+    expect(pushes()).toHaveLength(1);
+  });
+
+  it("says nothing about a refund Stripe turned down", async () => {
+    mocks.create.mockResolvedValueOnce({
+      id: "re_1",
+      amount: 10200,
+      currency: "aud",
+      status: "failed",
+    });
+    await requestArtistRefund("artist", 1, 10200);
+    expect(lines()).toEqual([]);
+    expect(pushes()).toEqual([]);
+  });
+
+  it("alerts nobody past a block, and still writes the line", async () => {
+    mocks.memory.tables.user_blocks.push({
+      blockerId: "client",
+      blockedId: "artist",
+    });
+    await requestArtistRefund("artist", 1, 10200);
+    expect(lines()).toHaveLength(1);
+    expect(pushes()).toEqual([]);
+  });
+
+  it("never reads as a refund not sent when the message fails", async () => {
+    mocks.tellFails = true;
+    await expect(requestArtistRefund("artist", 1, 10200)).resolves.toMatchObject(
+      { success: true, told: false }
+    );
   });
 });

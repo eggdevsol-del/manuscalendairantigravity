@@ -58,6 +58,9 @@ export function hasHeld(): boolean {
 }
 
 const GENERIC_ERROR = "That did not go through. Try again";
+/** What browsers say when there is no answer at all: their words, not ours. */
+const NO_ANSWER =
+  /^(failed to fetch|load failed|networkerror|network request failed|the (network|internet) connection|unable to transform response|unexpected (token|end of))/i;
 /** A message fit to show: the server's own words when they are short and plain, else a general line. */
 export function readableError(error: unknown): string {
   const message =
@@ -67,7 +70,12 @@ export function readableError(error: unknown): string {
         ? error
         : "";
   const plain = message.trim();
-  if (!plain || plain.length > 140 || /[{}<>]|\bat\s+\S+:\d+/.test(plain))
+  if (
+    !plain ||
+    plain.length > 140 ||
+    NO_ANSWER.test(plain) ||
+    /[{}<>]|\bat\s+\S+:\d+/.test(plain)
+  )
     return GENERIC_ERROR;
   return plain;
 }

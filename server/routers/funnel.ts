@@ -24,6 +24,7 @@ import {
 } from "../services/publicOpenings";
 import { requireWithinArtistHours } from "../services/businessHoursGuard";
 import { OPENING_GONE } from "../../shared/publicOpenings";
+import { requestType } from "../../shared/requestDetails";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { formatInTimeZone } from "date-fns-tz";
 import type { SlugStatus } from "../../shared/publicSlug";
@@ -232,9 +233,11 @@ async function assertDepositCoversBooking(
     where: eq(schema.conversations.id, lead.conversationId),
   });
   if (!conversation) throw mismatch;
-  const outOfDate = new Error(
-    "This deposit link is out of date. Open the proposal in your chat to pay."
-  );
+  const outOfDate = new TRPCError({
+    code: "CONFLICT",
+    message:
+      "This deposit link is out of date. Open the quote in your chat to pay.",
+  });
   const paying = lead.depositAmount || 0;
   if (messageId) {
     const message = await db.query.messages.findFirst({
@@ -348,7 +351,7 @@ export const funnelRouter = router({
         businessCountry: artistSettingsRow?.businessCountry || "AU",
         clientName: lead.clientName || "Client",
         clientEmail: lead.clientEmail || "",
-        projectType: lead.projectType || undefined,
+        projectType: requestType(lead.projectType) || undefined,
         selectedDate: lead.acceptedDate || "TBC",
         selectedTime: "TBC",
         depositAmount: lead.depositAmount,
@@ -1143,7 +1146,7 @@ export const funnelRouter = router({
       if (!payingProposal && proposalMsg && !sitting)
         throw new TRPCError({
           code: "CONFLICT",
-          message: "This proposal is no longer awaiting a deposit.",
+          message: "This quote is no longer awaiting a deposit.",
         });
       if (!payingProposal && sitting) {
         const awaitingDeposit =
@@ -1181,8 +1184,8 @@ export const funnelRouter = router({
           code: "CONFLICT",
           message:
             proposalMsg || sitting
-              ? "You have other dates on hold with this artist. Ask them to withdraw the proposals you are not taking, then pay again."
-              : "Open the proposal you are paying for, then try again.",
+              ? "You have other dates on hold with this artist. Ask them to withdraw the quotes you are not taking, then pay again."
+              : "Open the quote you are paying for, then try again.",
         });
 
       // Get the lead from the conversation
@@ -1416,6 +1419,7 @@ export const funnelRouter = router({
       };
       return {
         ...lead,
+        projectType: requestType(lead.projectType),
         stylePreferences: list(lead.stylePreferences),
         referenceImages: list(lead.referenceImages),
         bodyPlacementImages: list(lead.bodyPlacementImages),
@@ -1466,6 +1470,7 @@ export const funnelRouter = router({
         const leadObj = lead as any;
         return {
           ...leadObj,
+          projectType: requestType(lead.projectType),
           derivedTags: lead.derivedTags
             ? JSON.parse(lead.derivedTags as string)
             : [],

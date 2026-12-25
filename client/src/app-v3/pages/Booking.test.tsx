@@ -1,4 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
@@ -11,6 +17,7 @@ const m = vi.hoisted(() => ({
   pending: [] as unknown[],
   request: null as null | { token: string; amountCents: number },
   plans: [] as unknown[],
+  history: [] as unknown[],
   formsSheet: vi.fn(),
   aftercare: vi.fn(),
 }));
@@ -64,7 +71,7 @@ vi.mock("@/lib/trpc", () => {
           forms: [
             { id: 3, appointmentId: 1, title: "Consent", status: "pending" },
           ],
-          history: [],
+          history: m.history,
           briefs: [],
         })),
         setProjectName: mutation,
@@ -111,6 +118,7 @@ vi.mock("../components/SittingCard", () => ({
 
 import { UIDebugProvider } from "@/_core/contexts/UIDebugContext";
 import { BookingProject } from "./Booking";
+import { NavProvider } from "../flow/nav";
 
 function mount(path = "/projects/11?session=1") {
   const location = memoryLocation({ path });
@@ -127,6 +135,7 @@ beforeEach(() => {
   m.sitting.mockClear();
   m.formsSheet.mockClear();
   m.aftercare.mockClear();
+  m.history = [];
   m.status = "confirmed";
   m.pending = [];
   m.request = null;
@@ -173,6 +182,30 @@ describe("Booking for the artist", () => {
 describe("Booking for the client", () => {
   beforeEach(() => {
     m.user = { id: "hana", role: "client" };
+  });
+
+  it("says an unsigned form is to sign, never awaiting confirmation", () => {
+    mount();
+    expect(screen.getByText("To sign")).toBeTruthy();
+    expect(screen.queryByText("Awaiting confirmation")).toBeNull();
+  });
+
+  it("says a next sitting nobody has confirmed is not confirmed yet", () => {
+    m.status = "pending";
+    mount();
+    expect(screen.getByText("Next sitting")).toBeTruthy();
+    expect(screen.getByText("Not confirmed yet")).toBeTruthy();
+  });
+
+  it("calls no sitting next once its time has passed, even if it was never marked finished", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-02-06T00:00:00Z"));
+    try {
+      mount();
+      expect(screen.queryByText("Next sitting")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is unchanged: the client's stage, forms and payment, and never the artist's sitting tools", () => {
@@ -274,5 +307,85 @@ describe("Booking's forms for the artist", () => {
     mount("/projects/11?session=1&action=forms");
     expect(screen.queryByRole("dialog", { name: "Forms sheet" })).toBeNull();
     expect(m.formsSheet).not.toHaveBeenCalled();
+  });
+});
+
+describe("payment history", () => {
+  const card = {
+    id: 1,
+    type: "deposit",
+    method: "card",
+    amountCents: 20000,
+    platformFeeCents: 680,
+    createdAt: "2027-01-05T00:00:00Z",
+    sittingIds: [1],
+    projectKeys: ["plan:5"],
+  };
+  const open = (user: { id: string; role: string }, over = {}) => {
+    m.user = user;
+    m.history = [{ ...card, ...over }];
+    mount("/projects/11?session=1&view=Payments");
+  };
+  const client = { id: "hana", role: "client" };
+
+  it("shows a client what their card was charged, naming the booking fee", async () => {
+    open(client);
+    expect(await screen.findByText("A$206.80")).toBeInTheDocument();
+    expect(screen.getByText("includes A$6.80 booking fee")).toBeInTheDocument();
+  });
+
+  it("names no fee on cash", async () => {
+    open(client, { method: "cash", platformFeeCents: 0 });
+    expect(await screen.findByText("A$200.00")).toBeInTheDocument();
+    expect(screen.queryByText(/booking fee/)).toBeNull();
+  });
+
+  it("leaves the artist's amounts as they were", async () => {
+    open({ id: "mara", role: "artist" });
+    expect(await screen.findByText("A$200.00")).toBeInTheDocument();
+    expect(screen.queryByText(/includes A/)).toBeNull();
+  });
+});
+
+describe("Messages over a booking", () => {
+  beforeEach(() => {
+    m.user = { id: "mara", role: "artist" };
+  });
+  const booking = "/projects/11?project=plan%3A5&session=1";
+  const open = (from: string) => {
+    window.history.replaceState(null, "", from);
+    return render(
+      <UIDebugProvider>
+        <Router>
+          <NavProvider>
+            <BookingProject projectId="plan:5" focused />
+          </NavProvider>
+        </Router>
+      </UIDebugProvider>
+    );
+  };
+  const at = () => window.location.pathname + window.location.search;
+  const sheet = () =>
+    document.querySelector('.is-open [data-tour-surface="Project messages"]');
+
+  it("steps back to the booking when closed, so Back does not open them again", async () => {
+    open(booking);
+    const before = window.history.length;
+    act(() => window.history.pushState(null, "", `${booking}&view=Messages`));
+    await waitFor(() => expect(sheet()).toBeTruthy());
+    // the address is its history entry: no second one is added
+    expect(window.history.length).toBe(before + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(at()).toBe(booking));
+    await waitFor(() => expect(sheet()).toBeNull());
+  });
+
+  it("closes to the booking when opened by a link, with nothing behind it", async () => {
+    open(`${booking}&view=Messages`);
+    await waitFor(() => expect(sheet()).toBeTruthy());
+    const before = window.history.length;
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(at()).toBe(booking));
+    expect(window.history.length).toBe(before);
   });
 });

@@ -136,7 +136,8 @@ export function PracticeFlowGuide({
       const operation = (event as CustomEvent).detail;
       if (
         step?.mutation &&
-        !operation.data?.requiresApproval &&
+        // a move outside an offer's dates first comes back with the new terms only; it counts once sent
+        !(operation.data?.requiresApproval && !operation.data.success) &&
         new RegExp(`^(?:${step.mutation})$`).test(operation.path)
       )
         void advance();

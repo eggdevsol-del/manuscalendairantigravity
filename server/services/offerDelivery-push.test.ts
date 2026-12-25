@@ -12,8 +12,9 @@ vi.mock("./offerAvailability", () => ({ offersEnabled: () => true }));
 import { processOfferDeliveries } from "./offerDelivery";
 afterEach(() => vi.restoreAllMocks());
 
-it("names an offer's alert by its delivery, so a retry is the same alert", async () => {
-  m.memory = memoryDb({
+const world = (user_blocks: any[] = []) =>
+  memoryDb({
+    user_blocks,
     offer_deliveries: [
       {
         id: 31,
@@ -44,6 +45,9 @@ it("names an offer's alert by its delivery, so a retry is the same alert", async
     ],
     users: [{ id: "artist", name: "Jo" }],
   });
+
+it("names an offer's alert by its delivery, so a retry is the same alert", async () => {
+  m.memory = world();
   m.push.mockResolvedValue({
     success: true,
     results: [{ id: null, channel: "app", status: "sent" }],
@@ -56,4 +60,17 @@ it("names an offer's alert by its delivery, so a retry is the same alert", async
     "client",
     expect.objectContaining({ dedupeKey: "offer-delivery-31" })
   );
+});
+
+it("sends no promo past a block, whichever side made it", async () => {
+  for (const [blockerId, blockedId] of [
+    ["client", "artist"],
+    ["artist", "client"],
+  ]) {
+    m.push.mockClear();
+    m.memory = world([{ blockerId, blockedId }]);
+    await processOfferDeliveries();
+    expect(m.push).not.toHaveBeenCalled();
+    expect(m.memory.tables.offer_deliveries[0].status).toBe("skipped");
+  }
 });

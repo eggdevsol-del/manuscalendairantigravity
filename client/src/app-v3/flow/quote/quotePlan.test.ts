@@ -32,6 +32,7 @@ import {
   whyLine,
   withOverrides,
 } from "./quotePlan";
+import { SIZES } from "../public/request";
 
 const ZONE = "Australia/Sydney";
 const MIN = 60000;
@@ -103,6 +104,73 @@ describe("services", () => {
     );
     expect(pick({})).toBe("Flash piece");
     expect(serviceForRequest([], {})).toBeNull();
+  });
+
+  it("starts from the service the client chose by name, whatever its size", () => {
+    const services = readQuoteServices([
+      { name: "Flash piece", duration: 60, price: 200, sittings: 1 },
+      { name: "Day session", duration: 360, price: 1200, sittings: 1 },
+      { name: "Full Sleeve", duration: 360, price: 1500, sittings: 6 },
+    ]);
+    const pick = (projectDescription: string, estimatedSize = "") =>
+      serviceForRequest(services, { projectDescription, estimatedSize })?.name;
+    // what the public form's description says, and the same with a picked time after it in the thread
+    const asked = "Koi and waves\nRequested service: Day session";
+    expect(pick(asked, "Small (5-10 cm)")).toBe("Day session");
+    expect(
+      pick(
+        `${asked}\nPreferred time: Day session, Tue 3 Mar, 10:00 am (not held)`
+      )
+    ).toBe("Day session");
+    // the client's own words are never read as a choice, and a service since renamed goes by size
+    expect(
+      pick("Requested service: Day session\nor anything", "Tiny (under 5 cm)")
+    ).toBe("Flash piece");
+    expect(pick("Koi\nRequested service: Old name", "Full sleeve")).toBe(
+      "Full Sleeve"
+    );
+  });
+
+  it("knows every size the request form offers", () => {
+    const services = readQuoteServices([
+      { name: "Flash", duration: 60, price: 200, sittings: 1 },
+      { name: "Two hours", duration: 120, price: 400, sittings: 1 },
+      { name: "Full day", duration: 420, price: 1500, sittings: 1 },
+      { name: "Back piece", duration: 360, price: 1500, sittings: 8 },
+      { name: "Forearm project", duration: 240, price: 900, sittings: 2 },
+    ]);
+    const picks = SIZES.map(size => [
+      size.label,
+      serviceForRequest(services, { estimatedSize: size.value })?.name,
+    ]);
+    expect(picks).toEqual([
+      ["Tiny", "Two hours"],
+      ["Small", "Two hours"],
+      ["Medium", "Two hours"],
+      ["Large", "Full day"],
+      ["Half sleeve", "Forearm project"],
+      ["Full sleeve", "Back piece"],
+    ]);
+  });
+
+  it("never starts a full sleeve from the first, one-hour service", () => {
+    const pick = (list: object[], estimatedSize: string) =>
+      serviceForRequest(readQuoteServices(list), { estimatedSize })?.name;
+    const flash = { name: "Flash", duration: 60, price: 200, sittings: 1 };
+    const day = { name: "Full day", duration: 420, price: 1500, sittings: 1 };
+    const half = {
+      name: "Half sleeve",
+      duration: 300,
+      price: 900,
+      sittings: 3,
+    };
+    const sleeve = { name: "Sleeve", duration: 300, price: 900, sittings: 6 };
+    expect(pick([flash, day], "Full sleeve")).toBe("Full day");
+    expect(pick([flash, half, sleeve], "Full sleeve")).toBe("Sleeve");
+    expect(pick([flash, sleeve, half], "Half sleeve")).toBe("Half sleeve");
+    expect(pick([flash, { ...day, duration: 180 }], "Large (20-30 cm)")).toBe(
+      "Full day"
+    );
   });
 });
 
@@ -406,7 +474,7 @@ describe("sending", () => {
     expect(
       refusedAsTaken(
         new Error(
-          "This offer already has a proposal. Review that proposal instead."
+          "This offer already has a quote. Review that quote instead."
         )
       )
     ).toBe(false);

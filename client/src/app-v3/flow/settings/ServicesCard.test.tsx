@@ -244,10 +244,11 @@ describe("ServicesCard: removing and adding", () => {
     };
     mount();
     expect(
-      screen.getByText(
-        "Your saved services could not be read. Contact support before replacing them."
-      )
+      screen.getByText(/Your saved services could not be read/)
     ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "privacy@tattoi.app" })
+    ).toHaveAttribute("href", "mailto:privacy@tattoi.app");
     expect(screen.queryByRole("slider")).toBeNull();
     expect(sent()).toEqual([]);
   });
@@ -378,14 +379,51 @@ describe("ServicesCard: booking without a quote", () => {
         depositPercentage: 30,
         publicOpenings: openings ? 1 : 0,
         services: JSON.stringify(list),
+        stripeConnectAccountId: "acct_1",
+        stripeConnectOnboardingComplete: 1,
       },
     };
     return list;
   };
+  /** A new artist who skipped bank setup, as artistSettings.get sends them. */
+  const noBank = (first: Record<string, unknown> = {}) => {
+    ready(true, first);
+    Object.assign(mocks.queries["artistSettings.get"].data as object, {
+      stripeConnectAccountId: null,
+      stripeConnectOnboardingComplete: 0,
+    });
+  };
   const toggle = () =>
     screen.getByRole("switch", { name: "Clients can book this now" });
 
+  it("asks for Bank and payouts first when the artist cannot take card payments", () => {
+    noBank();
+    const { unmount } = mount();
+    expect(toggle()).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Set up Bank and payouts first, so clients can pay by card."
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Bank and payouts" })
+    ).toHaveAttribute("href", "/bank-payouts");
+    unmount();
+    // already on: it says clients do not see it, never that it works, and it can be turned off
+    noBank({ bookNowLive: true });
+    mount();
+    expect(toggle()).toBeChecked();
+    expect(toggle()).toBeEnabled();
+    expect(
+      screen.getByText(
+        "Hidden from clients until you can take card payments. Set up Bank and payouts first."
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/^On: signed-in clients/)).toBeNull();
+  });
+
   it("is off for every saved service, and cannot be turned on until the price is shown", () => {
+    ready(true, { showPrice: false });
     mount();
     expect(toggle()).not.toBeChecked();
     expect(toggle()).toBeDisabled();

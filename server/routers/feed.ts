@@ -1,4 +1,5 @@
 import {
+  cardPaymentsReady,
   depositIsFixed,
   publicDepositPercent,
   publicServices,
@@ -159,7 +160,8 @@ export const feedRouter = router({
     }),
 
   /**
-   * Get all portfolio items for a specific artist (for artist focus mode).
+   * Get all portfolio items for a specific artist (for artist focus mode). Only for an artist clients
+   * can find, by the rule of the profile below; an artist always gets their own.
    */
   getArtistFeed: protectedProcedure
     .input(
@@ -182,6 +184,7 @@ export const feedRouter = router({
           name: schema.users.name,
           avatar: schema.users.avatar,
           city: schema.users.city,
+          showCity: schema.artistSettings.showCity,
           displayName: schema.artistSettings.displayName,
           publicSlug: schema.artistSettings.publicSlug,
           funnelEnabled: schema.artistSettings.funnelEnabled,
@@ -192,7 +195,12 @@ export const feedRouter = router({
           schema.artistSettings,
           eq(schema.users.id, schema.artistSettings.userId)
         )
-        .where(eq(schema.users.id, input.artistId))
+        .where(
+          and(
+            eq(schema.users.id, input.artistId),
+            or(listedArtist(), eq(schema.users.id, ctx.user.id))
+          )
+        )
         .limit(1);
 
       if (artistInfo.length === 0) {
@@ -218,7 +226,7 @@ export const feedRouter = router({
         artistId: artist.userId,
         artistName: artist.displayName || artist.name || "Artist",
         artistAvatar: artist.avatar,
-        artistCity: artist.city,
+        artistCity: artist.showCity ? artist.city : null,
         artistSlug: artist.publicSlug,
         bookingEnabled: takingRequests(artist),
         keywords: artist.keywords
@@ -494,7 +502,12 @@ export const feedRouter = router({
         bio: user.bio,
         showCity: !!settings.showCity,
         bookingEnabled: !!settings.funnelEnabled,
-        services: publicServices(settings.services),
+        // Book now is hidden until the artist can take the card payment it ends in
+        services: publicServices(settings.services).map(service => {
+          if (!service.bookNow || cardPaymentsReady(settings)) return service;
+          const { bookNow: _hidden, ...rest } = service;
+          return rest;
+        }),
         depositPercent,
         depositFixed,
         cancellationPolicy: await readCancellationPolicy(user.id),

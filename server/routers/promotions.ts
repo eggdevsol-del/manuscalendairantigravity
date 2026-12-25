@@ -18,6 +18,7 @@ import { eq, and, desc, or, gte, lte, isNull, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { randomBytes } from "crypto";
 import { getDb, getArtistSettings } from "../db";
+import { queuePush } from "../services/notify";
 import { canAccessFeature } from "../_core/tierPermissions";
 
 // Input validation schemas
@@ -32,7 +33,7 @@ const statusEnum = z.enum([
 ]);
 
 const legacyPromotionProcedure=protectedProcedure.use(({type,next})=>{
- if(type==="mutation"&&offersEnabled())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Manage promotions from Today → Promotions. Your existing offers have moved there."});
+ if(type==="mutation"&&offersEnabled())throw new TRPCError({code:"PRECONDITION_FAILED",message:"Open Business, then Offers and vouchers, to manage promotions. Your existing offers are there."});
  return next();
 });
 export const promotionsRouter = router({
@@ -415,20 +416,18 @@ export const promotionsRouter = router({
           expiresAt,
         });
 
-        // Add to notification outbox
-        await db.insert(schema.notificationOutbox).values({
-          eventType: "push_message",
-          payloadJson: JSON.stringify({
-            targetUserId: input.clientId,
-            title: "You received a new promotion!",
-            body: `You have received a ${template.name} voucher!`,
-            data: {
-              url: "/promotions",
-              promotionId: input.templateId,
-              code,
-            },
-          }),
-          status: "pending",
+        // Tell the client, unless one of the two has blocked the other
+        await queuePush(db, {
+          toUserId: input.clientId,
+          fromUserId: ctx.user.id,
+          title: "You received a new promotion!",
+          body: `You have received a ${template.name} voucher!`,
+          url: "/promotions",
+          data: {
+            url: "/promotions",
+            promotionId: input.templateId,
+            code,
+          },
         });
 
         return { success: true, code };

@@ -1,42 +1,33 @@
-import { TourHelp } from "@/components/tooltip-tour/TourHelp";
 /**
- * ClientHome — Unified client home page
+ * Discover, on /discover.
  * ─────────────────────────────────────────────────────────
- * Two views toggled from the header:
- * - Discovery: Instagram-style portrait card feed
- * - Home: My Artists, Upcoming, Discover Artists cards
+ * Two sides, each with its own address so Back steps between them:
+ * - the artwork feed (/discover)
+ * - Find artists (/discover?view=artists): search, styles, near me, my artists and the map
  *
- * Header auto-hides on scroll down, reappears on scroll up.
- * Tapping an image enters Artist Focus mode with a floating pill.
+ * The client's home is /home: the house icon goes there. An artist opens as their own page, laid over
+ * whichever side it was opened from. The bar hides on scroll down and returns on scroll up.
+ * Tapping artwork shows more of that artist's work with a floating pill.
  */
 import "./clientHome.css";
-import React, { useState, useRef, useCallback, useEffect } from "react";
-import { useAuth } from "@/_core/hooks/useAuth";
-import { useLocation } from "wouter";
-import { Compass, Home } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useSearch } from "wouter";
 import { AnimatePresence, motion } from "framer-motion";
-
-// Discovery feed (reused)
-import DiscoverFeedContent, { type DiscoverCard } from "./DiscoverFeedContent";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { AvatarOrb, IconButton, TopBar } from "@/app-v3/flow";
+import { ArtistMapOverlay } from "@/features/client-profile/ArtistMapOverlay";
+import { useBottomNav } from "@/contexts/BottomNavContext";
+import type { ArtistRef } from "./artistList";
+import { ArtistSearch, type Place } from "./ArtistSearch";
 import ArtistPortfolioFeed from "./ArtistPortfolioFeed";
 import DiscoverArtistPage from "./DiscoverArtistPage";
+import DiscoverFeedContent, { type DiscoverCard } from "./DiscoverFeedContent";
 
-// Home view components (reused from client-profile)
-import { MyArtistsSection } from "@/features/client-profile/MyArtistsSection";
-import { UpcomingWidget } from "@/features/client-profile/UpcomingWidget";
-import { ClientFeedTab } from "@/features/client-profile/ClientFeedTab";
-import { useClientProfileController } from "@/features/profile/useClientProfileController";
-import { useFavourites } from "@/features/client-profile/useFavourites";
-import { trpc } from "@/lib/trpc";
-import { useBottomNav } from "@/contexts/BottomNavContext";
+export const FIND_ARTISTS = "/discover?view=artists";
 
-type ViewMode = "discovery" | "home";
-
-interface FocusedArtist {
-  id: string;
-  name: string;
+/** An artist whose work is being looked through. */
+interface FocusedArtist extends ArtistRef {
   avatar: string | null;
-  slug: string | null;
   /** The artist has paused bookings: said beside their name. */
   paused: boolean;
   tappedImageId: number;
@@ -44,37 +35,22 @@ interface FocusedArtist {
 
 export default function ClientHome() {
   const { user } = useAuth();
-  const [, setLocation] = useLocation();
-  const [view, setView] = useState<ViewMode>("discovery");
+  const finding = new URLSearchParams(useSearch()).get("view") === "artists";
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastScrollY = useRef(0);
+  /** Where the artwork feed was left, for coming back from Find artists. */
+  const feedScroll = useRef(0);
   const [headerHidden, setHeaderHidden] = useState(false);
   const { setBottomNavHidden } = useBottomNav();
 
-  // Artist focus mode
-  const [focusedArtist, setFocusedArtist] = useState<FocusedArtist | null>(
-    null
-  );
-  const [showProfile, setShowProfile] = useState(false);
-  const mainFeedScrollPos = useRef(0);
-  const isExitingRef = useRef(false);
+  const [focused, setFocused] = useState<FocusedArtist | null>(null);
+  /** The artist whose page is open, laid over everything else here. */
+  const [page, setPage] = useState<ArtistRef | null>(null);
+  const [map, setMap] = useState<{ place: Place | null } | null>(null);
 
-  // Home view data
-  const { upcoming } = useClientProfileController();
-  const { favouriteIds, isFavourited, toggleFavourite } = useFavourites();
-  const { data: conversations } = trpc.conversations.list.useQuery(undefined, {
-    staleTime: 30000,
-  });
-  const [isShopExpanded, setIsShopExpanded] = useState(false);
-
-  // Enter artist focus mode
-  const handleImageTap = useCallback(
+  const focusArtwork = useCallback(
     (card: DiscoverCard) => {
-      // Save scroll position
-      if (scrollRef.current) {
-        mainFeedScrollPos.current = scrollRef.current.scrollTop;
-      }
-      setFocusedArtist({
+      setFocused({
         id: card.artistId,
         name: card.artistName,
         avatar: card.artistAvatar,
@@ -82,218 +58,131 @@ export default function ClientHome() {
         paused: card.bookingEnabled === false,
         tappedImageId: card.id,
       });
-      // Hide header, show immersive view
-      setHeaderHidden(true);
       setBottomNavHidden(true);
     },
     [setBottomNavHidden]
   );
-
-  // Open artist profile directly (from tapping artist name/avatar in feed)
-  const handleArtistProfileTap = useCallback(
-    (card: DiscoverCard) => {
-      if (scrollRef.current)
-        mainFeedScrollPos.current = scrollRef.current.scrollTop;
-      setFocusedArtist({
+  const openCardArtist = useCallback(
+    (card: DiscoverCard) =>
+      setPage({
         id: card.artistId,
         name: card.artistName,
-        avatar: card.artistAvatar,
         slug: card.artistSlug,
-        paused: card.bookingEnabled === false,
-        tappedImageId: card.id,
-      });
-      setShowProfile(true);
-      setHeaderHidden(true);
-      setBottomNavHidden(true);
-    },
-    [setBottomNavHidden]
+      }),
+    []
   );
-
-  // Exit artist focus mode
-  const handleExitFocus = useCallback(() => {
-    // Guard: suppress handleScroll during exit animation
-    isExitingRef.current = true;
-    setFocusedArtist(null);
-    setShowProfile(false);
+  const leaveArtwork = useCallback(() => {
+    setFocused(null);
     setHeaderHidden(false);
     setBottomNavHidden(false);
-    lastScrollY.current = mainFeedScrollPos.current;
-    // Restore scroll position
-    requestAnimationFrame(() => {
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = mainFeedScrollPos.current;
-      }
-    });
-    // Reset guard after exit animation completes (~300ms)
-    setTimeout(() => {
-      isExitingRef.current = false;
-    }, 350);
   }, [setBottomNavHidden]);
 
-  // Auto-hide header + bottom nav on scroll
+  // The bar hides on the way down and shows on the way up.
   const handleScroll = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
-      const el = event.currentTarget;
-      if (isExitingRef.current) return;
-
-      const currentY = el.scrollTop;
-      const delta = currentY - lastScrollY.current;
-
-      // Only trigger after meaningful scroll
+      const y = event.currentTarget.scrollTop;
+      const delta = y - lastScrollY.current;
+      if (!finding) feedScroll.current = y;
       if (Math.abs(delta) > 8) {
-        if (delta > 0 && currentY > 60) {
-          // Scrolling down — hide both
-          setHeaderHidden(true);
-          setBottomNavHidden(true);
-        } else {
-          // Scrolling up — show both
-          setHeaderHidden(false);
-          setBottomNavHidden(false);
-        }
+        const down = delta > 0 && y > 60;
+        setHeaderHidden(down);
+        setBottomNavHidden(down);
       }
-
-      lastScrollY.current = currentY;
+      lastScrollY.current = y;
     },
-    [setBottomNavHidden]
+    [finding, setBottomNavHidden]
   );
 
-  // Reset header + bottom nav when switching views
+  // Moving between the two sides starts with the bar showing and nothing laid over it.
   useEffect(() => {
     setHeaderHidden(false);
     setBottomNavHidden(false);
-    setFocusedArtist(null);
-    setShowProfile(false);
-    lastScrollY.current = 0;
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-    }
-  }, [view, setBottomNavHidden]);
+    setFocused(null);
+    setPage(null);
+    setMap(null);
+    const top = finding ? 0 : feedScroll.current;
+    lastScrollY.current = top;
+    if (scrollRef.current) scrollRef.current.scrollTop = top;
+  }, [finding, setBottomNavHidden]);
 
   // Ensure bottom nav is visible when leaving this page
-  useEffect(() => {
-    return () => setBottomNavHidden(false);
-  }, [setBottomNavHidden]);
+  useEffect(() => () => setBottomNavHidden(false), [setBottomNavHidden]);
 
-  const avatarUrl = user?.avatar;
-  const initials = (user?.name || "?").charAt(0).toUpperCase();
-
-  // Pill is visible when in focus mode AND header is hidden
-  const showPill = focusedArtist !== null && headerHidden && !showProfile;
-
+  const covered = !!focused || !!page || !!map;
+  const barHidden = headerHidden || !!focused;
   return (
-    <div data-tour-surface={focusedArtist ? "Artist artwork" : view === "discovery" ? "Discover" : "Your artists and bookings"} className="tour-discover-surface">
-      {/* ── Auto-hide Header ── */}
-      <header
-        className={`client-home-header ${headerHidden ? "header-hidden" : ""}`}
-        inert={headerHidden || showProfile}
-        aria-hidden={headerHidden || showProfile}
+    <div
+      data-tour-surface={
+        focused ? "Artist artwork" : finding ? "Find artists" : "Discover"
+      }
+      className="tour-discover-surface"
+    >
+      <div
+        className={`tf-root discover-bar${barHidden ? " is-hidden" : ""}`}
+        inert={barHidden || covered}
       >
-        {focusedArtist ? (
-          /* Focus mode header — mirrors the pill layout */
-          <div className="artist-focus-header-row">
-            <button
-              className="artist-focus-pill-back"
-              onClick={handleExitFocus}
-            >
-              back
-            </button>
-            <div className="artist-focus-pill-avatar">
-              {focusedArtist.avatar ? (
-                <img src={focusedArtist.avatar} alt={focusedArtist.name} />
-              ) : (
-                <span>{focusedArtist.name.charAt(0).toUpperCase()}</span>
+        <TopBar
+          back={finding ? "/discover" : "/home"}
+          align="left"
+          title={finding ? "Find artists" : "Discover"}
+          right={
+            <>
+              {finding ? null : (
+                <IconButton
+                  icon="search"
+                  label="Find artists"
+                  href={FIND_ARTISTS}
+                />
               )}
-            </div>
-            <span className="artist-focus-pill-name">
-              {focusedArtist.name}
-              {focusedArtist.paused && (
-                <span className="artist-focus-pill-paused">Bookings are paused</span>
-              )}
-            </span>
-            <TourHelp />
-            <button
-              className="artist-focus-pill-book"
-              onClick={() => setShowProfile(true)}
-            >
-              View Profile
-            </button>
-          </div>
-        ) : (
-          /* Normal header */
-          <>
-            <button
-              type="button"
-              aria-label="Your profile"
-              className="client-home-avatar"
-              onClick={() => setLocation("/profile")}
-            >
-              {avatarUrl ? (
-                <img src={avatarUrl} alt="Profile" />
-              ) : (
-                <div className="client-home-avatar-fallback">{initials}</div>
-              )}
-            </button>
-            <span className="client-home-logo" data-tour-intro>tattoi</span>
-            <TourHelp />
-            <div className="client-home-toggle">
-              <button
-                className={`client-home-toggle-btn ${view === "discovery" ? "active" : ""}`}
-                onClick={() => setView("discovery")}
-                title="Discovery"
-                aria-label="Discover artists"
-                aria-pressed={view === "discovery"}
-              >
-                <Compass size={18} />
-              </button>
-              <button
-                className={`client-home-toggle-btn ${view === "home" ? "active" : ""}`}
-                onClick={() => setView("home")}
-                title="Home"
-                aria-label="Your artists and bookings"
-                aria-pressed={view === "home"}
-              >
-                <Home size={18} />
-              </button>
-            </div>
-          </>
-        )}
-      </header>
+              <IconButton icon="home" label="Home" href="/home" />
+              <IconButton
+                icon={
+                  <AvatarOrb name={user?.name} src={user?.avatar} size={32} />
+                }
+                label="Your profile"
+                href="/profile"
+              />
+            </>
+          }
+        />
+      </div>
 
-      {/* ── Floating Artist Pill (visible when scrolling in focus mode) ── */}
+      {/* ── Whose work this is, while looking through it ── */}
       <AnimatePresence>
-        {showPill && focusedArtist && (
+        {focused && (
           <motion.div
             className="artist-focus-pill"
+            inert={!!page}
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
             transition={{ duration: 0.25, ease: "easeOut" }}
           >
-            <button
-              className="artist-focus-pill-back"
-              onClick={handleExitFocus}
-            >
-              back
+            <button className="artist-focus-pill-back" onClick={leaveArtwork}>
+              Back
             </button>
             <div className="artist-focus-pill-avatar">
-              {focusedArtist.avatar ? (
-                <img src={focusedArtist.avatar} alt={focusedArtist.name} />
+              {focused.avatar ? (
+                <img src={focused.avatar} alt="" />
               ) : (
-                <span>{focusedArtist.name.charAt(0).toUpperCase()}</span>
+                <span aria-hidden="true">
+                  {focused.name.charAt(0).toUpperCase()}
+                </span>
               )}
             </div>
             <span className="artist-focus-pill-name">
-              {focusedArtist.name}
-              {focusedArtist.paused && (
-                <span className="artist-focus-pill-paused">Bookings are paused</span>
+              {focused.name}
+              {focused.paused && (
+                <span className="artist-focus-pill-paused">
+                  Bookings are paused
+                </span>
               )}
             </span>
-            <TourHelp />
             <button
               className="artist-focus-pill-book"
-              onClick={() => setShowProfile(true)}
+              onClick={() => setPage(focused)}
             >
-              View Profile
+              View artist
             </button>
           </motion.div>
         )}
@@ -301,45 +190,33 @@ export default function ClientHome() {
 
       {/* ── Content ── */}
       <div
-        className={`client-home-content${view === "discovery" ? " snap-scroll ivory-discovery-feed" : ""}`}
+        className={`client-home-content${finding ? "" : " snap-scroll ivory-discovery-feed"}`}
         ref={scrollRef}
-        inert={focusedArtist !== null}
-        onScroll={!focusedArtist ? handleScroll : undefined}
+        inert={covered}
+        onScroll={!focused ? handleScroll : undefined}
       >
         <div className="client-home-content-inner">
-          {/* Base layer: always rendered (discovery or home) */}
-          {view === "discovery" ? (
-            <DiscoverFeedContent
-              onImageTap={handleImageTap}
-              onArtistProfileTap={handleArtistProfileTap}
+          {finding ? (
+            <ArtistSearch
+              onOpenArtist={setPage}
+              onOpenMap={place => setMap({ place })}
             />
           ) : (
-            <div className="client-home-view">
-              <MyArtistsSection
-                conversations={conversations || []}
-                favouriteIds={favouriteIds}
-                isFavourited={isFavourited}
-                toggleFavourite={toggleFavourite}
-                onShopToggle={setIsShopExpanded}
-              />
-              <UpcomingWidget upcoming={upcoming || []} />
-              <ClientFeedTab
-                conversations={conversations || []}
-                setIsShopExpanded={setIsShopExpanded}
-              />
-            </div>
+            <DiscoverFeedContent
+              onImageTap={focusArtwork}
+              onArtistProfileTap={openCardArtist}
+            />
           )}
         </div>
       </div>
 
-      {/* ── Focus view overlay (slides in on top, slides out to reveal beneath) ── */}
+      {/* ── More of one artist's work (slides in on top, slides out to reveal beneath) ── */}
       <AnimatePresence>
-        {focusedArtist && (
+        {focused && (
           <motion.div
             key="artist-focus-overlay"
-            className="client-home-content snap-scroll"
-            inert={showProfile}
-            onScroll={handleScroll}
+            className="client-home-content discover-artwork snap-scroll"
+            inert={!!page}
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
@@ -351,23 +228,35 @@ export default function ClientHome() {
             style={{ zIndex: 2 }}
           >
             <ArtistPortfolioFeed
-              artistId={focusedArtist.id}
-              tappedImageId={focusedArtist.tappedImageId}
-              onExit={handleExitFocus}
+              artistId={focused.id}
+              tappedImageId={focused.tappedImageId}
+              onExit={leaveArtwork}
             />
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* ── The artist's page, laid over the focus view so Discover stays where it was left ── */}
       <AnimatePresence>
-        {showProfile && focusedArtist && (
+        {map && (
+          <ArtistMapOverlay
+            key="artist-map"
+            place={map.place}
+            covered={!!page}
+            onClose={() => setMap(null)}
+            onOpenArtist={setPage}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* ── The artist's page, laid over whatever it was opened from, which stays where it was left ── */}
+      <AnimatePresence>
+        {page && (
           <DiscoverArtistPage
             key="artist-page"
-            artistId={focusedArtist.id}
-            artistName={focusedArtist.name}
-            slug={focusedArtist.slug}
-            onClose={() => setShowProfile(false)}
+            artistId={page.id}
+            artistName={page.name}
+            slug={page.slug}
+            onClose={() => setPage(null)}
           />
         )}
       </AnimatePresence>

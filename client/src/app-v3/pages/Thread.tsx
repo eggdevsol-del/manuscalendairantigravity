@@ -14,7 +14,7 @@ import { MESSAGING_BLOCKED } from "@shared/safety";
 import { EditBookingModal } from "@/components/modals/EditBookingModal";
 import { ConversationContext } from "../design/ConversationContext";
 import { ClientPromotion } from "../components/ClientPromotion";
-import { QuoteSheetHost, openQuote } from "../flow/quote";
+import { QuoteSheetHost, openQuote, type QuoteOpen } from "../flow/quote";
 import { openSitting } from "../flow/sitting";
 import { ClientCard } from "../flow/people";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
@@ -68,6 +68,7 @@ import {
   when,
   type MessageKind,
   type ReportChoice,
+  type RequestSummary,
 } from "../flow/thread";
 
 /**
@@ -177,7 +178,7 @@ export function Thread({
   const artistZone = project.data?.artistTimeZone;
   const sessions = project.data?.sessions || [];
   const plans = project.data?.plans || [];
-  const next = nextProjectSitting(sessions);
+  const next = nextProjectSitting(sessions, now);
   const nowDate = new Date(now);
   const pin = pinnedLine({
     side,
@@ -230,7 +231,7 @@ export function Thread({
       const appointment = rows.find(row => ids.includes(row.id));
       if (!appointment) {
         setProposalError(
-          "This proposal has no editable session. Revoke it and send a new proposal from Book."
+          "This quote has no sitting to edit. Withdraw it and send a new quote from Book."
         );
         return;
       }
@@ -289,12 +290,18 @@ export function Thread({
   useEffect(() => {
     if (linkUnopened && lastSaved > 0) void refetchTold();
   }, [linkUnopened, lastSaved, refetchTold]);
+  // a signed-in client's request is their own message: drawn as its card, except while the artist has
+  // it folded away with the rest of what someone they blocked wrote
+  const clientId =
+    side === "artist" && blockedByMe && !showBlocked
+      ? null
+      : c.conversation?.clientId;
   const kinds = useMemo(
-    () => new Map(messages.map(m => [m.id, kindOf(m)] as const)),
-    [messages]
+    () => new Map(messages.map(m => [m.id, kindOf(m, { clientId })] as const)),
+    [messages, clientId]
   );
   const kindFor = (m: (typeof messages)[number]): MessageKind =>
-    kinds.get(m.id) || kindOf(m);
+    kinds.get(m.id) || kindOf(m, { clientId });
   const entries = layoutStream(messages, nowDate, m => isWritten(kindFor(m)));
   // only the newest balance request for a sitting can be paid from the thread
   const latestRequest = new Map<number, number>();
@@ -302,8 +309,50 @@ export function Thread({
     const k = kindFor(m);
     if (k.kind === "payreq") latestRequest.set(k.bookingId, m.id);
   }
-  const canQuoteRequest =
-    side === "artist" && !messagingBlocked && !!project.data && !plans.length;
+  const canQuote = side === "artist" && !messagingBlocked && !!project.data;
+  /** The quotes made after a message: an earlier one answered something else. */
+  const quotesSince = (m: (typeof messages)[number]) => {
+    const asked = when(m.createdAt)?.getTime() ?? 0;
+    return plans.filter(p => (when(p.createdAt)?.getTime() ?? 0) >= asked);
+  };
+  /** Quote one request: its own words, and the lead or signed-in request the quote answers. */
+  const quoteRequest = (
+    m: (typeof messages)[number],
+    summary: RequestSummary
+  ): QuoteOpen => {
+    const meta = objectFromJson(m.metadata);
+    const consultationId = Number(meta.consultationId) || null;
+    const leadId =
+      Number(meta.leadId) ||
+      (consultationId ? null : c.conversation?.leadId) ||
+      null;
+    const fact = (label: string) =>
+      summary.facts.find(f => f.label === label)?.value;
+    return {
+      conversationId: id,
+      leadId,
+      consultationId: leadId ? null : consultationId,
+      request: {
+        projectDescription: summary.idea,
+        estimatedSize: fact("Size"),
+        placement: fact("Placement"),
+      },
+    };
+  };
+  /** Quote from the top bar or the tools: for their newest request, unless it was already booked. */
+  const quoteThem = () => {
+    c.setSelectedProposal(null);
+    for (const m of [...messages].reverse()) {
+      const k = kindFor(m);
+      if (k.kind === "legacy") break;
+      if (k.kind !== "request") continue;
+      if (quotesSince(m).some(p => ["accepted", "refunded"].includes(p.status)))
+        break;
+      openQuote(quoteRequest(m, k.summary));
+      return;
+    }
+    openQuote({ conversationId: id });
+  };
   const replies = merchant
     ? []
     : quickReplies({
@@ -389,12 +438,8 @@ export function Thread({
             side={side}
             clientName={side === "artist" ? name : c.user?.name || ""}
             onQuote={
-              canQuoteRequest
-                ? () =>
-                    openQuote({
-                      conversationId: id,
-                      leadId: c.conversation?.leadId ?? undefined,
-                    })
+              canQuote && !quotesSince(m).length
+                ? () => openQuote(quoteRequest(m, k.summary))
                 : undefined
             }
           />
@@ -453,10 +498,7 @@ export function Thread({
                 small
                 className="tf-thr-quote"
                 aria-label={`Quote ${first}`}
-                onClick={() => {
-                  c.setSelectedProposal(null);
-                  openQuote({ conversationId: id });
-                }}
+                onClick={quoteThem}
               >
                 Quote
               </Button>
@@ -934,8 +976,7 @@ export function Thread({
             ? {
                 onQuote: () => {
                   setInfoOpen(false);
-                  c.setSelectedProposal(null);
-                  openQuote({ conversationId: id });
+                  quoteThem();
                 },
                 onPromo: c.conversation?.clientId
                   ? () => {
@@ -989,8 +1030,8 @@ export function Thread({
                   Decline {offerSheet.rules.name}?
                 </h3>
                 <p className="tf-sub">
-                  This removes the offer from the consultation. Any unpaid
-                  proposal made with it will be cancelled.
+                  This removes the offer from the conversation. Any unpaid
+                  quote made with it will be cancelled.
                 </p>
                 <div className="tf-thr-card-actions tf-thr-card-actions--fill">
                   <Button
@@ -1035,7 +1076,7 @@ export function Thread({
           <FlowSheet
             open
             onClose={() => setOfferCheckout(null)}
-            title="Booking proposal"
+            title="Quote"
           >
             <PlanCard
               id={offerCheckout}

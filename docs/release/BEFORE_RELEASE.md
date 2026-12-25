@@ -56,3 +56,12 @@ With live keys (secret and publishable both live, app rebuilt):
 ## 5. Website
 
 - [ ] Pay by card in a browser with 4000 0000 0000 3220. The bank check opens and the browser console shows no content security policy errors.
+
+## 6. Screens changed on 26 December 2026, to try on a phone
+
+- [ ] Older pop-up sheets (supply orders, calendar events, add client, checkout): drag one down to close it, and on Android press Back. The page underneath stays open.
+- [ ] Settings, Hours: set a day to finish at 11:00 pm, then at midnight. The phone's own time picker opens, and the late times appear on the booking page.
+- [ ] Discover: search for an artist, open the map, open an artist, then press Back until you are home.
+- [ ] Two web alerts about different conversations both stay in the notification list.
+- [ ] Settings, Help: tapping the address opens the phone's email app.
+- [ ] A payment request shows as a card in the client's conversation, and paying it alerts the artist once.

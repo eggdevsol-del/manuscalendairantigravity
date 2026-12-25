@@ -77,7 +77,7 @@ export async function expireOffer(
   await postSystemMessage(tx, {
     conversationId: entry.conversationId,
     senderId: entry.artistId,
-    text: slot ? closed : `${closed} You are still on the waitlist.`,
+    text: slot ? closed : `${closed} You are still on the earlier-time list.`,
     metadata: {
       type: "waitlist_offer_closed",
       entryId: entry.id,

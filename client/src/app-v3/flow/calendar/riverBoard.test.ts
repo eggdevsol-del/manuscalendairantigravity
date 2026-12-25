@@ -26,9 +26,10 @@ describe("held quotes on the river", () => {
     });
   });
 
-  it("draws a quote that holds nothing as before, with no deadline", () => {
+  it("marks a quote that holds nothing as unheld, with no deadline", () => {
     const [busy] = readBoard([row({ expiresAt: null })], NOW);
     expect(busy.heldUntil).toBeUndefined();
+    expect(busy.unheld).toBe(true);
     expect(busy.title).toBe("Waiting for a deposit");
   });
 

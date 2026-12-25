@@ -35,6 +35,7 @@ import {
   colors,
 } from "@/ui/tokens";
 import { formatMoney, formatCents } from "@/lib/formatMoney";
+import { linkSentWords, reachOf } from "@shared/paymentLinkReach";
 import { utcToLocal } from "@shared/utils/timezone";
 
 // ── Design tokens (SSOT integration) ─────────────────────
@@ -738,8 +739,9 @@ function ProjectCard({
 
   const utils = trpc.useUtils();
   const requestPaymentMutation = trpc.dashboard.requestPayment.useMutation({
-    onSuccess: () => {
+    onSuccess: result => {
       utils.dashboard.getClientSessions.invalidate();
+      showToast(linkSentWords(group.clientName.split(" ")[0], reachOf(result)));
     },
     onError: err => {
       showToast(err.message || "Failed to send payment request");
@@ -796,10 +798,8 @@ function ProjectCard({
       setSheetOpen(false);
       setSheetSessionId(null);
       setExpandedSessionId(null);
-      const firstName = group.clientName.split(" ")[0];
-      showToast(`Payment request sent to ${firstName}`);
     },
-    [requestPaymentMutation, showToast, group.clientName]
+    [requestPaymentMutation]
   );
 
   const isFullyPaid = group.outstandingCents <= 0;

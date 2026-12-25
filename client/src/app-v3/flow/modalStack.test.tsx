@@ -5,16 +5,37 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UIDebugProvider } from "@/_core/contexts/UIDebugContext";
-import { SheetShell } from "@/components/ui/overlays/sheet-shell";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FlowSheet } from "./Sheet";
 import { openSheetCount } from "./sheetStack";
 
-/* An older modal (the Radix SheetShell Booking draws a sitting in, with its own focus trap) with a
-   Flow sheet opened above it: the top one owns focus, Escape and Back; the lower one waits. */
+/* An older modal (a Radix sheet, with its own focus trap) with a Flow sheet opened above it: the top one
+   owns focus, Escape and Back; the lower one waits. */
+
+function RadixSheet({
+  isOpen,
+  onClose,
+  title,
+  children,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <Sheet open={isOpen} onOpenChange={open => !open && onClose()}>
+      <SheetContent side="bottom">
+        <SheetTitle>{title}</SheetTitle>
+        {children}
+      </SheetContent>
+    </Sheet>
+  );
+}
 
 function OldThenFlow({ inTree = true }: { inTree?: boolean }) {
   const [old, setOld] = useState(true);
@@ -33,11 +54,11 @@ function OldThenFlow({ inTree = true }: { inTree?: boolean }) {
   return (
     <UIDebugProvider>
       <p data-testid="old">{old ? "old open" : "old closed"}</p>
-      <SheetShell isOpen={old} onClose={() => setOld(false)} title="Sitting 1">
+      <RadixSheet isOpen={old} onClose={() => setOld(false)} title="Sitting 1">
         <button onClick={() => setMove(true)}>Move</button>
         <button>More</button>
         {inTree && flow}
-      </SheetShell>
+      </RadixSheet>
       {!inTree && flow}
     </UIDebugProvider>
   );
@@ -223,7 +244,7 @@ describe("an older modal with a Flow sheet above it", () => {
         const [dialog, setDialog] = useState(false);
         return (
           <UIDebugProvider>
-            <SheetShell isOpen onClose={() => {}} title="Sitting 1">
+            <RadixSheet isOpen onClose={() => {}} title="Sitting 1">
               <button onClick={() => setMove(true)}>Move</button>
               <FlowSheet
                 open={move}
@@ -239,7 +260,7 @@ describe("an older modal with a Flow sheet above it", () => {
                   </DialogContent>
                 </Dialog>
               </FlowSheet>
-            </SheetShell>
+            </RadixSheet>
           </UIDebugProvider>
         );
       }
@@ -288,9 +309,9 @@ describe("an older modal with a Flow sheet above it", () => {
         const [a, setA] = useState(false);
         return (
           <UIDebugProvider>
-            <SheetShell key={k} isOpen onClose={() => {}} title="Sitting 1">
+            <RadixSheet key={k} isOpen onClose={() => {}} title="Sitting 1">
               <button onClick={() => setA(true)}>Move</button>
-            </SheetShell>
+            </RadixSheet>
             <FlowSheet
               open={a}
               trapBack={false}
@@ -336,7 +357,7 @@ describe("an older modal with a Flow sheet above it", () => {
       const [d, setD] = useState(false);
       return (
         <UIDebugProvider>
-          <SheetShell isOpen onClose={() => {}} title="Sitting 1">
+          <RadixSheet isOpen onClose={() => {}} title="Sitting 1">
             <button onClick={() => setA(true)}>Move</button>
             <FlowSheet
               open={a}
@@ -352,7 +373,7 @@ describe("an older modal with a Flow sheet above it", () => {
                 </DialogContent>
               </Dialog>
             </FlowSheet>
-          </SheetShell>
+          </RadixSheet>
         </UIDebugProvider>
       );
     }

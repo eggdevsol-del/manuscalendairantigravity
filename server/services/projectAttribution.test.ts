@@ -3,6 +3,7 @@ import {
   paymentProjectKeys,
   paymentSessions,
   briefProjectKeys,
+  linkDepositRows,
 } from "./projectAttribution";
 const sessions = [
   {
@@ -91,4 +92,21 @@ it("identifies all sittings in a shared deposit and only the linked balance sitt
   expect(
     paymentSessions({ bookingId: null, stripePaymentId: "missing" }, rows)
   ).toEqual([]);
+});
+
+it("picks out this conversation's link deposits and their refunds only", () => {
+  const row = (id: number, type: string, pi: string, note: object | null) => ({
+    id,
+    type,
+    stripePaymentId: pi,
+    metadata: note && JSON.stringify(note),
+  });
+  const rows = [
+    row(1, "deposit", "pi_1", { conversationId: 9, appointmentIds: [4] }),
+    row(2, "refund", "pi_1", { allocations: [] }),
+    row(3, "deposit", "pi_2", { conversationId: 10, appointmentIds: [5] }),
+    row(4, "refund", "pi_2", { allocations: [] }),
+    row(5, "deposit", "pi_3", null),
+  ];
+  expect(linkDepositRows(rows, 9).map(r => r.id)).toEqual([1, 2]);
 });

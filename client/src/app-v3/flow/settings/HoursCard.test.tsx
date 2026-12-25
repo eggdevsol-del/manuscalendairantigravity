@@ -150,3 +150,110 @@ describe("HoursCard: the server's checks", () => {
     expect(saves()).toHaveLength(1);
   });
 });
+
+describe("HoursCard: exact times", () => {
+  // the server gives back the week it was sent
+  beforeEach(() => {
+    mocks.upsert.mockImplementation(
+      async (_name: string, input: { workSchedule: string }) => {
+        mocks.queries["artistSettings.get"] = {
+          data: { timeZone: "Australia/Brisbane", ...input },
+        };
+        return {};
+      }
+    );
+  });
+  const field = (name: "Opens" | "Closes") =>
+    screen.getByLabelText(name) as HTMLInputElement;
+  const type = async (name: "Opens" | "Closes", value: string) => {
+    await act(async () => {
+      field(name).focus();
+      fireEvent.change(field(name), { target: { value } });
+    });
+  };
+  const leave = (to: HTMLElement | null = null) =>
+    act(async () => {
+      if (to) to.focus();
+      else (document.activeElement as HTMLElement | null)?.blur();
+    });
+  /** The hours last sent, for the day the card is open on. */
+  const sent = () => {
+    const now = names[(new Date().getDay() + 6) % 7];
+    const [, input] = saves().at(-1)!;
+    return JSON.parse((input as { workSchedule: string }).workSchedule)[now];
+  };
+
+  it("saves a close at midnight as the end of the day, and shows it back", async () => {
+    mount();
+    expect(field("Opens").value).toBe("09:00");
+    expect(field("Closes").value).toBe("17:00");
+    await type("Closes", "00:00");
+    expect(saves()).toHaveLength(0);
+    await leave();
+    expect(saves()).toHaveLength(1);
+    expect(sent()).toMatchObject({
+      start: "09:00",
+      end: "24:00",
+      endTime: "24:00",
+    });
+    expect(field("Closes").value).toBe("00:00");
+    expect(screen.getByText(/9:00 am to midnight, 15 h/)).toBeTruthy();
+    // the bars now reach the end of the day
+    expect(
+      screen
+        .getAllByRole("slider")
+        .every(s => s.getAttribute("aria-valuemax") === "1440")
+    ).toBe(true);
+  });
+
+  it("takes a time past 10 pm to the minute, with Enter", async () => {
+    mount();
+    await type("Closes", "22:40");
+    await act(async () => {
+      fireEvent.keyDown(field("Closes"), { key: "Enter" });
+    });
+    expect(sent()).toMatchObject({ start: "09:00", end: "22:40" });
+  });
+
+  it("lets both times move later without a warning in between", async () => {
+    mount();
+    await type("Opens", "18:00");
+    await leave(field("Closes"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(saves()).toHaveLength(0);
+    await type("Closes", "23:30");
+    await leave();
+    expect(saves()).toHaveLength(1);
+    expect(sent()).toMatchObject({ start: "18:00", end: "23:30" });
+  });
+
+  it("says why times cannot be saved, and saves nothing", async () => {
+    mount();
+    await type("Closes", "08:00");
+    await leave();
+    expect(saves()).toHaveLength(0);
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /^Choose an end time after the start on /
+    );
+    expect(field("Closes").value).toBe("08:00");
+  });
+
+  it("keeps a typed time when another day is picked, and drops one that makes no day", async () => {
+    mount();
+    const today = (new Date().getDay() + 6) % 7;
+    const other = screen.getAllByRole("slider")[((today + 1) % 7) * 2];
+    await type("Closes", "23:00");
+    await act(async () => {
+      fireEvent.focus(other);
+    });
+    expect(saves()).toHaveLength(1);
+    expect(sent()).toMatchObject({ end: "23:00" });
+    expect(field("Closes").value).toBe("17:00");
+    await type("Closes", "01:00");
+    await act(async () => {
+      fireEvent.focus(screen.getAllByRole("slider")[today * 2]);
+    });
+    expect(saves()).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});

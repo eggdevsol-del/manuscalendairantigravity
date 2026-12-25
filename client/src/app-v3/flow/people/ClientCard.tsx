@@ -1,6 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { trpc } from "@/lib/trpc";
-import { instant, statusLabel } from "@/features/workspace/bookingPresentation";
+import {
+  formLabel,
+  instant,
+  statusLabel,
+} from "@/features/workspace/bookingPresentation";
 import {
   CLIENT_DETAILS_PENDING,
   CLIENT_NOTES_PENDING,
@@ -295,6 +299,7 @@ export function ClientCardBody({
       <GlanceStrip
         glance={data.glance}
         name={name}
+        timeZone={artistZone}
         now={now}
         shownNextId={summary?.next?.id ?? ahead?.id ?? null}
         summary={limited ? null : conversationSummary}
@@ -397,7 +402,7 @@ export function ClientCardBody({
                   </span>
                 }
                 title={f.title || "Form"}
-                sub={statusLabel(f.status)}
+                sub={formLabel(f.status)}
                 chevron={!!f.appointmentId && !!conversationId}
                 href={
                   f.appointmentId && conversationId

@@ -1,4 +1,4 @@
-import { desc, eq, and, isNull, lt, sql } from "drizzle-orm";
+import { desc, eq, and, inArray, isNull, lt, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
   appointments,
@@ -359,6 +359,73 @@ export async function getConsultationsForUser(
     .from(consultations)
     .where(condition)
     .orderBy(desc(consultations.createdAt));
+}
+
+/** The people on a list of requests, by id, with only what the other side may see. */
+export async function getConsultationPeople(ids: (string | null)[]) {
+  const wanted = [...new Set(ids)].filter((id): id is string => !!id);
+  const db = await getDb();
+  const people =
+    !db || !wanted.length
+      ? []
+      : await db
+          .select({
+            id: users.id,
+            name: users.name,
+            avatar: users.avatar,
+            city: users.city,
+            bio: users.bio,
+            role: users.role,
+          })
+          .from(users)
+          .where(inArray(users.id, wanted));
+  return new Map(people.map(person => [person.id, person] as const));
+}
+
+/** The waiting requests, by id, whose conversation has had a quote from this artist since they were sent. */
+export async function getQuotedSince(
+  artistId: string,
+  requests: {
+    id: number;
+    status: string | null;
+    conversationId: number | null;
+    createdAt: string | null;
+  }[]
+) {
+  const waiting = requests.filter(
+    r => r.status === "pending" && r.conversationId && r.createdAt
+  );
+  const db = await getDb();
+  if (!db || !waiting.length) return new Set<number>();
+  const quotes = await db
+    .select({
+      conversationId: sessionPlans.conversationId,
+      createdAt: sessionPlans.createdAt,
+      source: sessionPlans.source,
+    })
+    .from(sessionPlans)
+    .where(
+      and(
+        eq(sessionPlans.artistId, artistId),
+        inArray(sessionPlans.conversationId, [
+          ...new Set(waiting.map(r => r.conversationId!)),
+        ])
+      )
+    );
+  return new Set(
+    waiting
+      .filter(r =>
+        quotes.some(
+          q =>
+            // a time the client booked for themselves is not the artist's answer
+            q.source !== "booknow" &&
+            q.conversationId === r.conversationId &&
+            !!q.createdAt &&
+            q.createdAt >= r.createdAt!
+        )
+      )
+      .map(r => r.id)
+  );
 }
 
 export async function updateConsultation(

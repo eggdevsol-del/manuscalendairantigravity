@@ -64,6 +64,16 @@
   color: var(--foreground);
   font: inherit;
 }
+.ivory-offer-preview {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.ivory-offer-preview figcaption {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  text-align: center;
+}
 .ivory-offer-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;

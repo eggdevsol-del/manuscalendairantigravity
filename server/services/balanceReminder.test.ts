@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   writes: [] as { id: number; reminderSent: number; changed: number }[],
   where: null as unknown,
   smsAvailable: true,
+  /** The two people of a block, when there is one. */
+  blocked: [] as string[],
   /** Runs between the claim and the sends, to model something happening meanwhile. */
   between: null as null | (() => void),
   Uncertain: class UncertainSmsError extends Error {},
@@ -103,6 +105,10 @@ vi.mock("./offerDelivery", () => ({
   UncertainSmsError: mocks.Uncertain,
 }));
 vi.mock("./pushService", () => ({ sendPushNotification: mocks.push }));
+vi.mock("./safety", () => ({
+  messagingBlocked: async (_db: unknown, a: string, b: string) =>
+    mocks.blocked.includes(a) && mocks.blocked.includes(b),
+}));
 import {
   balanceReminderDue,
   balanceReminderMessage,
@@ -621,5 +627,22 @@ describe("retry spacing is kept in the database", () => {
     );
     expect(later.sent).toBe(true);
     expect(mocks.rows.get(9)).toMatchObject({ reminderSent: 1, retryAt: null });
+  });
+});
+
+describe("a block between the two people", () => {
+  it("sends no reminder by any way, and sends it once they unblock", async () => {
+    setSitting();
+    mocks.client = { id: "c1", name: "Hana", email: null, phone: null };
+    mocks.push.mockResolvedValue({ success: true });
+    for (const send of [mocks.email, mocks.sms, mocks.push]) send.mockClear();
+    mocks.blocked = ["a1", "c1"];
+    expect(await sendMorningBalanceReminders(MORNING)).toEqual([]);
+    expect(mocks.email).not.toHaveBeenCalled();
+    expect(mocks.sms).not.toHaveBeenCalled();
+    expect(mocks.push).not.toHaveBeenCalled();
+    mocks.blocked = [];
+    await sendMorningBalanceReminders(MORNING);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
   });
 });

@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   search: "",
   appointments: [] as any[],
   waitlist: [] as any[],
+  board: [] as any[],
   saved: {} as Record<string, string>,
   offer: vi.fn(),
   calendarInputs: [] as any[],
@@ -138,6 +139,7 @@ vi.mock("@/lib/trpc", () => {
           ],
         })),
       },
+      consultations: { list: query(() => []) },
       projects: { summary: query(() => undefined) },
       billing: { subscriptionStatus: query(() => ({ tier: "free" })) },
       useQueries: (build: any) =>
@@ -166,7 +168,7 @@ vi.mock("@/lib/trpc", () => {
                 opts?.enabled === false
                   ? undefined
                   : kind === "board"
-                    ? { items: [] }
+                    ? { items: m.board }
                     : { timeZone: ZONE, slots: [], busy: [] },
               dataUpdatedAt: 1,
               isLoading: false,
@@ -209,6 +211,7 @@ const iso = (d: number, h: number, min = 0) => at(d, h, min).toISOString();
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(at(4, 9));
+  m.board = [];
   m.saved = {};
   m.search = "";
   m.go.mockReset();
@@ -323,6 +326,39 @@ describe("the calendar river", () => {
       expect.stringContaining("Offered to Ben"),
       expect.stringContaining("2 h free"),
     ]);
+  });
+
+  it("leaves a day free under a quote that holds nothing, and blocks it under one that does", () => {
+    const quote = {
+      planId: 4,
+      conversationId: 9,
+      clientName: "Olivia Hart",
+      sessionIndex: 1,
+      startsAt: iso(5, 14),
+      durationMinutes: 120,
+      status: "pending",
+      expiresAt: null,
+      holdsTime: false,
+      bookNow: false,
+    };
+    m.board = [quote];
+    const { unmount } = render(<Calendar />);
+    let thursday = day("Thursday 5 November");
+    expect(
+      within(thursday).getByText("Quoted to Olivia, 2:00 to 4:00 pm, not held")
+    ).toBeTruthy();
+    expect(
+      within(thursday).getByRole("button", { name: /7 h 30 m free/ })
+    ).toBeTruthy();
+    unmount();
+    m.board = [{ ...quote, expiresAt: iso(5, 9), holdsTime: true }];
+    render(<Calendar />);
+    thursday = day("Thursday 5 November");
+    expect(thursday.textContent).toContain("Olivia’s quote");
+    expect(thursday.textContent).toContain("held until");
+    expect(
+      within(thursday).queryByRole("button", { name: /7 h 30 m free/ })
+    ).toBeNull();
   });
 
   it("opens a sitting in the Sitting sheet, with what the calendar already holds", () => {

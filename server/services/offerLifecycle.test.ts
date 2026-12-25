@@ -15,6 +15,9 @@ vi.mock("./stripe", () => ({ stripe: provider }));
 vi.mock("./paymentEntitlements", () => ({
   effectivePaymentTier: async () => "pro",
 }));
+vi.mock("./artistPaymentReadiness", () => ({
+  artistCanAcceptPayments: async () => true,
+}));
 import {
   getBalanceOffers,
   settleOfferBalance,
@@ -63,6 +66,7 @@ function memory(initial: Record<string, any[]>) {
             const result = Promise.resolve(rows[table(t)] || []);
             return Object.assign(result, {
               for: async () => rows[table(t)] || [],
+              limit: async () => rows[table(t)] || [],
             });
           },
         }),
@@ -381,6 +385,36 @@ describe("gift lifecycle", () => {
     const m = memory({ client_offers: [{ clientId: "owner" }] });
     await expect(purchaseVoucher(m.db, 1, "other")).rejects.toMatchObject({
       code: "FORBIDDEN",
+    });
+    expect(provider.paymentIntents.create).not.toHaveBeenCalled();
+  });
+  it("tells the buyer not to pay twice, with a code the app shows", async () => {
+    const m = memory({
+      client_offers: [
+        {
+          id: 1,
+          clientId: "client",
+          artistId: "artist",
+          purchaseRequired: 1,
+          purchasePaymentId: "pi_voucher",
+          rulesJson: JSON.stringify({ ...rules, funding: "sale" }),
+        },
+      ],
+      artistSettings: [
+        {
+          userId: "artist",
+          stripeConnectAccountId: "acct_1",
+          stripeConnectPayoutsEnabled: 1,
+        },
+      ],
+    });
+    provider.paymentIntents.retrieve.mockResolvedValue({
+      id: "pi_voucher",
+      status: "processing",
+    });
+    await expect(purchaseVoucher(m.db, 1, "client")).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "Your purchase is confirming. Do not pay again.",
     });
     expect(provider.paymentIntents.create).not.toHaveBeenCalled();
   });

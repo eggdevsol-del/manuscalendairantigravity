@@ -388,27 +388,67 @@ export type ArtistDepositConfirmation =
   | { outcome: "confirmed"; appointmentIds: number[] }
   /** A pending sitting in the conversation is another artist's: nothing was written. */
   | { outcome: "not_yours" }
-  /** Nothing in the conversation is waiting for its deposit (already confirmed, or never booked). */
-  | { outcome: "nothing_pending" };
+  /** Nothing asked for is waiting for its deposit (already confirmed, or never booked). */
+  | { outcome: "nothing_pending" }
+  /** The quote named was already confirmed, with all its sittings: a retry, and nothing was added. */
+  | { outcome: "already_confirmed" };
 
 /**
  * The artist confirms a deposit paid outside the app (a bank transfer, appointments.confirmDeposit):
- * every pending sitting in the conversation, with the same money columns as a card deposit
+ * the pending sittings of the quote named by `messageId`, or the one sitting named by `appointmentId`, or
+ * (older screens) every pending sitting in the conversation, with the same money columns as a card deposit
  * (depositConfirmationSet), so the balance takes the deposit off once and the payment state follows.
  * Run inside withDatabaseTransaction: the artist's row is locked first, then the sittings, the order
  * other booking writers lock in, and the decision is made on the locked rows. A second call finds
- * nothing pending and writes nothing, so a retry never adds the deposit twice.
+ * nothing pending and writes nothing, so a retry never adds the deposit twice. A quote named by
+ * `messageId` is marked confirmed in the same transaction as its sittings.
  */
 export async function confirmArtistDeposit(
   db: Database,
-  opts: { conversationId: number; artistId: string; paymentProof?: string }
+  opts: {
+    conversationId: number;
+    artistId: string;
+    paymentProof?: string;
+    messageId?: number;
+    appointmentId?: number;
+  }
 ): Promise<ArtistDepositConfirmation> {
   await db
     .select({ id: users.id })
     .from(users)
     .where(eq(users.id, opts.artistId))
     .for("update");
-  const pending = await db
+  const [quote] = opts.messageId
+    ? await db
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, opts.messageId),
+            eq(messages.conversationId, opts.conversationId)
+          )
+        )
+        .for("update")
+    : [];
+  if (
+    opts.messageId &&
+    (quote?.senderId !== opts.artistId ||
+      quote.messageType !== "appointment_request")
+  )
+    return { outcome: "nothing_pending" };
+  const listed = quote
+    ? parseProposal(quote.metadata)
+    : opts.appointmentId
+      ? { status: "", appointmentIds: [opts.appointmentId] }
+      : null;
+  // a declined or revoked quote is not brought back by confirming a deposit
+  if (
+    quote &&
+    listed!.status !== "confirmed" &&
+    !PAYABLE_PROPOSAL_STATUSES.includes(listed!.status)
+  )
+    return { outcome: "nothing_pending" };
+  const waiting = await db
     .select({ id: appointments.id, artistId: appointments.artistId })
     .from(appointments)
     .where(
@@ -418,9 +458,32 @@ export async function confirmArtistDeposit(
       )
     )
     .for("update");
+  const pending = listed
+    ? waiting.filter(row => listed.appointmentIds.includes(row.id))
+    : waiting;
   if (pending.some(row => row.artistId !== opts.artistId))
     return { outcome: "not_yours" };
-  if (!pending.length) return { outcome: "nothing_pending" };
+  if (!pending.length) {
+    if (!quote || !listed!.appointmentIds.length)
+      return { outcome: "nothing_pending" };
+    // its deposit was recorded another way (the request page, or a card): only the quote is left to mark
+    const booked = await db
+      .select({ status: appointments.status })
+      .from(appointments)
+      .where(
+        and(
+          inArray(appointments.id, listed!.appointmentIds),
+          eq(appointments.conversationId, opts.conversationId),
+          eq(appointments.artistId, opts.artistId),
+          eq(appointments.depositPaid, 1)
+        )
+      )
+      .for("update");
+    if (!booked.some(row => row.status !== "cancelled"))
+      return { outcome: "nothing_pending" };
+    if (listed!.status !== "confirmed") await markQuoteConfirmed(db, quote);
+    return { outcome: "already_confirmed" };
+  }
   const appointmentIds = pending.map(row => row.id);
   await db
     .update(appointments)
@@ -438,7 +501,24 @@ export async function confirmArtistDeposit(
     );
   const { generateRequiredForms } = await import("./appointmentService");
   for (const id of appointmentIds) await generateRequiredForms(id, db);
+  if (quote) await markQuoteConfirmed(db, quote);
   return { outcome: "confirmed", appointmentIds };
+}
+
+async function markQuoteConfirmed(
+  db: Database,
+  quote: { id: number; metadata: string | null }
+): Promise<void> {
+  let metadata: Record<string, unknown> = {};
+  try {
+    metadata = JSON.parse(quote.metadata || "{}") || {};
+  } catch {
+    // its sittings were read from it, so this is only a guard
+  }
+  await db
+    .update(messages)
+    .set({ metadata: JSON.stringify({ ...metadata, status: "confirmed" }) })
+    .where(eq(messages.id, quote.id));
 }
 
 export type DepositSettlement = DepositDecision & {

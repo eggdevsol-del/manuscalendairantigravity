@@ -99,6 +99,13 @@ html:root,
   --wall-acc-soft: color-mix(in srgb, var(--tf-accent) 55%, var(--ink));
   /* the far end of an accent gradient (art placeholders, the bank card): white ink sits on it */
   --wall-acc-deep: rgb(var(--sheet-rgb));
+  /* its near end: the accent is pale on the coloured wallpapers, so it is deepened until white ink at
+     80% still reads at 4.5:1 */
+  --wall-acc-start: color-mix(
+    in srgb,
+    var(--tf-accent) 28%,
+    var(--wall-acc-deep)
+  );
   --glass: var(--glass-flat);
   --glass-strong: var(--glass-strong-flat);
   --glass-blur: blur(24px) saturate(1.4);
@@ -406,7 +413,6 @@ h2 {
 .v3-identity-roles a[aria-current],
 body .artist-focus-pill,
 body .booking-form-modal,
-body .client-home-header,
 body .feed-card:not(.feed-card-focus),
 [data-slot="card"] {
   background: var(--glass) !important;
@@ -460,9 +466,16 @@ select {
 }
 
 /* Buttons: primary is white with the wallpaper's deep tone, secondary is glass. */
-.v3-action:not(.v3-action-secondary):not(.v3-action-quiet) {
+.v3-action:not(.v3-action-secondary):not(.v3-action-quiet):not(
+    .v3-action-danger
+  ) {
   background: var(--primary);
   color: var(--wall-deep);
+}
+/* what cannot be undone wears the warning colour, like the red slide on newer screens */
+.v3-action.v3-action-danger {
+  background: var(--attention);
+  color: var(--on-attention);
 }
 /* quiet is a text action ("Sign in instead", "Forgot password?"): never a second white button */
 .v3-action.v3-action-quiet {
@@ -712,6 +725,7 @@ select {
   height: 22px;
   border-radius: 6px;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
   display: grid;
   place-items: center;
 }
@@ -1020,6 +1034,7 @@ select {
   height: 34px;
   border-radius: 50%;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
 }
 .iosm-day-title {
   flex: 1;
@@ -1345,6 +1360,7 @@ img.iosm-note-icon {
   padding: 4px 0;
   border-radius: 12px;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
   line-height: 1.05;
 }
 .iosm-held-d small {
@@ -1457,7 +1473,7 @@ img.iosm-note-icon {
   background: linear-gradient(
     90deg,
     rgb(var(--ink-rgbs) / 22%),
-    var(--wall-acc)
+    color-mix(in srgb, var(--wall-acc) 35%, rgb(var(--sheet-rgb)))
   );
 }
 .iosm-slider.time > i {
@@ -1533,6 +1549,7 @@ img.iosm-note-icon {
   height: 32px;
   border-radius: 9px;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
 }
 .iosm-lp-note > i svg {
   width: 17px;
@@ -1557,6 +1574,7 @@ img.iosm-note-icon {
 }
 .iosm-lp-note.empty > i {
   background: rgb(var(--ink-rgbs) / 18%);
+  color: var(--v3-ink);
 }
 @keyframes iosm-drop {
   from {
@@ -1653,7 +1671,11 @@ img.iosm-note-icon {
   gap: 2px;
   padding: 10px 14px;
   border-radius: 16px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    160deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   box-shadow: 0 8px 20px rgb(0 0 0 / 20%);
   transition: height 0.2s;
   overflow: hidden;
@@ -1800,6 +1822,7 @@ img.iosm-note-icon {
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
   font-size: 11px;
 }
 
@@ -1815,7 +1838,11 @@ img.iosm-note-icon {
   display: grid;
   place-items: center;
   border-radius: 16px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    160deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   font: 700 22px var(--iosm-rounded);
   color: var(--on-photo);
 }
@@ -1919,6 +1946,7 @@ img.iosm-note-icon {
   padding: 3px 10px;
   border-radius: 999px;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
   text-decoration: none;
   font-size: 12px;
   font-weight: 600;
@@ -1986,7 +2014,6 @@ img.iosm-note-icon {
   .iosm-weekbar-col i {
     animation: none;
     transition: none;
-    color: var(--on-photo);
   }
 }
 /* In an editor sheet the display stays pinned in view while you type and slide below it. */
@@ -2001,7 +2028,11 @@ form > .iosm-stage {
 .iosm-phone .v3-avatar {
   width: 48px;
   height: 48px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    160deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   color: var(--on-photo);
 }
 
@@ -2095,7 +2126,7 @@ html:root .practice-flow-guide {
   border-radius: 20px;
   background: linear-gradient(
     135deg,
-    var(--wall-acc),
+    var(--wall-acc-start),
     var(--wall-acc-deep) 70%
   );
   box-shadow: 0 14px 30px rgb(0 0 0 / 30%);
@@ -2105,6 +2136,7 @@ html:root .practice-flow-guide {
   background: rgb(var(--ink-rgbs) / 10%);
   border: 1.5px dashed rgb(var(--ink-rgbs) / 45%);
   box-shadow: none;
+  color: var(--v3-ink);
 }
 .iosm-bankcard small {
   font-size: 12px;
@@ -2177,7 +2209,16 @@ html:root .practice-flow-guide {
 .iosm-sc-art,
 .iosm-note-icon {
   overflow: hidden;
+}
+/* until a photo covers them, their initials take the ink of what is behind: glass, art or the accent */
+.iosm-live-mark {
+  color: var(--v3-ink);
+}
+.iosm-sc-art {
   color: var(--on-photo);
+}
+.iosm-note-icon {
+  color: var(--tf-on-accent);
 }
 .iosm-live-mark img,
 .iosm-sc-art img,
@@ -2263,7 +2304,7 @@ html:root .v3-avatar img {
 /* A sitting with a project photo: the photo fills the whole card, as in the prototype, and the text sits
    on a dark fade from the left so it stays readable on any image. */
 .iosm-sc.photo {
-  background: var(--wall-deep);
+  background: var(--wall-acc-deep);
   color: var(--on-photo);
 }
 .iosm-sc.photo .iosm-sc-art,
@@ -2402,7 +2443,11 @@ html:root .v3-avatar img {
   place-items: center;
   overflow: hidden;
   border-radius: 50%;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    160deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   font: 700 17px var(--iosm-rounded);
   color: var(--on-photo);
 }
@@ -2465,7 +2510,11 @@ html:root .v3-avatar img {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    160deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   color: var(--on-photo);
   font: 700 13px var(--iosm-rounded);
 }
@@ -2573,7 +2622,11 @@ html:root .v3-avatar img {
   height: 190px;
   overflow: hidden;
   border-radius: 24px;
-  background: linear-gradient(160deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    160deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   font: 700 44px var(--iosm-rounded);
   color: var(--on-photo);
 }
@@ -2675,6 +2728,7 @@ html:root .v3-avatar img {
   height: 32px;
   border-radius: 9px;
   background: var(--wall-acc);
+  color: var(--tf-on-accent);
 }
 .iosm-hero-heal > i svg {
   width: 17px;
@@ -2705,52 +2759,6 @@ html:root .v3-avatar img {
 .iosm-hero-heal .fg {
   stroke: var(--v3-ink);
   stroke-linecap: round;
-}
-
-/* ── Offers: the voucher ───────────────────────────────── */
-.iosm-voucher-stage {
-  justify-items: center;
-}
-.iosm-voucher {
-  position: relative;
-  display: grid;
-  justify-items: center;
-  gap: 2px;
-  width: min(300px, 100%);
-  padding: 18px 16px 14px;
-  border-radius: 20px;
-  background: var(--primary);
-  color: var(--wall-deep);
-  text-align: center;
-  box-shadow: 0 14px 30px rgb(0 0 0 / 28%);
-}
-.iosm-voucher small {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  opacity: 0.7;
-}
-.iosm-voucher b {
-  font: 800 44px var(--iosm-rounded);
-  color: var(--wall-acc);
-  line-height: 1.1;
-}
-.iosm-voucher em {
-  font-style: normal;
-  font-weight: 600;
-}
-.iosm-voucher > span {
-  font-size: 12px;
-  opacity: 0.75;
-}
-.iosm-voucher > i {
-  width: 100%;
-  margin: 10px 0 6px;
-  border-top: 2px dashed rgb(0 0 0 / 15%);
-}
-.iosm-voucher s {
-  font-size: 12px;
-  text-decoration: none;
 }
 
 /* ── Working hours: day buttons and the dial ───────────── */
@@ -2858,8 +2866,10 @@ button.iosm-weekbar[aria-pressed="true"] small {
 .iosm-phone-step b {
   font-weight: 700;
 }
+/* the phone's card is the ink colour, so its words are the wallpaper's own */
 .iosm-phone-btn.off {
-  background: rgb(var(--wall-base-rgb) / 0.35);
+  background: rgb(var(--wall-base-rgb) / 0.12);
+  color: var(--wall-base);
 }
 .iosm-phone-grid {
   display: grid;
@@ -2874,6 +2884,7 @@ button.iosm-weekbar[aria-pressed="true"] small {
 }
 .iosm-phone-me small {
   overflow-wrap: anywhere;
+  color: var(--wall-base);
 }
 .iosm-phone-doc {
   max-height: 300px;
@@ -3168,7 +3179,11 @@ button.iosm-weekbar[aria-pressed="true"] small {
   min-height: 140px;
   padding: 16px 84px 16px 16px;
   border-radius: 20px;
-  background: linear-gradient(135deg, var(--wall-acc), var(--wall-acc-deep));
+  background: linear-gradient(
+    135deg,
+    var(--wall-acc-start),
+    var(--wall-acc-deep)
+  );
   color: var(--on-photo);
   box-shadow: 0 14px 30px -14px rgb(0 0 0 / 50%);
 }
@@ -4088,8 +4103,9 @@ button.iosm-weekbar[aria-pressed="true"] small {
 .legal-draft {
   padding: 12px 16px;
   border-radius: 18px;
-  background: rgb(255 179 64 / 22%);
-  color: #ffd99a;
+  background: var(--glass);
+  box-shadow: inset 4px 0 0 var(--waiting);
+  color: var(--v3-ink);
   font-weight: 600;
 }
 .legal-copy {

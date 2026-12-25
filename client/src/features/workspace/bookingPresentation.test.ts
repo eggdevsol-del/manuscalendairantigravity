@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { formatAud } from "@/app-v3/flow/money";
-import { bookingDate, bookingTime, money } from "./bookingPresentation";
+import {
+  bookingDate,
+  bookingTime,
+  formLabel,
+  money,
+  statusLabel,
+} from "./bookingPresentation";
+
+describe("form labels", () => {
+  it("say what the client has to do, apart from a booking's own status", () => {
+    expect(formLabel("pending")).toBe("To sign");
+    expect(formLabel("signed")).toBe("Signed");
+    expect(statusLabel("pending")).toBe("Awaiting confirmation");
+  });
+});
 
 describe("money", () => {
   it("writes Australian dollars as A$, as the Flow screens do", () => {

@@ -4,6 +4,7 @@ import { bookingProjectKey } from "../../../../shared/clientBookingGroups";
 import { ClientOffers } from "../components/Offers";
 import {
   nextProjectSitting,
+  notConfirmedYet,
   orderedProjectGroups,
 } from "../data/projectProgress";
 import { Button, Card, Row, SectionLabel, StatusChip } from "../flow/controls";
@@ -11,7 +12,12 @@ import { FlowScreen, TopBar } from "../flow/FlowScreen";
 import { Icon } from "../flow/icons";
 import { formatAud } from "../flow/money";
 import { prefersReducedMotion } from "../flow/motion";
-import { amount, bookingFee, fmtWhen } from "../flow/client/bookingView";
+import {
+  amount,
+  bookingFee,
+  consultIdea,
+  fmtWhen,
+} from "../flow/client/bookingView";
 import "../flow/client/client.css";
 import { SessionPlanCheckoutSheet } from "./Checkout";
 
@@ -63,7 +69,7 @@ export default function ClientBookings() {
       title={
         isNext ? "Forms needed for your next sitting" : "Complete sitting forms"
       }
-      sub={`${a.artist.name} · ${fmtWhen(a.startsAt, a.timeZone)} · ${a.pendingFormCount} ${a.pendingFormCount === 1 ? "form" : "forms"} to sign`}
+      sub={`${a.artist.name} · ${fmtWhen(a.startsAt, a.timeZone)} · ${a.pendingFormCount} ${a.pendingFormCount === 1 ? "form" : "forms"} to sign${isNext && notConfirmedYet(a) ? " · Not confirmed yet" : ""}`}
       chevron
     />
   );
@@ -144,7 +150,9 @@ export default function ClientBookings() {
                         : ""}
                   </div>
                 </div>
-                {a.rescheduled ? (
+                {a.id === upcoming?.id && notConfirmedYet(a) ? (
+                  <StatusChip tone="waiting">Not confirmed yet</StatusChip>
+                ) : a.rescheduled ? (
                   <StatusChip tone="waiting">Rescheduled</StatusChip>
                 ) : a.status === "completed" ? (
                   <StatusChip tone="paid">Done</StatusChip>
@@ -190,6 +198,23 @@ export default function ClientBookings() {
   // height. The vouchers load on their own, so for a moment the page may be too short to bring them
   // up: it lands again as they grow, until the client scrolls or touches the page themselves.
   const landed = useRef(false);
+  const [asked, setAsked] = useState(0);
+  // an alert about a voucher, tapped while this page is already open, only changes the address
+  useEffect(() => {
+    const again = () => {
+      if (window.location.hash !== "#vouchers") return;
+      // a sheet opening here adds its own entry at this same address: the page stays where it is
+      if (window.history.state?.tfSheet) return;
+      landed.current = false;
+      setAsked(n => n + 1);
+    };
+    window.addEventListener("hashchange", again);
+    window.addEventListener("pushState", again);
+    return () => {
+      window.removeEventListener("hashchange", again);
+      window.removeEventListener("pushState", again);
+    };
+  }, []);
   useEffect(() => {
     if (loading || landed.current) return;
     if (typeof window === "undefined" || window.location.hash !== "#vouchers")
@@ -216,7 +241,7 @@ export default function ClientBookings() {
     for (const e of ["wheel", "touchstart", "keydown", "pointerdown"])
       window.addEventListener(e, stop, true);
     return stop;
-  }, [loading]);
+  }, [loading, asked]);
   const nothing =
     !loading &&
     !error &&
@@ -278,7 +303,7 @@ export default function ClientBookings() {
             {standaloneProposals.map(p =>
               planRow(
                 p,
-                `${p.projectName || "Booking proposal"} · ${p.artist?.name || "Your artist"}`
+                `${p.projectName || "Quote"} · ${p.artist?.name || "Your artist"}`
               )
             )}
           </Card>
@@ -323,8 +348,11 @@ export default function ClientBookings() {
                     ? `/chat/${c.conversationId}`
                     : "/conversations"
                 }
-                title={`Consultation with ${c.artistName}`}
-                sub={c.subject || "Waiting for a time"}
+                title={`Request with ${c.artistName}`}
+                sub={
+                  consultIdea(c) ??
+                  "Your tattoo idea. Dates appear when your artist sends a quote."
+                }
                 chevron
               />
             ))}

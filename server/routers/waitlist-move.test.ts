@@ -611,7 +611,93 @@ describe("waitlist.takeAsMove", () => {
     expect(h.m.log).toEqual([]);
   });
 
-  it("refuses a time outside the artist's hours", async () => {
+  /** 9 to 11 pm on the same Thursday: after the artist closes at 8 pm. */
+  const LATE = "2099-09-10T11:00:00.000Z";
+  const LATE_KEY = `${LATE}/2099-09-10T13:00:00.000Z`;
+  const waiting = () =>
+    offered(1, "ana", {
+      status: "waiting",
+      startsAt: null,
+      durationMinutes: null,
+      expiresAt: null,
+      offerGroupId: null,
+    });
+  const lateTerms = {
+    startsAt: LATE,
+    durationMinutes: 120,
+    estimateCents: 30000,
+    depositCents: 7500,
+    expiresInHours: 24,
+    confirmedOutsideHours: [LATE_KEY],
+  };
+
+  it("moves into an outside-hours time the artist confirmed when offering it", async () => {
+    world({ waitlist_entries: [waiting()] });
+    await caller("artist", "artist").offer({ id: 1, ...lateTerms });
+    await caller().takeAsMove({ id: 1, appointmentId: 50 });
+    expect(appt()).toMatchObject({
+      startTime: "2099-09-10 11:00:00",
+      endTime: "2099-09-10 13:00:00",
+      totalPaidAmountCents: 7500,
+    });
+  });
+
+  it("moves into a last-minute time the artist confirmed outside their hours", async () => {
+    world({ waitlist_entries: [] });
+    await caller("artist", "artist").offerSlot({
+      ...lateTerms,
+      listEstimateCents: 30000,
+      audience: {},
+    });
+    const id = entries().find(e => e.clientId === "ana")!.id;
+    await caller().takeAsMove({ id, appointmentId: 50 });
+    expect(appt().startTime).toBe("2099-09-10 11:00:00");
+  });
+
+  it("still refuses a confirmed outside-hours time something else has taken", async () => {
+    world({ waitlist_entries: [waiting()] });
+    await caller("artist", "artist").offer({ id: 1, ...lateTerms });
+    h.m.tables.appointments.push(
+      sitting({
+        id: 60,
+        clientId: "ben",
+        startTime: "2099-09-10 12:00:00",
+        endTime: "2099-09-10 14:00:00",
+      })
+    );
+    await expect(
+      caller().takeAsMove({ id: 1, appointmentId: 50 })
+    ).rejects.toMatchObject({ code: "CONFLICT", message: MOVE_WORDS.taken });
+    expect(appt().startTime).toBe(LATER_START);
+  });
+
+  it("does not take a confirmation for one time as one for another", async () => {
+    world({ waitlist_entries: [waiting()] });
+    await caller("artist", "artist").offer({ id: 1, ...lateTerms });
+    // the offer now names another time than the one the artist confirmed
+    entries()[0].startsAt = "2099-09-10 11:30:00";
+    await expect(
+      caller().takeAsMove({ id: 1, appointmentId: 50 })
+    ).rejects.toMatchObject({ message: OUTSIDE_ARTIST_HOURS });
+  });
+
+  it("refuses a time the artist's hours no longer cover and they never confirmed", async () => {
+    world({ waitlist_entries: [waiting()] });
+    await caller("artist", "artist").offer({
+      id: 1,
+      ...lateTerms,
+      startsAt: "2099-09-10T00:00:00.000Z",
+      confirmedOutsideHours: undefined,
+    });
+    h.m.tables.artistSettings[0].workSchedule = JSON.stringify({
+      thursday: { enabled: false },
+    });
+    await expect(
+      caller().takeAsMove({ id: 1, appointmentId: 50 })
+    ).rejects.toMatchObject({ message: OUTSIDE_ARTIST_HOURS });
+  });
+
+  it("refuses a time outside the artist's hours that they never confirmed", async () => {
     world({
       waitlist_entries: [
         offered(1, "ana", { startsAt: "2099-09-10 11:00:00" }),
@@ -656,6 +742,44 @@ describe("waitlist.takeAsMove", () => {
       message: MOVE_WORDS.notLater,
     });
     expect(h.m.log).toEqual([]);
+  });
+
+  it("tells a client their time is kept only when no one else could take it", async () => {
+    const mine = async () => {
+      const [row] = await caller().list();
+      return [row.sharedOffer, row.keptUntil];
+    };
+    // sent to Ben as well
+    world();
+    expect(await mine()).toEqual([true, null]);
+    // hers alone, until the offer closes
+    world({ waitlist_entries: [offered(1, "ana")] });
+    expect(await mine()).toEqual([false, "2099-09-09T12:00:00.000Z"]);
+    // another client's unpaid quote for the same time could still be paid first
+    const quoted = bensQuote();
+    world({ ...quoted, waitlist_entries: [offered(1, "ana")] });
+    expect(await mine()).toEqual([false, null]);
+    // she accepted: kept until her quote lapses, not until the offer would have closed
+    world({
+      waitlist_entries: [
+        offered(1, "ana", { status: "accepted", sessionPlanId: 12 }),
+      ],
+      sessionPlans: [
+        {
+          id: 12,
+          artistId: "artist",
+          clientId: "ana",
+          conversationId: 100,
+          status: "pending",
+          depositTotalCents: 7500,
+          expiresAt: "2099-09-09 12:20:00",
+        },
+      ],
+      sessionPlanItems: [
+        { id: 92, sessionPlanId: 12, startsAt: OFFERED, durationMinutes: 120 },
+      ],
+    });
+    expect(await mine()).toEqual([false, "2099-09-09T12:20:00.000Z"]);
   });
 
   it("refuses a second sibling once the first has moved into the time", async () => {

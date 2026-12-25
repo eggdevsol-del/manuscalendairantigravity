@@ -4,8 +4,9 @@ import {
   DEFAULT_TIMEZONE,
   isValidTimezone,
 } from "@shared/utils/timezone";
+import { KEEP_DATE_OF_BIRTH } from "@shared/age";
 import { NumericInput } from "@/components/ui/numeric-input";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
 import {
@@ -69,7 +70,13 @@ function AccountForm({
   back?: string;
 }) {
   const setup = useArtistSetup();
+  // a client who has given a date of birth can correct it but not remove it
+  const keepsBirthday = user.role === "client" && !!user.birthday;
   const [setupError, setSetupError] = useState("");
+  const birthday = user.birthday?.slice(0, 10) || "";
+  const gender = (user.gender || "") as NonNullable<typeof user.gender> | "";
+  // the account's own values, as last read or saved: only a change from them is sent
+  const saved = useRef({ birthday, gender });
   const [form, setForm, clearDraft] = useSetupDraft(
     {
       name: user.name || "",
@@ -78,14 +85,34 @@ function AccountForm({
       city: user.city || "",
       instagramUsername: user.instagramUsername || "",
       avatar: user.avatar || "",
-      birthday: user.birthday?.slice(0, 10) || "",
+      birthday,
       country: user.country || "",
-      gender: (user.gender || "") as NonNullable<typeof user.gender> | "",
+      gender,
     },
     "profile"
   );
+  // read again while this is open (given with a booking, or on another device): shown unless changed here
+  useEffect(() => {
+    const was = saved.current;
+    saved.current = { birthday, gender };
+    setForm(current => {
+      const next = {
+        birthday:
+          current.birthday === was.birthday ? birthday : current.birthday,
+        gender: current.gender === was.gender ? gender : current.gender,
+      };
+      return next.birthday === current.birthday &&
+        next.gender === current.gender
+        ? current
+        : { ...current, ...next };
+    });
+  }, [birthday, gender, setForm]);
   const update = trpc.auth.updateProfile.useMutation({
-    onSuccess: async () => {
+    onSuccess: async (_user, sent) => {
+      saved.current = {
+        birthday: sent.birthday ?? saved.current.birthday,
+        gender: sent.gender ?? saved.current.gender,
+      };
       clearDraft();
       await refresh();
       await setup?.onSaved();
@@ -146,8 +173,13 @@ function AccountForm({
           setSetupError("");
           update.mutate({
             ...form,
-            birthday: form.birthday || undefined,
-            gender: form.gender || undefined,
+            // left out means unchanged; emptied here means removed
+            birthday:
+              form.birthday === saved.current.birthday
+                ? undefined
+                : form.birthday,
+            gender:
+              form.gender === saved.current.gender ? undefined : form.gender,
           });
         }}
       >
@@ -226,9 +258,14 @@ function AccountForm({
           <input
             type="date"
             autoComplete="bday"
+            required={keepsBirthday}
+            aria-describedby={keepsBirthday ? "profile-dob-note" : undefined}
             value={form.birthday}
             onChange={e => setForm({ ...form, birthday: e.target.value })}
           />
+          {keepsBirthday && (
+            <small id="profile-dob-note">{KEEP_DATE_OF_BIRTH}</small>
+          )}
         </label>
         <label>
           Gender (optional)
@@ -287,13 +324,18 @@ export function BusinessEditor() {
     </Screen>
   );
 }
-const deviceZone = (() => {
+/** The phone's own zone, or "" when it cannot be read. A browser hiding its place says UTC. */
+const readDeviceZone = () => {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    return isValidTimezone(zone) && !/^(UTC|GMT|UCT|Etc\/)/i.test(zone)
+      ? zone
+      : "";
   } catch {
     return "";
   }
-})();
+};
+const NEW_ZEALAND_ZONE = "Pacific/Auckland";
 /** Live display: the current time in a zone, so the right choice is obvious. */
 const timeIn = (zone: string) => {
   try {
@@ -308,6 +350,19 @@ const timeIn = (zone: string) => {
 };
 function BusinessForm({ initial }: { initial: any }) {
   const setup = useArtistSetup();
+  const [deviceZone] = useState(readDeviceZone);
+  /**
+   * The first time these details are filled in, and only then, the zone is chosen for the artist: every
+   * new account is stored as Brisbane until this form is saved. Once there is an address, or a zone other
+   * than that default, it is theirs and changes only when they change it.
+   */
+  const [firstSetup] = useState(
+    () =>
+      setup?.step === "business" &&
+      !initial.businessAddress?.trim() &&
+      (!initial.timeZone || initial.timeZone === DEFAULT_TIMEZONE)
+  );
+  const phoneZone = deviceZone || DEFAULT_TIMEZONE;
   const [form, setForm, clearDraft] = useSetupDraft(
     {
       businessName: initial.businessName || "",
@@ -315,12 +370,29 @@ function BusinessForm({ initial }: { initial: any }) {
       businessAddress: initial.businessAddress || "",
       businessEmail: initial.businessEmail || "",
       businessCountry: initial.businessCountry || "AU",
-      timeZone: initial.timeZone || DEFAULT_TIMEZONE,
+      timeZone: firstSetup
+        ? initial.businessCountry === "NZ"
+          ? NEW_ZEALAND_ZONE
+          : phoneZone
+        : initial.timeZone || DEFAULT_TIMEZONE,
       licenceNumber: initial.licenceNumber || "",
       rescheduleNoticePeriodHours: initial.rescheduleNoticePeriodHours ?? 72,
     },
     "business"
   );
+  const chooseCountry = (businessCountry: string) =>
+    setForm({
+      ...form,
+      businessCountry,
+      timeZone: !firstSetup
+        ? form.timeZone
+        : businessCountry === "NZ"
+          ? NEW_ZEALAND_ZONE
+          : // back from New Zealand: where the form started
+            form.timeZone === NEW_ZEALAND_ZONE
+            ? phoneZone
+            : form.timeZone,
+    });
   const utils = trpc.useUtils();
   const save = trpc.artistSettings.upsert.useMutation({
     onSuccess: async () => {
@@ -384,9 +456,7 @@ function BusinessForm({ initial }: { initial: any }) {
             Country
             <select
               value={form.businessCountry}
-              onChange={e =>
-                setForm({ ...form, businessCountry: e.target.value })
-              }
+              onChange={e => chooseCountry(e.target.value)}
             >
               <option value="AU">Australia</option>
               <option value="NZ">New Zealand</option>
@@ -415,7 +485,8 @@ function BusinessForm({ initial }: { initial: any }) {
             <small>
               It’s {timeIn(form.timeZone)} there now. New bookings, imports and
               reminders use this zone.
-              {deviceZone !== form.timeZone && isValidTimezone(deviceZone) && (
+              {firstSetup && " Check it is where you tattoo."}
+              {deviceZone && deviceZone !== form.timeZone && (
                 <>
                   {" "}
                   <button

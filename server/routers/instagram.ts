@@ -8,7 +8,10 @@ import * as schema from "../../drizzle/schema";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
-import { getInstagramProvider } from "../services/instagramProvider";
+import {
+  getInstagramProvider,
+  InstagramProviderError,
+} from "../services/instagramProvider";
 import { processInstagramImport } from "../services/instagramImportWorker";
 
 export const instagramRouter = router({
@@ -26,7 +29,16 @@ export const instagramRouter = router({
         }
         return { success: true, error: null, userInfo };
       } catch (err: any) {
-        return { success: false, error: err.message || "Could not find this account", userInfo: null };
+        // the provider's own words are for the log only
+        console.error("[Instagram] Account check failed:", err?.message);
+        return {
+          success: false,
+          error:
+            err instanceof InstagramProviderError && err.status === 404
+              ? "We could not find that account. Check the username."
+              : "We could not check that account just now. Try again.",
+          userInfo: null,
+        };
       }
     }),
 

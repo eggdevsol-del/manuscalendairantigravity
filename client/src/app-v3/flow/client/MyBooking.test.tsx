@@ -798,6 +798,47 @@ describe("an offered time is on the artist's clock", () => {
   });
 });
 
+describe("how firmly an offered time is theirs", () => {
+  const card = () =>
+    screen.getByRole("region", {
+      name: /An earlier time has opened|Earlier time you took/,
+    }).textContent;
+
+  it("says a personal offer is kept until it closes, before and after taking it", () => {
+    const kept = { sharedOffer: false, keptUntil: day(1) };
+    given({ waitlist: [offeredEntry(kept)], upcoming: [sitting({ endsAt: day(5, 3) })] });
+    const { unmount } = render(<MyBooking />);
+    expect(card()).toMatch(/This time is kept for you until/);
+    unmount();
+    given({
+      waitlist: [
+        offeredEntry({
+          ...kept,
+          status: "accepted",
+          sessionPlanId: 7,
+          planStatus: "pending",
+        }),
+      ],
+      upcoming: [sitting({ endsAt: day(5, 3) })],
+    });
+    render(<MyBooking />);
+    expect(card()).toMatch(/This time is kept for you until/);
+    expect(card()).not.toMatch(/Others were offered/);
+  });
+
+  it("keeps the first deposit wording for a time sent to several people", () => {
+    given({
+      waitlist: [offeredEntry({ sharedOffer: true, keptUntil: null })],
+      upcoming: [sitting({ endsAt: day(5, 3) })],
+    });
+    render(<MyBooking />);
+    expect(card()).toMatch(
+      /Others were offered this time too\. The first deposit paid books it\./
+    );
+    expect(card()).not.toMatch(/Nothing is held/);
+  });
+});
+
 describe("a last-minute time", () => {
   it("shows the reduced price against the usual one and takes it like any offer", () => {
     given({
@@ -926,7 +967,7 @@ describe("an offer that closed", () => {
       name: "An offered time has closed",
     });
     expect(card.textContent).toMatch(
-      /taken by someone else\. You are still on the waitlist/
+      /taken by someone else\. You are still on the earlier-time list/
     );
   });
 

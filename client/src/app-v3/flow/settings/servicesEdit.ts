@@ -181,7 +181,7 @@ export function serviceQuote(input: {
     onDayCents: split.balancePerSittingCents,
     onDayClientCents: split.balanceFeesPerSitting.clientTotalCents,
     artistFeeCents: fees.artistFeeCents,
-    artistFeeLabel: `Tattoi fee on your plan, ${percentWords(config.artistFeeRate)}`,
+    artistFeeLabel: `Artist fee on your plan, ${percentWords(config.artistFeeRate)}`,
     receiveCents: fees.artistPayoutCents,
   };
 }
@@ -202,17 +202,24 @@ export function bookNowPatch(on: boolean): Partial<StoredService> {
 }
 
 /** What keeps "Clients can book this now" from working, in the order the artist would fix it. */
-export type BookNowBlock = "price" | "sittings" | "openings" | null;
+export type BookNowBlock =
+  | "payments"
+  | "price"
+  | "sittings"
+  | "openings"
+  | null;
 
 /**
- * Why clients cannot book this service now, or null when they can: booking without a quote needs the
- * price shown (strictly true), a single sitting, and "Show my next openings" on, as the server reads
+ * Why clients cannot book this service now, or null when they can: booking without a quote needs card
+ * payments ready (cardPaymentsReady, as the public page hides Book now by), the price shown (strictly true), a single sitting, and "Show my next openings" on, as the server reads
  * them (bookableService, publicOpenings). The length and price limits are the server's too.
  */
 export function bookNowBlock(
   service: Pick<StoredService, "showPrice" | "sittings">,
-  openingsOn: boolean
+  openingsOn: boolean,
+  paymentsReady: boolean
 ): BookNowBlock {
+  if (!paymentsReady) return "payments";
   if (service.showPrice !== true) return "price";
   if ((service.sittings ?? 1) !== 1) return "sittings";
   if (!openingsOn) return "openings";
@@ -221,6 +228,10 @@ export function bookNowBlock(
 
 /** The toggle's caption: what clients get, or what is missing first. */
 export function bookNowWords(on: boolean, block: BookNowBlock): string {
+  if (block === "payments")
+    return on
+      ? "Hidden from clients until you can take card payments. Set up Bank and payouts first."
+      : "Set up Bank and payouts first, so clients can pay by card.";
   if (block === "price")
     return on
       ? "Off for clients until the price is shown on your page."

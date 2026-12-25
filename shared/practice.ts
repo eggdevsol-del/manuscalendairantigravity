@@ -1,4 +1,6 @@
 import { projectPracticeStep } from "./practiceProjection";
+import { practiceSessions } from "./practiceSittings";
+import { acceptProposal, closeProposal } from "./practiceTwins";
 /** Versioned, artist-only practice templates. No production identifiers or provider secrets. */
 export const PRACTICE_VERSION = 1;
 export type PracticeField = {
@@ -72,7 +74,7 @@ const bookingSteps: PracticeStep[] = [
   step(
     "client",
     "Choose the client",
-    "Book from the conversation so the proposal stays with the design discussion.",
+    "Book from the conversation so the quote stays with the design discussion.",
     "Choose client",
     [
       field("client", "Client", "Alex Taylor", "select", [
@@ -108,16 +110,16 @@ const bookingSteps: PracticeStep[] = [
   ),
   step(
     "review",
-    "Review your proposal",
+    "Review your quote",
     "Check client, service, sittings, totals and deposit before sending.",
-    "Send booking proposal",
+    "Send quote",
     undefined,
     "proposal"
   ),
   simulate(
     "accept",
-    "Client reviews the proposal",
-    "The mock client accepts the proposal. No real client receives this.",
+    "Client reviews the quote",
+    "The mock client accepts the quote. No real client receives this.",
     "accept"
   ),
   simulate(
@@ -138,13 +140,13 @@ const bookingSteps: PracticeStep[] = [
 export const PRACTICE_CHAPTERS: PracticeChapter[] = [
   {
     id: "enquiry",
-    title: "Enquiry to confirmed booking",
-    detail: "Messages, references, the full proposal and deposit flow.",
+    title: "Request to confirmed booking",
+    detail: "Messages, references, the full quote and deposit flow.",
     steps: [
       step(
         "request",
         "A new booking request",
-        "Alex wants a black-and-grey forearm design. Open the enquiry and review their idea.",
+        "Alex wants a black-and-grey forearm design. Open the request and review their idea.",
         "Open request",
         undefined,
         "request"
@@ -172,7 +174,7 @@ export const PRACTICE_CHAPTERS: PracticeChapter[] = [
       step(
         "brief",
         "Review the design brief",
-        "The brief summarises the discussion and retains the reference. Review it before preparing the proposal.",
+        "The brief summarises the discussion and retains the reference. Review it before preparing the quote.",
         "Review brief",
         undefined,
         "brief"
@@ -290,7 +292,7 @@ export const PRACTICE_CHAPTERS: PracticeChapter[] = [
         ? {
             ...s,
             instruction:
-              "Find six sittings before the project deadline. Consecutive dates are preferred; any necessary splits must be clear in the proposal.",
+              "Find six sittings before the project deadline. Consecutive dates are preferred; any necessary splits must be clear in the quote.",
             fields: [
               field("date", "First sitting", "", "date"),
               field("deadline", "Project completed by", "", "date"),
@@ -449,7 +451,7 @@ export const PRACTICE_CHAPTERS: PracticeChapter[] = [
       simulate(
         "interest",
         "Client wants to use the offer",
-        "Interest begins a consultation; it does not confirm a sitting or consume the promotion.",
+        "Interest begins a request; it does not confirm a sitting or consume the promotion.",
         "interest"
       ),
       step(
@@ -607,7 +609,7 @@ const groups: [string, string, string, [string, string, string][]][] = [
       [
         "attention",
         "Review needs attention",
-        "Review the mock arrival, unanswered enquiry and overdue follow-up.",
+        "Review the mock arrival, unanswered request and overdue follow-up.",
       ],
       [
         "follow-up",
@@ -1365,7 +1367,7 @@ export function seedPractice(
       },
       {
         from: "Artist",
-        text: "Thanks Alex. We can discuss the design here and prepare your booking proposal together.",
+        text: "Thanks Alex. We can discuss the design here and prepare your quote together.",
       },
     ],
     notifications: [],
@@ -1403,6 +1405,22 @@ export function startPractice(
     chapterId,
     cursor: 0,
   };
+  if (chapterId === "session") {
+    // Arrived shows from shortly before the start until the end, and Finish once it has started. The
+    // practice sitting is 9 am to 5 pm in Brisbane, so early or late in the day this tutorial's
+    // sitting starts at the last half hour instead, or its steps would not be on screen
+    const now = Date.now();
+    const nine = Date.parse(`${next.booking.dates[0]}T09:00:00+10:00`);
+    if (now < nine || now >= nine + 7 * 3600000) {
+      const start = Math.floor(now / 1800000) * 1800000;
+      next.sandbox!.sittingTimes = {
+        1: {
+          startsAt: new Date(start).toISOString(),
+          endsAt: new Date(start + 8 * 3600000).toISOString(),
+        },
+      };
+    }
+  }
   if (chapterId === "promo-reschedule") {
     next.booking.price = 80000;
     next.booking.deposit = 20000;
@@ -1455,6 +1473,8 @@ export function advancePractice(
       from: "Client",
       text: "I have declined the proposed change. Please discuss another option.",
     });
+    if (next.sandbox?.proposal?.status === "pending")
+      closeProposal(next, "declined");
     next.booking.proposedDate = undefined;
     next.booking.proposedPrice = undefined;
     next.booking.status =
@@ -1773,7 +1793,7 @@ export function advancePractice(
       b.status = "proposal sent";
       next.messages.push({
         from: "Artist",
-        text: `Booking proposal: ${b.dates.length} sitting(s), total $${(b.price / 100).toFixed(2)}, deposit $${(b.deposit / 100).toFixed(2)}.`,
+        text: `Quote: ${b.dates.length} sitting(s), total $${(b.price / 100).toFixed(2)}, deposit $${(b.deposit / 100).toFixed(2)}.`,
       });
       break;
     case "accept":
@@ -1916,6 +1936,10 @@ export function advancePractice(
     case "reschedule-accept":
       if (!b.proposedDate)
         throw new Error("Choose a new date before requesting approval.");
+      if (next.sandbox?.proposal?.status === "pending") {
+        acceptProposal(next, { sessions: practiceSessions(next) });
+        break;
+      }
       const selectedIndex =
         next.sandbox?.rescheduleIndex ?? (b.dates.length > 1 ? 1 : 0);
       b.dates[selectedIndex] = b.proposedDate;
@@ -1975,6 +1999,27 @@ export function advancePractice(
       if (next.voucher) next.voucher.owner = "Sam Chen";
       break;
   }
+  // these steps rewrite the booking as a whole, so what was written down sitting by sitting no longer
+  // describes it
+  if (
+    next.sandbox &&
+    (["price", "schedule", "proposal", "deposit", "balance"].includes(
+      current.effect ?? ""
+    ) ||
+      ["waitlist.offer", "waitlist.accept"].includes(
+        `${chapter.id}.${current.id}`
+      ))
+  )
+    for (const key of [
+      "sittings",
+      "sittingStatus",
+      "sittingTimes",
+      "sittingMoney",
+      "requests",
+      "quote",
+      "ledger",
+    ])
+      delete next.sandbox[key];
   if (current.effect === "setting")
     projectPracticeStep(next, `${chapter.id}.${current.id}`, values);
   next.checkpoints = [

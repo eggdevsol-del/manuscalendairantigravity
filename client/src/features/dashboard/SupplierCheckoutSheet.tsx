@@ -1,3 +1,4 @@
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
 import { createPortal } from "react-dom";
 import { commerceTokens as DT } from "@/ui/tokens";
 /**
@@ -846,8 +847,8 @@ export function SupplierCheckoutSheet({
                 confirmation.data?.status || ""
               ) && (
                 <p>
-                  Order status: {confirmation.data?.status}. Contact support if
-                  you need help.
+                  Order status: {confirmation.data?.status}. If you need help,
+                  email <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>.
                 </p>
               )}
               <button

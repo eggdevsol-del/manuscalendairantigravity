@@ -1,10 +1,11 @@
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   resolveDepositPercentage,
   resolvePaymentTier,
   type PaymentTier,
 } from "@shared/fees";
-import { publicServices } from "@shared/publicServices";
+import { cardPaymentsReady, publicServices } from "@shared/publicServices";
 import { useArtistSetup } from "@/features/onboarding/ArtistSetupContext";
 import { trpc } from "@/lib/trpc";
 import { Button, Chips, KV, Stepper, TextField, Toggle } from "../controls";
@@ -73,6 +74,8 @@ export function ServicesCard({
         depositPercentage?: number | null;
         subscriptionTier?: string | null;
         publicOpenings?: number | boolean | null;
+        stripeConnectAccountId?: string | null;
+        stripeConnectOnboardingComplete?: number | boolean | null;
       }
     | undefined;
   // "Show my next openings" (Booking page card): booking a service now picks one of them
@@ -231,8 +234,8 @@ export function ServicesCard({
   if (unreadable) {
     return shell(
       <p className="tf-set-warn" role="alert">
-        Your saved services could not be read. Contact support before replacing
-        them.
+        Your saved services could not be read. Before replacing them, email{" "}
+        <a href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a>.
       </p>
     );
   }
@@ -253,7 +256,7 @@ export function ServicesCard({
   const index = Math.min(sel, list.length - 1);
   const stored = list[index];
   const view = serviceView(stored);
-  const nowBlock = bookNowBlock(stored, openingsOn);
+  const nowBlock = bookNowBlock(stored, openingsOn, cardPaymentsReady(row));
   const minutes = live.minutes ?? view.minutes;
   const priceCents = live.priceCents ?? view.priceCents;
   const quote = serviceQuote({
@@ -536,6 +539,13 @@ export function ServicesCard({
           onChange={on => patch(bookNowPatch(on))}
         />
       </div>
+      {nowBlock === "payments" && !setup ? (
+        <div>
+          <Button small href="/bank-payouts">
+            Bank and payouts
+          </Button>
+        </div>
+      ) : null}
       <div className="tf-set-svc-foot">
         <Button small icon="plus" onClick={() => setAdding(true)}>
           Add a service

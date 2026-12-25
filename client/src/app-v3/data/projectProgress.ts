@@ -6,6 +6,7 @@ export type ProjectSitting = {
   sessionIndex?: number | null;
   sessionTotal?: number | null;
   status: string;
+  paymentStatus?: string | null;
   timeZone?: string | null;
   rescheduled?: boolean;
   startsAt?: string | null;
@@ -19,17 +20,27 @@ function timestamp(value?: string | null) {
   );
   return Number.isFinite(parsed) ? parsed : Infinity;
 }
+/** The sitting still to come: one that has not ended. A past date nobody marked finished is not next. */
 export function nextProjectSitting<T extends ProjectSitting>(
   sittings: T[],
   now = Date.now()
 ) {
-  const active = sittings
-    .filter(s => !inactive.has(s.status))
+  return sittings
+    .filter(
+      s => !inactive.has(s.status) && timestamp(s.endsAt || s.startsAt) > now
+    )
     .sort(
       (a, b) => timestamp(a.startsAt) - timestamp(b.startsAt) || a.id - b.id
-    );
-  return active.find(s => timestamp(s.endsAt || s.startsAt) > now) || active[0];
+    )
+    .at(0);
 }
+/** A sitting nobody has confirmed: still pending, with no deposit recorded (My booking's rule). */
+export const notConfirmedYet = (
+  s: Pick<ProjectSitting, "status" | "paymentStatus">
+) =>
+  s.status === "pending" &&
+  s.paymentStatus !== "deposit_paid" &&
+  s.paymentStatus !== "fully_paid";
 export function orderedProjectGroups<T extends ProjectSitting>(
   sittings: T[],
   now = Date.now()

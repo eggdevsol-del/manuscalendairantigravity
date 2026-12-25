@@ -6,6 +6,7 @@
 import { instant } from "@/features/workspace/bookingPresentation";
 import { formatAud } from "../money";
 import type { Tone } from "../controls";
+import { notConfirmedYet } from "../../data/projectProgress";
 import { dayKeyOf, scheduleZone, whenLabel } from "../scheduling";
 
 export type Side = "artist" | "client";
@@ -598,13 +599,15 @@ export function pinnedLine(input: {
     };
   const start = next ? when(next.startsAt) : null;
   if (next && start) {
-    const words =
-      (next.sessionTotal || 0) > 1
+    const unconfirmed = notConfirmedYet(next);
+    const words = unconfirmed
+      ? "not confirmed yet"
+      : (next.sessionTotal || 0) > 1
         ? `sitting ${next.sessionIndex || 1} of ${next.sessionTotal}`
         : "next sitting";
     return {
       text: `${artistTime(start, now, sittingZone(side, next.timeZone, input.artistZone))}, ${words}`,
-      tone: null,
+      tone: unconfirmed ? "waiting" : null,
       calendar: true,
       sessionId: next.id,
     };

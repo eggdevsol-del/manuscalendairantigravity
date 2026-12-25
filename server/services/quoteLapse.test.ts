@@ -699,8 +699,11 @@ describe("remindQuote (Remind now)", () => {
     const w = world([plan(1, { expiresAt: null })]);
     await remindQuote(w.db, 1, "artist", NOW);
     expect(m.message.mock.calls[0][1]).toMatchObject({
-      text: "Reminder: this quote is waiting for its deposit.",
+      text: "Reminder: this quote is waiting for its deposit. Its dates are not held.",
       metadata: { type: "quote_reminder", sessionPlanId: 1, expiresAt: null },
+    });
+    expect(m.push.mock.calls[0][1]).toMatchObject({
+      body: "Your quote is waiting for its deposit. Its dates are not held, so someone else can still book them.",
     });
   });
 
