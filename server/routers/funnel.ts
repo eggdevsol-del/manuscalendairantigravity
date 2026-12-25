@@ -1283,7 +1283,7 @@ export const funnelRouter = router({
           "Artist",
         profileImage: artist.avatar || null,
         bio: artist.bio || settings.funnelWelcomeMessage || "Tattoo Artist",
-        city: artist.city || null,
+        city: settings.showCity ? artist.city || null : null,
         instagramUsername: artist.instagramUsername || null,
         facebookName: artist.facebookName || null,
         slug: settings.publicSlug,

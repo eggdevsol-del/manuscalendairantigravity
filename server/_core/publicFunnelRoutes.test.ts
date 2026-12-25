@@ -455,3 +455,28 @@ describe("request photos", () => {
     expect(res.statusCode).toBe(409);
   });
 });
+
+describe("the retired public artist address", () => {
+  it("answers gone and reads nothing, so hidden services and prices stay private", async () => {
+    state.queried.length = 0;
+    const res = {
+      statusCode: 200,
+      body: undefined as any,
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(value: any) {
+        this.body = value;
+        return this;
+      },
+    };
+    await routes["GET /api/public/artist/:slug"](
+      { params: { slug: "mia" } },
+      res
+    );
+    expect(res.statusCode).toBe(410);
+    expect(Object.keys(res.body)).toEqual(["error"]);
+    expect(state.queried).toEqual([]);
+  });
+});
