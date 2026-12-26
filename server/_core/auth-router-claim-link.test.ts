@@ -242,6 +242,8 @@ const tokenFor = (id: number) => claimToken(id, nonce(id));
 const table = (name: string) => store.tables[name] || [];
 
 beforeEach(() => {
+  vi.stubEnv("RESEND_API_KEY", "re_fixture");
+  vi.stubEnv("EMAIL_FROM", "Tattoi <hello@tattoi.test>");
   store.tables = {
     lead_claim_links: [link(41)],
     leads: [lead(7)],
@@ -441,6 +443,20 @@ const leadToken = (over: Row = {}) =>
     { leadId: 7, email: "sam@example.com", conversationId: 107, ...over },
     getAuthSecret()
   );
+
+describe("while email is off", () => {
+  it("says no link can be sent, and never tells anyone to open one", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    store.tables.lead_claim_links = [];
+    await expect(
+      caller.resendClaimLink({ leadToken: leadToken() })
+    ).rejects.toThrow("We can't send emails right now. Your request is saved.");
+    expect(table("lead_claim_links")).toEqual([]);
+    await expect(
+      caller.claimLead({ leadToken: leadToken(), password: "a-new-password" })
+    ).rejects.toThrow("If you have a Tattoi account, sign in with its password.");
+  });
+});
 
 describe("resendClaimLink", () => {
   it("writes a new link and its email job, and answers sent", async () => {

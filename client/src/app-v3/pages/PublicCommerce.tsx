@@ -135,7 +135,7 @@ function SupplierShop({ store, slug }: { store: Store; slug: string }) {
         onOpen={setSelected}
       />
       <p className="v3-muted ivory-shop-fee-note">
-        Product prices exclude delivery and the platform fee. Both are shown in
+        Product prices exclude delivery and the Booking fee. Both are shown in
         your tray before payment.
       </p>
       <TrayPill
@@ -163,6 +163,13 @@ function SupplierShop({ store, slug }: { store: Store; slug: string }) {
                 : source.fulfillmentType === "delivery"
                   ? "Delivery"
                   : "Pickup",
+            ...(["delivery", "both"].includes(source.fulfillmentType)
+              ? [
+                  source.shippingCents > 0
+                    ? `${money(source.shippingCents, currency)} delivery per item`
+                    : "Free delivery",
+                ]
+              : []),
           ].join(" · ")}
           currency={currency}
           counts={counts}
@@ -302,7 +309,7 @@ function ArtistShop({ store, slug }: { store: Store; slug: string }) {
         ))}
       </div>
       <p className="v3-muted ivory-shop-fee-note">
-        Product prices exclude delivery and the platform fee. Both are shown in
+        Product prices exclude delivery and the Booking fee. Both are shown in
         your cart before payment.
       </p>
       <SheetShell
@@ -504,7 +511,7 @@ export function PublicEvents() {
             <p>{event.locationUrl}</p>
           )}
           <p style={{ whiteSpace: "pre-wrap" }}>{event.description}</p>
-          <p>{money(event.priceCents)} · platform fee shown at checkout</p>
+          <p>{money(event.priceCents)} · Booking fee shown at checkout</p>
           <Action
             disabled={
               checkout.isPending ||

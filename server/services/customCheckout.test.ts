@@ -144,7 +144,7 @@ describe("Custom checkout server contract", () => {
 
 describe("storefront fee collection", () => {
   it.each(["aud", "nzd"])(
-    "collects the exact displayed %s total, including delivery and the platform fee",
+    "collects the exact displayed %s total, including delivery and the Booking fee",
     async currency => {
       const create = vi
         .spyOn(stripe.checkout.sessions, "create")
@@ -178,7 +178,7 @@ describe("storefront fee collection", () => {
       expect(itemsTotal + shipping).toBe(21714);
       expect(
         config.line_items!.filter(
-          item => item.price_data!.product_data!.name === "Platform fee"
+          item => item.price_data!.product_data!.name === "Booking fee"
         )
       ).toHaveLength(1);
       expect(config.payment_intent_data!.application_fee_amount).toBe(1134);

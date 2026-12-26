@@ -296,7 +296,7 @@ describe("costs", () => {
     expect(costs.rate?.name).toBe("Standard");
   });
   it("names the fee rate and minimum from shared/fees", () => {
-    expect(feeLabel()).toBe("Platform fee, 3.4% (min A$5)");
+    expect(feeLabel()).toBe("Booking fee, 3.4% (min A$5)");
   });
 });
 
@@ -314,13 +314,24 @@ describe("orders", () => {
       "If you paid, this changes to Paid within a few minutes. If you closed checkout, nothing was charged."
     );
     expect(pending.detail).not.toMatch(/don.t pay again|confirming/i);
-    // a supplier with its own store is sent the order: paid, then with the supplier
+    // a supplier with a Tattoi account is emailed the order, and the artist is told if it may have failed
     const store = { name: "Northside Supply", merchantId: 7 };
-    expect(orderState(order({ supplier: store }))).toMatchObject({
+    expect(
+      orderState(order({ supplier: store, supplierEmail: "waiting" }))
+    ).toMatchObject({
       label: "Paid",
       step: 2,
       steps: ORDER_STEPS,
+      detail:
+        "Payment is recorded and we are emailing Northside Supply this order. If it does not change to With supplier today, contact them yourself.",
     });
+    expect(
+      orderState(
+        order({ supplier: store, supplierNotifiedAt: "2027-02-08T01:00:00Z" })
+      ).detail
+    ).toBe(
+      "Northside Supply was emailed this order. Tap Arrived when it reaches you."
+    );
     const sent = orderState(
       order({
         supplier: store,
@@ -360,6 +371,16 @@ describe("orders", () => {
         "Payment is recorded. Tell Northside Supply yourself: Tattoi has not sent them this order.",
     });
     expect(paid.detail).not.toMatch(/passing|support/i);
+    // a supplier with a Tattoi account too, when no email to them is on its way
+    for (const supplierEmail of ["off", null, undefined] as const)
+      expect(
+        orderState(
+          order({
+            supplier: { name: "Northside Supply", merchantId: 7 },
+            supplierEmail,
+          })
+        )
+      ).toEqual(paid);
   });
   it("steps through ordered, paid, with supplier, shipped and delivered", () => {
     expect(ORDER_STEPS).toEqual([
@@ -442,10 +463,15 @@ describe("orders", () => {
     ).toBe(false);
     expect(
       canEmailOrder(order({ supplier: { ...email, merchantId: 7 } }), now)
-    ).toBe(false);
+    ).toBe(true);
     expect(
       canEmailOrder(order({ supplier: email, status: "pending" }), now)
     ).toBe(false);
+    // already queued, or Tattoi cannot send email
+    for (const supplierEmail of ["waiting", "off"] as const)
+      expect(canEmailOrder(order({ supplier: email, supplierEmail }), now)).toBe(
+        false
+      );
     // marked arrived: the supplier would send the goods again
     expect(
       canEmailOrder(

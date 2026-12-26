@@ -47,7 +47,7 @@ vi.mock("@/lib/trpc", () => {
 import { UIDebugProvider } from "@/_core/contexts/UIDebugContext";
 import Purchases from "./Purchases";
 
-it("shows the platform fee and the total the card was charged", () => {
+it("shows the Booking fee and the total the card was charged", () => {
   const { hook } = memoryLocation({ path: "/purchases" });
   render(
     <UIDebugProvider>
@@ -60,6 +60,6 @@ it("shows the platform fee and the total the card was charged", () => {
   const fact = (label: string) =>
     screen.getByText(label).parentElement!.querySelector("dd");
   expect(fact("Order value")).toHaveTextContent("A$200.00 AUD");
-  expect(fact("Platform fee")).toHaveTextContent("A$6.80");
+  expect(fact("Booking fee")).toHaveTextContent("A$6.80");
   expect(fact("Total charged")).toHaveTextContent("A$206.80 AUD");
 });

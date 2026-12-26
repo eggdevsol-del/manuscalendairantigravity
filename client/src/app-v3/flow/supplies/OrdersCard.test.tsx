@@ -296,6 +296,18 @@ describe("the email switch", () => {
       name: "Send paid orders to suppliers by email",
     });
 
+  it("says so while Tattoi cannot send email", () => {
+    const words = /Tattoi cannot send email right now/;
+    const { unmount } = open(order());
+    expect(screen.queryByText(words)).toBeNull();
+    unmount();
+    open(order({ supplierEmail: "off" }));
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Email this order/ })
+    ).toBeNull();
+  });
+
   it("starts off, as the server stores it, and says what the supplier gets", () => {
     open(order());
     expect(toggle()).toHaveAttribute("aria-checked", "false");

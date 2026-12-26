@@ -82,9 +82,13 @@ export default function SupplierSignup() {
     utils.auth.me.setData(undefined, userObj);
     toast.success("Account created! Welcome to Tattoi.");
     const role = userObj.role;
+    // signing up copies nothing: the supplier shows the store is theirs first
+    const store = websiteUrl.trim();
     const target =
       role === "merchant"
-        ? "/dashboard"
+        ? store
+          ? `/merchant/import?store=${encodeURIComponent(store)}`
+          : "/dashboard"
         : role === "client"
           ? "/discover"
           : "/dashboard";
@@ -469,7 +473,7 @@ export default function SupplierSignup() {
           </div>
           <CardTitle className="text-3xl font-bold tracking-tight text-foreground">
             {isClientRole
-              ? "Create d.o.t.s Account"
+              ? "Create Tattoi account"
               : accountType === "supplier"
                 ? "Create Supplier Account"
                 : "Create Artist Account"}
@@ -612,10 +616,7 @@ export default function SupplierSignup() {
 
                 <div className="space-y-2">
                   <Label htmlFor="websiteUrl">
-                    Store Website URL{" "}
-                    <span className="text-[var(--color-status-danger-text)]">
-                      *
-                    </span>
+                    Store website (optional)
                   </Label>
                   <div className="relative">
                     <Globe className="absolute left-3 top-4 h-5 w-5 text-muted-foreground" />
@@ -628,11 +629,11 @@ export default function SupplierSignup() {
                       variant="hero"
                       className="pl-10"
                       disabled={isLoading}
-                      required
                     />
                   </div>
                   <p className="text-[11px] text-muted-foreground/70">
-                    We'll use this to set up your d.o.t.s profile!
+                    Next, you can copy your products from it. You will be asked to
+                    show the store is yours.
                   </p>
                 </div>
               </>

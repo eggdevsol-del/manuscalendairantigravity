@@ -1,4 +1,7 @@
 import { registerSW } from "virtual:pwa-register";
+import { forceUpdate } from "./forceUpdate";
+
+export { forceUpdate };
 
 /**
  * Module-level reference to the updateSW function from vite-plugin-pwa.
@@ -15,8 +18,7 @@ let _pendingUpdateSW: ((reloadPage?: boolean) => Promise<void>) | null = null;
  *     Sends SKIP_WAITING via workbox-window, new SW activates, page reloads cleanly.
  *  2. registration.waiting — direct send for cases where waiting SW exists but
  *     onNeedRefresh raced with the banner (X-App-Version detected first).
- *  3. forceUpdate() — nuclear fallback: clears all caches, unregisters SW, hard
- *     reload from network. Guarantees the user gets the new version.
+ *  3. forceUpdate() — looks for the new version itself, then reloads.
  */
 export async function triggerSWUpdate() {
   if (_pendingUpdateSW) {
@@ -45,7 +47,7 @@ export async function triggerSWUpdate() {
   }
 
   // Last resort: X-App-Version mismatch was detected but no new SW has installed yet.
-  // Clear everything and reload from the network to guarantee new code.
+  // Fetch the new worker, then reload.
   console.log("[PWA] No waiting SW — using forceUpdate() to load fresh from network");
   await forceUpdate();
 }
@@ -131,34 +133,6 @@ export async function activateWaitingSWForPublicPage() {
 }
 
 /**
- * Force clear all caches and reload
- * Call this when you need to force an update
- */
-export async function forceUpdate(): Promise<void> {
-  console.log("[PWA] Force updating app...");
-
-  // Clear all caches
-  if ("caches" in window) {
-    const cacheNames = await caches.keys();
-    console.log("[PWA] Clearing caches:", cacheNames);
-    await Promise.all(cacheNames.map(cacheName => caches.delete(cacheName)));
-  }
-
-  // Unregister all service workers
-  if ("serviceWorker" in navigator) {
-    const registrations = await navigator.serviceWorker.getRegistrations();
-    console.log("[PWA] Unregistering service workers:", registrations.length);
-    await Promise.all(
-      registrations.map(registration => registration.unregister())
-    );
-  }
-
-  // Reload with a cache-busting query param to bypass browser disk cache
-  console.log("[PWA] Reloading page...");
-  window.location.href = window.location.href.split("?")[0] + "?_v=" + Date.now();
-}
-
-/**
  * Get current service worker version
  */
 export async function getServiceWorkerVersion(): Promise<string | null> {
@@ -178,68 +152,6 @@ export async function getServiceWorkerVersion(): Promise<string | null> {
     // Timeout after 1 second
     setTimeout(() => resolve(null), 1000);
   });
-}
-
-/**
- * Request notification permission
- */
-export async function requestNotificationPermission(): Promise<boolean> {
-  if (!("Notification" in window)) {
-    console.warn("[PWA] Notifications not supported");
-    return false;
-  }
-
-  if (Notification.permission === "granted") {
-    return true;
-  }
-
-  if (Notification.permission !== "denied") {
-    const permission = await Notification.requestPermission();
-    return permission === "granted";
-  }
-
-  return false;
-}
-
-/**
- * Subscribe to push notifications
- */
-export async function subscribeToPushNotifications(
-  registration: ServiceWorkerRegistration
-): Promise<PushSubscription | null> {
-  try {
-    const subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(
-        // This is a placeholder VAPID public key - in production, generate your own
-        "BEl62iUYgUivxIkv69yViEuiBIa-Ib37J8xQmrpcPBblQaw4MZu7SvTQBGWxsGNGRdQVLi5gPc4FLqx7wpIfDeU"
-      ) as any,
-    });
-
-    console.log("[PWA] Push subscription successful:", subscription);
-    return subscription;
-  } catch (error) {
-    console.error("[PWA] Push subscription failed:", error);
-    return null;
-  }
-}
-
-/**
- * Convert VAPID key to Uint8Array
- */
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding)
-    .replace(/\-/g, "+")
-    .replace(/_/g, "/");
-
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
 }
 
 /**

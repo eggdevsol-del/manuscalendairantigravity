@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./catalogueImport", () => ({ importCatalogue: vi.fn() }));
 vi.mock("../db", () => ({ getDb: async () => null }));
-vi.mock("./scraper", () => ({ syncStatusMap: new Map() }));
 vi.mock("../utils/shopifyTranslator", () => ({
   translateShopifyToTattoi: vi.fn(),
 }));

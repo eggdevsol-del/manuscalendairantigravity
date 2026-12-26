@@ -2,7 +2,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../drizzle/schema";
 
-const state = vi.hoisted(() => ({ db: null as any, settings: null as any }));
+const state = vi.hoisted(() => ({
+  db: null as any,
+  settings: null as any,
+  merchant: null as any,
+}));
 vi.mock("./appointmentService", () => ({ createProcedureLog: vi.fn() }));
 vi.mock("./core", async original => ({
   ...(await original<typeof import("./core")>()),
@@ -30,6 +34,7 @@ function database(order: any) {
       {
         supplierOrders: { findFirst: async () => order && { ...order } },
         artistSettings: { findFirst: async () => state.settings ?? undefined },
+        merchants: { findFirst: async () => state.merchant ?? undefined },
       } as Record<string, unknown>,
       {
         get: (known, table: string) =>
@@ -42,6 +47,8 @@ function database(order: any) {
     select: () => ({
       from: (table: unknown) => ({
         where: () => ({
+          // nobody has blocked anybody
+          limit: async () => [],
           for: async () => {
             locks.push(table);
             return order ? [{ ...order }] : [];
@@ -71,6 +78,8 @@ const pendingOrder = (over = {}) => ({
   supplierId: 2,
   status: "pending",
   totalCents: 5300,
+  shippingCents: 1000,
+  platformFeeCents: 300,
   stripeCheckoutSessionId: "cs_live",
   supplier: { merchantId: 7 },
   items: [],
@@ -96,6 +105,7 @@ const completed = (sessionId = "cs_live") => ({
       mode: "payment",
       payment_status: "paid",
       payment_intent: "pi_supply",
+      amount_total: 5300,
       payment_method_types: ["card"],
       metadata: {
         type: "supplier_order",
@@ -106,7 +116,7 @@ const completed = (sessionId = "cs_live") => ({
   },
 });
 
-async function deliver(event: unknown) {
+async function deliver(event: unknown, status = 200) {
   vi.spyOn(stripe.webhooks, "constructEvent").mockReturnValue(event as any);
   const res = {
     status: vi.fn().mockReturnThis(),
@@ -117,8 +127,8 @@ async function deliver(event: unknown) {
     { headers: { "stripe-signature": "sig" }, body: Buffer.from("") } as any,
     res as any
   );
-  // Every case here is handled, never a failure Stripe would retry.
-  expect(res.status).toHaveBeenCalledWith(200);
+  // Unless a case says so, it is handled, never a failure Stripe would retry.
+  expect(res.status).toHaveBeenCalledWith(status);
   return res;
 }
 const orderWrites = (updates: { table: unknown; values: any }[]) =>
@@ -129,7 +139,18 @@ const ledgerRows = (inserts: { table: unknown; values: any }[]) =>
 beforeEach(() => {
   vi.restoreAllMocks();
   state.settings = null;
+  // a connected Shopify store, with draft orders switched on
+  state.merchant = {
+    id: 7,
+    userId: "supplier",
+    shopifyDomain: "store.myshopify.com",
+    shopifyToken: "fixture",
+  };
+  vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "true");
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_fixture");
+  // email is on unless a test turns it off
+  vi.stubEnv("RESEND_API_KEY", "fixture");
+  vi.stubEnv("EMAIL_FROM", "Tattoi <hello@tattoi.test>");
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
 
@@ -279,6 +300,7 @@ const piSucceeded = () => ({
   data: {
     object: {
       id: "pi_supply",
+      amount_received: 5300,
       metadata: {
         type: "supplier_order",
         orderId: "41",
@@ -289,7 +311,11 @@ const piSucceeded = () => ({
 });
 const handOffs = (inserts: { table: unknown; values: any }[]) =>
   inserts
-    .filter(i => i.table === schema.notificationOutbox)
+    .filter(
+      i =>
+        i.table === schema.notificationOutbox &&
+        i.values.eventType !== "push_message"
+    )
     .map(i => [i.values.eventType, i.values.payloadJson]);
 const emailSupplier = { merchantId: null, contactEmail: "orders@ink.test" };
 
@@ -302,6 +328,17 @@ describe.each([
     await deliver(event());
     expect(handOffs(db.inserts)).toEqual([
       ["shopify_supplier_order", '{"orderId":41}'],
+    ]);
+  });
+
+  it("emails a store supplier instead, and makes no draft order, by default", async () => {
+    vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "");
+    const db = database(
+      pendingOrder({ supplier: { ...emailSupplier, merchantId: 7 } })
+    );
+    await deliver(event());
+    expect(handOffs(db.inserts)).toEqual([
+      ["supplier_order_email", '{"orderId":41}'],
     ]);
   });
 
@@ -337,6 +374,37 @@ describe.each([
     await deliver(event());
     await deliver(event());
     expect(handOffs(db.inserts)).toHaveLength(1);
+  });
+});
+
+describe("a payment that does not match the order", () => {
+  beforeEach(() => void vi.spyOn(console, "error").mockReturnValue(undefined));
+  const refused = async (event: unknown, order = pendingOrder()) => {
+    const db = database(order);
+    await deliver(event, 500);
+    expect(order.status).toBe("pending");
+    expect(ledgerRows(db.inserts)).toEqual([]);
+    expect(handOffs(db.inserts)).toEqual([]);
+  };
+  it("is refused for another checkout or the wrong amount", async () => {
+    await refused(completed("cs_other"));
+    const cheap = completed();
+    cheap.data.object.amount_total = 50;
+    await refused(cheap);
+    const cheapIntent = piSucceeded();
+    cheapIntent.data.object.amount_received = 50;
+    await refused(cheapIntent);
+  });
+  it("counts what each line was charged, which currency rounding can move off the total", async () => {
+    // 3 x 1333 is 3999, where the order's own subtotal rounded to 4000
+    const items = [{ priceCents: 1333, quantity: 3 }];
+    const order = pendingOrder({ items });
+    const db = database(order);
+    const event = completed();
+    event.data.object.amount_total = 5299;
+    await deliver(event);
+    expect(order.status).toBe("paid");
+    expect(ledgerRows(db.inserts)).toHaveLength(1);
   });
 });
 

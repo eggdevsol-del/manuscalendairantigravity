@@ -10,11 +10,22 @@ import {
   changeOrderInventory,
   releaseExpiredStoreOrder,
 } from "../services/storeInventory";
-import { eq, desc, and, inArray, ne } from "drizzle-orm";
+import { eq, asc, desc, and, inArray } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { calculateTransactionFees, resolvePaymentTier } from "../domain/fees";
 import { createStorefrontCheckoutSession, stripe } from "../services/stripe";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
+import { trackingLink } from "../../shared/carriers";
+import { assertCanGoLive, stockToSave } from "../services/productRules";
+import { assertImportsReady } from "../services/catalogueEdits";
+import { storeSellerOf } from "../services/storeOrderAlerts";
+import {
+  dispatchStoreOrder,
+  paidOrders,
+  previewStoreRefund,
+  refundStoreOrder,
+  wasRefunded,
+} from "../services/storeOrders";
 
 /**
  * The zone each event's date is said in: its artist's saved one. The date itself is an instant, so this
@@ -77,7 +88,7 @@ export const storefrontRouter = router({
   }),
 
   /**
-   * Create a new product (used by the Setup Wizard)
+   * Add a product by hand. A supplier's starts hidden, so nothing goes live until they publish it.
    */
   createProduct: protectedProcedure
     .input(
@@ -90,31 +101,186 @@ export const storefrontRouter = router({
         fulfillmentType: z.enum(["pickup", "delivery", "both", "digital"]),
         imageUrl: z.string().url().optional(),
         isActive: z.boolean().optional(),
+        /** Options, each with its own price and stock; the product's own are then worked out from them. */
+        variants: z
+          .array(
+            z.object({
+              name: z.string().trim().min(1).max(255),
+              priceCents: z.number().int().positive(),
+              inventoryCount: z.number().int().min(0).max(1000000),
+              sku: z.string().trim().max(100).optional(),
+            })
+          )
+          .max(250)
+          .optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (ctx.user.role === "merchant")
-        throw new TRPCError({ code: "FORBIDDEN", message: "Supplier products must be imported from your store." });
-      const db = await getDb();
-      if (!db) throw new Error("Database connection failed");
-
-      if (!["artist", "admin"].includes(ctx.user.role))
+      if (!["artist", "admin", "merchant"].includes(ctx.user.role))
         throw new TRPCError({ code: "FORBIDDEN" });
-      const [result] = await db.insert(schema.products).values({
-        artistId: ctx.user.id,
-        ownerType: "artist",
-        title: input.title,
-        description: input.description,
-        priceCents: input.priceCents,
-        shippingCents: input.shippingCents || 0,
-        inventoryCount: input.inventoryCount,
-        fulfillmentType: input.fulfillmentType,
-        imageUrl: input.imageUrl,
-        isActive: input.isActive === false ? 0 : 1,
+      const supplier = ctx.user.role === "merchant";
+      const options = input.variants ?? [];
+      return withDatabaseTransaction(async db => {
+        const [result] = await db.insert(schema.products).values({
+          artistId: ctx.user.id,
+          ownerType: supplier ? "merchant" : "artist",
+          title: input.title,
+          description: input.description,
+          priceCents: options.length
+            ? Math.min(...options.map(o => o.priceCents))
+            : input.priceCents,
+          hasVariants: options.length ? 1 : 0,
+          shippingCents: input.shippingCents || 0,
+          inventoryCount: options.length
+            ? options.reduce((sum, o) => sum + o.inventoryCount, 0)
+            : input.inventoryCount,
+          fulfillmentType: input.fulfillmentType,
+          imageUrl: input.imageUrl,
+          // a supplier looks it over and publishes it themselves, as with imported products
+          isActive: supplier || input.isActive === false ? 0 : 1,
+        });
+        if (options.length)
+          await db.insert(schema.productVariants).values(
+            options.map((option, index) => ({
+              productId: result.insertId,
+              name: option.name,
+              priceCents: option.priceCents,
+              inventoryCount: option.inventoryCount,
+              sku: option.sku || null,
+              sortOrder: index,
+            }))
+          );
+        return { success: true, id: result.insertId };
       });
-
-      return { success: true, id: result.insertId };
     }),
+
+  /** One change to many of the seller's own products. All of them change, or none do. */
+  bulkUpdateProducts: protectedProcedure
+    .input(
+      z.object({
+        ids: z.array(z.number().int().positive()).min(1).max(500),
+        publish: z.boolean().optional(),
+        /** For each option, on products sold in options. */
+        inventoryCount: z.number().int().min(0).max(1000000).optional(),
+        fulfillmentType: z
+          .enum(["pickup", "delivery", "both", "digital"])
+          .optional(),
+        /** Delivery price per item. */
+        shippingCents: z.number().int().min(0).max(10000000).optional(),
+        /** Hidden products with no delivery price may go live with free delivery. */
+        confirmFreeDelivery: z.boolean().optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) =>
+      withDatabaseTransaction(async db => {
+        const ids = [...new Set(input.ids)].sort((a, b) => a - b);
+        const { products, productVariants, stockAdjustments } = schema;
+        const found = await db
+          .select()
+          .from(products)
+          .where(
+            and(inArray(products.id, ids), eq(products.artistId, ctx.user.id))
+          )
+          .orderBy(asc(products.id))
+          .for("update");
+        if (found.length !== ids.length)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Some of these products are gone. Reload and try again.",
+          });
+        const options = await db
+          .select()
+          .from(productVariants)
+          .where(inArray(productVariants.productId, ids))
+          .orderBy(asc(productVariants.id))
+          .for("update");
+        if (input.publish) {
+          await assertImportsReady(
+            db,
+            ctx.user.id,
+            found.filter(p => p.ownerType === "merchant" && !p.isActive),
+            () => !!input.inventoryCount
+          );
+          for (const product of found) {
+            if (product.isActive) continue;
+            const own = options.filter(o => o.productId === product.id);
+            assertCanGoLive(
+              {
+                ownerType: product.ownerType,
+                fulfillmentType:
+                  input.fulfillmentType ?? product.fulfillmentType,
+                shippingCents: input.shippingCents ?? product.shippingCents,
+                pricesCents: own.length
+                  ? own.map(o => o.priceCents)
+                  : [product.priceCents],
+              },
+              input.confirmFreeDelivery
+            );
+          }
+        }
+        const change = {
+          ...(input.publish !== undefined
+            ? { isActive: input.publish ? 1 : 0 }
+            : {}),
+          ...(input.fulfillmentType
+            ? { fulfillmentType: input.fulfillmentType }
+            : {}),
+          ...(input.shippingCents !== undefined
+            ? { shippingCents: input.shippingCents }
+            : {}),
+        };
+        if (Object.keys(change).length)
+          await db
+            .update(products)
+            .set({ ...change, updatedAt: new Date() })
+            .where(inArray(products.id, ids));
+        const stock = input.inventoryCount;
+        if (stock !== undefined) {
+          const plain = found.filter(
+            p => !options.some(o => o.productId === p.id)
+          );
+          if (options.length)
+            await db
+              .update(productVariants)
+              .set({ inventoryCount: stock })
+              .where(inArray(productVariants.productId, ids));
+          // products with the same number of options share a total, so they are saved together
+          const totals = new Map<number, number[]>();
+          for (const product of found) {
+            const own = options.filter(o => o.productId === product.id).length;
+            const total = stock * (own || 1);
+            totals.set(total, [...(totals.get(total) ?? []), product.id]);
+          }
+          for (const [total, same] of totals)
+            await db
+              .update(products)
+              .set({ inventoryCount: total, updatedAt: new Date() })
+              .where(inArray(products.id, same));
+          const moved = [
+            ...options.map(o => ({
+              productId: o.productId,
+              variantId: o.id as number | null,
+              adjustment: stock - o.inventoryCount,
+            })),
+            ...plain.map(p => ({
+              productId: p.id,
+              variantId: null,
+              adjustment: stock - p.inventoryCount,
+            })),
+          ].filter(row => row.adjustment !== 0);
+          for (let i = 0; i < moved.length; i += 500)
+            await db.insert(stockAdjustments).values(
+              moved.slice(i, i + 500).map(row => ({
+                ...row,
+                reason: "Bulk catalogue edit",
+                referenceType: "manual" as const,
+                adjustedBy: ctx.user.id,
+              }))
+            );
+        }
+        return { success: true, updated: ids.length };
+      })
+    ),
 
   /**
    * Update an existing product
@@ -137,10 +303,15 @@ export const storefrontRouter = router({
               id: z.number().int().positive(),
               priceCents: z.number().int().positive(),
               inventoryCount: z.number().int().min(0).max(1000000),
+              expectedStock: z.number().int().optional(),
             })
           )
           .max(250)
           .optional(),
+        /** The count the page had loaded. See stockToSave. */
+        expectedStock: z.number().int().optional(),
+        /** A supplier's hidden product with no delivery price may go live with free delivery. */
+        confirmFreeDelivery: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) =>
@@ -156,17 +327,55 @@ export const storefrontRouter = router({
           throw new Error("Product not found or unauthorized");
         }
 
-        await db
-          .select({ id: schema.products.id })
+        const [locked] = await db
+          .select()
           .from(schema.products)
           .where(eq(schema.products.id, input.id))
           .for("update");
+        const current = locked ?? existingProduct;
+        const existing = await db
+          .select()
+          .from(schema.productVariants)
+          .where(eq(schema.productVariants.productId, input.id))
+          .for("update");
+        // every option as it will be: those left out of the edit stay as they are
+        const options = existing.map(old => {
+          const edit = input.variants?.find(v => v.id === old.id);
+          return edit
+            ? {
+                priceCents: edit.priceCents,
+                inventoryCount: stockToSave(
+                  old.inventoryCount,
+                  edit.inventoryCount,
+                  edit.expectedStock
+                ),
+              }
+            : old;
+        });
+        const priceCents = input.variants?.length
+          ? Math.min(...options.map(o => o.priceCents))
+          : input.priceCents;
+        if (input.isActive && !current.isActive) {
+          if (current.ownerType === "merchant")
+            await assertImportsReady(db, ctx.user.id, [current], () =>
+              // the form shows every option's count, so one with stock means they were looked at
+              options.length
+                ? options.some(o => o.inventoryCount > 0)
+                : input.inventoryCount > 0
+            );
+          assertCanGoLive(
+            {
+              ownerType: current.ownerType,
+              fulfillmentType: input.fulfillmentType,
+              shippingCents: input.shippingCents || 0,
+              pricesCents: options.length
+                ? options.map(o => o.priceCents)
+                : [priceCents],
+            },
+            input.confirmFreeDelivery
+          );
+        }
         if (input.variants?.length) {
-          const existing = await db
-            .select()
-            .from(schema.productVariants)
-            .where(eq(schema.productVariants.productId, input.id))
-            .for("update");
           if (
             new Set(input.variants.map(v => v.id)).size !==
               input.variants.length ||
@@ -177,19 +386,18 @@ export const storefrontRouter = router({
               message: "Product options changed. Reload and try again.",
             });
           for (const variant of input.variants) {
-            const old = existing.find(v => v.id === variant.id)!;
+            const at = existing.findIndex(v => v.id === variant.id);
+            const old = existing[at];
+            const { inventoryCount } = options[at];
             await db
               .update(schema.productVariants)
-              .set({
-                priceCents: variant.priceCents,
-                inventoryCount: variant.inventoryCount,
-              })
+              .set({ priceCents: variant.priceCents, inventoryCount })
               .where(eq(schema.productVariants.id, variant.id));
-            if (old.inventoryCount !== variant.inventoryCount)
+            if (old.inventoryCount !== inventoryCount)
               await db.insert(schema.stockAdjustments).values({
                 productId: input.id,
                 variantId: variant.id,
-                adjustment: variant.inventoryCount - old.inventoryCount,
+                adjustment: inventoryCount - old.inventoryCount,
                 reason: "Manual catalogue edit",
                 referenceType: "manual",
                 adjustedBy: ctx.user.id,
@@ -201,13 +409,15 @@ export const storefrontRouter = router({
           .set({
             title: input.title,
             description: input.description,
-            priceCents: input.variants?.length
-              ? Math.min(...input.variants.map(v => v.priceCents))
-              : input.priceCents,
+            priceCents,
             shippingCents: input.shippingCents || 0,
             inventoryCount: input.variants?.length
-              ? input.variants.reduce((sum, v) => sum + v.inventoryCount, 0)
-              : input.inventoryCount,
+              ? options.reduce((sum, o) => sum + o.inventoryCount, 0)
+              : stockToSave(
+                  current.inventoryCount,
+                  input.inventoryCount,
+                  input.expectedStock
+                ),
             fulfillmentType: input.fulfillmentType,
             ...(input.imageUrl !== undefined
               ? { imageUrl: input.imageUrl }
@@ -230,6 +440,8 @@ export const storefrontRouter = router({
         variantId: z.number().int().positive(),
         priceCents: z.number().int().positive(),
         inventoryCount: z.number().int().min(0).max(1000000),
+        /** The count the page had loaded. See stockToSave. */
+        expectedStock: z.number().int().optional(),
       })
     )
     .mutation(async ({ ctx, input }) =>
@@ -256,17 +468,22 @@ export const storefrontRouter = router({
           )
           .for("update");
         if (!variant) throw new TRPCError({ code: "NOT_FOUND" });
+        const inventoryCount = stockToSave(
+          variant.inventoryCount,
+          input.inventoryCount,
+          input.expectedStock
+        );
         await db
           .update(schema.productVariants)
           .set({
             priceCents: input.priceCents,
-            inventoryCount: input.inventoryCount,
+            inventoryCount,
           })
           .where(eq(schema.productVariants.id, variant.id));
         await db.insert(schema.stockAdjustments).values({
           productId: product.id,
           variantId: variant.id,
-          adjustment: input.inventoryCount - variant.inventoryCount,
+          adjustment: inventoryCount - variant.inventoryCount,
           reason: "Manual variant inventory edit",
           referenceType: "manual",
           adjustedBy: ctx.user.id,
@@ -541,6 +758,7 @@ export const storefrontRouter = router({
           slug: seller.slug,
           currency: seller.currency,
           stockReserved: true,
+          deliveryCountries: seller.deliveryCountries,
         });
         await db
           .update(schema.orders)
@@ -594,7 +812,7 @@ export const storefrontRouter = router({
     const found = await db.query.orders.findMany({
       where: and(
         eq(schema.orders.clientId, ctx.user.id),
-        ne(schema.orders.status, "pending")
+        paidOrders()
       ),
       orderBy: desc(schema.orders.createdAt),
       limit: 100,
@@ -604,9 +822,20 @@ export const storefrontRouter = router({
       db,
       found.flatMap(order => order.items.map(item => item.seminar))
     );
+    const sellers = new Map<string, string>();
+    for (const order of found)
+      if (!sellers.has(order.artistId))
+        sellers.set(
+          order.artistId,
+          (await storeSellerOf(db, order.artistId)).name
+        );
     return found.map(order => ({
       id: order.id,
       status: order.status,
+      refunded: wasRefunded(order),
+      sellerName: sellers.get(order.artistId) ?? null,
+      shippingCostCents: order.shippingCostCents,
+      dispatchedAt: order.dispatchedAt,
       currency: order.currency,
       totalAmountCents: order.totalAmountCents,
       platformFeeCents: order.platformFeeCents,
@@ -658,19 +887,34 @@ export const storefrontRouter = router({
           code: "NOT_FOUND",
           message: "Order confirmation is not available for this checkout.",
         });
-      const items = ["paid", "fulfilled"].includes(order.status)
-        ? await db.query.orderItems.findMany({
-            where: eq(schema.orderItems.orderId, order.id),
-            with: { seminar: true },
-          })
-        : [];
+      const paid = ["paid", "fulfilled"].includes(order.status);
+      const items = await db.query.orderItems.findMany({
+        where: eq(schema.orderItems.orderId, order.id),
+        with: { seminar: true },
+      });
       const zoneOf = await eventZones(
         db,
         items.map(item => item.seminar)
       );
       return {
+        // anyone holding the link reads this: never add the buyer's name, address, email or phone
+        refunded: wasRefunded(order),
+        sellerName: (await storeSellerOf(db, order.artistId)).name,
+        createdAt: order.createdAt,
+        fulfillmentMethod: order.fulfillmentMethod,
+        shippingCostCents: order.shippingCostCents,
+        dispatchedAt: order.dispatchedAt,
+        carrier: order.carrier,
+        trackingNumber: order.trackingNumber,
+        trackingUrl: trackingLink(order.carrier, order.trackingNumber),
+        items: items.map(item => ({
+          id: item.id,
+          name: item.productName || item.seminar?.title || "Item",
+          quantity: item.quantity,
+          priceCents: item.priceAtPurchaseCents,
+        })),
         eventAccess: items.flatMap(item =>
-          item.seminar
+          paid && item.seminar
             ? [
                 {
                   title: item.seminar.title,
@@ -744,7 +988,7 @@ export const storefrontRouter = router({
     const orders = await db.query.orders.findMany({
       where: and(
         eq(schema.orders.artistId, ctx.user.id),
-        ne(schema.orders.status, "pending")
+        paidOrders()
       ),
       orderBy: [desc(schema.orders.createdAt)],
     });
@@ -756,7 +1000,7 @@ export const storefrontRouter = router({
           where: eq(schema.orderItems.orderId, order.id),
           with: { product: true },
         });
-        return { ...order, items };
+        return { ...order, refunded: wasRefunded(order), items };
       })
     );
 
@@ -764,7 +1008,7 @@ export const storefrontRouter = router({
   }),
 
   /**
-   * Update order fulfillment status
+   * Mark an order as sent. Kept for app versions that do not know dispatchOrder.
    */
   updateOrderStatus: protectedProcedure
     .input(
@@ -774,39 +1018,45 @@ export const storefrontRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database connection failed");
-
-      const order = await db.query.orders.findFirst({
-        where: and(
-          eq(schema.orders.id, input.orderId),
-          eq(schema.orders.artistId, ctx.user.id)
-        ),
-      });
-
-      if (!order) throw new Error("Order not found");
-
       if (input.status === "cancelled")
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message:
-            "Refund the payment through Stripe before cancelling a paid order.",
+          message: "Refund this order to cancel it.",
         });
-      if (order.status !== "paid")
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "Only a paid order can be marked fulfilled.",
-        });
-      await db
-        .update(schema.orders)
-        .set({
-          status: input.status,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.orders.id, input.orderId));
-
-      return { success: true };
+      return withDatabaseTransaction(db =>
+        dispatchStoreOrder(db, ctx.user.id, { orderId: input.orderId })
+      );
     }),
+
+  /** Mark the seller's own order as sent, with or without tracking, or correct its tracking after. */
+  dispatchOrder: protectedProcedure
+    .input(
+      z.object({
+        orderId: z.number().int().positive(),
+        carrier: z.string().trim().max(100).optional(),
+        trackingNumber: z.string().trim().max(255).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      withDatabaseTransaction(db => dispatchStoreOrder(db, ctx.user.id, input))
+    ),
+
+  /** What refunding the whole of the seller's own order would give the buyer and cost the seller. */
+  refundPreview: protectedProcedure
+    .input(z.object({ orderId: z.number().int().positive() }))
+    .query(({ ctx, input }) => previewStoreRefund(ctx.user.id, input.orderId)),
+
+  /** Refund the whole of the seller's own order. Refused when the amount moved since it was shown. */
+  refundOrder: protectedProcedure
+    .input(
+      z.object({
+        orderId: z.number().int().positive(),
+        expectedAmountCents: z.number().int().positive(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      refundStoreOrder(ctx.user.id, input.orderId, input.expectedAmountCents)
+    ),
 
   /**
    * Public endpoint to get seminars for artist hub
@@ -945,7 +1195,23 @@ async function storeSeller(
         code: "PRECONDITION_FAILED",
         message: "This supplier is no longer available for new orders.",
       });
+    // published says nothing about payments: Stripe can pause an account at any time
+    let account;
+    try {
+      account = await stripe.accounts.retrieve(merchant.stripeAccountId);
+    } catch {
+      throw new TRPCError({
+        code: "SERVICE_UNAVAILABLE",
+        message: "We couldn’t check this store’s payments. Please try again.",
+      });
+    }
+    if (!account.charges_enabled)
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: "This store is not ready to accept payments.",
+      });
     return {
+      deliveryCountries: ["AU", "NZ"] as ("AU" | "NZ")[],
       accountId: merchant.stripeAccountId,
       name: merchant.businessName,
       slug: `supplier-${merchant.id}`,
@@ -965,6 +1231,7 @@ async function storeSeller(
       message: "This artist has not finished payment setup.",
     });
   return {
+    deliveryCountries: undefined,
     accountId: settings.stripeConnectAccountId,
     name: settings.displayName || user?.name || "Artist",
     slug: settings.publicSlug || "shop",

@@ -75,6 +75,8 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "set-password",
   "forgot-password",
   "claim",
+  "order",
+  "delete-account",
   "assets",
 ]);
 

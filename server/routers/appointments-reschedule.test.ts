@@ -107,6 +107,9 @@ beforeEach(() => {
     }),
   };
 });
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("../services/clientEmails", { spy: true });
+import { emailMoved } from "../services/clientEmails";
 it("previews revised terms without changing the appointment or sending messages", async () => {
   expect(await caller().reschedule(input)).toMatchObject({
     requiresApproval: true,
@@ -118,6 +121,7 @@ it("previews revised terms without changing the appointment or sending messages"
 });
 it("keeps confirmed pricing with explicit override and queues a client push", async () => {
   await caller().reschedule({ ...input, allowOutsideOfferDates: true });
+  expect(emailMoved).toHaveBeenCalledOnce();
   expect(m.update).toHaveBeenCalledWith(
     4,
     { startTime: input.newStartTime, endTime: input.newEndTime },

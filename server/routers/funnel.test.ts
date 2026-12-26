@@ -1138,7 +1138,11 @@ describe("a public request's answer and emailed claim link", () => {
     mocks.selected.mockImplementation(table =>
       table === schema.leadClaimLinks ? [{ n }] : []
     );
+  afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
+    // a claim link is written only while email is on
+    vi.stubEnv("RESEND_API_KEY", "test");
+    vi.stubEnv("EMAIL_FROM", "Tattoi <hi@x.test>");
     mocks.locked.mockImplementation(async table =>
       table === schema.users ? [{ id: "artist-a", role: "artist" }] : []
     );
@@ -1156,6 +1160,8 @@ describe("a public request's answer and emailed claim link", () => {
     expect(fresh).not.toHaveProperty("existingUser");
     expect(Object.keys(fresh).sort()).toEqual([
       "conversationId",
+      // whether this server can send email, the same for every address
+      "emailAvailable",
       "leadId",
       "leadToken",
       "success",

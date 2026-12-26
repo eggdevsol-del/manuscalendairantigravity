@@ -37,6 +37,8 @@ import { DepositSheet } from "./pages/funnel/DepositSheet";
 import { BalanceSheet } from "./pages/funnel/BalanceSheet";
 import { PaymentRequestPage as PaymentRequestSheet } from "./app-v3/pages/PaymentLinks";
 import { PublicStorefront, PublicEvents } from "./app-v3/pages/PublicCommerce";
+import OrderStatus from "./app-v3/pages/OrderStatus";
+import DeleteAccount from "./app-v3/pages/DeleteAccount";
 import { APP_ROUTE_SEGMENTS } from "@shared/publicSlug";
 
 const ArtistShell = React.lazy(() => import("./shells/ArtistShell"));
@@ -220,6 +222,7 @@ function Router() {
         <Route path="/signup" component={Signup} />
         <Route path="/privacy" component={PrivacyPolicy} />
         <Route path="/terms" component={TermsOfService} />
+        <Route path="/delete-account" component={DeleteAccount} />
         <Route path="/set-password" component={SetPassword} />
         <Route path="/forgot-password" component={PasswordRecovery} />
         <Route path="/auth/magic" component={MagicLink} />
@@ -242,6 +245,7 @@ function Router() {
         <Route path="/deposit/:token" component={DepositSheet} />
         <Route path="/balance/:id" component={BalanceSheet} />
         <Route path="/pay/:token" component={PaymentRequestSheet} />
+        <Route path="/order/:id" component={OrderStatus} />
 
         {/* Smart catch-all: app routes vs public slug pages */}
         <Route path="*">

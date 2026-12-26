@@ -153,7 +153,7 @@ describe("a quote for a request", () => {
     expect(pressed(/Day session/)).toBe("true");
   });
 
-  it("says so when a client with no account could not be emailed about the quote", async () => {
+  it.each(["limit", "off"])("says so when a client with no account could not be emailed about the quote (%s)", async clientEmail => {
     m.lead = { ...rory(), clientId: null };
     m.conversation = {
       id: 21,
@@ -163,7 +163,7 @@ describe("a quote for a request", () => {
     m.create.mockResolvedValue({
       sessionPlanId: 70,
       messageId: 3,
-      clientEmail: "limit",
+      clientEmail,
     });
     const onSent = vi.fn();
     mount({ leadId: 12, onSent });

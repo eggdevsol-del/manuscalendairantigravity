@@ -7,6 +7,10 @@ describe("importFailureText", () => {
       "Invalid Shopify Access Token. Please verify your permissions.",
       /connection/,
     ],
+    [
+      "The saved Shopify connection cannot be opened.",
+      /Connect your store again/,
+    ],
     ["Shopify request failed (429).", /could not read the store/],
     ["Import exceeds 2,500 products.", /too many products/],
     ["Private network addresses are not allowed.", /public web address/],

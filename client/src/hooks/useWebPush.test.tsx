@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   native: false,
   state: vi.fn(),
   enable: vi.fn(),
+  disable: vi.fn(),
 }));
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => mocks.native },
@@ -13,6 +14,7 @@ vi.mock("@capacitor/core", () => ({
 vi.mock("@/lib/onesignal", () => ({
   nativePushState: mocks.state,
   enableNativePush: mocks.enable,
+  disableNativePush: mocks.disable,
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
@@ -25,6 +27,9 @@ vi.mock("@/lib/trpc", () => ({
       getPublicKey: { useQuery: () => ({}) },
     },
   },
+}));
+vi.mock("@/_core/hooks/useAuth", () => ({
+  useAuth: () => ({ user: { id: "u" } }),
 }));
 vi.mock("@/features/practice/PracticeContext", () => ({
   usePractice: () => null,
@@ -94,6 +99,22 @@ describe("useWebPush in the iPhone and Android apps", () => {
     expect(result.current.subscription).toBeNull();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.info).toHaveBeenCalled();
+  });
+
+  it("turns off on this device, and does not claim to when it did not", async () => {
+    mocks.state.mockResolvedValue(on);
+    const result = await start();
+    mocks.disable.mockResolvedValue(on);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(() => result.current.turnOff());
+    expect(toast.error).toHaveBeenCalled();
+    log.mockRestore();
+    mocks.disable.mockResolvedValue({ ...on, registered: false });
+    await act(() => result.current.turnOff());
+    expect(result.current.subscription).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith(
+      "Notifications are off on this device."
+    );
   });
 
   it("reads the phone's settings again when the app comes back", async () => {

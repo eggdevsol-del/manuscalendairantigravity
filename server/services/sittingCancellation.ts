@@ -41,6 +41,7 @@ import {
   toInstant,
   type NotifyDb,
 } from "./notify";
+import { emailCancelled } from "./clientEmails";
 import {
   assertNoRefundInFlight,
   cancelRefundSent,
@@ -389,7 +390,7 @@ async function cancelDeposits(ids: string[]) {
     }
 }
 
-/** Writes the thread line (when there is a thread) and queues the push. Neither runs for oneself. */
+/** Writes the thread line (when there is a thread) and queues the push and the email. Neither runs for oneself. */
 async function tellClient(
   tx: NotifyDb,
   input: {
@@ -399,6 +400,9 @@ async function tellClient(
     text: string;
     pushTitle: string;
     pushBody: string;
+    /** Every sitting this cancel closed, for the email. */
+    appointmentIds: number[];
+    refund?: { amountCents: number; currency: string } | null;
     data: Record<string, unknown>;
   }
 ): Promise<{ messageId: number | null; pushed: boolean }> {
@@ -421,6 +425,7 @@ async function tellClient(
     url: "/bookings",
     data: { type: "appointment_cancelled", ...input.data },
   });
+  await emailCancelled(tx, input);
   return { messageId, pushed };
 }
 
@@ -529,6 +534,8 @@ export async function cancelSitting(
             ? `Your sitting on ${done.when} has been cancelled and ${refundMoney(input.refund.amountCents, input.refund.currency)} refunded.`
             : `Your sitting on ${done.when} has been cancelled.`
         ),
+        appointmentIds: [row.id],
+        refund: input.refund,
         data: input.refund
           ? { appointmentId: row.id, refundCents: input.refund.amountCents }
           : { appointmentId: row.id },
@@ -673,6 +680,7 @@ export async function cancelProjectSittings(
         ? `Your sitting on ${first.when} has been cancelled.`
         : `${count} of your sittings have been cancelled, from ${day}.`
     ),
+    appointmentIds: cancelled.map(c => c.appointmentId),
     data: {
       appointmentId: first.appointmentId,
       appointmentIds: cancelled.map(c => c.appointmentId),

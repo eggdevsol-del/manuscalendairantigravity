@@ -48,7 +48,7 @@ export interface PaymentLinkSend {
 }
 
 /** Never signed in: a card in the conversation cannot reach them (userService.getClientRelationships). */
-const neverSignedIn = (client: {
+export const neverSignedIn = (client: {
   loginMethod: string | null;
   password: string | null;
   clerkId: string | null;

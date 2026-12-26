@@ -33,6 +33,7 @@ export async function createShopifyDraftOrder(
       `https://${domain}/admin/api/2026-07/graphql.json`,
       {
         method: "POST",
+        redirect: "error",
         signal: AbortSignal.timeout(15000),
         headers: {
           "X-Shopify-Access-Token": accessToken,

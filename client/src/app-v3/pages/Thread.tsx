@@ -798,7 +798,13 @@ export function Thread({
             role="note"
             style={{ padding: "8px 16px 0" }}
           >
-            {told.data?.notEmailed ? (
+            {told.data?.emailOff ? (
+              <>
+                {first === "them" ? "They haven’t" : `${first} hasn’t`} opened
+                their link yet. You can still reply or send a quote, but Tattoi
+                can’t send email right now, so contact them yourself.
+              </>
+            ) : told.data?.notEmailed ? (
               <>
                 Your last message or quote is saved, but we could not email them
                 about it: their address has had all the emails we send it in a

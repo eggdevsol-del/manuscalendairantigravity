@@ -1,9 +1,12 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../drizzle/schema";
+import { OutboxNotSent } from "./outboxHandlers";
+import { renderWhere } from "./whereTestKit";
 
 const m = vi.hoisted(() => ({
   db: null as any,
+  emailOff: false,
   email: vi.fn(),
   read: vi.fn(),
   draft: vi.fn(),
@@ -12,13 +15,17 @@ vi.mock("./core", () => ({
   getDb: async () => m.db,
   withDatabaseTransaction: async (work: (tx: unknown) => unknown) => work(m.db),
 }));
-vi.mock("./email", () => ({ sendEmail: m.email }));
+vi.mock("./email", () => ({
+  sendEmail: m.email,
+  emailAvailable: () => !m.emailOff,
+}));
 vi.mock("./shopifyDraftOrder", () => ({ createShopifyDraftOrder: m.draft }));
 vi.mock("./shopifyAdminApi", () => {
   class ShopifyAccessDeniedError extends Error {}
   class ShopifyUnavailableError extends Error {}
   return {
     readDraftOrderFulfilment: m.read,
+    sanitizeShopDomain: (domain: string) => domain,
     ShopifyAccessDeniedError,
     ShopifyUnavailableError,
   };
@@ -39,6 +46,7 @@ import {
   TRACK_BUDGET_MS,
   sendOrderToSupplier,
   supplierOrderEmail,
+  withSupplierEmailState,
 } from "./supplierFulfilment";
 import {
   ShopifyAccessDeniedError,
@@ -66,6 +74,8 @@ type World = {
   merchant: any;
   settings: any;
   artist: any;
+  /** The supplier's own Tattoi account, when the supplier has one. */
+  account: any;
   variants: any[];
   outbox: any[];
   due: any[];
@@ -123,6 +133,7 @@ function world(over: Partial<World> = {}) {
       businessName: "Kai Ink",
     },
     artist: { id: "artist", name: "Kai Nakamura", email: "kai@example.test" },
+    account: { id: "supplier-user", email: "account@store.test" },
     variants: [{ id: 11, sku: "RL3-20" }],
     outbox: [],
     due: [],
@@ -179,7 +190,12 @@ function world(over: Partial<World> = {}) {
       },
       suppliers: { findFirst: async () => w.supplier ?? undefined },
       merchants: { findFirst: async () => w.merchant ?? undefined },
-      users: { findFirst: async () => w.artist },
+      users: {
+        findFirst: async (q: any) =>
+          renderWhere(q.where).params.includes("supplier-user")
+            ? w.account
+            : w.artist,
+      },
       artistSettings: { findFirst: async () => w.settings ?? undefined },
     },
     select: () => ({ from: (table: unknown) => chain(table) }),
@@ -217,16 +233,118 @@ function world(over: Partial<World> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   resetTrackingLog();
+  m.emailOff = false;
   m.email.mockResolvedValue(undefined);
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
+  // off unless a test turns it on, as it is by default
+  vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "");
+});
+afterEach(() => vi.unstubAllEnvs());
+
+const CONNECTED = {
+  id: 7,
+  userId: "supplier-user",
+  shopifyDomain: "store.myshopify.com",
+  shopifyToken: "t",
+};
+const UNCONNECTED = { ...CONNECTED, shopifyDomain: null, shopifyToken: null };
+
+describe("a supplier with a Tattoi account", () => {
+  const supplier = { id: 2, name: "Store", merchantId: 7, contactEmail: null };
+  const order = { id: 41, artistId: "artist", supplier };
+
+  it("is emailed the order, never given a draft order, while hand-off is off", async () => {
+    // connected or not, and whatever the artist's own switch says
+    for (const merchant of [CONNECTED, UNCONNECTED]) {
+      const { w } = world({ supplier, merchant, settings: null });
+      expect(await queueSupplierHandOff(m.db, order)).toBe("email");
+      expect(w.outbox.map(o => o.eventType)).toEqual([
+        SUPPLIER_ORDER_EMAIL,
+        "push_message",
+      ]);
+    }
+  });
+  it("is emailed, not left with a job that must fail, when it has no Shopify store", async () => {
+    vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "true");
+    const { w } = world({ supplier, merchant: UNCONNECTED });
+    expect(await queueSupplierHandOff(m.db, order)).toBe("email");
+    expect(w.outbox.map(o => o.eventType)).toEqual([
+      SUPPLIER_ORDER_EMAIL,
+      "push_message",
+    ]);
+  });
+  it("is alerted in the app, with no contact details, even with no email to send to", async () => {
+    const { w } = world({
+      supplier,
+      merchant: UNCONNECTED,
+      account: { id: "supplier-user", email: null },
+    });
+    const items = [{ quantity: 2 }, { quantity: 1 }];
+    expect(await queueSupplierHandOff(m.db, { ...order, items })).toBeNull();
+    expect(w.outbox.map(o => o.eventType)).toEqual(["push_message"]);
+    const push = JSON.parse(w.outbox[0].payloadJson);
+    expect(push).toMatchObject({
+      targetUserId: "supplier-user",
+      title: "New supply order #41",
+      body: "Kai Ink ordered 3 items from you. We can’t email you the details right now, so we asked them to contact you.",
+    });
+    expect(w.outbox[0].payloadJson).not.toMatch(/Smith St|kai@example/);
+  });
+  it("gets the email at its account address, with replies going to the artist", async () => {
+    world({ supplier, merchant: UNCONNECTED });
+    expect(await notifySupplierByEmail(m.db, 41)).toBe("sent");
+    expect(m.email.mock.calls[0][0]).toMatchObject({
+      to: "account@store.test",
+      replyTo: "kai@example.test",
+    });
+  });
+  it("turns a job queued before the switch went off into one email", async () => {
+    const { w } = world({ supplier, merchant: CONNECTED });
+    w.order.createdAt = new Date();
+    await fulfilSupplierOrder(m.db, 41);
+    await fulfilSupplierOrder(m.db, 41);
+    expect(m.draft).not.toHaveBeenCalled();
+    expect(w.outbox.map(o => o.eventType)).toEqual([SUPPLIER_ORDER_EMAIL]);
+  });
+  it("is emailed when its saved Shopify key can no longer be opened", async () => {
+    vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "true");
+    const { w } = world({
+      supplier,
+      merchant: { ...CONNECTED, shopifyToken: "enc:v1:from-another-key" },
+    });
+    w.order.createdAt = new Date();
+    await fulfilSupplierOrder(m.db, 41);
+    expect(m.draft).not.toHaveBeenCalled();
+    expect(w.outbox.map(o => o.eventType)).toEqual([SUPPLIER_ORDER_EMAIL]);
+  });
+  it("never passes on an old order", async () => {
+    const { w } = world({ supplier, merchant: CONNECTED });
+    w.order.createdAt = new Date("2020-01-01T00:00:00Z");
+    await expect(fulfilSupplierOrder(m.db, 41)).rejects.toBeInstanceOf(
+      OutboxNotSent
+    );
+    expect(w.outbox).toEqual([]);
+  });
+  it("is never told it has been paid", () => {
+    const { body } = supplierOrderEmail({
+      orderId: 3,
+      supplierName: "Ink House",
+      artistName: "Kai",
+      artistEmail: null,
+      items: [],
+      delivery: ["Kai"],
+    });
+    expect(body).toContain("Tattoi has not paid you for it");
+  });
 });
 
 describe("the hand-off the paid webhook queues", () => {
   const order = (supplier: any) => ({ id: 41, artistId: "artist", supplier });
 
-  it("sends a store supplier's order to its store, as before", async () => {
-    const { w } = world();
+  it("sends a store supplier's order to its store when hand-off is on", async () => {
+    vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "true");
+    const { w } = world({ merchant: CONNECTED });
     expect(await queueSupplierHandOff(m.db, order({ merchantId: 7 }))).toBe(
       "shopify"
     );
@@ -319,10 +437,6 @@ describe("emailing the supplier", () => {
     w.order.shopifyDraftOrderId = "99";
     expect(await notifySupplierByEmail(m.db, 41)).toBe("skipped");
     world({
-      supplier: { name: "Store", merchantId: 7, contactEmail: "a@b.test" },
-    });
-    expect(await notifySupplierByEmail(m.db, 41)).toBe("skipped");
-    world({
       supplier: { name: "Quiet", merchantId: null, contactEmail: null },
     });
     expect(await notifySupplierByEmail(m.db, 41)).toBe("skipped");
@@ -402,6 +516,78 @@ describe("emailing the supplier", () => {
   });
 });
 
+describe("while email is off", () => {
+  beforeEach(() => void (m.emailOff = true));
+  const emails = (w: World) =>
+    w.outbox.filter(o => o.eventType === SUPPLIER_ORDER_EMAIL);
+
+  it("queues no supplier email that would never go", async () => {
+    const store = { id: 2, name: "Store", merchantId: 7, contactEmail: null };
+    for (const [over, supplier] of [
+      [{ supplier: store, merchant: UNCONNECTED }, store],
+      [{}, { contactEmail: "orders@northside.test" }],
+    ] as const) {
+      const { w } = world(over);
+      expect(
+        await queueSupplierHandOff(m.db, { id: 41, artistId: "artist", supplier })
+      ).toBeNull();
+      expect(emails(w)).toEqual([]);
+    }
+    const { w } = world({ supplier: store, merchant: CONNECTED });
+    w.order.createdAt = new Date();
+    await expect(fulfilSupplierOrder(m.db, 41)).rejects.toThrow(
+      "Not sent: email is off"
+    );
+    expect(emails(w)).toEqual([]);
+  });
+
+  it("tells the artist to contact the supplier instead of saying it is being sent", async () => {
+    const { w } = world();
+    await expect(
+      sendOrderToSupplier(m.db, "artist", 41, today)
+    ).rejects.toThrow(
+      "Tattoi cannot send email right now. Contact Northside Supply yourself."
+    );
+    expect(w.outbox).toEqual([]);
+  });
+});
+
+describe("what the artist's orders say about the supplier's email", () => {
+  const states = async () =>
+    (
+      await withSupplierEmailState(
+        m.db,
+        [
+          { id: 41, status: "paid", supplierNotifiedAt: null },
+          { id: 42, status: "paid", supplierNotifiedAt: null },
+          { id: 43, status: "paid", supplierNotifiedAt: today },
+          { id: 44, status: "pending", supplierNotifiedAt: null },
+        ].map(o => ({ ...o, createdAt: today })),
+        today
+      )
+    ).map(o => o.supplierEmail);
+
+  it("is waiting only while a queued email can still go", async () => {
+    const { w } = world();
+    const queued = {
+      eventType: SUPPLIER_ORDER_EMAIL,
+      payloadJson: '{"orderId":41}',
+      status: "pending",
+      attemptCount: 0,
+    };
+    w.outbox.push(queued);
+    expect(await states()).toEqual(["waiting", null, null, null]);
+    w.outbox[0] = { ...queued, status: "failed", attemptCount: 5 };
+    expect(await states()).toEqual([null, null, null, null]);
+  });
+
+  it("is off for every untold paid order while email is off", async () => {
+    m.emailOff = true;
+    world();
+    expect(await states()).toEqual(["off", "off", null, null]);
+  });
+});
+
 describe("the artist's own actions", () => {
   it("queues the email once for their paid order, and not again while it waits", async () => {
     const { w, locks } = world();
@@ -454,11 +640,13 @@ describe("the artist's own actions", () => {
   });
 
   it("refuses calmly when there is nothing to send", async () => {
+    vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "true");
     for (const [over, words] of [
       [{ lockedStatus: "pending" }, "Only a paid order"],
       [
         {
           supplier: { name: "Store", merchantId: 7, contactEmail: "a@b.test" },
+          merchant: CONNECTED,
         },
         "through their own store",
       ],
@@ -566,6 +754,7 @@ describe("the artist's own actions", () => {
 });
 
 describe("the store's draft order", () => {
+  beforeEach(() => vi.stubEnv("SHOPIFY_ORDER_HANDOFF", "true"));
   it("marks the order with the supplier once the draft exists", async () => {
     const { w } = world({
       supplier: { id: 2, name: "Store", merchantId: 7 },

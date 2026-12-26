@@ -8,6 +8,7 @@ import { getAuthSecret } from "../_core/auth-secret";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { assertTakingRequests } from "../services/bookingRequestsOpen";
 import { checkRequestPhotos } from "../services/requestPhotos";
+import { emailAvailable } from "../services/email";
 import { issueClaimLink } from "../services/leadClaim";
 import { tellPaymentReported } from "../services/paymentAlerts";
 import {
@@ -1841,6 +1842,7 @@ export const funnelRouter = router({
                 JWT_SECRET,
                 { expiresIn: "7d" }
               ),
+              emailAvailable: emailAvailable(),
             };
           }
         }
@@ -2058,6 +2060,8 @@ export const funnelRouter = router({
           leadId,
           conversationId,
           leadToken,
+          // about this server only: never whether this address was emailed or has an account
+          emailAvailable: emailAvailable(),
         };
       });
     }),

@@ -21,6 +21,8 @@ interface CartContextType {
   removeItem: (cartItemId: string) => void;
   updateQuantity: (cartItemId: string, delta: number) => void;
   clearCart: () => void;
+  /** Empties the cart for an order that was just paid. Opening that order's page again later does nothing. */
+  clearPaidCart: (orderId: number) => void;
   totalItems: number;
   subtotalCents: number;
   artistId: string | null;
@@ -139,6 +141,16 @@ export function CartProvider({
   };
 
   const clearCart = () => setItems([]);
+  const clearPaidCart = (orderId: number) => {
+    const key = `${storageKey}_paid_${orderId}`;
+    try {
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, "1");
+    } catch {
+      /* Without storage the cart does not outlive the page either. */
+    }
+    clearCart();
+  };
 
   const totalItems = items.reduce((acc, i) => acc + i.quantity, 0);
   const subtotalCents = items.reduce(
@@ -155,6 +167,7 @@ export function CartProvider({
         removeItem,
         updateQuantity,
         clearCart,
+        clearPaidCart,
         totalItems,
         subtotalCents,
         artistId,

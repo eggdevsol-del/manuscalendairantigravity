@@ -382,8 +382,8 @@ export const PAGE_GUIDES: PageGuide[] = [
       ],
       [
         /Shopify/,
-        "Maintain your source store",
-        "Suppliers manage product information through the supported Shopify workflow.",
+        "Know what Shopify changes",
+        "Shopify can lower a supplier’s stock here, but never raise it. Prices, delivery and what is on sale are set in Tattoi.",
       ],
     ],
   },
@@ -553,7 +553,7 @@ export const PAGE_GUIDES: PageGuide[] = [
       [
         /Shopify|Import/,
         "Bring your catalogue into Tattoi",
-        "Connect or import your source store, then review the result before publishing.",
+        "Connect your store or add products another way, then choose what to sell.",
       ],
       [
         /Payments|payouts/i,

@@ -187,7 +187,12 @@ function database(status = "pending", conflict = false, credit = false) {
     }),
   };
 }
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("./clientEmails", { spy: true });
+import { emailBooked, emailUnbookedRefund } from "./clientEmails";
 beforeEach(() => {
+  vi.mocked(emailBooked).mockClear();
+  vi.mocked(emailUnbookedRefund).mockClear();
   forms.mockReset();
   for (const fn of [
     stripeMock.paymentIntents.retrieve,
@@ -216,6 +221,11 @@ describe("session plan fulfilment", () => {
       alreadyProcessed: true,
     });
     expect(db.state.writes).toEqual(before);
+    // a repeated webhook tells the client once
+    expect(emailBooked).toHaveBeenCalledOnce();
+    expect(vi.mocked(emailBooked).mock.calls[0][1].appointmentIds).toHaveLength(
+      2
+    );
   });
   it("rolls back all writes if a later form fails; a retry can finish", async () => {
     const db = database();
@@ -371,6 +381,10 @@ describe("held quotes", () => {
     ).resolves.toMatchObject({ refunded: true });
     expect(db.state.appointments).toEqual([]);
     expect(db.state.plan.status).toBe("refunded");
+    expect(emailBooked).not.toHaveBeenCalled();
+    expect(vi.mocked(emailUnbookedRefund).mock.calls[0][1]).toMatchObject({
+      reason: "slot_taken",
+    });
   });
 });
 

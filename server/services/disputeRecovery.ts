@@ -31,6 +31,7 @@ import { and, eq, inArray, like, or } from "drizzle-orm";
 import {
   artistSettings,
   notificationOutbox,
+  orders,
   paymentLedger,
   supplierOrders,
   users,
@@ -45,8 +46,10 @@ import {
   type DisputeOutcome,
 } from "../domain/disputes";
 import { getDb, withDatabaseTransaction } from "./core";
+import { emailAvailable } from "./email";
 import { queuePush } from "./notify";
 import { alertSafely, audText, payerName } from "./paymentAlerts";
+import { moneyText } from "./storeOrderAlerts";
 // ./stripe loads this module too (the webhook): only read inside functions, so the cycle is safe
 import { stripe } from "./stripe";
 
@@ -366,9 +369,38 @@ async function tellArtist(
 ) {
   const artistId = original.artistId!;
   await alertSafely(`dispute ${what}`, async () => {
-    const name = await payerName(db, original.clientId);
-    const amount = audText(disputedCents);
-    const share = audText(shareCents);
+    const [person] = await db
+      .select({ email: users.email, role: users.role })
+      .from(users)
+      .where(eq(users.id, artistId))
+      .limit(1);
+    // the ledger row of a store sale names no buyer and no currency: its order does
+    const [order] =
+      original.transactionType === "store_order" && original.stripePaymentId
+        ? await db
+            .select({
+              id: orders.id,
+              buyerName: orders.buyerName,
+              currency: orders.currency,
+            })
+            .from(orders)
+            .where(eq(orders.stripePaymentIntentId, original.stripePaymentId))
+            .limit(1)
+        : [];
+    const name = order
+      ? order.buyerName?.trim() || "A buyer"
+      : await payerName(db, original.clientId);
+    const money = (cents: number) =>
+      order ? moneyText(cents, order.currency) : audText(cents);
+    const amount = money(disputedCents);
+    const share = money(shareCents);
+    // a supplier has no Money page: their sales are under Orders
+    const supplier = person?.role === "merchant";
+    const url = !supplier
+      ? "/money"
+      : order
+        ? `/merchant/orders?order=${order.id}`
+        : "/merchant/orders";
     // an older payment to an artist with no Stripe account stayed with Tattoi: no Stripe balance holds it
     const inStripe = !!original.stripeConnectAccountId;
     const refunded =
@@ -412,7 +444,7 @@ async function tellArtist(
       fromUserId: artistId,
       title,
       body,
-      url: "/money",
+      url,
       data: { type: `dispute_${what}`, ledgerId: original.id },
     });
     const [settings] = await db
@@ -420,20 +452,15 @@ async function tellArtist(
       .from(artistSettings)
       .where(eq(artistSettings.userId, artistId))
       .limit(1);
-    const [person] = await db
-      .select({ email: users.email })
-      .from(users)
-      .where(eq(users.id, artistId))
-      .limit(1);
     const to = settings?.email || person?.email;
-    if (to)
+    if (to && emailAvailable())
       await db.insert(notificationOutbox).values({
         eventType: "email",
         status: "pending",
         payloadJson: JSON.stringify({
           to,
           subject: title,
-          body: `${body}\n\nSee it in Tattoi under Money.`,
+          body: `${body}\n\nSee it in Tattoi under ${supplier ? "Orders" : "Money"}.`,
         }),
       });
   });

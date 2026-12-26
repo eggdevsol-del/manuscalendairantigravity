@@ -172,14 +172,14 @@ export const eligibleRates = (rates: Rate[], subtotal: number) =>
       (r.maxOrderSubtotalCents === null || subtotal <= r.maxOrderSubtotalCents)
   );
 
-/** The platform fee's words: "Platform fee, 3.4% (min A$5)". */
+/** The booking fee's words: "Booking fee, 3.4% (min A$5)". */
 export function feeLabel(currency = "AUD") {
   const pct = Math.round(PAYMENT_TIERS.free.platformFeeRate * 1000) / 10;
   const min = supplyMoney(MIN_PLATFORM_FEE_CENTS, currency).replace(
     /\.00(?= |$)/,
     ""
   );
-  return `Platform fee, ${pct}% (min ${min})`;
+  return `Booking fee, ${pct}% (min ${min})`;
 }
 
 export type SupplyCosts = {
@@ -322,6 +322,11 @@ export type SupplyOrder = {
   fulfilmentStatus?: FulfilmentStatus | string | null;
   /** When the supplier was emailed the order. */
   supplierNotifiedAt?: string | Date | null;
+  /**
+   * For a paid order the supplier has not been told about: "waiting" while Tattoi's email to them is
+   * queued, "off" while Tattoi cannot send email.
+   */
+  supplierEmail?: "waiting" | "off" | null;
   trackingNumber?: string | null;
   trackingUrl?: string | null;
   trackingCompany?: string | null;
@@ -410,15 +415,16 @@ export const canMarkArrived = (order: SupplyOrder) =>
   order.status === "paid" && fulfilmentOf(order) !== "delivered";
 
 /**
- * The artist can email a paid order to a supplier without a store that has an email address, until
- * it has been sent or marked arrived, and only while the order is recent (the server's send window,
- * shared/supplierOrderSend.ts): an older one was arranged some other way.
+ * The artist can email a paid order to a supplier that has an email address, until it has been sent or
+ * marked arrived, and only while the order is recent (the server's send window,
+ * shared/supplierOrderSend.ts): an older one was arranged some other way. Not while that email is
+ * already queued, or while Tattoi cannot send email.
  */
 export const canEmailOrder = (order: SupplyOrder, now: number = Date.now()) =>
   order.status === "paid" &&
-  !order.supplier?.merchantId &&
   !order.shopifyDraftOrderId &&
   !order.supplierNotifiedAt &&
+  !order.supplierEmail &&
   !!order.supplier?.contactEmail?.trim() &&
   fulfilmentOf(order) === null &&
   withinSupplierEmailWindow(order.createdAt, now);
@@ -476,17 +482,17 @@ export function orderState(order: SupplyOrder): OrderState {
           tone: "paid",
           step: 3,
           steps: ORDER_STEPS,
-          detail: order.supplier?.merchantId
+          detail: order.shopifyDraftOrderId
             ? `${supplier} has the order${order.shopifyDraftOrderName ? ` as ${order.shopifyDraftOrderName}` : ""}. Tracking shows here once their store marks it shipped.`
             : `${supplier} was emailed this order. Tap Arrived when it reaches you.`,
         };
-      return order.supplier?.merchantId
+      return order.supplierEmail === "waiting"
         ? {
             label: "Paid",
             tone: "paid",
             step: 2,
             steps: ORDER_STEPS,
-            detail: `Payment is recorded and the order is being sent to ${supplier}’s store.`,
+            detail: `Payment is recorded and we are emailing ${supplier} this order. If it does not change to With supplier today, contact them yourself.`,
           }
         : {
             label: "Paid",

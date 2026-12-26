@@ -1,23 +1,23 @@
 import type { CSSProperties } from "react";
-import { CalendarDays } from "lucide-react";
+import { CalendarDays, Store } from "lucide-react";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import { Action } from "../design/primitives";
 import "./import-progress.css";
 
-type Kind = "calendar" | "instagram" | "shopify";
+type Kind = "calendar" | "instagram" | "shopify" | "store";
 const logos = {
   instagram: "https://upload.wikimedia.org/wikipedia/commons/2/21/Instagram_Glyph_Gradient_RGB_logo.svg",
   shopify: "https://cdn.shopify.com/shopifycloud/brochure/assets/brand-assets/shopify-logo-shopping-bag-full-color-66166b2e55d67988b56b4bd28b63c271e2b9713358cb723070a92bde17ad7d63.svg",
 };
 function ImportIcon({ kind }: { kind: Kind }) {
-  return kind === "calendar" ? <CalendarDays aria-hidden="true" /> : <img src={logos[kind]} alt="" />;
+  return kind === "calendar" ? <CalendarDays aria-hidden="true" /> : kind === "store" ? <Store aria-hidden="true" /> : <img src={logos[kind]} alt="" />;
 }
 export function ImportProgressSheet({ open, onClose, kind, task, complete = false, error, percent, detail, title, stopped = false }: {
   open: boolean; onClose: () => void; kind: Kind; task: string; complete?: boolean;
   stopped?: boolean; error?: string; percent?: number; detail?: string; title?: string;
 }) {
   const value = complete ? 100 : percent == null ? undefined : Math.max(0, Math.min(99, Math.round(percent)));
-  return <SheetShell isOpen={open} onClose={onClose} title={title || (kind === "instagram" ? "Your work, in Tattoi" : kind === "shopify" ? "Your store, coming together" : "Bringing your clients over")}
+  return <SheetShell isOpen={open} onClose={onClose} title={title || (kind === "instagram" ? "Your work, in Tattoi" : kind === "shopify" || kind === "store" ? "Your store, coming together" : "Bringing your clients over")}
     className="import-progress-sheet" tall footer={<Action onClick={onClose}>{error ? "Back to import" : complete ? "Review import" : "Hide progress"}</Action>}>
     <div className={`import-progress-layout ${complete ? "is-complete" : ""} ${error || stopped ? "is-failed" : ""}`}>
       <div className="import-transfer" aria-hidden="true">

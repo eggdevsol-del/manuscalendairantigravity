@@ -406,6 +406,9 @@ export async function lapseQuotes(now: Date = new Date()) {
 /** What an artist sees when "Remind now" on an unclaimed request could send no email. */
 export const REMINDER_NOT_SENT =
   "No reminder was sent: we could not email them again today. Contact them yourself.";
+/** The same, when this server cannot send email. */
+export const REMINDER_EMAIL_OFF =
+  "No reminder was sent: Tattoi cannot send email right now. Contact them yourself.";
 /** The same, when their request already had a reminder email (it can hold more than one quote). */
 export const REMINDER_ALREADY_SENT =
   "They were emailed a reminder in the last 12 hours, and its link opens this quote too.";
@@ -413,7 +416,7 @@ export const REMINDER_ALREADY_SENT =
 /**
  * Queues the push to the client, or the email when nobody has claimed the request, and writes the
  * reminder line into the thread. Writes nothing when no email went out, and says why: "already" emailed a
- * reminder about this request, or "limit" (the day's emails are used, or there is no address).
+ * reminder about this request, "limit" (the day's emails are used, or there is no address), or "off".
  */
 async function writeReminder(
   tx: Tx,
@@ -493,7 +496,12 @@ export async function remindQuote(
   if (sent !== "queued")
     throw new TRPCError({
       code: "TOO_MANY_REQUESTS",
-      message: sent === "already" ? REMINDER_ALREADY_SENT : REMINDER_NOT_SENT,
+      message:
+        sent === "already"
+          ? REMINDER_ALREADY_SENT
+          : sent === "off"
+            ? REMINDER_EMAIL_OFF
+            : REMINDER_NOT_SENT,
     });
   await tx
     .update(s.sessionPlans)

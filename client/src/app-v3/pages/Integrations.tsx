@@ -1,5 +1,5 @@
 import { ImportProgressSheet } from "../components/ImportProgressSheet";
-import { ShopifyImportSimulator } from "../components/ShopifyImportSimulator";
+import { ShopifyConnect } from "../components/ShopifyConnect";
 import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import {
@@ -234,111 +234,54 @@ export function ShopifyCatalogue() {
     refetchInterval: query =>
       query.state.data?.status === "syncing" ? 3000 : false,
   });
-  const [domain, setDomain] = useState("");
-  const [token, setToken] = useState("");
-  const [edit, setEdit] = useState(false);
-  const save = trpc.merchantAuth.saveShopifyCredentials.useMutation({
+  const sync = trpc.merchantAuth.triggerShopifySync.useMutation({
     onSuccess: () => {
-      setToken("");
-      setEdit(false);
-      void profile.refetch();
+      setSyncOpen(true);
+      void progress.refetch();
     },
   });
-  const sync = trpc.merchantAuth.triggerShopifySync.useMutation({
-    onSuccess: () => { setSyncOpen(true); void progress.refetch(); },
-  });
   const connected = profile.data?.shopifyConnected;
-  const busy = save.isPending || sync.isPending;
-  if (profile.isLoading || profile.error) return <Feedback loading={profile.isLoading} error={profile.error} onRetry={() => profile.refetch()} />;
-  if (profile.data?.shopifySimulatorEnabled) return <ShopifyImportSimulator />;
   return (
     <Section title="Shopify catalogue">
-      <ImportProgressSheet open={syncOpen} onClose={() => setSyncOpen(false)} kind="shopify"
-        task={progress.data && "message" in progress.data ? progress.data.message || "Importing catalogue…" : "Checking import status…"}
+      <ImportProgressSheet
+        open={syncOpen}
+        onClose={() => setSyncOpen(false)}
+        kind="shopify"
+        task={
+          progress.data && "message" in progress.data
+            ? progress.data.message || "Importing catalogue…"
+            : "Checking import status…"
+        }
         complete={progress.data?.status === "complete"}
-        error={progress.error?.message || (progress.data?.status === "failed" ? progress.data.error : undefined)}
-        detail="Review your imported products before publishing." />
-
+        error={
+          progress.error?.message ||
+          (progress.data?.status === "failed" ? progress.data.error : undefined)
+        }
+        detail="Review your imported products before publishing."
+      />
       <p>
-        Import products and variants. New products start hidden so you can
-        review pricing and delivery before publishing.
+        Connect your store to copy its active products into Tattoi. New products
+        start hidden so you can check prices and delivery first.
       </p>
       <p className="v3-muted">
-        Stock is copied on first import. Later imports update catalogue details
-        without replenishing sold or reserved stock. Manage your Tattoi
-        allocation in Products.
+        Orders placed in Tattoi are managed in Tattoi. They are not sent to your
+        Shopify store.
       </p>
       <Feedback
         loading={profile.isLoading}
         error={profile.error}
         onRetry={() => profile.refetch()}
       />
+      {profile.data && <ShopifyConnect />}
       {connected && (
         <Panel>
-          <Row
-            title={profile.data?.shopifyDomain || "Shopify store"}
-            trailing={<Status tone="success">Connected</Status>}
-          />
-          <Action
-            tone="quiet"
-            disabled={busy}
-            onClick={() => {
-              setEdit(!edit);
-              setDomain(profile.data?.shopifyDomain || "");
-              setToken("");
-            }}
-          >
-            {edit ? "Cancel connection change" : "Change connection"}
-          </Action>
-        </Panel>
-      )}
-      {profile.data && (!connected || edit) && (
-        <form
-          className="v3-form"
-          onSubmit={e => {
-            e.preventDefault();
-            save.mutate({ shopUrl: domain.trim(), accessToken: token.trim() });
-          }}
-        >
-          <fieldset disabled={busy}>
-            <label>
-              Store domain
-              <input
-                required
-                autoCapitalize="none"
-                autoCorrect="off"
-                value={domain}
-                onChange={e => setDomain(e.target.value)}
-                placeholder="your-store.myshopify.com"
-              />
-            </label>
-            <label>
-              Admin API token
-              <input
-                type="password"
-                required
-                autoComplete="off"
-                value={token}
-                onChange={e => setToken(e.target.value)}
-              />
-            </label>
-            <p className="v3-muted">
-              Product-read permission is needed for catalogue imports. Supplier
-              draft-order handoff also needs draft-order permission.
-            </p>
-            <Action type="submit">
-              {save.isPending ? "Verifying…" : "Verify and save"}
-            </Action>
-          </fieldset>
-        </form>
-      )}
-      {(save.error || sync.error) && (
-        <p role="alert">{(save.error || sync.error)?.message}</p>
-      )}
-      {connected && (
-        <Panel>
-          <h3>Import status</h3>
-          <Action onClick={() => setSyncOpen(true)}>View import progress</Action>
+          <h3>Products from Shopify</h3>
+          <p className="v3-muted">
+            Stock is copied when a product first comes in. Options without an
+            exact count in Shopify need a count from you. Importing again keeps
+            your Tattoi prices and stock, but options you no longer have in
+            Shopify go to zero, and products no longer active there are hidden.
+          </p>
           <Feedback
             loading={progress.isLoading}
             error={progress.error}
@@ -353,10 +296,11 @@ export function ShopifyCatalogue() {
                   : progress.data.message || progress.data.status}
             </p>
           )}
+          {sync.error && <p role="alert">{sync.error.message}</p>}
           <div className="v3-inline">
             <Action
               disabled={
-                busy ||
+                sync.isPending ||
                 progress.isLoading ||
                 progress.isError ||
                 progress.data?.status === "syncing"
@@ -364,14 +308,16 @@ export function ShopifyCatalogue() {
               onClick={() => sync.mutate()}
             >
               {sync.isPending
-                ? "Queuing import…"
+                ? "Starting…"
                 : progress.data?.status === "syncing"
                   ? "Import in progress…"
-                  : "Sync catalogue"}
+                  : "Import products"}
             </Action>
-            <Action tone="secondary" onClick={() => progress.refetch()}>
-              Refresh status
-            </Action>
+            {progress.data && progress.data.status !== "idle" && (
+              <Action tone="secondary" onClick={() => setSyncOpen(true)}>
+                View import progress
+              </Action>
+            )}
           </div>
         </Panel>
       )}

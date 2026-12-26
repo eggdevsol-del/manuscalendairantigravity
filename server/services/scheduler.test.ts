@@ -56,6 +56,20 @@ vi.mock("./moveRequestExpiry", () => ({
     run: (now: Date) => m.moves(now),
   },
 }));
+vi.mock("./shopifyStockSync", () => ({
+  shopifyStockSyncStep: {
+    name: "shopify stock sync",
+    everyMinutes: 15,
+    run: async () => 0,
+  },
+}));
+vi.mock("./outboxCleanup", () => ({
+  outboxCleanupStep: {
+    name: "clear finished emails",
+    everyMinutes: 60,
+    run: async () => 0,
+  },
+}));
 vi.mock("./reminderJobs", () => ({
   formsDayBeforeStep: {
     name: "forms day before",
@@ -113,6 +127,8 @@ describe("the tick", () => {
       ["forms day before", 5],
       ["aftercare check-ins", 5],
       ["supplier order tracking", 60],
+      ["shopify stock sync", 15],
+      ["clear finished emails", 60],
     ]);
     expect(new Set(STEPS.map(s => s.name)).size).toBe(STEPS.length);
   });
@@ -202,6 +218,8 @@ describe("the balance reminder step", () => {
       "forms day before": "ran",
       "aftercare check-ins": "ran",
       "supplier order tracking": "ran",
+      "shopify stock sync": "ran",
+      "clear finished emails": "ran",
     });
     expect(
       (await runTick(at("2027-01-01T21:05:00Z")))?.["balance reminders"]

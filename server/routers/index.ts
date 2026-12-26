@@ -48,6 +48,8 @@ import { supplierOrdersRouter } from "./supplierOrders";
 import { sessionPlansRouter } from "./sessionPlans";
 import { aftercareRouter } from "./aftercare";
 import { safetyRouter } from "./safety";
+import { shopifyConnectionRouter } from "./shopifyConnection";
+import { catalogueRouter } from "./catalogue";
 
 export const appRouter = router({
   practice: practiceRouter,
@@ -98,6 +100,8 @@ export const appRouter = router({
   sessionPlans: sessionPlansRouter,
   aftercare: aftercareRouter,
   safety: safetyRouter,
+  shopifyConnection: shopifyConnectionRouter,
+  catalogue: catalogueRouter,
 });
 
 export type AppRouter = typeof appRouter;

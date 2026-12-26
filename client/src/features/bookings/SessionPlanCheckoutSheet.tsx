@@ -251,7 +251,7 @@ function ReviewStep({
           {/* Platform fee */}
           <div className="flex justify-between text-[13px]">
             <span style={{ color: "var(--muted-foreground)" }}>
-              Platform fee
+              Booking fee
             </span>
             <span style={{ color: "var(--muted-foreground)" }}>
               ${(platformFee / 100).toFixed(2)}

@@ -68,6 +68,8 @@ import {
   unclaimedLead,
   type AnswerEmail,
 } from "../services/leadClaim";
+import { emailQuoteReady } from "../services/clientEmails";
+import { emailAvailable } from "../services/email";
 import {
   bookNowStartProblem,
   holdEnded,
@@ -1231,6 +1233,8 @@ export const sessionPlansRouter = router({
             body: "Your artist has sent you a quote with dates and a price. Review it before you pay the deposit.",
             url: `/chat/${input.conversationId}`,
           });
+          if (!guestLead)
+            await emailQuoteReady(dbRef, { planId, artistId, clientId });
         }
         // Last of all, the one step that cannot be undone: the old quote's checkout is closed, as
         // withdraw does. If Stripe refuses, everything above rolls back and Stripe is unchanged.
@@ -1259,6 +1263,8 @@ export const sessionPlansRouter = router({
           input.conversationId,
           ctx.user.id
         ),
+        /** This server cannot send email at all, so nobody is emailed about anything. */
+        emailOff: !emailAvailable(),
       };
     }),
 

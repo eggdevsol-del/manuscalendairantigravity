@@ -27,7 +27,7 @@ export function StorefrontCheckoutFAB({
     subtotalCents,
     updateQuantity,
     removeItem,
-    clearCart,
+    clearPaidCart,
     isCartOpen,
     setIsCartOpen,
   } = useCart();
@@ -204,28 +204,37 @@ export function StorefrontCheckoutFAB({
                         ? "Digital delivery"
                         : option === "pickup"
                           ? "Pick up"
-                          : "Ship to me"}
+                          : "Deliver to me"}
                     </option>
                   ))}
                 </select>
               </label>
+              {method === "delivery" && artistSlug.startsWith("supplier-") && (
+                <p className="text-sm text-muted-foreground">
+                  This store delivers to Australia and New Zealand.
+                </p>
+              )}
               {!method && (
                 <p role="alert">
                   These items need different delivery methods. Check them out
                   separately.
                 </p>
               )}
-              <dl className="rounded-2xl bg-secondary p-5 space-y-2" data-tour-title="Order total and platform fee" data-tour-description="Review the item subtotal, shipping, platform fee and total in the displayed currency. Changing quantities or delivery can change these amounts; the store confirms final prices when checkout opens.">
+              <dl className="rounded-2xl bg-secondary p-5 space-y-2" data-tour-title="Order total and Booking fee" data-tour-description="Review the item subtotal, delivery, Booking fee and total in the displayed currency. Changing quantities or delivery can change these amounts; the store confirms final prices when checkout opens.">
                 <div className="flex justify-between">
                   <dt>Subtotal</dt>
                   <dd>${(subtotalCents / 100).toFixed(2)}</dd>
                 </div>
+                {method === "delivery" && (
+                  <div className="flex justify-between">
+                    <dt>Delivery{shipping > 0 && " (charged per item)"}</dt>
+                    <dd>
+                      {shipping > 0 ? `$${(shipping / 100).toFixed(2)}` : "Free"}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex justify-between">
-                  <dt>Shipping</dt>
-                  <dd>${(shipping / 100).toFixed(2)}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt>Platform fee</dt>
+                  <dt>Booking fee</dt>
                   <dd>${(fee / 100).toFixed(2)}</dd>
                 </div>
                 <div className="flex justify-between font-bold border-t pt-3">
@@ -269,7 +278,7 @@ export function StorefrontCheckoutFAB({
                 </dd>
               </div>
               <div>
-                <dt>Shipping</dt>
+                <dt>Delivery</dt>
                 <dd>
                   {new Intl.NumberFormat("en-AU", {
                     style: "currency",
@@ -278,7 +287,7 @@ export function StorefrontCheckoutFAB({
                 </dd>
               </div>
               <div>
-                <dt>Platform fee</dt>
+                <dt>Booking fee</dt>
                 <dd>
                   {new Intl.NumberFormat("en-AU", {
                     style: "currency",
@@ -300,7 +309,10 @@ export function StorefrontCheckoutFAB({
         </div>
       )}
       {step === "confirming" && identity && (
-        <OrderConfirmation identity={identity} onConfirmed={clearCart} />
+        <OrderConfirmation
+          identity={identity}
+          onConfirmed={() => clearPaidCart(identity.orderId)}
+        />
       )}
     </SheetShell>
   );

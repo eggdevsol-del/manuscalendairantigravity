@@ -320,7 +320,7 @@ describe("a supplier's catalogue", () => {
       .getByRole("heading", { name: "Your tray" })
       .closest("section, div.tf-card, [class*=tf-sup-tray]") as HTMLElement;
     expect(within(tray).getByText("A$174 more for free delivery")).toBeTruthy();
-    expect(within(tray).getByText("Platform fee, 3.4% (min A$5)")).toBeTruthy();
+    expect(within(tray).getByText("Booking fee, 3.4% (min A$5)")).toBeTruthy();
     // A$76 + A$15 shipping + A$5 minimum fee
     expect(
       within(tray).getByRole("button", {

@@ -182,6 +182,21 @@ describe("the request, signed out", () => {
     });
   });
 
+  it("tells the Sent screen when the server cannot send email", async () => {
+    m.submit.mockResolvedValue({
+      success: true,
+      leadId: 1,
+      conversationId: 2,
+      leadToken: "lead-token",
+      emailAvailable: false,
+    });
+    mount();
+    fillSignedOut();
+    fireEvent.click(send());
+    expect(await screen.findByText("Sent")).toBeInTheDocument();
+    expect(m.sent).toMatchObject({ emailOff: true });
+  });
+
   it("keeps everything and says why when the server refuses", async () => {
     m.submit.mockRejectedValue(
       new Error("You must be 18 or over to request a tattoo booking.")

@@ -13,6 +13,9 @@ const fixture = vi.hoisted(() => ({
   /** Answers to count(*) queries, per table, in the order the service asks. */
   counts: new Map<unknown, number[]>(),
   rows: new Map<unknown, any[]>(),
+  /** Answers one read in place of rows, when it matters which read it is. */
+  rowsOf: undefined as undefined | ((table: unknown) => any[] | undefined),
+  read: [] as { table: unknown; where: { sql: string; params: unknown[] } }[],
   /** where is the predicate as drizzle would send it: SQL text plus bound values. */
   writes: [] as {
     op: "delete" | "update";
@@ -43,12 +46,13 @@ vi.mock("./core", async () => {
         where: (condition: any) => {
           if (columns && "n" in columns)
             fixture.counted.push({ table, where: render(condition) });
+          else fixture.read.push({ table, where: render(condition) });
           const result =
             columns && "n" in columns
               ? [{ n: fixture.counts.get(table)?.shift() ?? 0 }]
               : table === users
                 ? [fixture.user].filter(Boolean)
-                : (fixture.rows.get(table) ?? []);
+                : (fixture.rowsOf?.(table) ?? fixture.rows.get(table) ?? []);
           return Object.assign(Promise.resolve(result), {
             for: async () => result,
           });
@@ -123,6 +127,8 @@ const clear: DeletionSummary = {
   pendingPayouts: 0,
   activeSubscription: false,
   openSupplierOrders: 0,
+  suppliesNotArrived: 0,
+  suppliesToDeliver: 0,
   openStoreOrders: 0,
   studioMembersLeftBehind: 0,
 };
@@ -170,6 +176,8 @@ beforeEach(() => {
   fixture.rows = new Map();
   fixture.writes = [];
   fixture.counted = [];
+  fixture.rowsOf = undefined;
+  fixture.read = [];
   fixture.transactions = 0;
 });
 
@@ -184,6 +192,8 @@ describe("deletionBlockers", () => {
     ["pendingPayouts", 1],
     ["activeSubscription", true],
     ["openSupplierOrders", 1],
+    ["suppliesNotArrived", 2],
+    ["suppliesToDeliver", 1],
     ["openStoreOrders", 3],
     ["studioMembersLeftBehind", 1],
   ] as const)("blocks on %s with a readable reason", (code, value) => {
@@ -226,6 +236,8 @@ describe("every table that points at a user has a decision", () => {
       schema.rescheduleRequests,
       // lane b6-claim-link: emailed claim links hold an address and a lead id, no foreign key
       schema.leadClaimLinks,
+      // queued emails and alerts name the person inside their payload
+      schema.notificationOutbox,
     ];
     const undecided = Object.entries(schema)
       .filter(([, table]) => is(table, MySqlTable))
@@ -431,6 +443,79 @@ describe("deleteAccount", () => {
     });
   });
 
+  it("waits for a supplier's store takings too, and only until they are paid out", async () => {
+    fixture.user = person("merchant");
+    fixture.rows.set(schema.merchants, [{ id: 3, stripeAccountId: "acct_s" }]);
+    fixture.balance.mockResolvedValue({
+      pending: [{ amount: 0 }],
+      available: [{ amount: 900 }],
+    });
+    await expect(deleteAccount("u1")).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("not been paid out"),
+    });
+    expect(fixture.balance).toHaveBeenCalledWith({ stripeAccount: "acct_s" });
+    fixture.balance.mockResolvedValue({ pending: [], available: [] });
+    await deleteAccount("u1");
+    expect(fixture.user.role).toBe("disabled_merchant");
+  });
+
+  it("waits for a paid Supplies order to arrive, for the artist who bought it", async () => {
+    fixture.user = person("artist");
+    // open checkouts, then paid orders not arrived
+    fixture.counts.set(schema.supplierOrders, [0, 1]);
+    await expect(deleteAccount("u1")).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("mark it as arrived in Supplies"),
+    });
+    const { sql: where, params } = fixture.counted.filter(
+      c => c.table === schema.supplierOrders
+    )[1].where;
+    expect(where).toContain(`${columnSql(schema.supplierOrders.artistId)} = ?`);
+    expect(where).toContain(
+      `(${columnSql(schema.supplierOrders.fulfilmentStatus)} is null or ${columnSql(schema.supplierOrders.fulfilmentStatus)} <> ?)`
+    );
+    expect(params).toEqual(["u1", "paid", "delivered"]);
+  });
+
+  it("waits for a paid Supplies order to arrive, for the supplier, but not for good", async () => {
+    fixture.user = person("merchant");
+    fixture.rows.set(schema.merchants, [{ id: 3, stripeAccountId: null }]);
+    fixture.rows.set(schema.suppliers, [{ id: 40 }]);
+    fixture.counts.set(schema.supplierOrders, [0, 0, 2]);
+    await expect(deleteAccount("u1")).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("2 paid Supplies orders from artists"),
+    });
+    const { sql: where, params } = fixture.counted.filter(
+      c => c.table === schema.supplierOrders
+    )[2].where;
+    expect(where).toContain(
+      `${columnSql(schema.supplierOrders.supplierId)} in (?)`
+    );
+    expect(where).toContain(
+      `${columnSql(schema.supplierOrders.createdAt)} > ?`
+    );
+    expect(params.slice(0, 3)).toEqual([40, "paid", "delivered"]);
+  });
+
+  it("takes a supplier's listing off Supplies, without its email or logo", async () => {
+    fixture.user = person("merchant");
+    fixture.rows.set(schema.merchants, [{ id: 3, stripeAccountId: null }]);
+    fixture.rows.set(schema.suppliers, [{ id: 40 }]);
+    await deleteAccount("u1");
+    expect(writesTo(schema.suppliers)).toEqual([
+      expect.objectContaining({
+        op: "update",
+        set: { contactEmail: null, logoUrl: null, isActive: 0 },
+        where: { sql: `${columnSql(schema.suppliers.id)} in (?)`, params: [40] },
+      }),
+    ]);
+    expect(
+      fixture.read.find(r => r.table === schema.suppliers)!.where.params
+    ).toEqual([3]);
+  });
+
   // The fake database does not filter rows, so the predicates themselves are held to account:
   // each is rendered to the SQL drizzle would send and checked for the column and value it binds.
   describe("predicates", () => {
@@ -465,6 +550,103 @@ describe("deleteAccount", () => {
           ).toBe(true);
         else expect([[5], [9]], name).toContainEqual(params);
       }
+    });
+
+    describe("the queue of emails and alerts", () => {
+      const outbox = schema.notificationOutbox;
+      it("finds what is addressed to them, at their sign-in or business address", async () => {
+        fixture.user = person("artist");
+        fixture.rows.set(schema.artistSettings, [{ email: "Studio@Ada.com" }]);
+        fixture.rows.set(schema.conversations, [{ id: 12 }]);
+        fixture.rows.set(schema.appointments, [{ id: 34 }]);
+        await deleteAccount(u);
+        const reads = fixture.read
+          .filter(r => r.table === outbox)
+          .map(r => r.where);
+        expect(reads[0].sql).toContain("LOWER(");
+        expect(reads[0].params).toEqual([
+          "$.targetUserId",
+          u,
+          "$.toUserId",
+          u,
+          "$.to",
+          "ada@example.com",
+          "studio@ada.com",
+        ]);
+        // and what is about them: their addresses, full name, conversations and bookings
+        expect(reads.slice(1).map(r => r.params)).toEqual([
+          ["ada@example.com", "studio@ada.com", "Ada Ink"],
+          ["$.data.conversationId", "12", "$.url", "/chat/12"],
+          ["$.data.appointmentId", "34"],
+        ]);
+      });
+
+      it("removes the address and wording, and closes what was still waiting", async () => {
+        fixture.rows.set(outbox, [{ id: 71 }, { id: 72 }]);
+        await deleteAccount(u);
+        const [words, close, ...rest] = writesTo(outbox);
+        expect(rest).toEqual([]);
+        const set = dialect.sqlToQuery(words.set.payloadJson);
+        expect(set.sql).toContain("JSON_REMOVE(");
+        expect(set.params).toEqual([
+          "$.to",
+          "$.subject",
+          "$.title",
+          "$.body",
+          "$.url",
+        ]);
+        expect(words.where.params).toEqual([71, 72]);
+        // no attempts left, so the worker never picks it up; what was sent stays sent
+        expect(close.set).toEqual({
+          status: "failed",
+          attemptCount: 5,
+          lastError: "Not sent: the account was deleted",
+        });
+        expect(close.where.sql).toContain("<> ?");
+        expect(close.where.params).toEqual([71, 72, "sent"]);
+        // while the address and bookings can still be read
+        expect(fixture.writes[0].table).toBe(outbox);
+      });
+
+      it("takes their name out of other people's alerts without cancelling them", async () => {
+        let read = 0;
+        fixture.rowsOf = table =>
+          table === outbox && ++read === 2 ? [{ id: 81 }] : undefined;
+        await deleteAccount(u);
+        const [finished, waiting, ...rest] = writesTo(outbox);
+        expect(rest).toEqual([]);
+        expect(finished.where.params).toEqual([81, "sent", 5]);
+        expect(dialect.sqlToQuery(waiting.set.payloadJson).sql).toContain(
+          "You have an update in Tattoi."
+        );
+        expect(waiting.set).not.toHaveProperty("status");
+        expect(waiting.where.params).toEqual([
+          81,
+          "push_message",
+          "message.created",
+          "appointment.confirmed",
+          "sent",
+          5,
+        ]);
+      });
+
+      it("does not go looking for a first name alone", async () => {
+        fixture.user = { ...person("client"), name: "Ada" };
+        await deleteAccount(u);
+        const params = fixture.read
+          .filter(r => r.table === outbox)
+          .flatMap(r => r.where.params);
+        expect(params).not.toContain("Ada");
+      });
+
+      it("is left alone when the account cannot be deleted", async () => {
+        fixture.rows.set(outbox, [{ id: 71 }]);
+        fixture.counts.set(schema.orders, [1]);
+        await expect(deleteAccount(u)).rejects.toMatchObject({
+          code: "CONFLICT",
+        });
+        expect(writesTo(outbox)).toEqual([]);
+      });
     });
 
     it("removes emailed claim links to the person's address and on their leads", async () => {
@@ -670,7 +852,8 @@ describe("deleteAccount", () => {
     const supplier = fixture.counted.filter(
       c => c.table === schema.supplierOrders
     );
-    expect(supplier).toHaveLength(1);
+    // the second counts paid orders that have not arrived
+    expect(supplier).toHaveLength(2);
     const { sql: where, params } = supplier[0].where;
     expect(where).toContain(`${columnSql(schema.supplierOrders.status)} = ?`);
     expect(where).toContain(

@@ -3,9 +3,12 @@ import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { withDatabaseTransaction } from "../services/core";
 import { runStoreScraper } from "../services/scraper";
+import { photoAddress } from "../utils/shopifyTranslator";
+import { plainLine, plainText } from "../../shared/plainText";
 import * as schema from "../../drizzle/schema";
 import { eq, and } from "drizzle-orm";
-import { publicStoreFetch, parseStoreUrl } from "../services/publicStoreFetch";
+import { TRPCError } from "@trpc/server";
+import { importFailureText, ImportProblem } from "../services/importFailure";
 
 export const suppliersRouter = router({
   /**
@@ -15,7 +18,14 @@ export const suppliersRouter = router({
     .input(z.object({ storeUrl: z.string().min(1, "Store URL is required") }))
     .mutation(async ({ input }) => {
       const { allProducts, baseUrl, storeName, logoUrl } =
-        await runStoreScraper(input.storeUrl);
+        await runStoreScraper(input.storeUrl).catch(error => {
+          throw error instanceof ImportProblem
+            ? new TRPCError({
+                code: "BAD_REQUEST",
+                message: importFailureText(error.message),
+              })
+            : error;
+        });
       return withDatabaseTransaction(async db => {
         // Save or Update Supplier
         const existingSupplier = await db.query.suppliers.findFirst({
@@ -59,11 +69,8 @@ export const suppliersRouter = router({
         const seenProductIds = new Set<number>();
 
         for (const p of allProducts) {
-          const imageUrl =
-            p.images && p.images.length > 0 ? p.images[0].src : null;
-          const description = p.body_html
-            ? p.body_html.replace(/<[^>]*>?/gm, "")
-            : null;
+          const imageUrl = photoAddress(p.images?.[0]?.src);
+          const description = plainText(p.body_html) || null;
           const shopifyProductId = p.id.toString();
 
           const existing = existingProducts.find(
@@ -78,21 +85,21 @@ export const suppliersRouter = router({
             await db
               .update(schema.supplierProducts)
               .set({
-                title: p.title,
+                title: plainLine(p.title) || "Untitled product",
                 description,
                 imageUrl,
-                category: p.product_type,
+                category: plainLine(p.product_type) || null,
               })
               .where(eq(schema.supplierProducts.id, productId));
           } else {
             // Insert new product
             const [result] = await db.insert(schema.supplierProducts).values({
               supplierId,
-              title: p.title,
+              title: plainLine(p.title) || "Untitled product",
               description,
               imageUrl,
               shopifyProductId,
-              category: p.product_type,
+              category: plainLine(p.product_type) || null,
             });
             productId = result.insertId;
           }
@@ -123,12 +130,12 @@ export const suppliersRouter = router({
                 await db
                   .update(schema.supplierProductVariants)
                   .set({
-                    title: v.title || "Default",
+                    title: plainLine(v.title) || "Default",
                     priceCents: Math.round(priceVal * 100),
-                    sku: v.sku || null,
+                    sku: plainLine(v.sku, 100) || null,
                     inventoryCount:
                       v.inventory_quantity !== undefined
-                        ? v.inventory_quantity
+                        ? Math.max(0, Math.trunc(v.inventory_quantity))
                         : v.available
                           ? 1
                           : 0,
@@ -145,12 +152,12 @@ export const suppliersRouter = router({
                   .insert(schema.supplierProductVariants)
                   .values({
                     supplierProductId: productId,
-                    title: v.title || "Default",
+                    title: plainLine(v.title) || "Default",
                     priceCents: Math.round(priceVal * 100),
-                    sku: v.sku || null,
+                    sku: plainLine(v.sku, 100) || null,
                     inventoryCount:
                       v.inventory_quantity !== undefined
-                        ? v.inventory_quantity
+                        ? Math.max(0, Math.trunc(v.inventory_quantity))
                         : v.available
                           ? 1
                           : 0,

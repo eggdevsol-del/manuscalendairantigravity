@@ -65,9 +65,9 @@ describe("payments", () => {
     expect(p.refundable).toBe(true);
     expect(planFeeLine(p)).toBe("Artist fee, 2% on Free");
     expect(bookingFeeWords(p)).toBe("Booking fee 3.4%, paid by Priya");
-    // a shop order's fee is the platform fee
+    // a shop order's fee has the same name
     expect(bookingFeeWords({ ...p, type: "store_order" })).toBe(
-      "Platform fee 3.4%, paid by Priya"
+      "Booking fee 3.4%, paid by Priya"
     );
   });
 

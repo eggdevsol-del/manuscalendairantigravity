@@ -4,6 +4,8 @@ import { trpc } from "@/lib/trpc";
 import { TRPCClientError } from "@trpc/client";
 import { useCallback, useEffect, useMemo } from "react";
 import { setErrorUser } from "@/lib/errorReporter";
+import { isNativeApp } from "@/lib/platform";
+import { leaveAlerts } from "@/lib/webAlerts";
 
 const refreshedUsers = new Set<string>();
 let sessionGeneration = 0;
@@ -40,6 +42,11 @@ export function useAuth(options?: UseAuthOptions) {
     // A deliberate sign-out isn't an expired session: don't send the next sign-in back to this page.
     sessionStorage.setItem("tattoi-signed-out", "1");
     sessionStorage.removeItem("tattoi-return-to");
+    // Still signed in, so the server will take it: this browser stops getting this person's alerts.
+    if (!isNativeApp())
+      await leaveAlerts(endpoint =>
+        utils.client.push.unsubscribe.mutate({ endpoint })
+      );
     try {
       await logoutMutation.mutateAsync();
     } catch (error: unknown) {

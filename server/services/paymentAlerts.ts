@@ -11,6 +11,7 @@
  */
 import { eq, inArray } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
+import { emailBooked } from "./clientEmails";
 import { isDeadlock } from "./publicSlug";
 import { formatWhen, postSystemMessage, queuePush, toInstant } from "./notify";
 
@@ -175,7 +176,23 @@ export async function tellLinkDepositPaid(
       data: { leadId: lead.id },
     });
   });
+  if (!opts.needsReview)
+    await tellClientBooked(db, {
+      artistId: lead.artistId,
+      clientId: lead.clientId,
+      appointmentIds: opts.appointmentIds,
+      depositCents: opts.amountCents,
+    });
 }
+
+/**
+ * Emails the client that their sittings are confirmed, once. Call it in the transaction that confirms
+ * them. A failure never undoes the booking or its payment.
+ */
+export const tellClientBooked = (
+  db: any,
+  booking: Parameters<typeof emailBooked>[1]
+) => alertSafely("booking confirmed email", () => emailBooked(db, booking));
 
 /** What tellBalancePaid needs to know of the sitting that was paid. */
 export interface PaidSitting {

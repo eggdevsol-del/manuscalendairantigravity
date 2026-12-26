@@ -20,6 +20,9 @@ vi.mock("../db", () => ({
   getDb: async () => ({ insert: () => ({ values: m.insert }) }),
   getConsultationsForUser: async () => [],
 }));
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("../services/clientEmails", { spy: true });
+import { emailIfUnread } from "../services/clientEmails";
 import { messagesRouter } from "./messages";
 beforeEach(() => {
   vi.clearAllMocks();
@@ -67,6 +70,8 @@ for (const sender of ["artist", "client"])
       expect(payload.url).toBe("/chat/9");
       expect(payload.data.messageId).toBe(123);
       expect(m.transaction).toHaveBeenCalledOnce();
+      // only a client is emailed about messages they have not read
+      expect(emailIfUnread).toHaveBeenCalledTimes(sender === "artist" ? 1 : 0);
     });
   }
 it("fails the send transaction if the durable push queue fails", async () => {

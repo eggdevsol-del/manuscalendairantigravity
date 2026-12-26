@@ -42,12 +42,19 @@ import { TRPCError } from "@trpc/server";
 import type { Request, Response } from "express";
 import { tellBalancePaid, tellLinkDepositPaid } from "./paymentAlerts";
 import { recordDispute, settleDueDisputes } from "./disputeRecovery";
+import { emailAvailable } from "./email";
+import type { NotifyDb } from "./notify";
+import { usableAddress } from "./outboxHandlers";
+import { alreadyQueued } from "./queueEmail";
+import { tellStoreOrderPaid } from "./storeOrderAlerts";
 
 /**
  * REQUIRED_WEBHOOK_EVENTS — Register ALL of these in the Stripe Dashboard.
  *
- * Dashboard → Developers → Webhooks → Add endpoint
- * Endpoint URL: https://your-domain.com/api/stripe/webhook
+ * Two destinations, both to https://your-domain.com/api/stripe/webhook, both with Snapshot payloads:
+ * - "Your account": everything not marked Connect below. Its secret is STRIPE_WEBHOOK_SECRET;
+ * - "Connected accounts": CONNECT_WEBHOOK_EVENTS. Its secret is STRIPE_CONNECT_WEBHOOK_SECRET.
+ * docs/release/BEFORE_RELEASE.md section 2 has the steps.
  *
  * If ANY of these are missing, the corresponding handler in
  * handleStripeWebhook() will never fire, which can cause:
@@ -66,7 +73,7 @@ export const REQUIRED_WEBHOOK_EVENTS = [
   "customer.subscription.updated", // Subscription status changes
 
   // ── Connect Events ──
-  "account.updated", // Artist Connect onboarding/status changes
+  "account.updated", // Artist and supplier Stripe set-up and status changes
 
   // ── Payout Events (Connect endpoint: they carry event.account) ──
   "payout.created", // Payout made → payout_reconcile links its card payments ("Lands Fri")
@@ -77,6 +84,7 @@ export const REQUIRED_WEBHOOK_EVENTS = [
 
   // ── Refund Events ──
   "charge.refunded", // Refund issued → negative ledger entry
+  "application_fee.refunded", // Tattoi's fee went back with a refund → the fee part of that entry
 
   // ── Dispute Events (disputeRecovery.ts) ──
   "charge.dispute.created", // Shown to the artist as held
@@ -84,6 +92,16 @@ export const REQUIRED_WEBHOOK_EVENTS = [
   "charge.dispute.funds_withdrawn", // Stripe took the money late → look at the recovery again
   "charge.dispute.funds_reinstated", // Stripe gave money back → return it to the artist
 ] as const;
+
+/** The ones Stripe sends from connected accounts, so through the "Connected accounts" destination. */
+export const CONNECT_WEBHOOK_EVENTS = [
+  "account.updated",
+  "payout.created",
+  "payout.updated",
+  "payout.reconciliation_completed",
+  "payout.paid",
+  "payout.failed",
+] as const satisfies readonly (typeof REQUIRED_WEBHOOK_EVENTS)[number][];
 
 // Initialize Stripe with secret key
 export const stripe = new Stripe(
@@ -391,6 +409,8 @@ export async function createStorefrontCheckoutSession(opts: {
   currency?: string;
   stockReserved?: boolean;
   returnPath?: string;
+  /** Where the seller delivers. Left out, the countries an artist's shop delivers to. */
+  deliveryCountries?: ("AU" | "NZ")[];
 }): Promise<{
   url: string | null;
   clientSecret: string | null;
@@ -449,7 +469,7 @@ export async function createStorefrontCheckoutSession(opts: {
     line_items.push({
       price_data: {
         currency: opts.currency || "aud",
-        product_data: { name: "Platform fee" },
+        product_data: { name: "Booking fee" },
         unit_amount: opts.platformFeeCents,
       },
       quantity: 1,
@@ -476,7 +496,13 @@ export async function createStorefrontCheckoutSession(opts: {
 
   if (opts.fulfillmentMethod === "delivery") {
     sessionConfig.shipping_address_collection = {
-      allowed_countries: ["AU", "NZ", "US", "GB", "CA"],
+      allowed_countries: opts.deliveryCountries ?? [
+        "AU",
+        "NZ",
+        "US",
+        "GB",
+        "CA",
+      ],
     };
 
     if (opts.shippingCostCents >= 0) {
@@ -675,6 +701,46 @@ async function queuePayoutReconcile(
   });
 }
 
+/** Where a payout notice goes: the artist's business address, else the one they sign in with. */
+async function payoutNoticeAddress(
+  db: NotifyDb,
+  artist: { userId: string; businessEmail: string | null }
+): Promise<string | null> {
+  const business = usableAddress(artist.businessEmail);
+  if (business) return business;
+  const user = await db.query.users.findFirst({
+    where: eq(users.id, artist.userId),
+  });
+  return usableAddress(user?.email);
+}
+
+/**
+ * Stripe signs platform events and connected-account events with different secrets, one for each
+ * destination. The event is taken when either secret matches the raw body, and refused when neither does.
+ */
+function verifiedEvent(
+  body: Buffer,
+  signature: string | string[],
+  secrets: readonly string[]
+): Stripe.Event {
+  let refused: unknown;
+  for (const secret of secrets)
+    try {
+      return stripe.webhooks.constructEvent(body, signature, secret);
+    } catch (error) {
+      refused ??= error;
+    }
+  throw refused;
+}
+
+/**
+ * Every payment is taken on Tattoi's own account. A connected account can take payments of its own, with
+ * any metadata its owner likes, so from one only the news CONNECT_WEBHOOK_EVENTS lists is acted on.
+ */
+const notForConnectedAccount = (event: Stripe.Event) =>
+  !!event.account &&
+  !(CONNECT_WEBHOOK_EVENTS as readonly string[]).includes(event.type);
+
 export async function handleStripeWebhook(req: Request, res: Response) {
   const signature = req.headers["stripe-signature"];
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -686,14 +752,23 @@ export async function handleStripeWebhook(req: Request, res: Response) {
   let event: Stripe.Event;
 
   try {
-    event = stripe.webhooks.constructEvent(
+    const connectSecret = process.env.STRIPE_CONNECT_WEBHOOK_SECRET;
+    event = verifiedEvent(
       req.body, // This MUST be a raw buffer from express.raw()
       signature,
-      webhookSecret
+      connectSecret ? [webhookSecret, connectSecret] : [webhookSecret]
     );
   } catch (err: any) {
     console.error(`⚠️  Webhook signature verification failed.`, err.message);
     return res.status(400).send(`Webhook Error: ${err.message}`);
+  }
+
+  if (notForConnectedAccount(event)) {
+    console.warn(
+      `[Stripe] Ignored ${event.type} from a connected account (${event.id}).`
+    );
+    // answered as received, or Stripe would keep sending it
+    return res.status(200).send("Event ignored");
   }
 
   const db = await getDb();
@@ -1039,6 +1114,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   paymentMethod: session.payment_method_types?.[0] || "card",
                 });
 
+                // queued with the payment, so it is sent once and only after this commits
+                await tellStoreOrderPaid(db, orderId);
+
                 console.log(
                   `[Stripe] Store Order ${orderId} completed successfully`
                 );
@@ -1067,6 +1145,17 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (order && order.status !== "paid") {
+                if (
+                  order.stripeCheckoutSessionId &&
+                  order.stripeCheckoutSessionId !== session.id
+                )
+                  throw new Error(
+                    "Supplier order checkout identity does not match."
+                  );
+                if (session.amount_total !== supplierOrderCharge(order))
+                  throw new Error(
+                    "Supplier order payment amount does not match."
+                  );
                 // 1. Update order status
                 const shippingDetails =
                   session.collected_information?.shipping_details ||
@@ -1598,6 +1687,8 @@ export async function handleStripeWebhook(req: Request, res: Response) {
                   paymentMethod: "card",
                 });
 
+                await tellStoreOrderPaid(db, orderId);
+
                 console.log(`[Stripe PI] Store Order ${orderId} completed`);
               }
             }
@@ -1621,6 +1712,10 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               });
 
               if (order && order.status !== "paid") {
+                if (pi.amount_received !== supplierOrderCharge(order))
+                  throw new Error(
+                    "Supplier order payment amount does not match."
+                  );
                 await db
                   .update(supplierOrders)
                   .set({
@@ -1863,31 +1958,42 @@ export async function handleStripeWebhook(req: Request, res: Response) {
           });
 
           if (merchant) {
-            const ready =
+            // Being able to take payments is not being published. merchants.status is the supplier's own
+            // choice (setStorePublished) and nothing here changes it; checkout asks Stripe itself.
+            const before = event.data.previous_attributes as
+              | Partial<Stripe.Account>
+              | undefined;
+            const becameReady =
               account.charges_enabled === true &&
-              account.payouts_enabled === true;
-            if (merchant.status !== "suspended") {
+              account.payouts_enabled === true &&
+              (before?.charges_enabled === false ||
+                before?.payouts_enabled === false);
+            if (
+              merchant.status !== "suspended" &&
+              becameReady &&
+              emailAvailable()
+            ) {
+              // a second event for the same account waits here, so the check below sees this row
               await db
-                .update(merchants)
-                .set({ status: ready ? "active" : "pending" })
-                .where(eq(merchants.id, merchant.id));
-              if (ready && merchant.status !== "active") {
-                const user = await db.query.users.findFirst({
-                  where: eq(users.id, merchant.userId),
+                .select({ id: merchants.id })
+                .from(merchants)
+                .where(eq(merchants.id, merchant.id))
+                .for("update");
+              const user = await db.query.users.findFirst({
+                where: eq(users.id, merchant.userId),
+              });
+              const to = usableAddress(user?.email);
+              const dedupeKey = `merchant-${merchant.id}-payments-ready`;
+              if (to && !(await alreadyQueued(db, "email", dedupeKey)))
+                await db.insert(notificationOutbox).values({
+                  eventType: "email",
+                  payloadJson: JSON.stringify({
+                    to,
+                    subject: "Your store can accept payments",
+                    body: "Stripe payments and payouts are ready. You can review your products and publish your store in Tattoi.",
+                    dedupeKey,
+                  }),
                 });
-                if (user?.email) {
-                  const { notificationOutbox } =
-                    await import("../../drizzle/schema");
-                  await db.insert(notificationOutbox).values({
-                    eventType: "email",
-                    payloadJson: JSON.stringify({
-                      to: user.email,
-                      subject: "Your store can accept payments",
-                      body: "Stripe payments and payouts are ready. Review and publish your products from your Tattoi catalogue.",
-                    }),
-                  });
-                }
-              }
             }
           } else {
             // 2. If not Merchant, assume Artist and sync
@@ -1976,7 +2082,11 @@ export async function handleStripeWebhook(req: Request, res: Response) {
             .where(eq(artistSettings.stripeConnectAccountId, connectAccountId))
             .then((rows: any[]) => rows[0]);
 
-          if (payoutArtist?.stripeConnectAccountType === "custom") {
+          const to =
+            payoutArtist?.stripeConnectAccountType === "custom"
+              ? await payoutNoticeAddress(db, payoutArtist)
+              : null;
+          if (to && emailAvailable()) {
             const sendEmail = async (payload: {
               to: string;
               subject: string;
@@ -1990,7 +2100,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
             };
             const amountFormatted = `$${((payout.amount || 0) / 100).toFixed(2)}`;
             await sendEmail({
-              to: payoutArtist.businessEmail || "",
+              to,
               subject: `Payout of ${amountFormatted} has been deposited`,
               body: `Your payout of ${amountFormatted} ${(payout.currency || "aud").toUpperCase()} has been deposited to your bank account.`,
             });
@@ -2018,7 +2128,11 @@ export async function handleStripeWebhook(req: Request, res: Response) {
             .where(eq(artistSettings.stripeConnectAccountId, connectAccountId))
             .then((rows: any[]) => rows[0]);
 
-          if (payoutArtist?.stripeConnectAccountType === "custom") {
+          const to =
+            payoutArtist?.stripeConnectAccountType === "custom"
+              ? await payoutNoticeAddress(db, payoutArtist)
+              : null;
+          if (to && emailAvailable()) {
             const sendEmail = async (payload: {
               to: string;
               subject: string;
@@ -2032,7 +2146,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
             };
             const amountFormatted = `$${((payout.amount || 0) / 100).toFixed(2)}`;
             await sendEmail({
-              to: payoutArtist.businessEmail || "",
+              to,
               subject: `Payout of ${amountFormatted} failed`,
               body: `Your payout of ${amountFormatted} ${(payout.currency || "aud").toUpperCase()} has failed. Failure reason: ${payout.failure_message || "unknown"}. Please check your bank details in the app.`,
             });
@@ -2064,6 +2178,25 @@ export const SUPPLIER_CHECKOUT_TTL_SECONDS = 60 * 60;
 
 /** The longest shipping rate display name Stripe accepts. */
 const SHIPPING_RATE_NAME_MAX = 100;
+
+/**
+ * What a supplier order's checkout charges: its lines, delivery and the Booking fee, as
+ * createSupplierCheckoutSession sends them. Each line's price is rounded on its own, so after a currency
+ * conversion this can be a few cents away from the order's totalCents.
+ */
+function supplierOrderCharge(order: {
+  totalCents: number;
+  shippingCents: number;
+  platformFeeCents: number;
+  items: { priceCents: number; quantity: number }[];
+}): number {
+  return order.items.length
+    ? order.items.reduce(
+        (sum, item) => sum + item.priceCents * item.quantity,
+        order.shippingCents + order.platformFeeCents
+      )
+    : order.totalCents;
+}
 
 /**
  * Locks one supplier order for a webhook write and returns its status and session id. Payment
@@ -2162,13 +2295,13 @@ export async function createSupplierCheckoutSession(opts: {
       quantity: item.quantity,
     }));
 
-  // Add platform fee as a visible line item
+  // Add the Booking fee as a visible line item
   if (opts.platformFeeCents > 0) {
     line_items.push({
       price_data: {
         currency: currencyLower,
         product_data: {
-          name: "Platform fee",
+          name: "Booking fee",
         },
         unit_amount: opts.platformFeeCents,
       },

@@ -1,9 +1,28 @@
 import { isDesignProjectName } from "../../shared/projectNames";
 import { invokeLLM, type InvokeResult } from "../_core/llm";
+import { withoutContactDetails } from "./aiRedaction";
+import { isConversationText } from "./conversationSummary";
 import { messageTags, messages, designBriefs } from "../../drizzle/schema";
 import { and, eq, desc, asc, lte } from "drizzle-orm";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../../drizzle/schema";
+
+/** What the two people wrote to each other. Cards, photos and system lines can hold ids and links. */
+const wordsOnly = <
+  T extends {
+    id: number;
+    senderId: string;
+    content: string | null;
+    createdAt: string | null;
+    messageType?: string | null;
+    metadata?: string | null;
+  },
+>(
+  rows: T[]
+): T[] =>
+  rows.filter(
+    m => (!m.messageType || m.messageType === "text") && isConversationText(m)
+  );
 
 /**
  * Extract text content from an LLM response.
@@ -109,7 +128,7 @@ export async function compileDesignBrief(
   const grouped: Record<string, string[]> = {};
   for (const t of tags) {
     if (!grouped[t.tag]) grouped[t.tag] = [];
-    const content = (t as any).message?.content;
+    const content = withoutContactDetails((t as any).message?.content || "");
     if (content) grouped[t.tag].push(content);
   }
 
@@ -155,11 +174,13 @@ export async function generatePersonalisedMessage(
   });
 
   // Fetch last 5 messages for recency context
-  const recentMessages = await database.query.messages.findMany({
-    where: eq(messages.conversationId, conversationId),
-    orderBy: [desc(messages.createdAt)],
-    limit: 5,
-  });
+  const recentMessages = wordsOnly(
+    await database.query.messages.findMany({
+      where: eq(messages.conversationId, conversationId),
+      orderBy: [desc(messages.createdAt)],
+      limit: 5,
+    })
+  );
 
   const channelGuidance =
     channel === "sms"
@@ -168,15 +189,22 @@ export async function generatePersonalisedMessage(
 
   const contextParts: string[] = [];
   if (taskType) contextParts.push(`Task Type: ${taskType}`);
-  if (brief?.briefText) contextParts.push(`Design Brief:\n${brief.briefText}`);
-  if (taskContext) contextParts.push(`Task Context: ${taskContext}`);
+  if (brief?.briefText)
+    contextParts.push(
+      `Design Brief:\n${withoutContactDetails(brief.briefText)}`
+    );
+  if (taskContext)
+    contextParts.push(`Task Context: ${withoutContactDetails(taskContext)}`);
   if (recentMessages.length > 0) {
     contextParts.push(
-      `Recent messages (newest first):\n${recentMessages.map(m => `- ${m.content}`).join("\n")}`
+      `Recent messages (newest first):\n${recentMessages.map(m => `- ${withoutContactDetails(m.content || "")}`).join("\n")}`
     );
   }
 
-  const userPrompt = `Client name: ${clientName}\n\n${contextParts.join("\n\n")}\n\n${channelGuidance}`;
+  // the first name is all a greeting needs
+  const firstName =
+    withoutContactDetails(clientName).split(" ")[0] || "the client";
+  const userPrompt = `Client name: ${firstName}\n\n${contextParts.join("\n\n")}\n\n${channelGuidance}`;
 
   const result = await invokeLLM({
     messages: [
@@ -241,11 +269,13 @@ export async function summariseConversationState(
   }
 
   // Fetch the entire conversation (up to 100 messages) in chronological order
-  const allMessages = await database.query.messages.findMany({
-    where: eq(messages.conversationId, conversationId),
-    orderBy: [desc(messages.createdAt)],
-    limit: 100,
-  });
+  const allMessages = wordsOnly(
+    await database.query.messages.findMany({
+      where: eq(messages.conversationId, conversationId),
+      orderBy: [desc(messages.createdAt)],
+      limit: 100,
+    })
+  );
 
   if (allMessages.length === 0) {
     return "No conversation history.";
@@ -262,7 +292,7 @@ export async function summariseConversationState(
             timeStyle: "short",
           })
         : "unknown time";
-      return `[${timestamp}] ${role}: ${m.content}`;
+      return `[${timestamp}] ${role}: ${withoutContactDetails(m.content || "")}`;
     })
     .join("\n");
 
@@ -373,22 +403,26 @@ export async function generateProjectName(
         (brief.summaryGeneratedAt && brief.summaryGeneratedAt <= before))
         ? brief.conversationSummary || ""
         : "";
-    if (!recentMessages.length && !briefContext && !summaryContext)
-      return "Tattoo project";
 
-    // Build context from messages (oldest first)
-    const msgContext = recentMessages
-      .filter(m => !m.messageType || m.messageType === "text")
+    // Build context from messages (oldest first). Bank details and cards sent as text are left out,
+    // and the two people are "Person 1" and "Person 2": their ids never leave Tattoi.
+    const people = new Map<string, number>();
+    const msgContext = wordsOnly(recentMessages)
       .reverse()
-      .map(m => `Participant ${m.senderId}: ${m.content?.slice(0, 2000) || ""}`)
+      .map(m => {
+        if (!people.has(m.senderId)) people.set(m.senderId, people.size + 1);
+        return `Person ${people.get(m.senderId)}: ${withoutContactDetails(m.content || "").slice(0, 2000)}`;
+      })
       .join("\n");
+    if (!msgContext && !briefContext && !summaryContext)
+      return "Tattoo project";
 
     const result = await invokeLLM({
       messages: [
         { role: "system", content: PROJECT_NAME_SYSTEM_PROMPT },
         {
           role: "user",
-          content: `Design brief (background only):\n${briefContext.slice(0, 6000)}\n${summaryContext.slice(0, 6000)}\nChat, oldest to newest (latest design decision wins):\n${msgContext}`,
+          content: `Design brief (background only):\n${withoutContactDetails(briefContext).slice(0, 6000)}\n${withoutContactDetails(summaryContext).slice(0, 6000)}\nChat, oldest to newest (latest design decision wins):\n${msgContext}`,
         },
       ],
       maxTokens: 30,

@@ -3,20 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   native: true,
   navigate: vi.fn(),
-  webInit: vi.fn(),
 }));
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => m.native },
 }));
 vi.mock("wouter/use-browser-location", () => ({ navigate: m.navigate }));
-vi.mock("react-onesignal", () => ({
-  default: { init: m.webInit, login: vi.fn(), logout: vi.fn() },
-}));
 
 // The installed plugin itself runs here; only the native side under cordova.exec is stood in for.
 const phone = {
   permission: false,
   allows: true,
+  optedIn: true,
   id: null as string | null,
   calls: [] as Array<[string, unknown[] | undefined]>,
   click: null as null | ((event: unknown) => void),
@@ -31,12 +28,14 @@ function exec(
   phone.calls.push([action, args]);
   if (action === "getPermissionInternal") ok(phone.permission);
   else if (action === "getPushSubscriptionId") ok(phone.id);
-  else if (action === "getPushSubscriptionOptedIn") ok(phone.permission);
+  else if (action === "getPushSubscriptionOptedIn") ok(phone.permission && phone.optedIn);
   else if (action === "requestPermission") {
     phone.permission = phone.allows;
     if (phone.allows) phone.id = "device";
     ok(phone.allows);
-  } else if (action === "addNotificationClickListener") phone.click = ok;
+  } else if (action === "optOutPushSubscription") phone.optedIn = false;
+  else if (action === "optInPushSubscription") phone.optedIn = true;
+  else if (action === "addNotificationClickListener") phone.click = ok;
 }
 const named = (action: string) => phone.calls.filter(c => c[0] === action);
 const load = () => import("./onesignal");
@@ -50,6 +49,7 @@ beforeEach(async () => {
   Object.assign(phone, {
     permission: false,
     allows: true,
+    optedIn: true,
     id: null,
     calls: [],
     click: null,
@@ -80,7 +80,6 @@ describe("the native notification plugin", () => {
       registered: false,
     });
     expect(named("init")).toEqual([["init", ["app-id"]]]);
-    expect(m.webInit).not.toHaveBeenCalled();
   });
 
   it("is on once the phone allows it and the device is signed up", async () => {
@@ -100,6 +99,27 @@ describe("the native notification plugin", () => {
       permission: false,
       registered: false,
     });
+  });
+
+  it("can be turned off in the app, and on again", async () => {
+    const { enableNativePush, disableNativePush } = await load();
+    await enableNativePush();
+    expect(await disableNativePush()).toEqual({
+      available: true,
+      permission: true,
+      registered: false,
+    });
+    expect((await enableNativePush()).registered).toBe(true);
+  });
+
+  it("does nothing at all on the website", async () => {
+    m.native = false;
+    const os = await load();
+    await os.initializeOneSignal();
+    await os.setExternalUserId("client-1");
+    await os.removeExternalUserId();
+    expect(phone.calls).toEqual([]);
+    expect(os.isOneSignalAvailable()).toBe(false);
   });
 
   it("is not on while allowed but not signed up yet", async () => {

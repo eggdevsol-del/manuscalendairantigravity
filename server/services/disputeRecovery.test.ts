@@ -59,6 +59,9 @@ const dialect = new MySqlDialect();
 let rows: any[] = [];
 let outbox: { eventType: string; payload: any }[] = [];
 let failNextSave = false;
+/** Who took the payment, and the store order it was for, when it was a store's. */
+let seller: any;
+let storeOrder: any;
 
 /** The rows a condition asks for, by the values in it: enough for the few queries used here. */
 function find(where: any) {
@@ -95,8 +98,10 @@ function database() {
             table === schema.paymentLedger
               ? structuredClone(find(w))
               : table === schema.users
-                ? [{ name: "Priya Shah", email: "artist@example.com" }]
-                : [];
+                ? [seller]
+                : table === schema.orders && storeOrder
+                  ? [storeOrder]
+                  : [];
           return q;
         },
         limit: () => q,
@@ -153,11 +158,15 @@ const artistHas = () =>
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_fixture");
+  vi.stubEnv("RESEND_API_KEY", "test");
+  vi.stubEnv("EMAIL_FROM", "Tattoi <hi@x.test>");
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   state.processed.clear();
   outbox = [];
   failNextSave = false;
+  seller = { name: "Priya Shah", email: "artist@example.com", role: "artist" };
+  storeOrder = null;
   refuse = null;
   // A$200 deposit, A$6.80 booking fee, A$4 plan fee: the artist received A$196
   rows = [
@@ -435,6 +444,33 @@ describe("a recovery Stripe refuses", () => {
   });
 });
 
+describe("a supplier's disputed order", () => {
+  it("is told in its own currency, naming the buyer, with a link to the order", async () => {
+    seller = { name: "Mo", email: "mo@store.test", role: "merchant" };
+    storeOrder = { id: 5, buyerName: "Sam Buyer", currency: "nzd" };
+    Object.assign(rows[0], {
+      transactionType: "store_order",
+      clientId: null,
+      bookingId: null,
+    });
+    await opened();
+    const push = outbox.find(o => o.eventType === "push_message")!.payload;
+    expect(push.url).toBe("/merchant/orders?order=5");
+    expect(push.body).toContain("Sam Buyer");
+    expect(push.body).toContain("NZ$206.80");
+    expect(push.body).not.toMatch(/(^|[^Z])A\$/);
+    const email = outbox.find(o => o.eventType === "email")!.payload;
+    expect(email.to).toBe("mo@store.test");
+    expect(email.body).toContain("under Orders");
+  });
+  it("leaves an artist's words and link as they were", async () => {
+    await opened();
+    const push = outbox.find(o => o.eventType === "push_message")!.payload;
+    expect(push.url).toBe("/money");
+    expect(push.body).toContain("A$206.80");
+  });
+});
+
 describe("a dispute that is won", () => {
   it("takes nothing", async () => {
     await opened();
@@ -600,6 +636,12 @@ it("tells the artist in plain words, by push and email, never the client", async
   expect(
     outbox.filter(o => o.eventType === "email").map(o => o.payload.subject)
   ).toEqual(["Payment disputed", "Dispute lost"]);
+});
+
+it("queues the push alone while email is off", async () => {
+  vi.stubEnv("RESEND_API_KEY", "");
+  await opened();
+  expect(outbox.map(o => o.eventType)).toEqual(["push_message"]);
 });
 
 it("never works out more than the artist still has", () => {

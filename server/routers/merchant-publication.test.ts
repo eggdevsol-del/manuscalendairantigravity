@@ -1,58 +1,92 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from "vitest";
-const f = vi.hoisted(() => ({ status: "pending", publishedProduct: true, imported: true, listings: [] as any[], insert: vi.fn(), update: vi.fn() }));
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as schema from "../../drizzle/schema";
+import { catalogueTestDb } from "../services/catalogueTestDb";
+
+const f = vi.hoisted(() => ({ current: undefined as any, picture: vi.fn() }));
 vi.mock("../services/core", async original => ({
-  ...await original<any>(),
-  withDatabaseTransaction: async (work: any) => work({
-    select: () => ({ from: () => ({ where: () => ({ for: async () => [{id:7,userId:"supplier",businessName:"BS Tattoo",country:"AU",status:f.status}] }) }) }),
-    query: { suppliers: { findMany: async () => f.listings }, products: { findFirst: (() => { let calls=0; return async () => (++calls===1 ? f.publishedProduct : f.imported) ? {id:1} : undefined; })() } },
-    insert: () => ({ values: f.insert }),
-    update: () => ({ set: (data: any) => ({ where: async () => f.update(data) }) }),
-  }),
+  ...(await original<any>()),
+  getDb: async () => f.current.db,
+  withDatabaseTransaction: (work: any) => f.current.transaction(work),
 }));
+vi.mock("../db", () => ({ getDb: async () => f.current.db, getUserByEmail: vi.fn() }));
+vi.mock("../services/storefrontImage", () => ({ fetchStorefrontImage: f.picture }));
 import { merchantAuthRouter } from "./merchantAuth";
-const caller = (role = "merchant") => merchantAuthRouter.createCaller({user:{id:"supplier",role},req:{},res:{}} as any);
-beforeEach(() => { vi.clearAllMocks(); f.status="pending"; f.publishedProduct=true; f.imported=true; f.listings=[]; });
-it("publishes an existing imported catalogue without re-importing or duplicating products", async () => {
-  await caller().setStorePublished({published:true});
-  expect(f.insert).toHaveBeenCalledWith(expect.objectContaining({merchantId:7,name:"BS Tattoo",isActive:1}));
-  expect(f.update).toHaveBeenCalledWith({status:"active"});
-});
-it("unpublishes without deleting listings, products or orders", async () => {
-  f.status="active"; f.listings=[{id:2,isActive:1}];
-  await caller().setStorePublished({published:false});
-  expect(f.insert).not.toHaveBeenCalled();
-  expect(f.update).toHaveBeenCalledWith({status:"pending"});
-});
-it("reuses the directory entry on republish", async () => {
-  f.listings=[{id:2,isActive:1}];
-  await caller().setStorePublished({published:true});
-  expect(f.insert).not.toHaveBeenCalled();
-});
-it("requires an imported catalogue before first publication", async () => {
-  f.publishedProduct=false; f.imported=false;
-  await expect(caller().setStorePublished({published:true})).rejects.toThrow("Import your store");
-  expect(f.update).not.toHaveBeenCalled();
-});
-it("does not permit suppliers to override suspension or administrator removal", async () => {
-  f.status="suspended";
-  await expect(caller().setStorePublished({published:true})).rejects.toThrow("suspended");
-  f.status="pending";f.listings=[{id:2,isActive:0}];
-  await expect(caller().setStorePublished({published:true})).rejects.toThrow("taken down by Tattoi");
-  expect(f.update).not.toHaveBeenCalled();
-});
-it("rejects artists", async () => {
-  await expect(caller("artist").setStorePublished({published:true})).rejects.toThrow("Merchant access required");
+
+const db = () => f.current.db as ReturnType<typeof catalogueTestDb>["db"];
+const publish = (published = true, role = "merchant") =>
+  merchantAuthRouter
+    .createCaller({ user: { id: "supplier", role }, req: {}, res: {} } as any)
+    .setStorePublished({ published });
+const add = (isActive: number, externalId: string | null = null) =>
+  db().insert(schema.products).values({
+    artistId: "supplier", ownerType: "merchant", title: "Ink", description: "",
+    priceCents: 1000, isActive, externalId,
+  });
+const list = (isActive = 1) =>
+  db().insert(schema.suppliers).values({ merchantId: 7, name: "BS Tattoo", isActive });
+const merchant = async () => (await db().select().from(schema.merchants))[0];
+const listings = () => db().select().from(schema.suppliers);
+const live = async () => (await db().select().from(schema.products)).map(p => p.isActive);
+
+beforeEach(async () => {
+  f.current = catalogueTestDb();
+  f.picture.mockReset().mockResolvedValue(null);
+  await db().insert(schema.merchants).values({ id: 7, userId: "supplier", businessName: "BS Tattoo", status: "pending" });
 });
 
-it("publishes a hidden imported catalogue on first launch", async () => {
- f.publishedProduct=false;
- await caller().setStorePublished({published:true});
- expect(f.update).toHaveBeenCalledWith({isActive:1});
- expect(f.update).toHaveBeenCalledWith({status:"active"});
-});
-it("preserves hidden products on subsequent launches", async () => {
- f.publishedProduct=false; f.listings=[{id:2,isActive:1}];
- await caller().setStorePublished({published:true});
- expect(f.update).not.toHaveBeenCalledWith({isActive:1});
+describe("opening a supplier's store", () => {
+  it("lists the store and leaves hidden products hidden", async () => {
+    await add(1);
+    await add(0);
+    await publish();
+    expect(await listings()).toMatchObject([{ merchantId: 7, name: "BS Tattoo", isActive: 1 }]);
+    expect((await merchant()).status).toBe("active");
+    expect(await live()).toEqual([1, 0]);
+  });
+  it("needs one product on sale first", async () => {
+    await add(0);
+    await expect(publish()).rejects.toThrow("Publish at least one product first");
+    expect((await merchant()).status).toBe("pending");
+  });
+  it("needs proof for products copied from a store address, the first time only", async () => {
+    await add(1, "store:ink.example.com:1");
+    await expect(publish()).rejects.toThrow("Show that ink.example.com is your store");
+    expect(await listings()).toEqual([]);
+    // one that has already opened is not asked again
+    await list();
+    await publish();
+    expect((await merchant()).status).toBe("active");
+    expect(await listings()).toHaveLength(1);
+  });
+  it("fetches the store's picture before anything is locked", async () => {
+    await add(1, "store:ink.example.com:1");
+    await list();
+    let locked = true;
+    f.picture.mockImplementation(async () => {
+      locked = f.current.inTransaction();
+      return "https://ink.example.com/logo.png";
+    });
+    await publish();
+    expect(locked).toBe(false);
+    expect((await listings())[0].logoUrl).toBe("https://ink.example.com/logo.png");
+  });
+  it("closes without touching the listing or products", async () => {
+    await add(1);
+    await publish();
+    await publish(false);
+    expect((await merchant()).status).toBe("pending");
+    expect(await listings()).toHaveLength(1);
+    expect(await live()).toEqual([1]);
+  });
+  it("cannot undo a suspension or Tattoi's removal", async () => {
+    await add(1);
+    await list(0);
+    await expect(publish()).rejects.toThrow("taken down by Tattoi");
+    await db().update(schema.merchants).set({ status: "suspended" });
+    await expect(publish()).rejects.toThrow("suspended");
+  });
+  it("is for suppliers only", async () => {
+    await expect(publish(true, "artist")).rejects.toThrow("Merchant access required");
+  });
 });

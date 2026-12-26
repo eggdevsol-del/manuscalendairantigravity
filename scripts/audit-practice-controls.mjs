@@ -97,6 +97,8 @@ const supported = new Set(
 );
 const other = new Set([
   "merchantAuth",
+  "catalogue",
+  "shopifyConnection",
   "developer",
   "admin",
   "adminAnalytics",

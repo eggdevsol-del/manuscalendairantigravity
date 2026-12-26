@@ -6,6 +6,7 @@ import { useAuth } from "@/_core/hooks/useAuth";
 import { useWebPush } from "@/hooks/useWebPush";
 import { trpc } from "@/lib/trpc";
 import { isNativeApp } from "@/lib/platform";
+import { needsHomeScreen } from "@/lib/webAlerts";
 import { SheetShell } from "@/components/ui/overlays/sheet-shell";
 import {
   Action,
@@ -16,7 +17,14 @@ import {
   Section,
   Status,
 } from "../design/primitives";
-import { Bell, CalendarCheck, CreditCard, MessageCircle } from "lucide-react";
+import {
+  Bell,
+  CalendarCheck,
+  CreditCard,
+  MessageCircle,
+  Package,
+  Tag,
+} from "lucide-react";
 import { LiveStage } from "../design/live";
 type Template = inferRouterOutputs<AppRouter>["notifications"]["list"][number];
 const kinds = {
@@ -32,24 +40,32 @@ const kinds = {
 export default function Notifications() {
   const { user } = useAuth();
   const artist = user?.role === "artist" || user?.role === "admin";
+  const supplier = user?.role === "merchant";
   return (
     <Screen
       title="Notifications"
-      subtitle="Stay up to date with your bookings"
-      back={user?.role === "merchant" ? "/account-settings" : "/settings"}
+      subtitle={
+        supplier
+          ? "Stay up to date with your store"
+          : "Stay up to date with your bookings"
+      }
+      back={supplier ? "/account-settings" : "/settings"}
     >
-      <DeviceNotifications />
+      <DeviceNotifications
+        kind={supplier ? "supplier" : artist ? "artist" : "client"}
+      />
       {user?.role === "client" && <OfferNotificationPreferences />}
       {artist && <Templates />}
     </Screen>
   );
 }
-function DeviceNotifications() {
+type Kind = keyof typeof SAMPLES;
+function DeviceNotifications({ kind }: { kind: Kind }) {
   const push = useWebPush();
   const active = push.status === "granted" && !!push.subscription;
   return (
     <Section title="This device">
-      <LockPreview on={active} />
+      <LockPreview on={active} kind={kind} />
       <Panel>
         <div className="v3-inline">
           <h2>Push notifications</h2>
@@ -57,46 +73,99 @@ function DeviceNotifications() {
             {active ? "On" : push.status === "loading" ? "Checking…" : "Off"}
           </Status>
         </div>
-        <p>Booking updates and messages, even when you’re away from the app.</p>
+        <p>
+          {kind === "supplier"
+            ? "New orders, low stock and messages, even when you’re away from the app."
+            : "Booking updates and messages, even when you’re away from the app."}
+        </p>
+        {push.needsTap && (
+          <p>
+            Notifications were on here, but this device has stopped getting
+            them. Turn them on again to get them back.
+          </p>
+        )}
         {push.status === "denied" ? (
           <p>
             Notifications are blocked. Allow them in your{" "}
             {isNativeApp() ? "phone’s" : "browser or device"} settings, then
             reopen the app.
           </p>
+        ) : push.status === "unsupported" &&
+          !isNativeApp() &&
+          needsHomeScreen() ? (
+          <HomeScreenSteps />
         ) : push.status === "unsupported" ? (
           <p>
             {isNativeApp()
               ? "Notifications aren’t available in this version of the app yet."
-              : "This browser doesn’t support push notifications. On iPhone or iPad, open Tattoi from your Home Screen to check availability."}
+              : "This browser can’t show notifications. Try updating it. On an iPhone or iPad, that means iOS 16.4 or later."}
           </p>
         ) : !active ? (
           <Action
             disabled={push.isSubscribing || push.status === "loading"}
             onClick={() => push.subscribe()}
           >
-            {push.isSubscribing ? "Enabling…" : "Enable notifications"}
+            {push.isSubscribing ? "Turning on…" : "Turn on notifications"}
           </Action>
         ) : (
-          <Action
-            tone="secondary"
-            disabled={push.isTesting}
-            onClick={() => push.sendTestPush()}
-          >
-            {push.isTesting ? "Sending…" : "Send a test to me"}
-          </Action>
+          <>
+            <Action
+              tone="secondary"
+              disabled={push.isTesting || push.isTurningOff}
+              onClick={() => push.sendTestPush()}
+            >
+              {push.isTesting ? "Sending…" : "Send a test to me"}
+            </Action>
+            <Action
+              tone="quiet"
+              disabled={push.isTurningOff}
+              onClick={() => push.turnOff()}
+            >
+              {push.isTurningOff ? "Turning off…" : "Turn off on this device"}
+            </Action>
+          </>
         )}
       </Panel>
     </Section>
   );
 }
-const SAMPLES = [
-  [MessageCircle, "Mia Chen", "Could we add a few more leaves around the elbow?"],
-  [CalendarCheck, "New request", "Elena asked about a half sleeve"],
-  [CreditCard, "Deposit paid", "Maya paid her deposit for 3 Nov"],
-] as const;
+/** An iPhone or iPad only lets a website send notifications once it is on the Home Screen. */
+function HomeScreenSteps() {
+  return (
+    <>
+      <p>
+        On an iPhone or iPad, notifications work once Tattoi is on your Home
+        Screen:
+      </p>
+      <ol>
+        <li>Tap Share in your browser.</li>
+        <li>Choose Add to Home Screen.</li>
+        <li>Open Tattoi from its new icon and sign in.</li>
+        <li>Come back to this page and turn on notifications.</li>
+      </ol>
+      <p>This needs iOS 16.4 or later.</p>
+    </>
+  );
+}
+const SAMPLES = {
+  artist: [
+    [MessageCircle, "Mia Chen", "Could we add a few more leaves around the elbow?"],
+    [CalendarCheck, "New request", "Elena asked about a half sleeve"],
+    [CreditCard, "Deposit paid", "Maya paid her deposit for 3 Nov"],
+  ],
+  client: [
+    [MessageCircle, "Rory Vale", "Your design is ready to look at"],
+    [CalendarCheck, "Quote ready", "Pick a time for your half sleeve"],
+    [CreditCard, "Payment requested", "The balance for your sitting on 3 Nov"],
+  ],
+  supplier: [
+    [Package, "New order", "2 items to pack"],
+    [Tag, "Running low", "Black ink 30 ml: 3 left"],
+    [MessageCircle, "Rory Vale", "Do you have this in a larger size?"],
+  ],
+} as const;
 /** Your lock screen as it will look: alerts arrive when push is on, and nothing does when it's off. */
-function LockPreview({ on }: { on: boolean }) {
+function LockPreview({ on, kind }: { on: boolean; kind: Kind }) {
   const now = new Date();
   return (
     <LiveStage
@@ -117,7 +186,7 @@ function LockPreview({ on }: { on: boolean }) {
       </span>
       <span className="iosm-lp-stack">
         {on ? (
-          SAMPLES.map(([Icon, title, body], i) => (
+          SAMPLES[kind].map(([Icon, title, body], i) => (
             <span className="iosm-lp-note" key={title} style={{ ["--i" as string]: i }}>
               <i>
                 <Icon />
@@ -136,7 +205,9 @@ function LockPreview({ on }: { on: boolean }) {
             </i>
             <span>
               <b>Nothing will come through</b>
-              Turn on notifications to see bookings and messages here
+              {kind === "supplier"
+                ? "Turn on notifications to see orders and messages here"
+                : "Turn on notifications to see bookings and messages here"}
             </span>
           </span>
         )}

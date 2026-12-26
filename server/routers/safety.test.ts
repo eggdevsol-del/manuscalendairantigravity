@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({
   addBlock: vi.fn(),
   removeBlock: vi.fn(),
   listBlocks: vi.fn(),
-  sendEmail: vi.fn(),
+  emailReport: vi.fn(),
   createMessage: vi.fn(),
   queue: vi.fn(),
   /** What the user_reports table holds for myReports, and the query it was asked. */
@@ -51,7 +51,9 @@ vi.mock("../db", () => ({
   getDb: async () => ({ insert: () => ({ values: m.queue }) }),
   getConsultationsForUser: async () => [],
 }));
-vi.mock("../services/email", () => ({ sendEmail: m.sendEmail }));
+vi.mock("../services/clientEmails", () => ({
+  emailSafetyReport: m.emailReport,
+}));
 vi.mock("../services/safety", () => ({
   userExists: async () => m.exists,
   reportsInLastDay: async () => m.recent,
@@ -66,7 +68,7 @@ import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { MY_REPORTS_LIMIT, safetyRouter } from "./safety";
 import { messagesRouter } from "./messages";
 import * as schema from "../../drizzle/schema";
-import { REPORTS_PER_DAY, SAFETY_CONTACT } from "../../shared/safety";
+import { REPORTS_PER_DAY } from "../../shared/safety";
 
 const as = (id: string | null, role = "client") =>
   safetyRouter.createCaller({
@@ -85,7 +87,7 @@ beforeEach(() => {
   m.blocked = false;
   m.blockedByMe = false;
   m.createReport.mockResolvedValue(71);
-  m.sendEmail.mockResolvedValue(undefined);
+  m.emailReport.mockResolvedValue("queued");
   m.listBlocks.mockResolvedValue([]);
   m.reports = [];
   m.asked = null;
@@ -103,7 +105,6 @@ describe("report", () => {
   });
 
   it("stores a conversation report against the other participant and alerts support", async () => {
-    vi.stubEnv("SUPPORT_EMAIL", "support@example.test");
     const result = await as("client").report({
       conversationId: 9,
       // A caller cannot point a conversation report at someone else.
@@ -121,17 +122,8 @@ describe("report", () => {
       reason: "harassment",
       details: "Keeps sending abuse.",
     });
-    const [email, key] = m.sendEmail.mock.calls[0];
-    expect(email.to).toBe("support@example.test");
-    expect(email.subject).toContain("#71");
-    expect(email.body).toContain("Conversation: 9");
-    expect(key).toBe("user-report-71");
-  });
-
-  it("falls back to the published contact address when SUPPORT_EMAIL is not set", async () => {
-    vi.stubEnv("SUPPORT_EMAIL", "");
-    await as("client").report({ reportedUserId: "artist", reason: "scam" });
-    expect(m.sendEmail.mock.calls[0][0].to).toBe(SAFETY_CONTACT);
+    // queued, so an outage does not lose it; the words are in clientEmails.test.ts
+    expect(m.emailReport.mock.calls[0][1]).toBe(71);
   });
 
   it("takes the conversation from a reported message", async () => {
@@ -148,7 +140,7 @@ describe("report", () => {
       as("stranger").report({ conversationId: 9, reason: "hate" })
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(m.createReport).not.toHaveBeenCalled();
-    expect(m.sendEmail).not.toHaveBeenCalled();
+    expect(m.emailReport).not.toHaveBeenCalled();
   });
 
   it("refuses a message from a conversation the reporter is not part of", async () => {
@@ -216,15 +208,13 @@ describe("report", () => {
     expect(m.createReport).toHaveBeenCalledOnce();
   });
 
-  it("still succeeds when the alert email fails or cannot be sent", async () => {
+  it("still succeeds when the alert email cannot be queued or email is off, and logs it", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    m.sendEmail.mockRejectedValueOnce(new Error("resend down"));
+    m.emailReport.mockRejectedValueOnce(new Error("database down"));
     await expect(
       as("client").report({ reportedUserId: "artist", reason: "scam" })
     ).resolves.toEqual({ received: true });
-    m.sendEmail.mockImplementationOnce(() => {
-      throw new Error("Email delivery is unavailable.");
-    });
+    m.emailReport.mockResolvedValueOnce("off");
     await expect(
       as("client").report({ reportedUserId: "artist", reason: "scam" })
     ).resolves.toEqual({ received: true });
@@ -393,7 +383,7 @@ describe("block and unblock", () => {
       as("client").report({ reportedUserId: "ghost", reason: "scam" })
     ).resolves.toEqual({ received: true });
     expect(m.createReport).not.toHaveBeenCalled();
-    expect(m.sendEmail).not.toHaveBeenCalled();
+    expect(m.emailReport).not.toHaveBeenCalled();
   });
   it("unblocks only the caller's own block", async () => {
     await as("client").unblock({ userId: "artist" });

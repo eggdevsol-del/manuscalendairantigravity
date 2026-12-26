@@ -77,13 +77,23 @@ describe("the Sent screen for a signed-out request", () => {
   it("says a link was emailed, no password needed, and never offers to make a password", () => {
     view(signedOut);
     expect(
-      screen.getByText(/We’ve emailed you a link, no password needed/)
+      screen.getByText(/We’re emailing a link to/)
     ).toBeTruthy();
     expect(screen.getByText("sam@example.com")).toBeTruthy();
     expect(screen.getByText(/We’ll email you again when/)).toBeTruthy();
     expect(screen.queryByText(/create (a )?password/i)).toBeNull();
     expect(screen.queryByText(/make an account/i)).toBeNull();
     expect(screen.queryByLabelText(/password/i)).toBeNull();
+  });
+
+  it("never says a link was emailed when the server cannot send email", () => {
+    const { container } = view({ ...signedOut, emailOff: true });
+    expect(container.textContent).toContain("We can’t email you a link right now");
+    expect(container.textContent).not.toMatch(/We’re emailing|We’ll email you/);
+    expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "I already have an account" })
+    ).toBeTruthy();
   });
 
   it("reads the same whatever an older caller says about an existing account", () => {
@@ -149,7 +159,7 @@ describe("the Sent screen for a signed-in request", () => {
         .getByRole("link", { name: "Open your messages" })
         .getAttribute("href")
     ).toBe("/chat/101");
-    expect(screen.queryByText(/emailed you a link/)).toBeNull();
+    expect(screen.queryByText(/emailing a link/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
   });
 });

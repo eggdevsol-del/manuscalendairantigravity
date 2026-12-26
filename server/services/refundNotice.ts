@@ -1,11 +1,12 @@
 /**
  * What a client is told when their artist refunds a payment without cancelling: a line in the
- * conversation and one alert, with the amount going back to their card and the sittings still booked.
+ * conversation, one alert and one email, with the amount going back to their card and the sittings still booked.
  * (A refund sent with a cancel is told in the cancel's own message: sittingCancellation.ts.)
  */
 import { and, eq, inArray, like } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
+import { emailRefunded } from "./clientEmails";
 import { formatWhen, postSystemMessage, queuePush, toInstant } from "./notify";
 import { audText } from "./paymentAlerts";
 
@@ -113,5 +114,12 @@ export async function tellRefundSent(
     url: conversationId ? `/chat/${conversationId}` : "/bookings",
     data,
   });
-  return !!conversationId || alerted;
+  const emailed = await emailRefunded(db, {
+    refundId: refund.refundId,
+    artistId: refund.artistId,
+    clientId,
+    amountCents: refund.amountCents,
+    appointmentIds: ids,
+  });
+  return !!conversationId || alerted || emailed === "queued";
 }

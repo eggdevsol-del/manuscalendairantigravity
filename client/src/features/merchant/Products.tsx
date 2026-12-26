@@ -198,7 +198,7 @@ export function MerchantProducts() {
                 })),
               };
               if (draft.id) update.mutate({ ...data, id: draft.id });
-              else create.mutate(data);
+              else create.mutate({ ...data, variants: undefined });
             }}
           >
             {(

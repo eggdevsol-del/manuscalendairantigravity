@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import * as schema from "../../drizzle/schema";
 import {
@@ -197,6 +197,18 @@ function fakeDb(recent: number) {
 }
 
 describe("issueClaimLink", () => {
+  beforeEach(() => {
+    vi.stubEnv("RESEND_API_KEY", "test");
+    vi.stubEnv("EMAIL_FROM", "Tattoi <hi@x.test>");
+  });
+  it("writes nothing while email is off", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    const { db, record } = fakeDb(0);
+    expect(await issueClaimLink(db, { leadId: 7, email: "a@b.co", now })).toBe(
+      null
+    );
+    expect(record.inserts).toEqual([]);
+  });
   it("writes the row and an outbox job naming only its id, for the address in lower case", async () => {
     const { db, record } = fakeDb(CLAIM_LINKS_PER_DAY - 1);
     const id = await issueClaimLink(db, {
@@ -245,7 +257,22 @@ describe("answering a request nobody has claimed", () => {
       "Jo Bcc: x sent you a quote"
     );
   });
+  it("writes no link and says so while the server cannot send email", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    const { db, record } = fakeDb(0);
+    expect(
+      await emailAnswer(db, {
+        leadId: 7,
+        email: "a@b.co",
+        now,
+        reason: "reply",
+      })
+    ).toBe("off");
+    expect(record.inserts).toEqual([]);
+  });
   it("names the reason in the outbox, and never a usable link", async () => {
+    vi.stubEnv("RESEND_API_KEY", "test");
+    vi.stubEnv("EMAIL_FROM", "Tattoi <hi@x.test>");
     const { db, record } = fakeDb(0);
     await emailAnswer(db, {
       leadId: 7,

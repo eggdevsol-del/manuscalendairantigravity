@@ -1,5 +1,7 @@
 # Supplier purchasing and import testing
 
+> Updated 26 December 2026: the Shopify sign-in simulation described below has been removed. Suppliers now add products at `/merchant/import`, and `ENABLE_SHOPIFY_IMPORT_SIMULATOR` does nothing. See `docs/release/BEFORE_RELEASE.md`.
+
 ## Changes
 - Product sheets expose a quantity selector before adding to cart. Existing cart controls remain; quantities are bounded by available stock.
 - Today and Supplies share backend reorder recommendations. At least two paid purchase dates from a supplier are required. The median interval between up to seven recent purchase dates determines the suggested reorder date; the latest paid basket supplies the proposed quantities. Current catalogue prices and stock are checked when reviewing the order. Nothing is purchased automatically.

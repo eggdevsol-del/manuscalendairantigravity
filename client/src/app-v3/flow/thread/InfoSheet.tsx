@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MESSAGING_BLOCKED } from "@shared/safety";
+import { MESSAGING_BLOCKED, REPORT_WAITING } from "@shared/safety";
 import { trpc } from "@/lib/trpc";
 import { useArtistWallpaper } from "../../design/wallpaper";
 import { Button, Card, Row, StatusDot } from "../controls";
@@ -92,9 +92,9 @@ export function InfoSheet(props: InfoSheetProps) {
   const reports = useMyReports(conversationId, open);
   const whole = reports.find(r => r.messageId == null) || null;
   const reportedNote = whole
-    ? `You reported this conversation earlier. ${whole.reviewed ? "We have reviewed your report." : "We review reports within 24 hours."}`
+    ? `You reported this conversation earlier. ${whole.reviewed ? "We have reviewed your report." : REPORT_WAITING}`
     : reports.length
-      ? `You reported a message in this conversation earlier. ${reports[0].reviewed ? "We have reviewed your report." : "We review reports within 24 hours."}`
+      ? `You reported a message in this conversation earlier. ${reports[0].reviewed ? "We have reviewed your report." : REPORT_WAITING}`
       : null;
   // the artist's own hold setting decides what a quote does to its dates
   const settings = trpc.artistSettings.get.useQuery(undefined, {

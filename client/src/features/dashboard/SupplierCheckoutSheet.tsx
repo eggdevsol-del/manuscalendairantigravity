@@ -602,7 +602,7 @@ export function SupplierCheckoutSheet({
                       gap: 4,
                     }}
                   >
-                    <Shield size={12} /> d.o.t.s service fee
+                    <Shield size={12} /> Booking fee
                   </span>
                   <span
                     style={{
@@ -736,7 +736,7 @@ export function SupplierCheckoutSheet({
                     }}
                   >
                     <span style={{ fontSize: 13, color: DT.textSecondary }}>
-                      d.o.t.s fee
+                      Booking fee
                     </span>
                     <span
                       style={{

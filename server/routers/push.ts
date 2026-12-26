@@ -1,19 +1,15 @@
 import { TRPCError } from "@trpc/server";
-import webpush from "web-push";
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as pushService from "../services/pushService";
+import {
+  isPushEndpoint,
+  webPushPublicKey,
+  webPushReady,
+} from "../services/webPushSetup";
 
-// Initialize VAPID
-const publicVapidKey = process.env.VAPID_PUBLIC_KEY;
-const privateVapidKey = process.env.VAPID_PRIVATE_KEY;
-const vapidSubject = process.env.VAPID_SUBJECT || "mailto:admin@toi.app";
-
-if (publicVapidKey && privateVapidKey) {
-  webpush.setVapidDetails(vapidSubject, publicVapidKey, privateVapidKey);
-} else {
-  console.warn("VAPID keys not found. Push notifications will fail.");
-}
+// Read at start-up, so a missing or mistyped key is in the log straight away. It never stops the server.
+webPushReady();
 
 /**
  * Push Router - Translation layer between TRPC and Push Service
@@ -27,23 +23,29 @@ export const pushRouter = router({
       z.object({
         endpoint: z.string(),
         keys: z.object({
-          p256dh: z.string(),
-          auth: z.string(),
+          p256dh: z.string().max(200),
+          auth: z.string().max(100),
         }),
         userAgent: z.string().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
+      if (!isPushEndpoint(input.endpoint))
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This browser's notifications are not supported.",
+        });
       try {
         return await pushService.subscribeToPush(ctx.user.id, {
           endpoint: input.endpoint,
           keys: input.keys,
           userAgent: input.userAgent,
         });
-      } catch (error: any) {
+      } catch {
+        // never the reason: it can hold the browser's private push address
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
-          message: error.message || "Failed to subscribe to push notifications",
+          message: "Notifications could not be turned on. Try again.",
         });
       }
     }),
@@ -60,11 +62,10 @@ export const pushRouter = router({
           ctx.user.id,
           input.endpoint
         );
-      } catch (error: any) {
+      } catch {
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
-          message:
-            error.message || "Failed to unsubscribe from push notifications",
+          message: "Notifications could not be turned off. Try again.",
         });
       }
     }),
@@ -95,7 +96,9 @@ export const pushRouter = router({
         if (!result.success)
           return {
             success: false,
-            message: result.results.some(r => r.status === "failed")
+            message: result.results.some(r =>
+              ["failed", "refused"].includes(r.status)
+            )
               ? "The test could not be delivered. Try again in a few minutes."
               : "No device on this account has notifications turned on. Turn them on here, then try again.",
           };
@@ -111,6 +114,6 @@ export const pushRouter = router({
 
   // Public key exposure for client
   getPublicKey: protectedProcedure.query(() => {
-    return { publicKey: process.env.VAPID_PUBLIC_KEY || "" };
+    return { publicKey: webPushPublicKey() };
   }),
 });

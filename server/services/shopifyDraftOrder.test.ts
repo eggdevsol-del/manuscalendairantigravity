@@ -77,3 +77,9 @@ describe("Shopify draft retries", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+it("does not follow a redirect with the token", async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: false, status: 503 });
+  vi.stubGlobal("fetch", fetch);
+  await createShopifyDraftOrder("store", "test-token", order).catch(() => {});
+  expect(fetch.mock.calls[0][1].redirect).toBe("error");
+});

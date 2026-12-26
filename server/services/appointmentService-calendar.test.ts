@@ -85,6 +85,9 @@ const routerDb = async () => {
 };
 vi.mock("../db", async () => ({
   ...(await vi.importActual<typeof import("../db")>("../db")),
+  // db re-exports this module, which may still be loading when the line above copies it
+  getStudioCalendar: async (...args: Parameters<typeof getStudioCalendar>) =>
+    (await import("./appointmentService")).getStudioCalendar(...args),
   getDb: () => routerDb(),
 }));
 vi.mock("./icalParser", () => ({

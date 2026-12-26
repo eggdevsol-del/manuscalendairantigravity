@@ -130,6 +130,6 @@ export const cases=[
  {name:'project-files',path:'/projects/12',open:[async page=>page.getByRole('button',{name:'Design & references',exact:true}).first().click()]},
  {name:'project-payments',path:'/projects/12',open:[async page=>page.getByRole('button',{name:'Payments',exact:true}).first().click()]},
  {name:'client-project',role:'client',path:'/projects/12',open:[]},
- {name:'supplier-product-create',role:'merchant',path:'/merchant/products',open:[button('Add product')]},
+ {name:'supplier-product-create',role:'merchant',path:'/merchant/import',open:[tab('Type it in')]},
  {name:'supplier-product-edit',role:'merchant',path:'/merchant/products',open:[button(/^Edit /)]},
 ];

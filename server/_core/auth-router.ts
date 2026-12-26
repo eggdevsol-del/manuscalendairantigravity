@@ -5,7 +5,11 @@ import {
   readPasswordRecoveryToken,
   recoveryMatchesUser,
 } from "../services/passwordRecovery";
-import { sendEmail, requireEmailDelivery } from "../services/email";
+import {
+  emailAvailable,
+  requireEmailDelivery,
+  sendEmail,
+} from "../services/email";
 import { isNull } from "drizzle-orm";
 import { users } from "../../drizzle/schema";
 import { router, publicProcedure, protectedProcedure } from "./trpc";
@@ -45,6 +49,9 @@ import { randomBytes } from "crypto";
 /** claimLead's one answer whenever the request cannot be linked from what was typed. */
 export const CLAIM_LEAD_REFUSED =
   "Your request is saved. Open the link we emailed you, or sign in with your password.";
+/** The same answer while email is off, when no link was sent. */
+export const CLAIM_LEAD_REFUSED_NO_EMAIL =
+  "Your request is saved. If you have a Tattoi account, sign in with its password.";
 /** The request is already followed from a different account. */
 export const CLAIM_LEAD_TAKEN =
   "This request is already linked to another account. Sign in to that account to follow it.";
@@ -860,7 +867,12 @@ export const authRouter = router({
         throw new TRPCError({ code: "UNAUTHORIZED", message: "Booking token does not match this request" });
       }
       const claimRefused = () =>
-        new TRPCError({ code: "UNAUTHORIZED", message: CLAIM_LEAD_REFUSED });
+        new TRPCError({
+          code: "UNAUTHORIZED",
+          message: emailAvailable()
+            ? CLAIM_LEAD_REFUSED
+            : CLAIM_LEAD_REFUSED_NO_EMAIL,
+        });
       // 3. Google, when that is the way chosen, is checked before anything about accounts is read,
       // so a failed exchange answers the same whether or not the address has an account.
       let googleProfile: { name?: string; picture?: string } | null = null;
@@ -1127,6 +1139,12 @@ export const authRouter = router({
   resendClaimLink: publicProcedure
     .input(z.object({ leadToken: z.string().max(2000) }))
     .mutation(async ({ input }) => {
+      // the same for everyone, so it still says nothing about the address
+      if (!emailAvailable())
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "We can't send emails right now. Your request is saved.",
+        });
       const jwt = (await import("jsonwebtoken")).default;
       let payload: { leadId: number; email: string; conversationId: number };
       try {

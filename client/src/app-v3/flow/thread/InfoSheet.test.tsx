@@ -335,7 +335,7 @@ describe("the info sheet", () => {
     sheet();
     expect(m.asked[0]).toEqual({ conversationId: 102 });
     expect(screen.getByRole("note")).toHaveTextContent(
-      "You reported this conversation earlier. We review reports within 24 hours."
+      "You reported this conversation earlier. We will review your report."
     );
     // a new report is still possible, and the form says the same
     fireEvent.click(screen.getByRole("button", { name: "Report" }));

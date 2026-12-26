@@ -15,6 +15,22 @@ type Step = "personal" | "address" | "bank" | "id" | "review";
 const STEPS: Step[] = ["personal", "address", "bank", "id", "review"];
 const STEP_LABELS = ["Personal", "Address", "Bank", "ID", "Review"];
 
+const STRIPE_LINK = { target: "_blank", rel: "noreferrer", className: "text-primary underline" };
+
+/** What someone agrees to by sending their payout details. Stripe asks for these three links. */
+export function StripeAgreement() {
+  return (
+    <p className="text-[11px] text-muted-foreground">
+      By submitting, you agree to the{" "}
+      <a href="https://stripe.com/connect-account/legal/full" {...STRIPE_LINK}>Stripe Connected Account Agreement</a>{" "}
+      and allow Tattoi to share your details with Stripe to process payments. Read Stripe’s{" "}
+      <a href="https://stripe.com/privacy" {...STRIPE_LINK}>Privacy Policy</a>{" "}
+      and{" "}
+      <a href="https://stripe.com/legal/acquirer-disclosure" {...STRIPE_LINK}>acquirer disclosure</a>.
+    </p>
+  );
+}
+
 export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -230,11 +246,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
               ))}
             </div>
             <div className="bg-secondary/50 rounded-xl p-3 mt-4">
-              <p className="text-[11px] text-muted-foreground">
-                By submitting, you agree to Stripe's{" "}
-                <a href="https://stripe.com/connect-account/legal" target="_blank" rel="noreferrer" className="text-primary underline">Connected Account Agreement</a>{" "}
-                and authorize d.o.t.s to process payments on your behalf.
-              </p>
+              <StripeAgreement />
             </div>
           </div>
         )}

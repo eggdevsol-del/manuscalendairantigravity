@@ -20,10 +20,28 @@ import {
   users,
 } from "../../drizzle/schema";
 import { createShopifyDraftOrder } from "./shopifyDraftOrder";
-import { sendEmail } from "./email";
+import { emailAvailable, sendEmail } from "./email";
 import { getDb, withDatabaseTransaction } from "./core";
+import { queuePush } from "./notify";
+import { alertSafely } from "./paymentAlerts";
 import type { DraftOrderFulfilment } from "./shopifyAdminApi";
 import { withinSupplierEmailWindow } from "../../shared/supplierOrderSend";
+import { deliveryLines } from "../../shared/deliveryAddress";
+import { SUPPORT_EMAIL } from "../../shared/support";
+import {
+  OUTBOX_MAX_ATTEMPTS,
+  OutboxNotSent,
+  usableAddress,
+} from "./outboxHandlers";
+import {
+  getShopifyAccess,
+  hasShopifyConnection,
+  ShopifyConnectionError,
+  shopifyOrderHandoffEnabled,
+  type ShopifyMerchant,
+} from "./shopifyAccess";
+
+export { deliveryLines };
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -49,13 +67,47 @@ export const SHOPIFY_SUPPLIER_ORDER = "shopify_supplier_order";
 /* ---------------------------------------------------------------- the hand-off */
 
 /**
+ * The supplier's own Tattoi account when they have one, and the address their orders are emailed to: the
+ * account's, else the contact address on the listing.
+ */
+async function supplierContact(
+  db: any,
+  supplier?: {
+    merchantId?: number | null;
+    contactEmail?: string | null;
+  } | null
+) {
+  const merchant: typeof merchants.$inferSelect | undefined =
+    supplier?.merchantId
+      ? await db.query.merchants.findFirst({
+          where: eq(merchants.id, supplier.merchantId),
+        })
+      : undefined;
+  const account = merchant
+    ? await db.query.users.findFirst({ where: eq(users.id, merchant.userId) })
+    : undefined;
+  return {
+    merchant,
+    email:
+      usableAddress(account?.email) ?? usableAddress(supplier?.contactEmail),
+  };
+}
+
+/** A draft order is made in a supplier's Shopify store only when that is switched on and connected. */
+const handsOffToShopify = (
+  merchant?: Parameters<typeof hasShopifyConnection>[0]
+) => shopifyOrderHandoffEnabled() && hasShopifyConnection(merchant);
+
+/**
  * Queues the hand-off for an order the webhook has just recorded as paid, inside the webhook's
  * transaction:
- * - a supplier with a connected store gets a draft order there (as before);
+ * - a supplier with a Tattoi account is emailed the order. With SHOPIFY_ORDER_HANDOFF on, one with a
+ *   connected Shopify store gets a draft order there instead;
  * - otherwise, a supplier with a contact email is emailed the order, only when the artist has turned
  *   on artistSettings.emailSupplierOrders (off by default, so nothing leaves Tattoi until they do);
- * - otherwise nothing is queued, and the artist tells the supplier themselves.
- * Returns what was queued.
+ * - otherwise, or while email is off, nothing is queued, and the artist tells the supplier themselves.
+ * A supplier with a Tattoi account is also alerted in the app, unless its store gets the draft order.
+ * Returns the hand-off that was queued, if any.
  */
 export async function queueSupplierHandOff(
   db: any,
@@ -66,16 +118,30 @@ export async function queueSupplierHandOff(
       merchantId?: number | null;
       contactEmail?: string | null;
     } | null;
+    items?: { quantity: number }[];
   }
 ): Promise<"shopify" | "email" | null> {
   const payloadJson = JSON.stringify({ orderId: order.id });
   if (order.supplier?.merchantId) {
-    await db
-      .insert(notificationOutbox)
-      .values({ eventType: SHOPIFY_SUPPLIER_ORDER, payloadJson });
-    return "shopify";
+    const { merchant, email } = await supplierContact(db, order.supplier);
+    if (handsOffToShopify(merchant)) {
+      await db
+        .insert(notificationOutbox)
+        .values({ eventType: SHOPIFY_SUPPLIER_ORDER, payloadJson });
+      return "shopify";
+    }
+    const emailing = !!email && emailAvailable();
+    if (emailing)
+      await db
+        .insert(notificationOutbox)
+        .values({ eventType: SUPPLIER_ORDER_EMAIL, payloadJson });
+    if (merchant)
+      await alertSafely("supply order: supplier alert", () =>
+        alertSupplier(db, order, merchant.userId, emailing)
+      );
+    return emailing ? "email" : null;
   }
-  if (!order.supplier?.contactEmail?.trim()) return null;
+  if (!order.supplier?.contactEmail?.trim() || !emailAvailable()) return null;
   const settings = await db.query.artistSettings.findFirst({
     where: eq(artistSettings.userId, order.artistId),
   });
@@ -84,6 +150,39 @@ export async function queueSupplierHandOff(
     .insert(notificationOutbox)
     .values({ eventType: SUPPLIER_ORDER_EMAIL, payloadJson });
   return "email";
+}
+
+/** Supply orders have no page in the supplier's app, so the alert says where the details come from. */
+async function alertSupplier(
+  db: any,
+  order: { id: number; artistId: string; items?: { quantity: number }[] },
+  supplierUserId: string,
+  emailing: boolean
+) {
+  const [artist, settings] = await Promise.all([
+    db.query.users.findFirst({ where: eq(users.id, order.artistId) }),
+    db.query.artistSettings.findFirst({
+      where: eq(artistSettings.userId, order.artistId),
+    }),
+  ]);
+  const name =
+    settings?.businessName?.trim() || artist?.name?.trim() || "An artist";
+  const count = (order.items ?? []).reduce((sum, i) => sum + i.quantity, 0);
+  const what = count
+    ? `${count} ${count === 1 ? "item" : "items"}`
+    : "supplies";
+  await queuePush(db, {
+    toUserId: supplierUserId,
+    fromUserId: supplierUserId,
+    title: `New supply order #${order.id}`,
+    body: `${name} ordered ${what} from you. ${
+      emailing
+        ? "We are emailing you the details."
+        : "We can’t email you the details right now, so we asked them to contact you."
+    }`,
+    url: "/dashboard",
+    data: { type: "supply_order_paid", supplierOrderId: order.id },
+  });
 }
 
 export async function fulfilSupplierOrder(db: Db, orderId: number) {
@@ -103,11 +202,25 @@ export async function fulfilSupplierOrder(db: Db, orderId: number) {
   });
   if (!order?.supplier?.merchantId)
     throw new Error("Supplier merchant is unavailable.");
-  const merchant = await db.query.merchants.findFirst({
-    where: eq(merchants.id, order.supplier.merchantId),
+  const { merchant } = await supplierContact(db, order.supplier);
+  if (!merchant || !handsOffToShopify(merchant)) {
+    // Queued while draft orders were on, or before the store was disconnected: email it instead. An old
+    // one was arranged some other way by now, so the supplier must not get it as a second order.
+    if (!withinSupplierEmailWindow(locked.createdAt, Date.now()))
+      throw new OutboxNotSent("this order is too old to pass on");
+    if (!locked.supplierNotifiedAt) await queueSupplierEmailOnce(db, orderId);
+    return;
+  }
+  const access = await getShopifyAccess(merchant).catch(error => {
+    // our key cannot open what is saved, so no retry will help: email the order instead
+    if (error instanceof ShopifyConnectionError && error.problem === "locked")
+      return null;
+    throw error;
   });
-  if (!merchant?.shopifyDomain || !merchant.shopifyToken)
-    throw new Error("Supplier Shopify connection is incomplete.");
+  if (!access) {
+    if (!locked.supplierNotifiedAt) await queueSupplierEmailOnce(db, orderId);
+    return;
+  }
   const artist = await db.query.users.findFirst({
     where: eq(users.id, order.artistId),
   });
@@ -117,8 +230,8 @@ export async function fulfilSupplierOrder(db: Db, orderId: number) {
   const address = shipping?.address || shipping;
   const name = shipping?.name || order.shippingName || artist?.name || "";
   const draft = await createShopifyDraftOrder(
-    merchant.shopifyDomain,
-    merchant.shopifyToken,
+    access.domain,
+    access.token,
     {
       lineItems: order.items.map(item => ({
         shopifyVariantId: item.shopifyVariantId || "",
@@ -156,52 +269,10 @@ export async function fulfilSupplierOrder(db: Db, orderId: number) {
 
 /* ---------------------------------------------------------------- the supplier email */
 
-type StoredShipping = {
-  name?: string | null;
-  address?: {
-    line1?: string | null;
-    line2?: string | null;
-    city?: string | null;
-    state?: string | null;
-    postal_code?: string | null;
-    country?: string | null;
-  } | null;
-};
-
-/** The delivery name and address lines stored from the checkout session, or null when none was. */
-export function deliveryLines(
-  shippingAddress: string | null | undefined,
-  shippingName?: string | null
-): string[] | null {
-  if (!shippingAddress) return null;
-  let stored: StoredShipping & Record<string, any>;
-  try {
-    stored = JSON.parse(shippingAddress);
-  } catch {
-    return null;
-  }
-  const a = (stored?.address || stored) as Record<string, any>;
-  const clean = (v: unknown) =>
-    typeof v === "string" && v.trim() ? v.trim() : "";
-  const line1 = clean(a?.line1 || a?.address1);
-  if (!line1) return null;
-  const town = [
-    clean(a?.city),
-    clean(a?.state || a?.province),
-    clean(a?.postal_code || a?.zip),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return [
-    clean(stored?.name) || clean(shippingName),
-    line1,
-    clean(a?.line2 || a?.address2),
-    town,
-    clean(a?.country),
-  ].filter(Boolean);
-}
-
-/** The email a supplier receives for one paid order. Plain text; no prices, no card details. */
+/**
+ * The email a supplier receives for one paid order. Plain text; no prices, no card details. The artist
+ * paid Tattoi, not the supplier, and nothing here pays the supplier, so it says so.
+ */
 export function supplierOrderEmail(input: {
   orderId: number;
   supplierName: string;
@@ -230,7 +301,7 @@ export function supplierOrderEmail(input: {
     body: [
       `Hello ${input.supplierName},`,
       "",
-      `${input.artistName} has ordered and paid for the following through Tattoi.`,
+      `${input.artistName} has placed this order and paid Tattoi for it. Tattoi has not paid you for it. If you don’t know how you will be paid, email ${SUPPORT_EMAIL} before you send anything.`,
       "",
       `Tattoi order number: #${input.orderId}`,
       "",
@@ -250,7 +321,7 @@ export function supplierOrderEmail(input: {
 /**
  * Emails one paid order to its supplier (outbox event 'supplier_order_email'). Runs once per order:
  * the order row is locked, an order already emailed (supplierNotifiedAt), not paid, already marked
- * arrived by the artist, or handed off through the supplier's own store is left alone, and the
+ * arrived by the artist, or already a draft in the supplier's own store is left alone, and the
  * provider's idempotency key is the order's.
  * On success the order is marked with_supplier. A missing delivery address throws, so the outbox
  * retries once the checkout's address is recorded.
@@ -273,8 +344,8 @@ export async function notifySupplierByEmail(db: any, orderId: number) {
     where: eq(supplierOrders.id, orderId),
     with: { items: true, supplier: true },
   });
-  const to = order?.supplier?.contactEmail?.trim();
-  if (!order || !to || order.supplier?.merchantId) return "skipped" as const;
+  const { email: to } = await supplierContact(db, order?.supplier);
+  if (!order || !to) return "skipped" as const;
   const delivery = deliveryLines(locked.shippingAddress, locked.shippingName);
   if (!delivery)
     throw new Error("The delivery address for this order is not recorded yet.");
@@ -314,7 +385,11 @@ export async function notifySupplierByEmail(db: any, orderId: number) {
     })),
     delivery,
   });
-  await sendEmail({ to, ...email }, `supplier-order-${orderId}`);
+  // a reply goes to the artist, whose address the email already shows
+  const replyTo =
+    usableAddress(settings?.businessEmail) ?? usableAddress(artist?.email);
+  const message = { to, ...email, ...(replyTo ? { replyTo } : {}) };
+  await sendEmail(message, `supplier-order-${orderId}`);
   await db
     .update(supplierOrders)
     .set({
@@ -350,7 +425,7 @@ async function lockOwnOrder(tx: any, artistId: string, orderId: number) {
 
 /**
  * "Email this order to <supplier>": queues the same outbox event as the paid webhook, for the artist's
- * own paid order with a supplier that has a contact email and was not emailed yet. Under the order's
+ * own paid order with a supplier that has an email address and was not emailed yet. Under the order's
  * row lock; a second tap while one is queued queues nothing more. Refused for an order the artist
  * marked arrived, and for one older than SUPPLIER_EMAIL_WINDOW_DAYS (shared/supplierOrderSend.ts): those
  * were arranged some other way, and the supplier must never get them as a second order.
@@ -381,17 +456,23 @@ export async function sendOrderToSupplier(
     .from(suppliers)
     .where(eq(suppliers.id, order.supplierId));
   const name = supplier?.name || "This supplier";
-  if (supplier?.merchantId || order.shopifyDraftOrderId)
+  const { merchant, email } = await supplierContact(tx, supplier);
+  if (order.shopifyDraftOrderId || handsOffToShopify(merchant))
     throw new TRPCError({
       code: "CONFLICT",
       message: `${name} gets this order through their own store, so there is nothing to email.`,
     });
-  if (!supplier?.contactEmail?.trim())
+  if (!email)
     throw new TRPCError({
       code: "CONFLICT",
       message: `${name} has no email address in Tattoi. Contact them yourself.`,
     });
   if (order.supplierNotifiedAt) return { queued: false };
+  if (!emailAvailable())
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: `Tattoi cannot send email right now. Contact ${name} yourself.`,
+    });
   if (!withinSupplierEmailWindow(order.createdAt, +now))
     throw new TRPCError({
       code: "CONFLICT",
@@ -402,7 +483,83 @@ export async function sendOrderToSupplier(
       code: "CONFLICT",
       message: `The delivery address for this order is not recorded, so contact ${name} yourself.`,
     });
-  const payloadJson = JSON.stringify({ orderId: order.id });
+  return { queued: await queueSupplierEmailOnce(tx, order.id) };
+}
+
+/** A row the worker will still pick up. */
+const stillWaiting = or(
+  eq(notificationOutbox.status, "pending"),
+  and(
+    eq(notificationOutbox.status, "failed"),
+    lt(notificationOutbox.attemptCount, OUTBOX_MAX_ATTEMPTS)
+  )
+);
+
+/**
+ * What Tattoi is doing about telling the supplier of a paid order they have not been told about:
+ * waiting, the order is queued for them; off, Tattoi cannot send email now; null, nothing is on its way.
+ */
+export type SupplierEmailState = "waiting" | "off" | null;
+
+/** Adds supplierEmail to each of an artist's orders, so the page never promises an email that is not coming. */
+export async function withSupplierEmailState<
+  T extends {
+    id: number;
+    status: string | null;
+    createdAt: string | Date | null;
+    supplierNotifiedAt: string | Date | null;
+  },
+>(
+  db: Pick<Db, "select">,
+  orders: T[],
+  now: Date = new Date()
+): Promise<(T & { supplierEmail: SupplierEmailState })[]> {
+  const untold = orders.filter(o => o.status === "paid" && !o.supplierNotifiedAt);
+  const recent = untold.filter(o =>
+    withinSupplierEmailWindow(o.createdAt, +now)
+  );
+  const payloadOf = (id: number) => JSON.stringify({ orderId: id });
+  const off = !emailAvailable();
+  const rows =
+    off || !recent.length
+      ? []
+      : await db
+          .select({ payloadJson: notificationOutbox.payloadJson })
+          .from(notificationOutbox)
+          .where(
+            and(
+              inArray(notificationOutbox.eventType, [
+                SUPPLIER_ORDER_EMAIL,
+                SHOPIFY_SUPPLIER_ORDER,
+              ]),
+              inArray(
+                notificationOutbox.payloadJson,
+                recent.map(o => payloadOf(o.id))
+              ),
+              stillWaiting
+            )
+          );
+  const waiting = new Set(rows.map(r => r.payloadJson));
+  const untoldIds = new Set(untold.map(o => o.id));
+  return orders.map(o => ({
+    ...o,
+    supplierEmail: !untoldIds.has(o.id)
+      ? null
+      : off
+        ? "off"
+        : waiting.has(payloadOf(o.id))
+          ? "waiting"
+          : null,
+  }));
+}
+
+/** Queues the supplier's email unless one is still waiting. Call it under the order's row lock. */
+async function queueSupplierEmailOnce(
+  tx: any,
+  orderId: number
+): Promise<boolean> {
+  if (!emailAvailable()) throw new OutboxNotSent("email is off");
+  const payloadJson = JSON.stringify({ orderId });
   const [waiting] = await tx
     .select({ id: notificationOutbox.id })
     .from(notificationOutbox)
@@ -410,21 +567,15 @@ export async function sendOrderToSupplier(
       and(
         eq(notificationOutbox.eventType, SUPPLIER_ORDER_EMAIL),
         eq(notificationOutbox.payloadJson, payloadJson),
-        or(
-          eq(notificationOutbox.status, "pending"),
-          and(
-            eq(notificationOutbox.status, "failed"),
-            lt(notificationOutbox.attemptCount, 5)
-          )
-        )
+        stillWaiting
       )
     )
     .limit(1);
-  if (waiting) return { queued: false };
+  if (waiting) return false;
   await tx
     .insert(notificationOutbox)
     .values({ eventType: SUPPLIER_ORDER_EMAIL, payloadJson });
-  return { queued: true };
+  return true;
 }
 
 /**
@@ -596,11 +747,7 @@ export function resetTrackingLog() {
  */
 export const TRACK_BUDGET_MS = 60 * 1000;
 
-type Merchant = {
-  id: number;
-  shopifyDomain: string | null;
-  shopifyToken: string | null;
-};
+type Merchant = ShopifyMerchant;
 
 /**
  * The hourly tracking step. Picks up to 50 paid orders handed to a supplier's store in the last 45
@@ -685,8 +832,8 @@ export async function pollSupplierTracking(
         .where(and(eq(supplierOrders.id, row.id), stale))) as any;
       if (Number(claim?.affectedRows) !== 1) continue;
       if (
-        !merchant?.shopifyDomain ||
-        !merchant.shopifyToken ||
+        !merchant ||
+        !hasShopifyConnection(merchant) ||
         !row.shopifyDraftOrderId ||
         leftAlone.has(merchant.id)
       )
@@ -694,9 +841,10 @@ export async function pollSupplierTracking(
       checked++;
       let read;
       try {
+        const access = await getShopifyAccess(merchant);
         read = await readDraftOrderFulfilment(
-          merchant.shopifyDomain,
-          merchant.shopifyToken,
+          access.domain,
+          access.token,
           row.shopifyDraftOrderId,
           { timeoutMs: Math.max(1000, left()) }
         );
@@ -711,7 +859,10 @@ export async function pollSupplierTracking(
           }
           continue;
         }
-        if (error instanceof ShopifyUnavailableError) {
+        if (
+          error instanceof ShopifyUnavailableError ||
+          error instanceof ShopifyConnectionError
+        ) {
           leftAlone.add(merchant.id);
           console.error(
             `[SupplierTracking] Store for merchant ${merchant.id} is not answering; its orders are tried again next hour.`,

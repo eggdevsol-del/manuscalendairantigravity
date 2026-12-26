@@ -12,7 +12,8 @@ import * as schema from "../../drizzle/schema";
 import { generateRequiredForms } from "./appointmentService";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { BOOK_NOW_REFUNDED_TEXT } from "./bookNowHolds";
-import { tellDepositPaid } from "./paymentAlerts";
+import { emailUnbookedRefund } from "./clientEmails";
+import { alertSafely, tellClientBooked, tellDepositPaid } from "./paymentAlerts";
 import { planZone } from "./planZone";
 import { stripe } from "./stripe";
 import {
@@ -204,6 +205,14 @@ export async function refundUnfulfillablePlan(
     url,
     data: { type: "session_plan_refunded", sessionPlanId: plan.id },
   });
+  await alertSafely("deposit refund email", () =>
+    emailUnbookedRefund(tx, {
+      id: plan.id,
+      artistId: plan.artistId,
+      clientId: plan.clientId,
+      reason,
+    })
+  );
   await queuePush(tx, {
     toUserId: plan.artistId,
     fromUserId: plan.clientId,
@@ -675,6 +684,7 @@ export async function fulfillSessionPlan(
     if (!payment && !offerQuote)
       throw new Error("A zero-payment booking requires an authorised offer.");
     const now = mysqlDate(new Date());
+    const appointmentIds: number[] = [];
     for (const item of items) {
       const creditCents =
         offerQuote?.items.find(i => i.id === item.id)?.creditCents || 0;
@@ -712,6 +722,7 @@ export async function fulfillSessionPlan(
         createdAt: now,
         updatedAt: now,
       });
+      appointmentIds.push(Number(created.insertId));
       await tx
         .update(schema.sessionPlanItems)
         .set({ appointmentId: created.insertId })
@@ -759,6 +770,12 @@ export async function fulfillSessionPlan(
         url: "/calendar",
         data: { sessionPlanId: plan.id },
       });
+    await tellClientBooked(tx, {
+      artistId: plan.artistId,
+      clientId: plan.clientId,
+      appointmentIds,
+      depositCents: payment ? plan.depositTotalCents : 0,
+    });
     cancels = await closeLosers(tx, plan, ranges, offerGroupId);
     return { alreadyProcessed: false };
   });

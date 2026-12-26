@@ -20,6 +20,7 @@ import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import * as s from "../../drizzle/schema";
 import { confirmedOutside, requireHoursConfirmed } from "./businessHoursGuard";
 import { conflictMessage, firstBusyConflict, WRITER_KINDS } from "./busyTime";
+import { emailTimeOffered } from "./clientEmails";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 import { getBusinessTimezone } from "../../shared/utils/timezone";
 import { effectivePaymentTier } from "./paymentEntitlements";
@@ -279,6 +280,13 @@ export async function sendOffer(
       body: `Your artist has offered you ${when}. Review it before ${until}.`,
       url: "/waitlist",
       data: { type: "waitlist_offer", entryId: entry.id },
+    });
+    await emailTimeOffered(db, {
+      entryId: entry.id,
+      offerGroupId,
+      artistId,
+      clientId: entry.clientId,
+      expiresAt: expiry,
     });
   }
   return { offerGroupId, offered, skipped };

@@ -369,20 +369,9 @@ export function readPayments(
     .sort((a, b) => b.at - a.at);
 }
 
-/** The client's fee by name: a shop order carries the platform fee, a tattoo or voucher the booking fee.
-    A refund is named by the payment it returns, when that is loaded. */
-export const clientFeeName = (
-  p: PaymentView,
-  original?: PaymentView | null
-): string =>
-  (original ?? p).type === "store_order" ? "Platform fee" : "Booking fee";
-
 /** The client's fee line: the 3.4% rate, or the minimum when the minimum was charged. */
-export function bookingFeeWords(
-  p: PaymentView,
-  original?: PaymentView | null
-): string {
-  const fee = clientFeeName(p, original);
+export function bookingFeeWords(p: PaymentView): string {
+  const fee = "Booking fee";
   if (p.offPlatform) return `${fee}, none on cash`;
   if (p.isRefund) return `${fee}, handed back by Tattoi`;
   const rate = PAYMENT_TIERS.free.platformFeeRate;

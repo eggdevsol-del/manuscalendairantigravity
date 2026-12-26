@@ -475,7 +475,7 @@ export function MoneyScreen({ onBack }: MoneyScreenProps) {
               <>
                 <EarningsRow label="Clients paid you" value={formatCents(e.grossCents)} />
                 {e.artistFeeCents > 0 && (
-                  <EarningsRow label="Your platform fee (2%)" value={formatCents(e.artistFeeCents)} isNegative />
+                  <EarningsRow label="Artist fee (2%)" value={formatCents(e.artistFeeCents)} isNegative />
                 )}
                 {e.refundsCents > 0 && (
                   <EarningsRow label="Refunds" value={formatCents(e.refundsCents)} isNegative />

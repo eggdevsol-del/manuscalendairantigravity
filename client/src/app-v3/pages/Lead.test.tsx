@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   openQuote: vi.fn(),
   confirm: vi.fn(),
   notEmailed: false,
+  emailOff: false,
   quotes: undefined as unknown,
 }));
 vi.mock("@/lib/trpc", () => ({
@@ -46,7 +47,7 @@ vi.mock("@/lib/trpc", () => ({
       },
       clientNotEmailed: {
         useQuery: (_input: unknown, options: { enabled: boolean }) => ({
-          data: options.enabled ? { notEmailed: m.notEmailed } : undefined,
+          data: options.enabled ? { notEmailed: m.notEmailed, emailOff: m.emailOff } : undefined,
         }),
       },
     },
@@ -107,6 +108,7 @@ beforeEach(() => {
   m.openQuote.mockClear();
   m.confirm.mockClear();
   m.notEmailed = false;
+  m.emailOff = false;
   m.quotes = undefined;
 });
 
@@ -207,6 +209,15 @@ describe("a booking request", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "we could not email them about it"
     );
+  });
+
+  it("does not blame the client's address when Tattoi cannot send email", () => {
+    m.notEmailed = m.emailOff = true;
+    m.lead = lead({ clientId: null });
+    mount();
+    const words = screen.getByRole("status").textContent;
+    expect(words).toContain("Tattoi can’t send email right now.");
+    expect(words).not.toContain("in a day");
   });
 
   it("says nothing about email once the client has an account", () => {

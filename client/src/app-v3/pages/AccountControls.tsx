@@ -12,6 +12,14 @@ import {
   Screen,
   Status,
 } from "../design/primitives";
+import { SUPPORT_EMAIL } from "@shared/support";
+import {
+  DELETION_KEEPS,
+  DELETION_REMOVES,
+  DELETION_REMOVES_BY_ROLE,
+  DELETION_SETTLE_FIRST,
+  DELETION_WHY_KEPT,
+} from "./accountDeletionWords";
 
 export function AccountRemoval() {
   const practice = usePractice();
@@ -50,8 +58,10 @@ export function AccountRemoval() {
       <Panel>
         <h2>Download your data</h2>
         <p>
-          A file with your profile, business details, bookings, conversations
-          and messages. Passwords and bank details are never included.
+          A file with your profile, business details, bookings, conversations,
+          messages and aftercare check-ins. Your password and bank details are
+          left out. For forms, payments, requests, orders and anything else we
+          hold, email <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
         </p>
         <Action
           tone="secondary"
@@ -70,21 +80,35 @@ export function AccountRemoval() {
       <Panel>
         <h2>Delete your account</h2>
         <p>This cannot be undone.</p>
-        <p>
-          Deleting your account removes your profile, sign-in and personal
-          details, and you lose access to your bookings and conversations.
-          Export any records you need before continuing.
-        </p>
-        <p>
-          The people you booked with keep their copy of past bookings and
-          messages, shown as from a deleted user. Signed consent forms and
-          payment records are kept as health and tax law requires.
-        </p>
-        <p>
-          Finish or cancel upcoming sittings, outstanding payments, payouts,
-          orders and subscriptions first. We will tell you if anything is still
-          open. Account deletion does not issue a Stripe refund.
-        </p>
+        <div className="legal-copy">
+          <p>{DELETION_REMOVES}</p>
+          {user?.role === "artist" && <p>{DELETION_REMOVES_BY_ROLE[0]}</p>}
+          {user?.role === "merchant" && <p>{DELETION_REMOVES_BY_ROLE[1]}</p>}
+          <p>
+            You lose access to your bookings and conversations. The other person
+            keeps theirs, shown as from a deleted user.
+          </p>
+          <h3>What we keep</h3>
+          <ul>
+            {DELETION_KEEPS.map(item => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p>
+            {DELETION_WHY_KEPT}{" "}
+            <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+          </p>
+          <h3>Settle these first</h3>
+          <ul>
+            {DELETION_SETTLE_FIRST.map(item => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p>
+            We will tell you if anything is still open. Deleting your account
+            does not refund a payment.
+          </p>
+        </div>
       </Panel>
       <form
         className="v3-form"

@@ -84,7 +84,7 @@ export const TOUR_CATALOGUE: TourEntry[] = [
     "Store orders",
     "/store-orders",
     artists,
-    "Orders, delivery details, items, payment and fulfilment handoff."
+    "Orders, items, delivery details, tracking, marking as sent and refunds."
   ),
   entry(
     "Supplies and checkout",
@@ -216,19 +216,19 @@ export const TOUR_CATALOGUE: TourEntry[] = [
     "Supplier catalogue",
     "/merchant/products",
     ["merchant"],
-    "Imported products, search, availability and Shopify editing."
+    "Adding products, prices, delivery, stock and what is on sale."
   ),
   entry(
     "Supplier orders",
     "/merchant/orders",
     ["merchant"],
-    "Orders, customer delivery details and Shopify fulfilment."
+    "Orders, delivery details, tracking, marking as sent and refunds."
   ),
   entry(
     "Supplier settings",
     "/settings",
     ["merchant"],
-    "Business details, Stripe, Shopify connection and catalogue imports."
+    "Business details, Stripe, fees and the Shopify connection."
   ),
   entry(
     "Settings",

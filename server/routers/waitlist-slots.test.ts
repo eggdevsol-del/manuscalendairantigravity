@@ -96,6 +96,9 @@ const lines = () =>
 const pushes = () =>
   (h.m.tables.notification_outbox ?? []).map(r => JSON.parse(r.payloadJson));
 
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("../services/clientEmails", { spy: true });
+import { emailTimeOffered } from "../services/clientEmails";
 afterEach(() => vi.useRealTimers());
 
 describe("waitlist.offerSlot", () => {
@@ -142,6 +145,9 @@ describe("waitlist.offerSlot", () => {
     });
     expect(lines()[0].content).toContain("Thu 10 Sep, 10:00 am");
     expect(pushes().map(p => p.targetUserId)).toEqual(["ana", "ben"]);
+    expect(
+      vi.mocked(emailTimeOffered).mock.calls.map(c => c[1].clientId)
+    ).toEqual(["ana", "ben"]);
     // the artist row is locked before anything is read for the time
     expect(h.m.locks[0]).toBe("users:artist:update");
   });

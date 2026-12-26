@@ -176,6 +176,7 @@ The companion practice-action-inventory.json retains the full source baseline fo
 | auth | `me`, `logout`, `updateProfile`, `setRole`, `completeOnboarding`, `linkInstagram`, `getInstagramAuthUrl`, `listArtists`, `deleteAccount` |
 | billing | `artistOffer`, `studioOffer`, `subscriptionStatus`, `createCheckoutSession`, `createPortalSession`, `createArtistCheckoutSession`, `createArtistPortalSession` |
 | booking | `checkAvailability`, `getCalendarIndicators`, `bookProject` |
+| catalogue | `storeProofSteps`, `importStore`, `importFile`, `updateProducts`, `needsCount` (suppliers only) |
 | clientProfile | `getProfile`, `updateBio`, `updateAvatar`, `getSpendSummary`, `getHistory`, `getUpcoming`, `getConsentForms`, `getBoards`, `createMoodboard`, `deleteMoodboard`, `addMoodboardImage`, `getPhotos`, `updateClientProfile`, `getClientNotes`, `addClientNote`, `deleteClientNote`, `getMyPaymentRequests` |
 | consultations | `list`, `create`, `update` |
 | conversations | `list`, `getOrCreate`, `getById`, `markAsRead`, `pinConsultation`, `getClientMedia`, `getClients`, `bulkMessageClients`, `createClient`, `deleteAllClientsForArtist` |
@@ -190,7 +191,7 @@ The companion practice-action-inventory.json retains the full source baseline fo
 | funnel | `checkSlugAvailability`, `getDepositInfo`, `createDepositCheckout`, `getBalanceInfo`, `createBalanceCheckout`, `confirmBalance`, `confirmDeposit`, `generateDepositLink`, `getClientDepositLink`, `getArtistBySlug`, `submitFunnel`, `getLead`, `getLeads`, `updateLeadStatus`, `updateFunnelSettings`, `getFunnelSettings`, `uploadPublicImage`, `submitPublicBooking`, `getPaymentRequestInfo`, `createPaymentRequestCheckout` |
 | instagram | `verifyUsername`, `startImport`, `getImportStatus`, `getLatestImport`, `getVideoUrl`, `stopImport` |
 | masterDev | `login`, `overview`, `people`, `person`, `savePerson`, `setAccountEnabled`, `suppliers`, `saveSupplier`, `setSupplierVisible` |
-| merchantAuth | `detectCountry`, `validateAbn`, `validateNzbn`, `getMerchantProfile`, `id`, `userId`, `businessName`, `country`, `abn`, `nzbn`, `contactName`, `phone`, `address`, `integrationType`, `shopifyDomain`, `status`, `verified`, `claimed`, `lowStockThreshold`, `setStorePublished`, `updateProfile`, `getDashboardStats`, `register`, `claimStorefront`, `connectStripe`, `country`, `getMerchantStripeStatus`, `simulateShopifyImport`, `getSyncStatus`, `saveShopifyCredentials`, `triggerShopifySync` |
+| merchantAuth | `detectCountry`, `validateAbn`, `validateNzbn`, `getMerchantProfile`, `id`, `userId`, `businessName`, `country`, `abn`, `nzbn`, `contactName`, `phone`, `address`, `integrationType`, `shopifyDomain`, `status`, `verified`, `claimed`, `lowStockThreshold`, `setStorePublished`, `updateProfile`, `getDashboardStats`, `register`, `claimStorefront`, `connectStripe`, `country`, `getMerchantStripeStatus`, `simulateShopifyImport` (older apps only), `getSyncStatus`, `saveShopifyCredentials`, `triggerShopifySync` |
 | messageTags | `toggle`, `list`, `bulkRemove` |
 | messages | `references`, `declineProposal`, `list`, `send`, `updateMetadata`, `requestBalance`, `requestAdditional` |
 | notificationTemplates | `list`, `create`, `update`, `delete` |
@@ -207,7 +208,8 @@ The companion practice-action-inventory.json retains the full source baseline fo
 | reconciliation | `overview`, `reconcilePlan`, `retryNotification` |
 | reschedules | `get`, `resolve` |
 | sessionPlans | `cancelOfferCheckout`, `offerOptions`, `setOffer`, `create`, `accept`, `decline`, `withdraw`, `getByConversation`, `getByClient`, `getById` |
-| storefront | `getProducts`, `getSeminars`, `createProduct`, `updateProduct`, `updateVariant`, `getArtistStorefront`, `getStorefrontByArtistId`, `createStorefrontCheckout`, `cancelStoreCheckout`, `getPurchases`, `getOrderStatus`, `createSeminar`, `getOrders`, `updateOrderStatus`, `getPublicSeminars`, `createSeminarCheckout`, `accountId`, `name`, `currency` |
+| shopifyConnection | `status`, `connect`, `check`, `disconnect`, `useShopifyCount` (suppliers only) |
+| storefront | `getProducts`, `getSeminars`, `createProduct`, `updateProduct`, `updateVariant`, `getArtistStorefront`, `getStorefrontByArtistId`, `createStorefrontCheckout`, `cancelStoreCheckout`, `getPurchases`, `getOrderStatus`, `createSeminar`, `getOrders`, `updateOrderStatus`, `dispatchOrder`, `refundPreview`, `refundOrder`, `getPublicSeminars`, `createSeminarCheckout`, `accountId`, `name`, `currency` |
 | studios | `getCurrentStudio`, `testUpgradeStudio`, `createStudio`, `getStudioMembers`, `removeMember`, `getStudioProfile`, `inviteArtist`, `getPendingInvites`, `respondToInvite` |
 | supplierOrders | `getReorderRecommendations`, `getShippingRates`, `createSupplierCheckout`, `getSupplierOrderStatus`, `confirmSupplierOrder`, `getSupplierOrders` |
 | suppliers | `scrapeShopifyStore`, `getSuppliers`, `deleteSupplier`, `getSupplier`, `getSupplierProducts` |

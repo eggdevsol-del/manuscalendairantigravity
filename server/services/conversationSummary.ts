@@ -13,6 +13,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "../../drizzle/schema";
 import { ENV } from "../_core/env";
 import { invokeLLM, type InvokeResult } from "../_core/llm";
+import { withoutContactDetails } from "./aiRedaction";
 import { firstLineOf, stylesOf } from "../../shared/clientGlance";
 import {
   parseConversationSummary,
@@ -81,22 +82,6 @@ export interface SummaryRequest {
   description: string | null;
 }
 
-/** Six or more digits in a run (phone, account, card or reference numbers), spaces and dashes allowed. */
-const DIGIT_RUN = /\+?\d[\d\s-]{4,}\d/g;
-/**
- * Links (attachments, references, payment pages), emails and long numbers are left out of what the
- * AI reads: it never needs them, and they are the client's or artist's private details.
- */
-const withoutLinks = (text: string) =>
-  text
-    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, "[link]")
-    .replace(/\S+@\S+\.\S+/g, "[email]")
-    .replace(DIGIT_RUN, run =>
-      (run.match(/\d/g) ?? []).length >= 6 ? "[number]" : run
-    )
-    .replace(/\s+/g, " ")
-    .trim();
-
 /**
  * Payment lines the app or an artist's template sends as plain text: the deposit bank details
  * (appointments.sendDepositMessage), the "please pay the balance" line (appointmentService) and any
@@ -143,7 +128,7 @@ export function conversationTranscript(
 ): string {
   return rows
     .map(m => {
-      const text = withoutLinks(m.content ?? "");
+      const text = withoutContactDetails(m.content ?? "");
       if (!text) return null;
       const who = m.senderId === artistId ? "Artist" : "Client";
       const cut =
@@ -163,10 +148,10 @@ export function summaryPrompt(input: {
   const r = input.request;
   const facts = r
     ? [
-        r.style && `Style: ${r.style}`,
-        r.size && `Size: ${r.size}`,
-        r.placement && `Placement: ${r.placement}`,
-        r.description && `Description: ${withoutLinks(r.description)}`,
+        r.style && `Style: ${withoutContactDetails(r.style)}`,
+        r.size && `Size: ${withoutContactDetails(r.size)}`,
+        r.placement && `Placement: ${withoutContactDetails(r.placement)}`,
+        r.description && `Description: ${withoutContactDetails(r.description)}`,
       ].filter(Boolean)
     : [];
   return [

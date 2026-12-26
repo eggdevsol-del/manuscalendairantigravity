@@ -783,6 +783,15 @@ describe("a quote on a request nobody has claimed", () => {
     expect(m.push).not.toHaveBeenCalled();
   });
 
+  it("tells the artist when Tattoi cannot send email, and marks nothing as reminded", async () => {
+    const w = world([guest(due)], { remind: true });
+    m.email.mockResolvedValue("off");
+    await expect(remindQuote(w.db, 1, "artist", NOW)).rejects.toThrow(
+      "Tattoi cannot send email right now"
+    );
+    expect(w.rows.plans[0].nudgedAt).toBeNull();
+  });
+
   it("never reads as reminded when no email went out, and is tried again later", async () => {
     const w = world([guest(due)], { remind: true });
     m.email.mockResolvedValue("limit");

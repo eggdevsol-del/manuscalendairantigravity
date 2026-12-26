@@ -27,6 +27,7 @@ import { router, protectedProcedure, artistProcedure } from "../_core/trpc";
 import {
   markSupplierOrderDelivered,
   sendOrderToSupplier,
+  withSupplierEmailState,
 } from "../services/supplierFulfilment";
 import { getDb } from "../db";
 import { eq, and, asc, desc, gte, inArray, isNull, lt } from "drizzle-orm";
@@ -531,7 +532,7 @@ export const supplierOrdersRouter = router({
     const db = await getDb();
     if (!db) throw new Error("Database connection failed");
 
-    return db.query.supplierOrders.findMany({
+    const orders = await db.query.supplierOrders.findMany({
       where: eq(schema.supplierOrders.artistId, ctx.user.id),
       with: {
         supplier: true,
@@ -539,6 +540,7 @@ export const supplierOrdersRouter = router({
       },
       orderBy: [desc(schema.supplierOrders.createdAt)],
     });
+    return withSupplierEmailState(db, orders);
   }),
 });
 

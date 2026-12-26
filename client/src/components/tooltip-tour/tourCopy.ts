@@ -56,11 +56,11 @@ const topics: [RegExp, string][] = [
   ],
   [
     /supply|supplies|supplier|catalogue|product/i,
-    "Review products, variants, stock and prices. Check the final order and delivery details before buying. Catalogue editing may open your connected Shopify store.",
+    "Review products, variants, stock and prices. Check the final order and delivery details before buying. Suppliers set prices, delivery and stock in Tattoi, not in Shopify.",
   ],
   [
     /order|purchase/i,
-    "Review the recorded items, payment and fulfilment status. Open an order for its details or the supplier’s fulfilment handoff.",
+    "Review the recorded items, payment and fulfilment status. Open an order for its details, its tracking, or to mark it as sent.",
   ],
   [
     /event|seminar/i,
@@ -270,7 +270,7 @@ const actions: [RegExp, string][] = [
   ],
   [
     /shopify|catalogue/i,
-    "Use the connected Shopify workflow for catalogue and fulfilment changes. Review the store connection before importing or opening the external admin.",
+    "Connect your store to copy its products. Shopify can lower your stock here, but never raise it. Orders from Tattoi do not appear in Shopify, so send them from Tattoi.",
   ],
   [
     /instagram/i,

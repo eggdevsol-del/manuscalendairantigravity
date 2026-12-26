@@ -3,36 +3,22 @@ import { useState, useEffect, useCallback } from "react";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { Capacitor } from "@capacitor/core";
+import { useAuth } from "@/_core/hooks/useAuth";
 import {
+  ALERTS_CHANGED,
+  alertsChoice,
+  alertsNeedTap,
+  browserHasAlerts,
+  rememberAsked,
+  turnAlertsOff,
+  turnAlertsOn,
+} from "@/lib/webAlerts";
+import {
+  disableNativePush,
   enableNativePush,
   nativePushState,
   type NativePushState,
 } from "@/lib/onesignal";
-
-// Helper to convert VAPID key
-function urlBase64ToUint8Array(base64String: string) {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
-
-// Safe conversion for TS downlevelIteration
-function arrayBufferToBase64(buffer: ArrayBuffer | null) {
-  if (!buffer) return "";
-  const binary = new Uint8Array(buffer);
-  let str = "";
-  for (let i = 0; i < binary.length; i++) {
-    str += String.fromCharCode(binary[i]);
-  }
-  return btoa(str);
-}
 
 export type WebPushStatus =
   | "default"
@@ -46,11 +32,18 @@ const NATIVE_SUBSCRIPTION = { endpoint: "onesignal" } as PushSubscription;
 
 export function useWebPush() {
   const practice = usePractice();
+  const { user } = useAuth();
+  const userId = user?.id;
   const [status, setStatus] = useState<WebPushStatus>("loading");
   const [subscription, setSubscription] = useState<PushSubscription | null>(
     null
   );
   const [isSubscribing, setIsSubscribing] = useState(false);
+  /** True once this device has said whether it is signed up. */
+  const [checked, setChecked] = useState(false);
+  const [isTurningOff, setIsTurningOff] = useState(false);
+  /** Alerts were on here and were lost: one tap brings them back. */
+  const [needsTap, setNeedsTap] = useState(false);
 
   // tRPC mutations
   const subscribeMutation = trpc.push.subscribe.useMutation();
@@ -85,7 +78,9 @@ export function useWebPush() {
       const check = () =>
         void nativePushState()
           .then(state => {
-            if (!gone) applyNative(state);
+            if (gone) return;
+            applyNative(state);
+            setChecked(true);
           })
           .catch(() => {
             if (!gone) setStatus("default");
@@ -101,29 +96,33 @@ export function useWebPush() {
         document.removeEventListener("visibilitychange", onVisible);
       };
     }
+    let gone = false;
     const checkStatus = async () => {
-      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      if (!browserHasAlerts()) {
         setStatus("unsupported");
+        setChecked(true);
         return;
       }
+      setStatus(Notification.permission);
+      setNeedsTap(alertsNeedTap());
 
-      // Check permission
-      if (Notification.permission === "denied") {
-        setStatus("denied");
-      } else if (Notification.permission === "granted") {
-        setStatus("granted");
-      } else {
-        setStatus("default");
-      }
-
-      // Check if already subscribed
       const registration = await navigator.serviceWorker.ready;
       const sub = await registration.pushManager.getSubscription();
-      setSubscription(sub);
+      if (gone) return;
+      // this browser may still be signed up for someone else who uses it
+      const mine = !userId || alertsChoice(userId) !== "off";
+      setSubscription(mine ? sub : null);
+      setChecked(true);
     };
+    const check = () => void checkStatus().catch(() => {});
 
-    checkStatus();
-  }, [practice, applyNative]);
+    check();
+    window.addEventListener(ALERTS_CHANGED, check);
+    return () => {
+      gone = true;
+      window.removeEventListener(ALERTS_CHANGED, check);
+    };
+  }, [practice, applyNative, userId]);
 
   const subscribe = useCallback(async () => {
     if (practice) {
@@ -160,19 +159,15 @@ export function useWebPush() {
         return;
       }
 
-      // 1. Request Permission
       const permission = await Notification.requestPermission();
-      if (permission === "denied") {
-        setStatus("denied");
+      setStatus(permission);
+      if (permission === "denied")
         toast.error(
           "Notifications are blocked. Allow them in your browser or device settings."
         );
-        return;
-      }
-      setStatus("granted");
+      // "default" is the question closed without an answer: nothing to say, and it can be asked again
+      if (permission !== "granted" || !userId) return;
 
-      // ... rest of web logic ...
-      // (Keeping it similar to original for safety)
       const { data: keyData } = await publicKeyQuery.refetch();
       if (!keyData?.publicKey) {
         console.error("[Push] The server has no VAPID public key");
@@ -180,28 +175,11 @@ export function useWebPush() {
         return;
       }
 
-      const registration = await navigator.serviceWorker.ready;
-      const existingSub = await registration.pushManager.getSubscription();
-      if (existingSub) await existingSub.unsubscribe();
-
-      const sub = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+      const sub = await turnAlertsOn({
+        userId,
+        publicKey: keyData.publicKey,
+        save: input => subscribeMutation.mutateAsync(input),
       });
-
-      const p256dh = sub.getKey("p256dh");
-      const auth = sub.getKey("auth");
-      if (!p256dh || !auth) throw new Error("Failed to generate keys");
-
-      await subscribeMutation.mutateAsync({
-        endpoint: sub.endpoint,
-        keys: {
-          p256dh: arrayBufferToBase64(p256dh),
-          auth: arrayBufferToBase64(auth),
-        },
-        userAgent: navigator.userAgent,
-      });
-
       setSubscription(sub);
       toast.success("Notifications enabled!");
     } catch (error: any) {
@@ -210,7 +188,46 @@ export function useWebPush() {
     } finally {
       setIsSubscribing(false);
     }
-  }, [practice, status, publicKeyQuery, subscribeMutation, applyNative]);
+  }, [
+    practice,
+    status,
+    userId,
+    publicKeyQuery,
+    subscribeMutation,
+    applyNative,
+  ]);
+
+  /** Off on this device only; the person's other devices keep theirs. */
+  const turnOff = useCallback(async () => {
+    if (practice) {
+      setStatus("default");
+      practice.simulate("Notifications turned off");
+      return;
+    }
+    setIsTurningOff(true);
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const state = await disableNativePush();
+        applyNative(state);
+        if (state.registered) throw new Error("Still signed up");
+      } else {
+        if (!userId) return;
+        await turnAlertsOff({
+          userId,
+          remove: endpoint => unsubscribeMutation.mutateAsync({ endpoint }),
+        });
+        setSubscription(null);
+      }
+      // chosen on purpose, so they are not offered again
+      if (userId) rememberAsked(userId);
+      toast.success("Notifications are off on this device.");
+    } catch (error) {
+      console.error("Turning notifications off failed", error);
+      toast.error("We could not turn off notifications just now. Try again.");
+    } finally {
+      setIsTurningOff(false);
+    }
+  }, [practice, userId, unsubscribeMutation, applyNative]);
 
   const sendTestPush = useCallback(
     // The server only ever pushes a test to the caller's own devices.
@@ -262,9 +279,13 @@ export function useWebPush() {
 
   return {
     status,
+    checked,
     subscription,
     subscribe,
     isSubscribing,
+    turnOff,
+    isTurningOff,
+    needsTap,
     sendTestPush,
     isTesting: testPushMutation.isPending,
   };

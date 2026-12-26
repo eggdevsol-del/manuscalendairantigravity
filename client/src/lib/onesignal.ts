@@ -1,9 +1,9 @@
-import OneSignal from "react-onesignal";
 import { Capacitor } from "@capacitor/core";
 import type { OneSignalPlugin } from "onesignal-cordova-plugin";
 import { navigate } from "wouter/use-browser-location";
-// Re-added react-onesignal ONLY for SMS/Email campaign targeting.
-// Web Push functionality is deliberately bypassed to allow custom VAPID SW to render Android UI.
+
+// The iPhone and Android apps only. Browsers get their alerts through web push (webAlerts.ts and sw.js),
+// so nothing here runs, loads or sends anything on the website.
 
 const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID;
 
@@ -15,7 +15,7 @@ let wantedUserId: string | null = null;
 
 /**
  * The native plugin (onesignal-cordova-plugin 5.3). It puts itself at window.plugins.OneSignal;
- * window.OneSignal is its whole module, or the web SDK that index.html loads, so each place is checked
+ * window.OneSignal is its whole module, so each place is checked
  * for the plugin's own calls before it is used.
  */
 const getNativeOneSignal = (): OneSignalPlugin | null => {
@@ -70,7 +70,8 @@ export function notificationPath(data: unknown): string | null {
 }
 
 export function initializeOneSignal(): Promise<void> {
-  if (isInitialized || !ONESIGNAL_APP_ID) return Promise.resolve();
+  if (isInitialized || !ONESIGNAL_APP_ID || !Capacitor.isNativePlatform())
+    return Promise.resolve();
   if (!initialization)
     initialization = initializeOnce().finally(() => {
       initialization = null;
@@ -78,11 +79,6 @@ export function initializeOneSignal(): Promise<void> {
   return initialization;
 }
 async function initializeOnce() {
-  if (isInitialized || !ONESIGNAL_APP_ID) {
-    if (!ONESIGNAL_APP_ID) console.warn("[OneSignal] Missing App ID");
-    return;
-  }
-
   // Helper to wait for plugin to be available
   const waitForPlugin = async (
     retries = 5
@@ -96,54 +92,24 @@ async function initializeOnce() {
   };
 
   try {
-    if (Capacitor.isNativePlatform()) {
-      console.log("[OneSignal] Initializing Native SDK...");
-      const NativeOneSignal = await waitForPlugin();
-      if (NativeOneSignal) {
-        NativeOneSignal.initialize(ONESIGNAL_APP_ID);
-        // added once: a tap that started the app is handed over as soon as this is listening
-        NativeOneSignal.Notifications.addEventListener("click", event => {
-          const path = notificationPath(event.notification?.additionalData);
-          if (path) navigate(path);
-        });
-        if (wantedUserId) NativeOneSignal.login(wantedUserId);
-      } else {
-        // left uninitialised, so the next call looks for the plugin again
-        console.warn("[OneSignal] Native plugin not found.");
-        return;
-      }
-    } else {
-      console.log(
-        "[OneSignal] Initializing Web SDK for SMS/Email CRM ONLY. Push is handled by VAPID."
-      );
-      await initWebOneSignal();
+    console.log("[OneSignal] Initializing Native SDK...");
+    const NativeOneSignal = await waitForPlugin();
+    if (!NativeOneSignal) {
+      // left uninitialised, so the next call looks for the plugin again
+      console.warn("[OneSignal] Native plugin not found.");
+      return;
     }
+    NativeOneSignal.initialize(ONESIGNAL_APP_ID);
+    // added once: a tap that started the app is handed over as soon as this is listening
+    NativeOneSignal.Notifications.addEventListener("click", event => {
+      const path = notificationPath(event.notification?.additionalData);
+      if (path) navigate(path);
+    });
+    if (wantedUserId) NativeOneSignal.login(wantedUserId);
 
     isInitialized = true;
   } catch (error) {
     console.error("[OneSignal] Initialization failed:", error);
-  }
-}
-
-async function initWebOneSignal() {
-  try {
-    await Promise.race([
-      OneSignal.init({
-        appId: ONESIGNAL_APP_ID,
-        allowLocalhostAsSecureOrigin: true,
-        // CRITICAL DECOUPLING: Do NOT supply `serviceWorkerPath`.
-        // If we configure OneSignal for Web Push, its proprietary SW swallows the push events
-        // and suppresses Android vibrate matrices. By omitting this, OneSignal tracks CRM
-        // for SMS and Email, but completely ignores Push.
-      }),
-      new Promise<void>((_, reject) =>
-        setTimeout(() => reject(new Error("Web SDK init timed out")), 5000)
-      ),
-    ]);
-    console.log("[OneSignal] CRM Web SDK initialized successfully.");
-  } catch (error) {
-    console.warn("[OneSignal] Web SDK initialization warning/timeout:", error);
-    throw error;
   }
 }
 
@@ -199,6 +165,20 @@ export async function enableNativePush(): Promise<NativePushState> {
   return state;
 }
 
+/** Turn alerts off in this app. The phone's own permission stays as it is. */
+export async function disableNativePush(): Promise<NativePushState> {
+  await initializeOneSignal();
+  const os = isInitialized ? getNativeOneSignal() : null;
+  if (!os) return NO_NATIVE_PUSH;
+  os.User.pushSubscription.optOut();
+  let state = await readNativePush(os);
+  for (let i = 0; i < 5 && state.registered; i++) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    state = await readNativePush(os);
+  }
+  return state;
+}
+
 export async function requestNotificationPermission(): Promise<boolean> {
   try {
     if (Capacitor.isNativePlatform())
@@ -218,19 +198,13 @@ export async function requestNotificationPermission(): Promise<boolean> {
 }
 
 export async function setExternalUserId(userId: string) {
-  if (!ONESIGNAL_APP_ID) return;
+  if (!ONESIGNAL_APP_ID || !Capacitor.isNativePlatform()) return;
   wantedUserId = userId;
   await initializeOneSignal();
   // signed out, or in as someone else, while the plugin was starting
   if (!isInitialized || wantedUserId !== userId) return;
   try {
-    if (Capacitor.isNativePlatform()) {
-      getNativeOneSignal()?.login(userId);
-      return;
-    }
-
-    // Web: Sync External ID to OneSignal for SMS/Email campaign targeting
-    await OneSignal.login(userId);
+    getNativeOneSignal()?.login(userId);
   } catch (error) {
     console.error("[OneSignal] Failed to set external user ID:", error);
   }
@@ -238,19 +212,12 @@ export async function setExternalUserId(userId: string) {
 
 export async function removeExternalUserId() {
   wantedUserId = null;
-  if (!ONESIGNAL_APP_ID) return;
+  if (!ONESIGNAL_APP_ID || !Capacitor.isNativePlatform()) return;
   // the app keeps its last sign-in between launches, so it must be cleared even if it never started here
-  if (Capacitor.isNativePlatform()) await initializeOneSignal();
+  await initializeOneSignal();
   if (!isInitialized) return;
   try {
-    if (Capacitor.isNativePlatform()) {
-      if (wantedUserId === null) getNativeOneSignal()?.logout();
-      return;
-    }
-
-    // Web: Unbind External ID from OneSignal session
-    await OneSignal.logout();
-    console.log("[OneSignal] CRM Web external user ID removed");
+    if (wantedUserId === null) getNativeOneSignal()?.logout();
   } catch (error) {
     console.error("[OneSignal] Failed to remove external user ID:", error);
   }
@@ -307,5 +274,5 @@ export async function removeTag(key: string) {
 }
 
 export function isOneSignalAvailable(): boolean {
-  return !!getNativeOneSignal() || !!OneSignal;
+  return !!getNativeOneSignal();
 }

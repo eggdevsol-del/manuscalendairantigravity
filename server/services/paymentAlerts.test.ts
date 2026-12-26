@@ -1,5 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("./clientEmails", { spy: true });
+import { emailBooked } from "./clientEmails";
 import { alertSafely, tellLinkDepositPaid } from "./paymentAlerts";
 import { memoryDb } from "./testing/memoryDb";
 
@@ -45,6 +48,29 @@ describe("a deposit paid by link", () => {
     expect(pushes(m)[0].body).toMatch(/^Sam, .*2:00 pm\. A\$200\.00 paid\.$/);
     expect(m.tables.messages).toHaveLength(1);
   });
+  it("tells the client their sittings are booked, but not when the payment needs checking", async () => {
+    vi.mocked(emailBooked).mockClear();
+    const paid = { amountCents: 10000, appointmentIds: [1] };
+    const client = { ...lead, clientId: "client" };
+    await tellLinkDepositPaid(world().db, {
+      lead: client,
+      needsReview: true,
+      ...paid,
+    });
+    expect(emailBooked).not.toHaveBeenCalled();
+    await tellLinkDepositPaid(world().db, {
+      lead: client,
+      needsReview: false,
+      ...paid,
+    });
+    expect(vi.mocked(emailBooked).mock.calls[0][1]).toEqual({
+      artistId: "artist",
+      clientId: "client",
+      appointmentIds: [1],
+      depositCents: 10000,
+    });
+  });
+
   it("asks the artist to check a payment that confirmed nothing", async () => {
     const m = world();
     await tellLinkDepositPaid(m.db, {

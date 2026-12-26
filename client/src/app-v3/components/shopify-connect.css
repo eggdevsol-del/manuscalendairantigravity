@@ -1,0 +1,11 @@
+.v3-numbered {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+  padding-left: 24px;
+  list-style: decimal;
+}
+.v3-numbered code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}

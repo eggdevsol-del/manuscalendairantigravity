@@ -11,12 +11,18 @@ vi.mock("../db", () => ({
     artistId: "artist",
     clientId: "client",
   }),
-  createMessage: async (row: any) => void m.said.push(row),
+  createMessage: async (row: any) => {
+    m.said.push(row);
+    return { id: 900 };
+  },
 }));
 vi.mock("../services/safety", async original => ({
   ...(await original<typeof import("../services/safety")>()),
   messagingBlocked: async () => false,
 }));
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("../services/clientEmails", { spy: true });
+import { emailExtraCharge } from "../services/clientEmails";
 import { messagesRouter } from "./messages";
 
 const caller = messagesRouter.createCaller({
@@ -79,6 +85,13 @@ it("does the same for an additional charge", async () => {
     "Additional charge: A$620.40, including the A$20.40 booking fee, to pay for two more hours by card."
   );
   expect(JSON.parse(lines()[0].metadata).amountCents).toBe(60000);
+  expect(vi.mocked(emailExtraCharge).mock.calls[0][1]).toEqual({
+    messageId: 900,
+    appointmentId: 7,
+    artistId: "artist",
+    clientId: "client",
+    amountCents: 60000,
+  });
 });
 
 it("alerts the client with the amount and opens the payment page", async () => {

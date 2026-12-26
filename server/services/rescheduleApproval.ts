@@ -9,6 +9,7 @@ import { createMessage } from "./conversationService";
 import { RESCHEDULE_HOLD_HOURS } from "../../shared/reschedule";
 import { checkoutOverlaps } from "./moveCheckoutGuard";
 import { offerBalanceCheckoutOpen } from "./offerBalanceGuard";
+import { emailMoved } from "./clientEmails";
 import { formatWhen, postSystemMessage, queuePush } from "./notify";
 const mysql = (d: Date) => d.toISOString().slice(0, 19).replace("T", " ");
 export const utc = (d: string) =>
@@ -455,6 +456,15 @@ async function answerClientAsk(
       conversationId: r.conversationId,
     },
   });
+  if (action === "accept")
+    await emailMoved(tx, {
+      appointmentId: b.id,
+      artistId: r.artistId,
+      clientId: r.clientId,
+      from: utc(terms.oldStart),
+      to: start,
+      end,
+    });
   return {
     status:
       action === "accept"

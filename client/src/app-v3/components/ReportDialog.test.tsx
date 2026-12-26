@@ -95,7 +95,7 @@ it("sends the reason, the trimmed details and the target, then thanks the report
   });
   act(() => m.onSuccess?.());
   expect(screen.getByRole("status").textContent).toBe(
-    "Thanks. We review reports within 24 hours."
+    "Thanks. We have your report and will review it."
   );
   expect(screen.queryByRole("button", { name: "Send report" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Done" }));

@@ -1,25 +1,21 @@
 import { SUPPORT_EMAIL } from "../../shared/support";
 import { fetchStorefrontImage } from "../services/storefrontImage";
-import { shopifyImportSimulatorEnabled } from "../services/shopifyImportSimulator";
-import { parseStoreUrl } from "../services/publicStoreFetch";
 import { withDatabaseTransaction } from "../services/core";
+import { importStatus, queueCatalogueJob } from "../services/catalogueJobs";
+import { hasShopifyConnection } from "../services/shopifyAccess";
+import { connectShopify } from "../services/shopifyConnectionState";
+import { requestStoreImport } from "../services/storeImportRequest";
+import { productSource, provenHosts } from "../services/storeProof";
 import { z } from "zod";
 import { router, publicProcedure, merchantProcedure } from "../_core/trpc";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "../db";
 import * as schema from "../../drizzle/schema";
-import { eq, and, desc, sql, inArray } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { hashPassword, generateToken } from "../_core/auth-new";
 import { getUserByEmail } from "../db";
 import { randomBytes } from "crypto";
 import { resolveCountry } from "../utils/resolveCountry";
-import { scrapeForMerchant } from "../services/scraper";
-import { importFailureText } from "../services/importFailure";
-import {
-  syncInventoryFromAdmin,
-  sanitizeShopDomain,
-  verifyShopifyConnection,
-} from "../services/shopifyAdminApi";
 
 export const merchantAuthRouter = router({
   /**
@@ -98,51 +94,103 @@ export const merchantAuthRouter = router({
       verified: merchant.verified,
       claimed: merchant.claimed,
       lowStockThreshold: merchant.lowStockThreshold,
-      shopifyConnected: !!merchant.shopifyToken,
-      shopifySimulatorEnabled: shopifyImportSimulatorEnabled(),
+      shopifyConnected: hasShopifyConnection(merchant),
+      /** Read only by older apps, to show a test screen that is gone. */
+      shopifySimulatorEnabled: false,
     };
   }),
 
+  /**
+   * Opens or closes the store. It never publishes products: those are chosen one by one or together
+   * (catalogue.updateProducts), each with a delivery price or free delivery.
+   */
   setStorePublished: merchantProcedure
     .input(z.object({ published: z.boolean() }))
-    .mutation(async ({ ctx, input }) => withDatabaseTransaction(async db => {
-      const [merchant] = await db.select().from(schema.merchants)
-        .where(eq(schema.merchants.userId, ctx.user.id)).for("update");
-      if (!merchant) throw new TRPCError({ code: "NOT_FOUND" });
-      if (merchant.status === "suspended") throw new TRPCError({ code: "FORBIDDEN", message: `This store is suspended. Email ${SUPPORT_EMAIL}.` });
-      const listings = await db.query.suppliers.findMany({ where: eq(schema.suppliers.merchantId, merchant.id) });
+    .mutation(async ({ ctx, input }) => {
+      const activeProducts = and(
+        eq(schema.products.artistId, ctx.user.id),
+        eq(schema.products.ownerType, "merchant"),
+        eq(schema.products.isActive, 1)
+      );
+      // The store's own picture, read before anything is locked.
+      let picture: { logoUrl: string | null; websiteUrl: string } | null = null;
       if (input.published) {
-        if (listings.some(s => s.isActive === 0)) throw new TRPCError({ code: "FORBIDDEN", message: `This store has been taken down by Tattoi. Email ${SUPPORT_EMAIL}.` });
-        let product = await db.query.products.findFirst({ where: and(
-          eq(schema.products.artistId, ctx.user.id), eq(schema.products.ownerType, "merchant"), eq(schema.products.isActive, 1)
-        ) });
-        if (!product && !listings.length) {
-          const imported = await db.query.products.findFirst({ where: and(
-            eq(schema.products.artistId, ctx.user.id), eq(schema.products.ownerType, "merchant"),
-            sql`${schema.products.externalId} LIKE 'store:%'`
-          ) });
-          if (!imported) throw new TRPCError({ code: "BAD_REQUEST", message: "Import your store’s products first, then publish your store here." });
-          product = imported;
-          // First launch: make the imported catalogue available in the same transaction.
-          // Later launches preserve individually hidden products.
-          await db.update(schema.products).set({ isActive: 1 }).where(and(
-            eq(schema.products.artistId, ctx.user.id), eq(schema.products.ownerType, "merchant"),
-            sql`${schema.products.externalId} LIKE 'store:%'`
-          ));
-        }
-        const sourceHost = /^store:([^:]+):/.exec(product?.externalId || "")?.[1];
-        const websiteUrl = sourceHost ? `https://${sourceHost}` : null;
-        const logoUrl = websiteUrl ? await fetchStorefrontImage(websiteUrl) : null;
-        if (listings.length && logoUrl) await db.update(schema.suppliers).set({ logoUrl, websiteUrl }).where(eq(schema.suppliers.merchantId, merchant.id));
-        if (!listings.length) await db.insert(schema.suppliers).values({
-          logoUrl, websiteUrl,
-          merchantId: merchant.id, name: merchant.businessName, claimed: 1,
-          isActive: 1, currency: merchant.country === "NZ" ? "NZD" : "AUD",
+        const db = await getDb();
+        if (!db) throw new Error("Database connection failed");
+        const listed = await db.query.products.findMany({
+          where: activeProducts,
+          columns: { externalId: true },
         });
+        const source = listed.map(p => productSource(p.externalId)).find(Boolean);
+        if (source) {
+          const websiteUrl = `https://${source.host}`;
+          picture = { websiteUrl, logoUrl: await fetchStorefrontImage(websiteUrl) };
+        }
       }
-      await db.update(schema.merchants).set({ status: input.published ? "active" : "pending" }).where(eq(schema.merchants.id, merchant.id));
-      return { published: input.published };
-    })),
+      return withDatabaseTransaction(async db => {
+        const [merchant] = await db
+          .select()
+          .from(schema.merchants)
+          .where(eq(schema.merchants.userId, ctx.user.id))
+          .for("update");
+        if (!merchant) throw new TRPCError({ code: "NOT_FOUND" });
+        if (merchant.status === "suspended")
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: `This store is suspended. Email ${SUPPORT_EMAIL}.`,
+          });
+        if (input.published) {
+          const listings = await db.query.suppliers.findMany({
+            where: eq(schema.suppliers.merchantId, merchant.id),
+          });
+          if (listings.some(s => s.isActive === 0))
+            throw new TRPCError({
+              code: "FORBIDDEN",
+              message: `This store has been taken down by Tattoi. Email ${SUPPORT_EMAIL}.`,
+            });
+          const active = await db.query.products.findMany({
+            where: activeProducts,
+            columns: { externalId: true },
+          });
+          if (!active.length)
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message:
+                "Publish at least one product first. Open Products, choose what to sell and set its delivery price.",
+            });
+          // A store that has already opened on Tattoi is not asked again.
+          if (!listings.length) {
+            const proven = await provenHosts(db, merchant);
+            const unproven = active
+              .map(p => productSource(p.externalId)?.host)
+              .find(host => host && !proven.has(host));
+            if (unproven)
+              throw new TRPCError({
+                code: "PRECONDITION_FAILED",
+                message: `Show that ${unproven} is your store first. Open Add your products and import it again.`,
+              });
+            await db.insert(schema.suppliers).values({
+              logoUrl: picture?.logoUrl ?? null,
+              websiteUrl: picture?.websiteUrl ?? null,
+              merchantId: merchant.id,
+              name: merchant.businessName,
+              claimed: 1,
+              isActive: 1,
+              currency: merchant.country === "NZ" ? "NZD" : "AUD",
+            });
+          } else if (picture?.logoUrl)
+            await db
+              .update(schema.suppliers)
+              .set(picture)
+              .where(eq(schema.suppliers.merchantId, merchant.id));
+        }
+        await db
+          .update(schema.merchants)
+          .set({ status: input.published ? "active" : "pending" })
+          .where(eq(schema.merchants.id, merchant.id));
+        return { published: input.published };
+      });
+    }),
 
   updateProfile: merchantProcedure
     .input(
@@ -240,7 +288,8 @@ export const merchantAuthRouter = router({
         nzbn: z.string().optional(),
         phone: z.string().optional(),
         address: z.string().optional(),
-        websiteUrl: z.string().url().optional(),
+        /** Sent by older apps. Nothing is imported at sign-up: the supplier shows the store is theirs first. */
+        websiteUrl: z.string().max(2048).optional(),
       })
     )
     .mutation(async ({ input }) => {
@@ -274,7 +323,7 @@ export const merchantAuthRouter = router({
         });
 
         // 2. Create Merchant
-        const [merchantResult] = await tx.insert(schema.merchants).values({
+        await tx.insert(schema.merchants).values({
           country: input.country,
           userId: userId,
           businessName: input.businessName,
@@ -286,19 +335,6 @@ export const merchantAuthRouter = router({
           status: "pending",
           verified: 0,
         });
-
-        const merchantId = merchantResult.insertId;
-
-        if (input.websiteUrl) {
-          await tx.insert(schema.notificationOutbox).values({
-            eventType: "public_catalogue_import",
-            payloadJson: JSON.stringify({
-              merchantId,
-              storeUrl: input.websiteUrl,
-            }),
-            status: "pending",
-          });
-        }
       });
 
       // 3. Return JWT
@@ -422,170 +458,64 @@ export const merchantAuthRouter = router({
     };
   }),
 
-  /**
-   * Polling query to check background scraper progress
-   */
+  /** The name older apps use for catalogue.importStore. */
   simulateShopifyImport: merchantProcedure
     .input(z.object({ storeUrl: z.string().trim().min(1).max(2048) }).strict())
-    .mutation(async ({ ctx, input }) => {
-      if (!shopifyImportSimulatorEnabled()) throw new TRPCError({ code: "FORBIDDEN", message: "The Shopify import simulator is disabled." });
-      let storeUrl: string;
-      try { storeUrl = parseStoreUrl(input.storeUrl).origin; }
-      catch (error) { throw new TRPCError({ code:"BAD_REQUEST",message:error instanceof Error ? error.message : "Enter a public store URL." }); }
-      const db = await getDb();
-      if (!db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR"});
-      const merchant = await db.query.merchants.findFirst({where:eq(schema.merchants.userId,ctx.user.id)});
-      if (!merchant) throw new TRPCError({code:"NOT_FOUND",message:"Supplier account not found."});
-      const pending = await db.query.notificationOutbox.findFirst({where:and(
-        eq(schema.notificationOutbox.eventType,"public_catalogue_import"),
-        eq(schema.notificationOutbox.status,"pending"),
-        sql`JSON_EXTRACT(${schema.notificationOutbox.payloadJson}, '$.merchantId') = ${merchant.id}`
-      )});
-      if (pending) {
-        const previous = JSON.parse(pending.payloadJson);
-        if (previous.storeUrl !== storeUrl) throw new TRPCError({ code: "CONFLICT", message: "Another store import is running. Wait for it to finish before importing a different URL." });
-        return { queued: true, alreadyQueued: true, jobId: pending.id, storeUrl };
-      }
-      const [job] = await db.insert(schema.notificationOutbox).values({
-        eventType:"public_catalogue_import",payloadJson:JSON.stringify({merchantId:merchant.id,storeUrl}),status:"pending",
-      });
-      return { queued:true, alreadyQueued:false, jobId: Number(job.insertId), storeUrl };
-    }),
+    .mutation(({ ctx, input }) => requestStoreImport(ctx.user.id, input)),
 
+  /** The latest catalogue import, or the one named. */
   getSyncStatus: merchantProcedure
     .input(z.object({ jobId: z.number().int().positive() }).optional())
     .query(async ({ ctx, input }) => {
-    const db = await getDb();
-    if (!db) throw new Error("Database connection failed");
-
-    const merchant = await db.query.merchants.findFirst({
-      where: eq(schema.merchants.userId, ctx.user.id),
-    });
-
-    if (!merchant) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "Merchant not found" });
-    }
-
-    const latest = await db.query.notificationOutbox.findFirst({
-      where: and(
-        sql`${schema.notificationOutbox.eventType} IN ('shopify_catalogue_sync','public_catalogue_import')`,
-        input?.jobId ? eq(schema.notificationOutbox.id, input.jobId) : undefined,
-        sql`JSON_EXTRACT(${schema.notificationOutbox.payloadJson}, '$.merchantId') = ${merchant.id}`
-      ),
-      orderBy: desc(schema.notificationOutbox.id),
-    });
-    const { syncStatusMap } = await import("../services/scraper");
-    const progress = syncStatusMap.get(merchant.id);
-    if (latest) {
-      if (latest.status === "sent")
-        return {
-          status: "complete" as const,
-          count: progress?.count || 0,
-          message: "Last catalogue import completed.",
-        };
-      if (latest.status === "failed")
-        return {
-          status: "failed" as const,
-          count: 0,
-          error: importFailureText(latest.lastError),
-        };
-      return {
-        status: "syncing" as const,
-        count: progress?.count || 0,
-        message:
-          progress?.status === "syncing"
-            ? progress.message
-            : "Catalogue import queued.",
-      };
-    }
-    return input?.jobId ? { status: "failed" as const, count: 0, error: "Import job was not found. Start a new import." } : progress?.status === "failed" ? { ...progress, error: importFailureText(progress.error) } : progress || { status: "idle" as const, count: 0 };
-  }),
-
-  /**
-   * Save Shopify Custom App Token and Domain
-   */
-  saveShopifyCredentials: merchantProcedure
-    .input(
-      z.object({
-        shopUrl: z.string().min(1),
-        accessToken: z.string().min(1),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
       const db = await getDb();
       if (!db) throw new Error("Database connection failed");
-
-      const domain = sanitizeShopDomain(input.shopUrl);
-      const shop = await verifyShopifyConnection(
-        domain,
-        input.accessToken.trim()
-      );
       const merchant = await db.query.merchants.findFirst({
         where: eq(schema.merchants.userId, ctx.user.id),
       });
-      if (!merchant) throw new TRPCError({ code: "NOT_FOUND" });
-      if (shop.currencyCode !== (merchant.country === "NZ" ? "NZD" : "AUD"))
+      if (!merchant)
         throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Shopify currency must match your Tattoi business currency.",
+          code: "NOT_FOUND",
+          message: "Merchant not found",
         });
-
-      await db
-        .update(schema.merchants)
-        .set({
-          integrationType: "shopify",
-          shopifyDomain: domain,
-          shopifyToken: input.accessToken.trim(),
-          shopifyShopId: shop.id,
-        })
-        .where(eq(schema.merchants.userId, ctx.user.id));
-
-      return { success: true, domain };
+      return importStatus(db, merchant.id, input?.jobId);
     }),
 
-  /**
-   * Manually trigger a Shopify Admin API sync
-   */
-  triggerShopifySync: merchantProcedure.mutation(async ({ ctx }) => {
-    const db = await getDb();
-    if (!db) throw new Error("Database connection failed");
+  /** The name older apps use for connecting Shopify with a permanent token. */
+  saveShopifyCredentials: merchantProcedure
+    .input(
+      z.object({
+        shopUrl: z.string().min(1).max(255),
+        accessToken: z.string().min(1).max(255),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { success, domain } = await connectShopify(ctx.user.id, input);
+      return { success, domain };
+    }),
 
-    const merchant = await db.query.merchants.findFirst({
-      where: eq(schema.merchants.userId, ctx.user.id),
-    });
-
-    if (!merchant) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "Merchant not found" });
-    }
-
-    if (!merchant.shopifyDomain || !merchant.shopifyToken) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: "Shopify credentials missing.",
-      });
-    }
-
-    await withDatabaseTransaction(async tx => {
-      await tx
-        .select({ id: schema.merchants.id })
+  /** Imports the connected Shopify store's catalogue again. */
+  triggerShopifySync: merchantProcedure.mutation(({ ctx }) =>
+    withDatabaseTransaction(async tx => {
+      const [merchant] = await tx
+        .select()
         .from(schema.merchants)
-        .where(eq(schema.merchants.id, merchant.id))
+        .where(eq(schema.merchants.userId, ctx.user.id))
         .for("update");
-      const queued = await tx.query.notificationOutbox.findFirst({
-        where: and(
-          eq(schema.notificationOutbox.eventType, "shopify_catalogue_sync"),
-          sql`(${schema.notificationOutbox.status} = 'pending' OR (${schema.notificationOutbox.status} = 'failed' AND ${schema.notificationOutbox.attemptCount} < 5))`,
-          sql`JSON_EXTRACT(${schema.notificationOutbox.payloadJson}, '$.merchantId') = ${merchant.id}`
-        ),
-      });
-      if (!queued)
-        await tx.insert(schema.notificationOutbox).values({
-          eventType: "shopify_catalogue_sync",
-          payloadJson: JSON.stringify({ merchantId: merchant.id }),
-          status: "pending",
+      if (!merchant)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Merchant not found",
         });
-    });
-
-    return { success: true };
-  }),
+      if (!hasShopifyConnection(merchant))
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Connect your Shopify store first.",
+        });
+      const job = await queueCatalogueJob(tx, {
+        eventType: "shopify_catalogue_sync",
+        merchantId: merchant.id,
+      });
+      return { success: true, ...job };
+    })
+  ),
 });

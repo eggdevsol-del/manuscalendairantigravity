@@ -124,6 +124,20 @@ describe("sendAppPush", () => {
     expect(printed).toContain("400");
   });
 
+  it("says when a retry would be turned down again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const [status, permanent] of [
+      [401, true],
+      [429, undefined],
+      [500, undefined],
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(answer({}, status));
+      const result = await sendAppPush(alert);
+      expect(result.status).toBe("failed");
+      expect(result.permanent).toBe(permanent);
+    }
+  });
+
   it("uses the scheme each kind of key needs", async () => {
     fetchMock.mockImplementation(async () => answer({}, 404));
     await sendAppPush(alert);

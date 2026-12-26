@@ -61,6 +61,8 @@ beforeEach(()=>{
  mocks.inserts=[];mocks.updates=[];mocks.locks=[];mocks.reads=[];mocks.lockAt=0;mocks.transactions=0;
  mocks.createSession.mockResolvedValue({sessionId:'cs_new',clientSecret:'secret_new'});
  mocks.expire.mockResolvedValue({});
+ // email is on: sending an order to a supplier needs it
+ vi.stubEnv('RESEND_API_KEY','fixture');vi.stubEnv('EMAIL_FROM','Tattoi <hello@tattoi.test>');
  vi.spyOn(console,'error').mockImplementation(()=>{});
 });
 describe('supplier order server confirmation',()=>{
@@ -285,9 +287,9 @@ describe('artist order actions',()=>{
   }
   expect(queued()).toEqual([]);expect(orderUpdates()).toEqual([]);
  });
- it('refuses a supplier with its own store or no email, calmly',async()=>{
+ it('emails a supplier with a Tattoi account too, and refuses one with no email, calmly',async()=>{
   supplierRow.merchantId=7;
-  await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:expect.stringContaining('own store')});
+  expect(await caller().sendOrderToSupplier({orderId:1})).toEqual({queued:true});
   supplierRow={name:'Ink House',contactEmail:null,merchantId:null};
   await expect(caller().sendOrderToSupplier({orderId:1})).rejects.toMatchObject({code:'CONFLICT',message:expect.stringContaining('no email address')});
  });

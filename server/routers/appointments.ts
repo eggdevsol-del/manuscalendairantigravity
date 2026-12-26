@@ -22,13 +22,14 @@ import { sittingFinancials } from "../services/sittingFinancials";
 import { revisedBookingPrice } from "../domain/paymentState";
 import { withDatabaseTransaction as priceTransaction } from "../services/core";
 import { confirmArtistDeposit } from "../services/proposalConfirmation";
+import { emailMoved } from "../services/clientEmails";
+import { tellClientBooked } from "../services/paymentAlerts";
 import { selectBookingProjects } from "../../shared/clientBookingGroups";
 import { effectivePaymentTier } from "../services/paymentEntitlements";
 import { requireArtist, requireConversationAccess } from "../services/access";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { artistProcedure, protectedProcedure, router } from "../_core/trpc";
-import { eventBus } from "../_core/eventBus";
 import * as db from "../db";
 import { localToUTC, getBusinessTimezone } from "../../shared/utils/timezone";
 import { artistTimezone } from "../services/artistTimezone";
@@ -995,6 +996,15 @@ export const appointmentsRouter = router({
               data,
             });
           }
+          if (moved || endOnly)
+            await emailMoved(tx, {
+              appointmentId: id,
+              artistId: locked.artistId,
+              clientId: locked.clientId,
+              from: was.start,
+              to: next.start,
+              end: next.end,
+            });
           if (endOnly) {
             const sameDay =
               formatWhen(next.end, zone, "day") ===
@@ -1020,6 +1030,16 @@ export const appointmentsRouter = router({
             });
           }
         }
+        if (
+          isArtist &&
+          locked.status === "pending" &&
+          updates.status === "confirmed"
+        )
+          await tellClientBooked(tx, {
+            artistId: locked.artistId,
+            clientId: locked.clientId,
+            appointmentIds: [id],
+          });
         return saved;
       });
     }),
@@ -1220,6 +1240,22 @@ export const appointmentsRouter = router({
             conversationId: current.conversationId,
           },
         });
+        const moved = {
+          from: toInstant(current.startTime),
+          to: start,
+          end,
+        };
+        // the same time sent again is not a move
+        if (
+          +moved.from !== +moved.to ||
+          +toInstant(current.endTime) !== +moved.end
+        )
+          await emailMoved(tx, {
+            appointmentId: current.id,
+            artistId: current.artistId,
+            clientId: current.clientId,
+            ...moved,
+          });
         return {
           success: true,
           requiresApproval: false,
@@ -1388,6 +1424,14 @@ export const appointmentsRouter = router({
           paymentProof: input.paymentProof,
           ...(input.messageId ? { messageId: input.messageId } : {}),
         });
+        if (confirmed.outcome === "confirmed")
+          await tellClientBooked(tx, {
+            artistId: ctx.user.id,
+            clientId: pendingAppointments.find(a =>
+              confirmed.appointmentIds.includes(a.id)
+            )?.clientId,
+            appointmentIds: confirmed.appointmentIds,
+          });
         return {
           confirmed,
           reports:
@@ -1709,7 +1753,8 @@ export const appointmentsRouter = router({
             await queuePush(dbInst, {
               toUserId: conversation.clientId,
               fromUserId: conversation.artistId,
-              title: "Booking confirmed",
+              // its deposit is still to pay, so it is not confirmed yet
+              title: "Your booking is ready to review",
               body: "Review your booking and required forms in Tattoi.",
               url: `/chat/${input.conversationId}`,
               data: {

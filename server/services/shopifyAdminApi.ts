@@ -1,12 +1,9 @@
 import { TRPCError } from "@trpc/server";
-import { importCatalogue } from "./catalogueImport";
 import { getDb } from "../db";
 import * as schema from "../../drizzle/schema";
 import { eq } from "drizzle-orm";
-import { translateShopifyToTattoi } from "../utils/shopifyTranslator";
-
-// Reuse the existing sync status map from the scraper so the UI works exactly the same
-import { syncStatusMap } from "./scraper";
+import { ShopifyConnectionError, type ShopifyAccess } from "./shopifyAccess";
+import { shopifyGraphql } from "./shopifyGraphql";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -59,148 +56,40 @@ async function shopifyAdminFetch(
   return response.json();
 }
 
+/** The store behind a connection, once it can read what Tattoi needs: products and their stock. */
+export async function readShopifyShop(
+  access: ShopifyAccess
+): Promise<{ id: string; name: string; currencyCode: string }> {
+  const data = await shopifyGraphql(
+    access,
+    "query TattoiConnection { shop { id name currencyCode } products(first: 1) { nodes { id variants(first: 1) { nodes { id inventoryQuantity inventoryItem { tracked } } } } } currentAppInstallation { accessScopes { handle } } }",
+    {},
+    { waits: 1 }
+  );
+  const scopes: string[] = (
+    data.currentAppInstallation?.accessScopes ?? []
+  ).map((scope: any) => String(scope?.handle));
+  if (!scopes.some(scope => ["read_products", "write_products"].includes(scope)))
+    throw new ShopifyConnectionError("rejected", "access_denied");
+  if (!data.shop?.id) throw new ShopifyConnectionError("rejected");
+  return data.shop;
+}
+
 export async function verifyShopifyConnection(domain: string, token: string) {
   const store = sanitizeShopDomain(domain);
-  const response = await fetch(
-    `https://${store}/admin/api/2026-07/graphql.json`,
-    {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-      headers: {
-        "X-Shopify-Access-Token": token,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        query:
-          "query { shop { id name currencyCode } products(first: 1) { nodes { id } } }",
-      }),
-    }
-  ).catch(() => null);
-  if (!response || response.status >= 500)
-    throw refused(
-      "We could not reach that store on Shopify. Check the store domain, then try again."
-    );
-  if (!response.ok)
+  try {
+    return await readShopifyShop({ domain: store, token });
+  } catch (error) {
+    if (
+      error instanceof ShopifyConnectionError &&
+      error.problem === "unavailable"
+    )
+      throw refused(
+        "We could not reach that store on Shopify. Check the store domain, then try again."
+      );
     throw refused(
       "Shopify rejected this connection. Check the store domain, token and product-read permissions."
     );
-  const body = await response.json().catch(() => null);
-  if (!body || body.errors?.length || !body.data?.shop?.id)
-    throw refused(
-      "Shopify could not verify this connection. Check product-read permissions."
-    );
-  return body.data.shop as { id: string; name: string; currencyCode: string };
-}
-
-// ── Inventory Sync ───────────────────────────────────────────
-
-/**
- * Sync inventory from Shopify Admin API using a Custom App Access Token.
- */
-export async function syncInventoryFromAdmin(
-  merchantId: number,
-  userId: string,
-  shopDomain: string,
-  accessToken: string
-) {
-  try {
-    syncStatusMap.set(merchantId, {
-      status: "syncing",
-      count: 0,
-      message: "Connecting to Shopify…",
-    });
-
-    const baseUrl = sanitizeShopDomain(shopDomain);
-
-    const MAX_PAGES = 10;
-    let allProducts: any[] = [];
-    let nextPageUrl: string | null =
-      `https://${baseUrl}/admin/api/2026-07/products.json?limit=250`;
-
-    syncStatusMap.set(merchantId, {
-      status: "syncing",
-      count: 0,
-      message: "Downloading your products…",
-    });
-
-    let pageCount = 0;
-    while (nextPageUrl) {
-      if (++pageCount > MAX_PAGES)
-        throw new Error(
-          "Catalogue exceeds 2,500 products; split the import before retrying."
-        );
-      const next = new URL(nextPageUrl);
-      if (
-        next.origin !== `https://${baseUrl}` ||
-        !next.pathname.startsWith("/admin/api/")
-      )
-        throw new Error("Shopify returned an invalid pagination URL.");
-      const response = await fetch(nextPageUrl, {
-        redirect: "error",
-        signal: AbortSignal.timeout(15000),
-        headers: {
-          "X-Shopify-Access-Token": accessToken,
-          "Content-Type": "application/json",
-        },
-      });
-
-      if (response.status === 401 || response.status === 403) {
-        throw new Error(
-          "Invalid Shopify Access Token. Please verify your permissions."
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(`Shopify request failed (${response.status}).`);
-      }
-
-      const data = await response.json();
-      if (!Array.isArray(data?.products))
-        throw new Error("Shopify returned an invalid catalogue response.");
-      if (data && data.products) {
-        allProducts = allProducts.concat(data.products);
-      }
-
-      const linkHeader: string | null = response.headers.get("Link");
-      nextPageUrl = null;
-      if (linkHeader) {
-        const links: string[] = linkHeader
-          .split(",")
-          .map((a: string) => a.trim());
-        for (const link of links) {
-          const match: RegExpMatchArray | null = link.match(
-            /<([^>]+)>;\s*rel="next"/
-          );
-          if (match && match[1]) {
-            nextPageUrl = match[1];
-            break;
-          }
-        }
-      }
-
-      if (allProducts.length > MAX_PAGES * 250)
-        throw new Error("Catalogue exceeds 2,500 products.");
-    }
-
-    const db = await getDb();
-    if (!db) throw new Error("Database connection failed");
-
-    await importCatalogue(merchantId, userId, baseUrl, allProducts);
-
-    syncStatusMap.set(merchantId, {
-      status: "complete",
-      count: allProducts.length,
-      message: "Your products are imported.",
-    });
-  } catch (error: any) {
-    console.error("Shopify Admin API Sync failed:", error);
-    syncStatusMap.set(merchantId, {
-      status: "failed",
-      count: 0,
-      error: error.message || "Import failed",
-    });
-    throw new Error(error.message || "Import failed");
   }
 }
 

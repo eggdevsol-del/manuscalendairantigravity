@@ -41,6 +41,10 @@ globalThis.ResizeObserver ||= class {
   observe() {}
   disconnect() {}
 } as unknown as typeof ResizeObserver;
+// this device already gets notifications, so the home page has nothing to offer
+vi.mock("@/hooks/useWebPush", () => ({
+  useWebPush: () => ({ status: "granted", checked: true, subscription: {} }),
+}));
 import ClientHome from "./ClientHome";
 import SupplierHome from "./SupplierHome";
 

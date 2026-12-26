@@ -49,7 +49,7 @@ const emailSwitchOf = (value: unknown) => value === true || Number(value) === 1;
  * supplier, shipped (with the tracking their store gave), delivered, failed or refunded. An arrival date
  * is shown only when the supplier gave one.
  *
- * A paid order can be marked Arrived, and a recent one from a supplier without a store can be emailed
+ * A paid order can be marked Arrived, and a recent one from a supplier not yet emailed can be emailed
  * to them once, after the artist confirms what the supplier will get. The card ends with the artist's
  * switch for emailing paid orders to suppliers automatically (artistSettings.emailSupplierOrders, off
  * until they turn it on); it shows with no orders too, so the first order can go automatically. In the
@@ -126,6 +126,7 @@ export function OrdersCard({
       setEmailAsked(null);
     }
   };
+  const emailOff = orders.some(o => o.supplierEmail === "off");
   const index = orders.findIndex(o => o.id === openId);
   const shown = all || index >= SHOWS ? orders : orders.slice(0, SHOWS);
   return (
@@ -228,7 +229,7 @@ export function OrdersCard({
                       }
                     />
                     <KV
-                      label="Platform fee"
+                      label="Booking fee"
                       value={supplyMoney(
                         order.platformFeeCents,
                         order.currency
@@ -392,10 +393,13 @@ export function OrdersCard({
             </span>
             <span className="tf-cap tf-sup-block">
               {emailOn
-                ? "On: when you pay a supplier without its own store, Tattoi emails them the order. "
-                : "Off: you tell suppliers without their own store about each order, or email one from it. "}
+                ? "On: Tattoi emails suppliers the orders you pay for. "
+                : "Off: only suppliers with a Tattoi account are emailed. You tell the others about each order, or email one from it. "}
               Your name, email and delivery address go only to the supplier you
               paid.
+              {emailOff
+                ? " Tattoi cannot send email right now, so tell your suppliers about new orders yourself."
+                : ""}
             </span>
             {emailError ? (
               <span className="tf-cap tf-sup-block" role="alert">

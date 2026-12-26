@@ -1,3 +1,4 @@
+import { MIN_PLATFORM_FEE_CENTS, PAYMENT_TIERS } from "@shared/fees";
 import { TOUR_CATALOGUE } from "@/components/tooltip-tour/tourCatalogue";
 import { useState } from "react";
 import { useLocation } from "wouter";
@@ -171,23 +172,26 @@ const artistGuides: Guide[] = [
     ],
   },
 ];
-const supplierGuides: Guide[] = [
+const percent = (rate: number) => `${Math.round(rate * 1000) / 10}%`;
+/** A supplier's store is charged as the Free tier, so its fee comes from there. */
+export const SUPPLIER_FEE_STEP = `The Supplier fee is ${percent(PAYMENT_TIERS.free.artistFeeRate)} of each sale in your Tattoi store, worked out on products plus delivery. The buyer also pays a ${percent(PAYMENT_TIERS.free.platformFeeRate)} Booking fee, at least $${MIN_PLATFORM_FEE_CENTS / 100}.`;
+export const supplierGuides: Guide[] = [
   {
     id: "supplier-day",
     title: "Review your store day",
     route: "/dashboard",
     steps: [
       "Today shows paid orders needing fulfilment, low stock and recorded sales.",
-      "Open Orders to review purchases, or Products to check the imported catalogue and availability.",
+      "Open Orders to review purchases, or Products to check your prices, stock and what is on sale.",
     ],
   },
   {
     id: "supplier-products",
-    title: "Review your Shopify catalogue",
+    title: "Review your products",
     route: "/merchant/products",
     steps: [
-      "Your imported products show images, prices and stock here. Search to find a product.",
-      "Use Edit catalogue in Shopify to change products, variants and stock. If the connection is missing, review it in Settings.",
+      "Set the prices, delivery and stock you want to sell on Tattoi here. Search to find a product.",
+      "If your Shopify store is connected, Tattoi can lower its stock to match Shopify. It never raises stock by itself. After you restock, choose Use Shopify’s count in Settings or change the stock here.",
     ],
   },
   {
@@ -196,7 +200,8 @@ const supplierGuides: Guide[] = [
     route: "/merchant/orders",
     steps: [
       "Select a paid order and check items, quantities and delivery details.",
-      "Open Shopify orders to manage fulfilment and tracking. Tattoi shows the order record; it does not book a courier.",
+      "Send the order yourself, then mark it fulfilled here. Tattoi does not book a courier.",
+      "Tattoi orders do not appear in Shopify. If you sell the same stock there, enter the order in Shopify yourself so its stock stays right.",
     ],
   },
   {
@@ -206,15 +211,17 @@ const supplierGuides: Guide[] = [
     steps: [
       "Open Payments and complete Stripe’s business and bank setup.",
       "Check the returned account status. Products can only be purchased when the store and payment account are ready.",
+      SUPPLIER_FEE_STEP,
     ],
   },
   {
     id: "supplier-shopify",
-    title: "Import your Shopify catalogue",
+    title: "Connect your Shopify store",
     route: "/settings",
     steps: [
-      "Open Shopify and enter the store domain and an Admin API token with the required product permissions. Save to verify the connection.",
-      "Start a catalogue import. New products are hidden until reviewed. Later imports update details without replenishing sold or reserved Tattoi stock.",
+      "Follow the numbered steps to make a small app in Shopify’s Dev Dashboard, then enter your store domain, Client ID and Client secret. An older token still works.",
+      "Choose Import products. New products start hidden so you can check them. Importing again keeps your Tattoi prices and stock.",
+      "Disconnect at any time. Your products and orders in Tattoi stay as they are.",
     ],
   },
   {

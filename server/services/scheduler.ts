@@ -20,6 +20,8 @@ import { expireOffersStep } from "./offerExpiry";
 import { expireMoveRequestsStep } from "./moveRequestExpiry";
 import { aftercareCheckInsStep, formsDayBeforeStep } from "./reminderJobs";
 import { pollSupplierTracking } from "./supplierFulfilment";
+import { shopifyStockSyncStep } from "./shopifyStockSync";
+import { outboxCleanupStep } from "./outboxCleanup";
 
 export type SchedulerStep = {
   /** For the log. Unique. */
@@ -89,6 +91,8 @@ export const STEPS: SchedulerStep[] = [
   formsDayBeforeStep,
   aftercareCheckInsStep,
   supplierTrackingStep,
+  shopifyStockSyncStep,
+  outboxCleanupStep,
 ];
 
 /** When each step last started, by name. */

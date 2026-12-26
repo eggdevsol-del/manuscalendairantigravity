@@ -662,8 +662,11 @@ export function QuoteForm({
         confirmedOutsideHours: sending.input.confirmedOutsideHours,
         replacesPlanId: sending.input.replacesPlanId,
       });
-      // a client with no account yet is only emailed, and "limit" means no email went out
-      const emailed = !("clientEmail" in made && made.clientEmail === "limit");
+      // a client with no account yet is only emailed; "limit" and "off" mean no email went out
+      const emailed = !(
+        "clientEmail" in made &&
+        (made.clientEmail === "limit" || made.clientEmail === "off")
+      );
       // the quote is with the server now: a failure here must not read as the quote failing
       let marked = true;
       if (sending.leadId && leadAwaitsQuote(sending.leadStatus))

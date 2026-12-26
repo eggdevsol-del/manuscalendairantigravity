@@ -151,7 +151,7 @@ describe("appointments.bookProject", () => {
     await book();
     expect(JSON.parse(m.inserted.mock.calls[0][0].payloadJson)).toMatchObject({
       targetUserId: "client",
-      title: "Booking confirmed",
+      title: "Your booking is ready to review",
       url: "/chat/4",
     });
     m.inserted.mockClear();

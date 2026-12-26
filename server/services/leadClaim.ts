@@ -27,6 +27,7 @@ import { TRPCError } from "@trpc/server";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "../../drizzle/schema";
 import { getAuthSecret } from "../_core/auth-secret";
+import { emailAvailable } from "./email";
 import { isDeadlock } from "./publicSlug";
 
 type Database = MySql2Database<typeof schema>;
@@ -392,12 +393,13 @@ export async function retryClaimOnDeadlock<T>(
  * purpose: two locking reads of an empty range both take the gap, then both inserts wait on the
  * other's gap lock, and InnoDB rolls back a whole public request.
  *
- * Returns the new row's id, or null when the cap held it back.
+ * Returns the new row's id, or null when the cap held it back or email is off.
  */
 export async function issueClaimLink(
   db: Pick<Database, "select" | "insert">,
   input: { leadId: number; email: string; now?: Date }
 ): Promise<number | null> {
+  if (!emailAvailable()) return null;
   const now = input.now ?? new Date();
   const email = input.email.trim().toLowerCase();
   if ((await publicLinks(db, linksSince(email, now))) >= CLAIM_LINKS_PER_DAY)
@@ -405,13 +407,16 @@ export async function issueClaimLink(
   return writeClaimLink(db, { leadId: input.leadId, email, now });
 }
 
-/** Whether the client was emailed about an answer: now, already in the last day, or not at all. */
-export type AnswerEmail = "queued" | "already" | "limit";
+/**
+ * Whether the client was emailed about an answer: now, already in the last day, or not at all, because
+ * their address has had its emails for the day ("limit") or this server cannot send email ("off").
+ */
+export type AnswerEmail = "queued" | "already" | "limit" | "off";
 
 /**
  * Emails the client of a signed-out request a link to the artist's reply or quote, or a notice about a
  * quote, in the caller's transaction, within that kind's own limits. "already" means an email about this request went out
- * recently and still opens it; "limit" means nobody has been told, so the artist must be.
+ * recently and still opens it; "limit" and "off" mean nobody has been told, so the artist must be.
  */
 export async function emailAnswer(
   db: Pick<Database, "select" | "insert">,
@@ -422,6 +427,7 @@ export async function emailAnswer(
     now?: Date;
   }
 ): Promise<AnswerEmail> {
+  if (!emailAvailable()) return "off";
   const now = input.now ?? new Date();
   const { leadId, reason } = input;
   const email = input.email.trim().toLowerCase();

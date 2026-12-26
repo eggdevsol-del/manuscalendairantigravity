@@ -62,6 +62,7 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
     "/forgot-password",
     "/auth/reset-password",
     "/auth/magic",
+    "/delete-account",
   ];
   // Normalize path by stripping trailing slash unless it's strictly "/"
   const normalizedPath =
@@ -76,6 +77,7 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
     normalizedPath.startsWith("/deposit/") ||
     normalizedPath.startsWith("/balance/") ||
     normalizedPath.startsWith("/pay/") ||
+    normalizedPath.startsWith("/order/") ||
     normalizedPath.startsWith("/studio/") ||
     normalizedPath.startsWith("/book/");
 

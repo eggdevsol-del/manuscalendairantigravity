@@ -4,7 +4,10 @@ const mocks = vi.hoisted(() => ({ push: vi.fn(), email: vi.fn() }));
 vi.mock("../services/pushService", () => ({
   sendPushNotification: mocks.push,
 }));
-vi.mock("../services/email", () => ({ sendEmail: mocks.email }));
+vi.mock("../services/email", async importOriginal => ({
+  ...(await importOriginal<typeof import("../services/email")>()),
+  sendEmail: mocks.email,
+}));
 import {
   deliverOutboxItem,
   DISPUTE_CHECK_MS,
@@ -23,13 +26,13 @@ describe("outbox delivery", () => {
       "Unsupported"
     );
   });
-  it("does not silently deliver malformed pushes or missing booking emails", async () => {
+  it("does not silently deliver malformed pushes or emails", async () => {
     await expect(
       deliverOutboxItem(item("push_message", {}), {})
     ).rejects.toThrow();
     await expect(
-      deliverOutboxItem(item("email_confirmation", {}), {})
-    ).rejects.toThrow();
+      deliverOutboxItem(item("email", {}), {})
+    ).rejects.toThrow("Not sent: there is no email address");
     expect(mocks.push).not.toHaveBeenCalled();
     expect(mocks.email).not.toHaveBeenCalled();
   });
@@ -70,6 +73,22 @@ describe("outbox delivery", () => {
         {}
       )
     ).rejects.toThrow("did not succeed");
+  });
+  it("closes an alert for someone with no device instead of retrying it", async () => {
+    mocks.push.mockResolvedValue({
+      success: false,
+      outcome: "no_device",
+      notSentReason: "no device has alerts on",
+    });
+    await expect(
+      deliverOutboxItem(
+        item("push_message", { targetUserId: "user", body: "Notification" }),
+        {}
+      )
+    ).rejects.toMatchObject({
+      name: "OutboxNotSent",
+      message: "Not sent: no device has alerts on",
+    });
   });
 });
 const payouts = vi.hoisted(() => ({ reconcile: vi.fn() }));

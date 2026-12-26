@@ -85,6 +85,7 @@ export const BUSINESS_QUERIES = [
   "storefront.getProducts",
   "storefront.getSeminars",
   "storefront.getOrders",
+  "storefront.refundPreview",
   "storefront.getPurchases",
   "storefront.getArtistStorefront",
   "studios.getCurrentStudio",
@@ -168,6 +169,8 @@ export const BUSINESS_MUTATIONS = [
   "storefront.updateProduct",
   "storefront.createSeminar",
   "storefront.updateOrderStatus",
+  "storefront.dispatchOrder",
+  "storefront.refundOrder",
   "studios.createStudio",
   "studios.inviteArtist",
   "studios.removeMember",
@@ -277,6 +280,28 @@ const fixtureProducts = () => [
     ],
   },
 ];
+/** The practice shop's one order: three packs and their delivery. */
+const PRACTICE_ORDER_CENTS = 10000;
+const storeOrderFees = (c: Context) => {
+  const { platformFeeCents, artistFeeCents } = calculateTransactionFees(
+    PRACTICE_ORDER_CENTS,
+    resolvePaymentTier(c.settings?.subscriptionTier)
+  );
+  return { platformFeeCents, artistFeeCents };
+};
+const practiceStoreOrder = (s: PracticeState, c: Context, orderId: unknown) => {
+  const order = queryBusinessControl(s, "storefront.getOrders", {}, c).find(
+    (o: any) => o.id === orderId
+  );
+  if (!order) throw new PracticeRefusal("NOT_FOUND", "Order not found.");
+  return order;
+};
+const saveStoreOrder = (s: PracticeState, c: Context, order: any) => {
+  const rows = queryBusinessControl(s, "storefront.getOrders", {}, c);
+  (s.sandbox ??= {}).storeOrders = rows.map((o: any) =>
+    o.id === order.id ? order : o
+  );
+};
 const supplier = {
   id: 1,
   name: "Studio Tattoo Supply",
@@ -1253,22 +1278,51 @@ export function queryBusinessControl(
             buyerName: s.client.name,
             buyerEmail: "alex@example.test",
             status: "paid",
+            refunded: false,
             currency: "AUD",
-            totalCents: 9000,
+            totalAmountCents: PRACTICE_ORDER_CENTS,
+            shippingCostCents: 1000,
+            ...storeOrderFees(c),
             fulfillmentMethod: "delivery",
-            shippingAddress: "12 Example Street, Brisbane",
+            shippingAddress: JSON.stringify({
+              address: {
+                line1: "12 Example Street",
+                city: "Brisbane",
+                state: "QLD",
+                postal_code: "4000",
+                country: "AU",
+              },
+            }),
+            carrier: null,
+            trackingNumber: null,
+            dispatchedAt: null,
             createdAt: new Date().toISOString(),
             items: [
               {
                 id: 1,
-                name: "Cartridge needles",
+                productName: "Cartridge needles",
                 quantity: 3,
-                priceCents: 3000,
+                priceAtPurchaseCents: 3000,
               },
             ],
           },
         ]
       );
+    case "storefront.refundPreview": {
+      const order = practiceStoreOrder(s, c, input?.orderId);
+      if (order.status === "cancelled")
+        throw new PracticeRefusal(
+          "CONFLICT",
+          "This order has already been refunded."
+        );
+      return {
+        amountCents: order.totalAmountCents + order.platformFeeCents,
+        currency: order.currency,
+        alreadyRefundedCents: 0,
+        fromSellerCents: order.totalAmountCents - order.artistFeeCents,
+        sent: order.status === "fulfilled",
+      };
+    }
     case "storefront.getPurchases":
       return queryBusinessControl(s, "storefront.getOrders", {}, c);
     case "storefront.getArtistStorefront":
@@ -2021,12 +2075,59 @@ export function mutateBusinessControl(
       return row;
     }
     case "storefront.updateOrderStatus":
-      b.storeOrders = (
-        b.storeOrders ?? queryBusinessControl(s, "storefront.getOrders", {}, c)
-      ).map((o: any) =>
-        o.id === raw.orderId ? { ...o, status: raw.status } : o
-      );
+    case "storefront.dispatchOrder": {
+      // as the server: the seller's own paid order, sent once; tracking can be corrected after
+      const v = z
+        .object({
+          orderId: z.number().int().positive(),
+          status: z.enum(["fulfilled", "cancelled"]).optional(),
+          carrier: z.string().trim().max(100).optional(),
+          trackingNumber: z.string().trim().max(255).optional(),
+        })
+        .parse(raw);
+      if (v.status === "cancelled")
+        throw new PracticeRefusal(
+          "PRECONDITION_FAILED",
+          "Refund this order to cancel it."
+        );
+      const order = practiceStoreOrder(s, c, v.orderId);
+      if (order.status === "cancelled")
+        throw new PracticeRefusal(
+          "CONFLICT",
+          "This order was refunded, so there is nothing to send."
+        );
+      saveStoreOrder(s, c, {
+        ...order,
+        status: "fulfilled",
+        carrier: v.carrier === undefined ? order.carrier : v.carrier || null,
+        trackingNumber:
+          v.trackingNumber === undefined
+            ? order.trackingNumber
+            : v.trackingNumber || null,
+        dispatchedAt: order.dispatchedAt ?? new Date().toISOString(),
+      });
       return { success: true };
+    }
+    case "storefront.refundOrder": {
+      const v = z
+        .object({
+          orderId: z.number().int().positive(),
+          expectedAmountCents: z.number().int().positive(),
+        })
+        .parse(raw);
+      const due = queryBusinessControl(s, "storefront.refundPreview", v, c);
+      if (due.amountCents !== v.expectedAmountCents)
+        throw new PracticeRefusal(
+          "CONFLICT",
+          "The refundable amount changed. Review the latest amount before continuing."
+        );
+      saveStoreOrder(s, c, {
+        ...practiceStoreOrder(s, c, v.orderId),
+        status: "cancelled",
+        refunded: true,
+      });
+      return { amountCents: due.amountCents, currency: due.currency };
+    }
     case "studios.createStudio": {
       const name = z.string().trim().min(2).parse(raw.name);
       if (b.studio) throw new Error("Already in a practice studio.");

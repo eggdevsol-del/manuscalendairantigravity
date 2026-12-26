@@ -217,8 +217,11 @@ export default function Lead() {
                 <h2>{lead.clientName} was not emailed</h2>
                 <p role="status">
                   Your last message or quote is saved, but we could not email
-                  them about it: their address has had all the emails we send it
-                  in a day. Contact them yourself with the details below.
+                  them about it:{" "}
+                  {told.data.emailOff
+                    ? "Tattoi can’t send email right now."
+                    : "their address has had all the emails we send it in a day."}{" "}
+                  Contact them yourself with the details below.
                 </p>
               </Panel>
             ) : null}

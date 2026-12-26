@@ -15,15 +15,6 @@ import { CacheableResponsePlugin } from "workbox-cacheable-response";
 // the app from reloading mid-session without user consent.
 clientsClaim();
 
-// Integrate OneSignal v16 SDK
-try {
-  self.importScripts(
-    "https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js"
-  );
-} catch (e) {
-  console.error("[SW] OneSignal importScripts failed:", e);
-}
-
 // Get app version from Vite define
 const APP_VERSION = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.0.0";
 console.log(`[SW] Service Worker v${APP_VERSION} initializing...`);
@@ -146,7 +137,6 @@ try {
   const navigationRoute = new NavigationRoute(handler, {
     denylist: [
       /^\/api\//,
-      /^\/onesignal\//,
     ],
   });
   registerRoute(navigationRoute);
@@ -181,10 +171,13 @@ self.addEventListener("message", event => {
         .keys()
         .then(cacheNames => {
           return Promise.all(
-            cacheNames.map(cacheName => {
-              console.log(`[SW] Deleting cache: ${cacheName}`);
-              return caches.delete(cacheName);
-            })
+            cacheNames
+              // who is signed in is not a cached copy of anything: without it alerts lose their words
+              .filter(cacheName => cacheName !== ownerCache)
+              .map(cacheName => {
+                console.log(`[SW] Deleting cache: ${cacheName}`);
+                return caches.delete(cacheName);
+              })
           );
         })
         .then(() => {
@@ -199,83 +192,89 @@ self.addEventListener("message", event => {
 
 // -- Push Notification Handlers --
 
-// -- Push Notification Handlers --
-self.addEventListener("push", event => {
-  console.log("[SW] Push received", event);
+// Shown when an alert is not for the person signed in here, or cannot be read. It says nothing about
+// whose it was or what it was. Something must always be shown: a browser that is sent alerts nobody
+// sees stops the site's alerts for good.
+const NEUTRAL_ALERT = {
+  title: "Tattoi",
+  options: {
+    body: "You have a new update in Tattoi.",
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    data: { url: "/" },
+    tag: "tattoi-update",
+  },
+};
 
-  if (!event.data) {
-    console.log("[SW] Push error: No data");
-    return;
-  }
-
+async function alertFor(event) {
   try {
     const data = event.data.json();
-
-
-    // If this is a OneSignal notification, it has a 'custom' property
-    // The OneSignal SDK (which we imported above) will handle this automatically.
-    // We skip our custom handler to avoid duplicate notifications.
-    if (data && (data.custom || data.userId || data.app_id)) {
-      console.log("[SW] OneSignal payload detected, letting SDK handle it");
-      return;
-    }
-
-    const title = data.title || "New Notification";
-    const options = {
-      body: data.body || "You have a new notification",
-      icon: data.icon || "/icon-192.png",
-      badge: data.badge || "/icon-192.png",
-      data: { url: data.data?.url || data.url || "/", recipientUserId: data.data?.recipientUserId },
-      requireInteraction: true,
-      vibrate: [200, 100, 200], // Triggers heads-up notification on Android
-      // Only an alert about the same thing replaces the one before it (server/services/alertTag.ts).
-      tag:
-        data.data?.tag ||
-        `${title}:${data.data?.url || data.url || "/"}:${data.body || ""}`,
-      renotify: true, // An update still makes a sound
-      actions: [{ action: "open", title: "Open" }],
+    const recipient = data.data?.recipientUserId;
+    if (recipient && (await notificationOwner()) !== recipient)
+      return NEUTRAL_ALERT;
+    if (!data.title && !data.body) return NEUTRAL_ALERT;
+    const title = data.title || "Tattoi";
+    const url = data.data?.url || data.url || "/";
+    return {
+      title,
+      options: {
+        body: data.body || "",
+        icon: data.icon || "/icon-192.png",
+        badge: data.badge || "/icon-192.png",
+        data: { url, recipientUserId: recipient },
+        requireInteraction: true,
+        vibrate: [200, 100, 200], // Triggers heads-up notification on Android
+        // Only an alert about the same thing replaces the one before it (server/services/alertTag.ts).
+        tag: data.data?.tag || `${title}:${url}:${data.body || ""}`,
+        renotify: true, // An update still makes a sound
+        actions: [{ action: "open", title: "Open" }],
+      },
     };
-
-    console.log("[SW] Showing notification:", title, options);
-
-    event.waitUntil(
-      (async () => {
-        const recipient = data.data?.recipientUserId;
-        if (recipient && await notificationOwner() !== recipient) return;
-        await self.registration.showNotification(title, options);
-      })().catch(err => console.error("[SW] Show notification failed:", err))
-    );
-  } catch (err) {
-    console.error("[SW] Push processing failed or non-JSON payload:", err);
+  } catch {
+    return NEUTRAL_ALERT;
   }
+}
+
+self.addEventListener("push", event => {
+  event.waitUntil(
+    alertFor(event).then(({ title, options }) =>
+      self.registration.showNotification(title, options)
+    )
+  );
+});
+
+// The browser replaced or dropped this device's subscription: sign up again with the same key. The page
+// saves the new address, now if Tattoi is open, or the next time it is.
+self.addEventListener("pushsubscriptionchange", event => {
+  event.waitUntil(
+    (async () => {
+      const key = event.oldSubscription?.options?.applicationServerKey;
+      if (!event.newSubscription && key)
+        await self.registration.pushManager
+          .subscribe({ userVisibleOnly: true, applicationServerKey: key })
+          .catch(() => {});
+      const pages = await clients.matchAll({ type: "window" });
+      for (const page of pages) page.postMessage({ type: "ALERTS_CHANGED" });
+    })()
+  );
 });
 
 self.addEventListener("notificationclick", event => {
-  console.log("[SW] Notification clicked", event);
-
-  // If this is a OneSignal notification, let the SDK handle it
-  if (
-    event.notification.data &&
-    (event.notification.data.custom || event.notification.data.userId)
-  ) {
-    console.log("[SW] OneSignal click detected, letting SDK handle it");
-    return;
-  }
-
   event.notification.close();
 
-  const urlToOpen = new URL(
+  let urlToOpen = new URL(
     event.notification.data?.url || "/",
     self.location.origin
   ).href;
 
   const promiseChain = Promise.resolve().then(async () => {
       const recipient = event.notification.data?.recipientUserId;
-      if (recipient && await notificationOwner() !== recipient) return null;
+      // it was for whoever was signed in before: open Tattoi, not their page
+      if (recipient && await notificationOwner() !== recipient)
+        urlToOpen = new URL("/", self.location.origin).href;
       return clients.matchAll({ type: "window", includeUncontrolled: true });
     })
     .then(windowClients => {
-      if (!windowClients) return;
       let clientToUse = null;
 
       // 1. First, check if there is already a window/tab open at the exact target URL

@@ -33,6 +33,8 @@ export interface AppPushResult {
   status: "sent" | "none" | "failed" | "off";
   devices: number;
   error?: string;
+  /** The same alert would be turned down again: a wrong key, say. */
+  permanent?: boolean;
 }
 
 /**
@@ -59,10 +61,20 @@ function headers(apiKey: string): Record<string, string> {
   };
 }
 
-function failed(error: string): AppPushResult {
+function failed(error: string, httpStatus?: number): AppPushResult {
   // never the response body: it can carry subscription ids
   console.error(`[PushNotification] App alert not sent: ${error}`);
-  return { status: "failed", devices: 0, error };
+  const permanent =
+    !!httpStatus &&
+    httpStatus >= 400 &&
+    httpStatus < 500 &&
+    ![408, 409, 429].includes(httpStatus);
+  return {
+    status: "failed",
+    devices: 0,
+    error,
+    ...(permanent && { permanent }),
+  };
 }
 
 /** The person's own store-app devices with alerts on, each once. */
@@ -70,14 +82,17 @@ async function appSubscriptionIds(
   appId: string,
   apiKey: string,
   userId: string
-): Promise<string[] | { error: string }> {
+): Promise<string[] | { error: string; httpStatus: number }> {
   const response = await fetch(
     `${ONESIGNAL_API}/apps/${encodeURIComponent(appId)}/users/by/external_id/${encodeURIComponent(userId)}`,
     { headers: headers(apiKey), signal: AbortSignal.timeout(TIMEOUT_MS) }
   );
   if (response.status === 404) return []; // never signed in on an app
   if (!response.ok)
-    return { error: `device lookup answered ${response.status}` };
+    return {
+      error: `device lookup answered ${response.status}`,
+      httpStatus: response.status,
+    };
   const user = (await response.json()) as {
     subscriptions?: Array<{
       id?: string;
@@ -104,7 +119,7 @@ export async function sendAppPush(
 
   try {
     const ids = await appSubscriptionIds(appId, apiKey, options.userId);
-    if (!Array.isArray(ids)) return failed(ids.error);
+    if (!Array.isArray(ids)) return failed(ids.error, ids.httpStatus);
     if (!ids.length) return { status: "none", devices: 0 };
 
     const response = await fetch(`${ONESIGNAL_API}/notifications?c=push`, {
@@ -131,7 +146,8 @@ export async function sendAppPush(
         }),
       }),
     });
-    if (!response.ok) return failed(`send answered ${response.status}`);
+    if (!response.ok)
+      return failed(`send answered ${response.status}`, response.status);
     const result = (await response.json()) as {
       id?: string;
       errors?: { invalid_player_ids?: string[] } | string[];

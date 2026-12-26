@@ -14,7 +14,6 @@ import { fmtDate, fmtDay, fmtTime } from "../home/zoneTime";
 import { openSitting } from "../sitting";
 import {
   bookingFeeWords,
-  clientFeeName,
   byDay,
   paymentById,
   planFeeLine,
@@ -439,7 +438,7 @@ function PaymentBody({
   const sessions = pv?.sessionCount ?? 1;
   const forSitting = p.type === "deposit" || p.type === "balance";
   const refundWhy = [
-    `${p.first} gets ${amountWords(amount, currency)} back${amount === p.clientPaidCents ? `, ${clientFeeName(p).toLowerCase()} included` : ", what is left of this payment"}.`,
+    `${p.first} gets ${amountWords(amount, currency)} back${amount === p.clientPaidCents ? ", booking fee included" : ", what is left of this payment"}.`,
     sessions > 1
       ? `It covers the deposits of all ${sessions} sittings paid together.`
       : null,
@@ -620,7 +619,7 @@ function PaymentBody({
             {
               value: p.clientFeeCents,
               tone: "hatch",
-              label: clientFeeName(p, original),
+              label: "Booking fee",
               amount: formatAud(p.clientFeeCents),
             },
           ]}
@@ -631,7 +630,7 @@ function PaymentBody({
             value={formatAud(p.clientPaidCents)}
           />
           <KV
-            label={bookingFeeWords(p, original)}
+            label={bookingFeeWords(p)}
             value={`${p.clientFeeCents ? minus : ""}${formatAud(p.clientFeeCents)}`}
           />
           <KV

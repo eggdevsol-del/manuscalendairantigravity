@@ -39,6 +39,7 @@ import {
   STARTED_PAYING,
   withdrawOffers,
 } from "../services/waitlistOffers";
+import { emailTimeOffered } from "../services/clientEmails";
 import { formatWhen, postSystemMessage, queuePush } from "../services/notify";
 import { closePendingMoveRequests } from "../services/rescheduleApproval";
 import {
@@ -912,6 +913,13 @@ export const waitlistRouter = router({
           body: `Your artist has a time free ${when}. Review it before ${until}.`,
           url: `/chat/${conversationId}`,
           data: { type: "waitlist_offer", entryId: created.insertId },
+        });
+        await emailTimeOffered(db, {
+          entryId: Number(created.insertId),
+          offerGroupId,
+          artistId,
+          clientId,
+          expiresAt: expiry,
         });
       }
       return { offerGroupId, count };

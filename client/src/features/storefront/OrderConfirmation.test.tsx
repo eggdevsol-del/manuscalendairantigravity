@@ -28,6 +28,11 @@ it("does not trust a success URL and only confirms recorded payment", () => {
   );
   expect(screen.getByText("Order confirmed")).toBeTruthy();
   expect(confirmed).toHaveBeenCalledTimes(1);
+  // a guest's way back to the order
+  expect(screen.getByText("See your order").closest("a")).toHaveAttribute(
+    "href",
+    "/order/1?session_id=cs_test"
+  );
 });
 it("says an event's date on the artist's clock, with the clock named", () => {
   state.data = {

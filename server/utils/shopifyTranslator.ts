@@ -1,53 +1,74 @@
+import { plainLine, plainText } from "../../shared/plainText";
+
 export interface ScrapedProduct {
   title?: string;
   body_html?: string;
   images?: { src: string }[];
-  variants?: { title: string; price: string; sku: string; inventory_quantity?: number; available?: boolean }[];
+  variants?: {
+    id?: string | number;
+    title: string;
+    price: string;
+    sku: string;
+    inventory_quantity?: number;
+    available?: boolean;
+  }[];
   product_type?: string;
 }
 
-export function translateShopifyToTattoi(product: ScrapedProduct, userId: string) {
-  const title = product.title || "Untitled Product";
-  
-  // 1. Resolve missing description
-  let description = product.body_html ? product.body_html.replace(/<[^>]*>?/gm, "").trim() : "";
-  
-  if (!description) {
-    const variantNames = product.variants ? product.variants.map((v) => v.title).filter(v => v !== "Default Title").join(", ") : "";
-    description = `${title} - Premium supply for professional artists.`;
-    if (variantNames) {
-      description += ` Available options: ${variantNames}.`;
-    }
+/** A photo address the shop pages can show: https only. Null when it is not one. */
+export function photoAddress(src: unknown): string | null {
+  if (typeof src !== "string" || !src.trim()) return null;
+  try {
+    const url = new URL(src.trim().replace(/^\/\//, "https://"));
+    if (url.protocol === "http:") url.protocol = "https:";
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.href
+      : null;
+  } catch {
+    return null;
   }
+}
 
-  // 2. Resolve Base Price
-  let basePriceCents = 0;
-  if (product.variants && product.variants.length > 0) {
-    const prices = product.variants.map((v) => parseFloat(v.price) || 0);
-    basePriceCents = Math.round(Math.min(...prices) * 100);
-  }
+/** A stock count is known only when the store gave one. "In stock" alone is no number, so it counts as 0
+ *  until the supplier says how many (see the import's needs-a-count note). Oversold counts as 0. */
+export const knownStock = (option: { inventory_quantity?: number | null }) =>
+  Math.min(1_000_000, Math.max(0, Math.trunc(option.inventory_quantity ?? 0)));
 
-  // 3. Construct Normalized Master Product
+export function translateShopifyToTattoi(
+  product: ScrapedProduct,
+  userId: string
+) {
+  const title = plainLine(product.title) || "Untitled product";
+  const options = product.variants || [];
+  const names = options
+    .map(option => plainLine(option.title))
+    .filter(name => name && name !== "Default Title");
+  const description =
+    plainText(product.body_html) ||
+    (names.length ? plainText(`Options: ${names.join(", ")}`, 2000) : "");
+  const cents = (price: string) => Math.round((parseFloat(price) || 0) * 100);
+
   const masterProduct = {
     artistId: userId,
     ownerType: "merchant" as const,
     title,
-    category: product.product_type?.trim().slice(0, 255) ?? "",
+    category: plainLine(product.product_type),
     description,
-    imageUrl: product.images && product.images.length > 0 ? product.images[0].src : null,
-    priceCents: basePriceCents,
-    hasVariants: product.variants && product.variants.length > 0 ? 1 : 0,
+    imageUrl:
+      (product.images || []).map(image => photoAddress(image?.src)).find(Boolean) ??
+      null,
+    priceCents: options.length
+      ? Math.min(...options.map(option => cents(option.price)))
+      : 0,
+    hasVariants: options.length ? 1 : 0,
     isActive: 0,
     inventoryCount: 0,
   };
-
-  // 4. Construct Normalized Variants
-  const variantsToInsert = (product.variants || []).map((v) => ({
-    name: v.title || "Default",
-    priceCents: Math.round((parseFloat(v.price) || 0) * 100),
-    sku: v.sku || null,
-    inventoryCount: v.inventory_quantity !== undefined ? v.inventory_quantity : v.available ? 1 : 0,
+  const variantsToInsert = options.map(option => ({
+    name: plainLine(option.title) || "Default",
+    priceCents: cents(option.price),
+    sku: plainLine(option.sku, 100) || null,
+    inventoryCount: knownStock(option),
   }));
-
   return { masterProduct, variantsToInsert };
 }

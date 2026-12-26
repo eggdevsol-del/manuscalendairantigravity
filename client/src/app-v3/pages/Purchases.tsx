@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import {
@@ -18,6 +18,8 @@ import {
 } from "../design/primitives";
 import { LiveStage } from "../design/live";
 import { OrderTrack } from "../components/DetailStages";
+import { methodLabel, orderLabel } from "@/features/storefront/orderWords";
+import { TrackingFact } from "@/features/storefront/TrackingFact";
 import { useSearch } from "wouter";
 import { Button, Card, FlowScreen, TextField, TopBar } from "../flow";
 import { deviceZone } from "../flow/home/zoneTime";
@@ -33,7 +35,12 @@ export default function Purchases() {
   const { user } = useAuth();
   const query = trpc.storefront.getPurchases.useQuery();
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<number | null>(null);
+  // an alert or email about one order opens it: /purchases?order=12
+  const linked = Number(new URLSearchParams(useSearch()).get("order")) || null;
+  const [selected, setSelected] = useState<number | null>(linked);
+  useEffect(() => {
+    if (linked) setSelected(linked);
+  }, [linked]);
   const order = query.data?.find(order => order.id === selected);
   const filtered = query.data?.filter(order =>
     `#${order.id} ${order.items.map(item => item.name).join(" ")}`
@@ -86,11 +93,22 @@ export default function Purchases() {
               />
             )}
           <Panel>
-            <Status>{order.status}</Status>
+            <Status>{orderLabel(order)}</Status>
             <p>
-              {bookingDate(order.createdAt, deviceZone())} ·{" "}
-              {order.fulfillmentMethod}
+              {[
+                order.sellerName,
+                bookingDate(order.createdAt, deviceZone()),
+                methodLabel(order.fulfillmentMethod),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
+            {order.refunded && (
+              <p>
+                This order was refunded to the card you paid with. Refunds
+                usually show within 5 to 10 business days.
+              </p>
+            )}
             {order.items.map(item => (
               <Row
                 key={item.id}
@@ -129,6 +147,12 @@ export default function Purchases() {
                 </Panel>
               ))}
             <dl className="v3-facts">
+              {order.shippingCostCents > 0 && (
+                <div>
+                  <dt>Delivery</dt>
+                  <dd>{money(order.shippingCostCents, order.currency)}</dd>
+                </div>
+              )}
               <div>
                 <dt>Order value</dt>
                 <dd>
@@ -138,7 +162,7 @@ export default function Purchases() {
               </div>
               {order.platformFeeCents > 0 && (
                 <div>
-                  <dt>Platform fee</dt>
+                  <dt>Booking fee</dt>
                   <dd>{money(order.platformFeeCents, order.currency)}</dd>
                 </div>
               )}
@@ -154,12 +178,18 @@ export default function Purchases() {
                   </strong>
                 </dd>
               </div>
-              {order.trackingNumber && (
+              {order.dispatchedAt && (
                 <div>
-                  <dt>{order.carrier || "Tracking number"}</dt>
-                  <dd>{order.trackingNumber}</dd>
+                  <dt>
+                    {order.fulfillmentMethod === "delivery" ? "Sent" : "Ready"}
+                  </dt>
+                  <dd>{bookingDate(order.dispatchedAt, deviceZone())}</dd>
                 </div>
               )}
+              <TrackingFact
+                carrier={order.carrier}
+                trackingNumber={order.trackingNumber}
+              />
             </dl>
           </Panel>
         </Section>
@@ -176,7 +206,7 @@ export default function Purchases() {
               <p>{search ? "No matching purchases." : "No purchases yet."}</p>
               <p className="v3-muted">
                 Paid orders placed while signed in appear here. For guest
-                purchases, use the confirmation page saved at checkout.
+                purchases, use the link from your order email or the page shown at checkout.
               </p>
             </Panel>
           )}
@@ -185,7 +215,7 @@ export default function Purchases() {
               key={order.id}
               title={`Order #${order.id}`}
               detail={`${order.items.map(item => item.name).join(", ")} · ${bookingDate(order.createdAt, deviceZone())}`}
-              trailing={<Status>{order.status}</Status>}
+              trailing={<Status>{orderLabel(order)}</Status>}
               onClick={() => setSelected(order.id)}
             />
           ))}

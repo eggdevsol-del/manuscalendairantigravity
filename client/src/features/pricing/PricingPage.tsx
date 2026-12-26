@@ -170,7 +170,7 @@ export function PricingPage({
         <h2 className="text-lg font-semibold">Clear payment fees</h2>
         <p className="text-sm">
           Clients pay the same{" "}
-          {(PAYMENT_TIERS.free.platformFeeRate * 100).toFixed(1)}% platform fee
+          {(PAYMENT_TIERS.free.platformFeeRate * 100).toFixed(1)}% Booking fee
           on every plan, with a {dollars(MIN_PLATFORM_FEE_CENTS)} minimum per
           payment. The checkout shows the total before payment.
         </p>

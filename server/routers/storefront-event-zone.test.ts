@@ -21,7 +21,10 @@ vi.mock("../db", () => ({
   getDb: async () => ({
     query: {
       seminars: { findMany: async () => [seminar] },
+      merchants: { findFirst: async () => undefined },
+      users: { findFirst: async () => undefined },
       artistSettings: {
+        findFirst: async () => ({ displayName: "Kai" }),
         findMany: async () => [{ userId: "kai", timeZone: "Australia/Sydney" }],
       },
       orders: {

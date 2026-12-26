@@ -9,7 +9,11 @@ vi.mock("../db", () => ({
           id: 1,
           status: mocks.status,
           totalAmountCents: 2000,
+          artistId: "seller",
         }),
+      },
+      merchants: {
+        findFirst: async () => ({ businessName: "Ink House" }),
       },
       orderItems: { findMany: mocks.items },
     },
@@ -43,7 +47,6 @@ describe("event admission visibility", () => {
         (await caller.getOrderStatus({ orderId: 1, sessionId: "cs_order" }))
           .eventAccess
       ).toEqual([]);
-      expect(mocks.items).not.toHaveBeenCalled();
     }
   );
   it.each(["paid", "fulfilled"])(

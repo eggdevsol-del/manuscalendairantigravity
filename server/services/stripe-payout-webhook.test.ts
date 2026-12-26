@@ -26,9 +26,11 @@ import { handleStripeWebhook, REQUIRED_WEBHOOK_EVENTS, stripe } from "./stripe";
 
 let inserts: { table: unknown; values: any }[];
 let artist: any;
+let login: string | null;
 function database() {
   inserts = [];
   state.db = {
+    query: { users: { findFirst: async () => ({ email: login }) } },
     select: () => ({
       from: () => ({
         where: () => ({
@@ -79,8 +81,11 @@ const jobs = () =>
 
 beforeEach(() => {
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_fixture");
+  vi.stubEnv("RESEND_API_KEY", "test");
+  vi.stubEnv("EMAIL_FROM", "Tattoi <hi@x.test>");
   vi.spyOn(console, "log").mockImplementation(() => {});
   state.processed.clear();
+  login = "login@example.test";
   artist = { userId: "me", businessEmail: "artist@example.test" };
   database();
 });
@@ -137,6 +142,33 @@ describe("payout webhooks queue the payout dates job", () => {
     const emails = inserts.filter(i => i.values.eventType === "email");
     expect(emails).toHaveLength(2);
     expect(jobs()).toHaveLength(2);
+  });
+
+  it("queues no email while email is off", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    artist.stripeConnectAccountType = "custom";
+    await deliver(payoutEvent("payout.paid"));
+    await deliver(payoutEvent("payout.failed"));
+    expect(inserts.filter(i => i.values.eventType === "email")).toEqual([]);
+    expect(jobs()).toHaveLength(2);
+  });
+
+  it("emails the login address when there is no business one, and nobody when there is neither", async () => {
+    const to = () =>
+      inserts
+        .filter(i => i.values.eventType === "email")
+        .map(i => JSON.parse(i.values.payloadJson).to);
+    artist = {
+      userId: "me",
+      businessEmail: "",
+      stripeConnectAccountType: "custom",
+    };
+    await deliver(payoutEvent("payout.paid"));
+    await deliver(payoutEvent("payout.failed"));
+    expect(to()).toEqual(["login@example.test", "login@example.test"]);
+    login = null;
+    await deliver(payoutEvent("payout.failed", { id: "evt_later" }));
+    expect(to()).toHaveLength(2);
   });
 
   it("queues nothing for a platform payout, which has no Connect account", async () => {

@@ -3,11 +3,19 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { invalidateWorkspace } from "@/lib/workspaceSync";
+import { isNativeApp } from "@/lib/platform";
+import { syncAlerts } from "@/lib/webAlerts";
+import { AlertsNotice } from "./AlertsPrompt";
 
 /** A single account-scoped freshness check catches remote payments and missed updates. */
 export function WorkspaceSync() {
-  const { user, isSessionChecked } = useAuth();
+  const { user, isSessionChecked, error } = useAuth();
   const client = useQueryClient();
+  const utils = trpc.useUtils();
+  // Signed out for certain. A failed check, such as opening Tattoi offline, says nothing either way.
+  const signedOut =
+    !user &&
+    (!error || (error as { data?: { code?: string } }).data?.code === "UNAUTHORIZED");
   const previous = useRef<string | null>(null);
   const account = useRef<string | null>(null);
   const revision = trpc.system.workspaceRevision.useQuery(undefined, {
@@ -25,18 +33,24 @@ export function WorkspaceSync() {
     }
     let cancelled = false;
     async function bind() {
-      if (!("serviceWorker" in navigator)) return;
+      if (isNativeApp() || !("serviceWorker" in navigator)) return;
       const registration = await navigator.serviceWorker.ready;
-      if (cancelled) return;
+      if (cancelled || (!user && !signedOut)) return;
       registration.active?.postMessage({ type: "NOTIFICATION_OWNER", userId: user?.id || "" });
-      if (!user || user.role === "master_dev" || !("PushManager" in window)) return;
-      const sub = await registration.pushManager.getSubscription();
-      if (!sub || cancelled) return;
-      const data = sub.toJSON();
-      if (data.keys?.p256dh && data.keys.auth)
-        await subscribe.mutateAsync({ endpoint: sub.endpoint, keys: { p256dh: data.keys.p256dh, auth: data.keys.auth } });
+      if (!user || user.role === "master_dev") return;
+      await syncAlerts({
+        userId: user.id,
+        getKey: async () =>
+          (await utils.push.getPublicKey.fetch(undefined, { staleTime: Infinity })).publicKey,
+        save: input => subscribe.mutateAsync(input),
+      });
     }
     const retryBinding = () => { void bind().catch(() => {}); };
+    const onWorker = (event: MessageEvent) => {
+      if (event.data?.type === "ALERTS_CHANGED") retryBinding();
+    };
+    const workers = isNativeApp() ? undefined : navigator.serviceWorker;
+    workers?.addEventListener?.("message", onWorker);
     retryBinding();
     window.addEventListener("online", retryBinding);
     window.addEventListener("focus", retryBinding);
@@ -44,13 +58,14 @@ export function WorkspaceSync() {
       cancelled = true;
       window.removeEventListener("online", retryBinding);
       window.removeEventListener("focus", retryBinding);
+      workers?.removeEventListener?.("message", onWorker);
     };
-  }, [user?.id, isSessionChecked, client]);
+  }, [user?.id, isSessionChecked, signedOut, client]);
   useEffect(() => {
     if (!revision.data) return;
     const next = `${user?.id}:${revision.data.revision}`;
     if (previous.current && previous.current !== next) void invalidateWorkspace(client);
     previous.current = next;
   }, [revision.data, user?.id, client]);
-  return null;
+  return user ? <AlertsNotice key={user.id} userId={user.id} role={user.role} /> : null;
 }

@@ -1,6 +1,6 @@
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "@shared/support";
-import { ShopifyImportSimulator } from "../components/ShopifyImportSimulator";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearch } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import {
   Package,
@@ -9,11 +9,15 @@ import {
   CreditCard,
 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { bookingDate, money } from "@/features/workspace/bookingPresentation";
+import { methodLabel, orderLabel } from "@/features/storefront/orderWords";
+import { TrackingFact } from "@/features/storefront/TrackingFact";
+import { deliveryLines } from "@shared/deliveryAddress";
 import {
-  bookingDate,
-  money,
-  statusLabel,
-} from "@/features/workspace/bookingPresentation";
+  BOOKING_FEE_MINIMUM,
+  BOOKING_FEE_PERCENT,
+  SUPPLIER_FEE_PERCENT,
+} from "@shared/feeWords";
 import {
   Action,
   ActionLink,
@@ -29,6 +33,7 @@ import {
 import { LiveStage, StageNumber } from "../design/live";
 import { deviceZone } from "../flow/home/zoneTime";
 import { OrderTrack } from "../components/DetailStages";
+import { RefundOrder, SendOrder } from "../components/StoreOrderActions";
 import { StorePhone } from "../components/StoreParts";
 import { ShopifyCatalogue as ShopifySyncTier } from "./Integrations";
 export default function SupplierToday() {
@@ -37,6 +42,7 @@ export default function SupplierToday() {
   const publish = trpc.merchantAuth.setStorePublished.useMutation({ onSuccess: async () => {
     await Promise.all([profile.refetch(), utils.suppliers.getSuppliers.invalidate(), utils.storefront.getProducts.invalidate(), utils.storefront.getArtistStorefront.invalidate()]);
   } });
+  const stripe = trpc.merchantAuth.getMerchantStripeStatus.useQuery();
   const stats = trpc.merchantAuth.getDashboardStats.useQuery();
   const products = trpc.storefront.getProducts.useQuery();
   const data = stats.data;
@@ -66,14 +72,16 @@ export default function SupplierToday() {
       )}
       {profile.data && <Panel>
         <Status>{profile.data.status === "active" ? "Live on Tattoi" : profile.data.status === "suspended" ? "Suspended" : "Draft · only you can see your store"}</Status>
-        <p className="v3-muted">{profile.data.status === "active" ? "Artists can find your store and browse your published products." : "Publish your store here when you’re ready. On your first launch, if no products are published yet, your imported catalogue goes live too."}</p>
+        <p className="v3-muted">{profile.data.status === "active" ? "Artists can find your store and browse your published products." : "Publish the products you want to sell, then publish your store here."}</p>
+        {stripe.data && !stripe.data.chargesEnabled && (
+          <p>Buyers can’t pay yet. Finish setting up payments below.</p>
+        )}
         {publish.error && <p role="alert">{publish.error.message}</p>}
         <Action disabled={publish.isPending || profile.data.status === "suspended"}
           onClick={() => publish.mutate({ published: profile.data!.status !== "active" })}>
           {publish.isPending ? "Updating store…" : profile.data.status === "active" ? "Unpublish store" : "Publish store"}
         </Action>
       </Panel>}
-      <ShopifyImportSimulator />
       {data && (
         <div className="v3-grid">
           <Section title="Needs you">
@@ -98,7 +106,7 @@ export default function SupplierToday() {
                   currency: profile.data?.country === "NZ" ? "NZD" : "AUD",
                 }).format(data.revenueCents / 100)}
               </h2>
-              <p>Recorded paid and fulfilled orders, before fees.</p>
+              <p>Paid and sent orders, before the Supplier fee.</p>
               <Row
                 title="Total orders"
                 trailing={<strong>{data.totalOrders}</strong>}
@@ -114,8 +122,13 @@ export default function SupplierToday() {
           href="/merchant/products"
         />
         <Row
+          title="Add your products"
+          detail="Bring them in from your store, or type them in"
+          href="/merchant/import"
+        />
+        <Row
           title="Shopify connection"
-          detail="Import and review your catalogue"
+          detail="Read products and stock from your Shopify store"
           href="/settings"
         />
         <Row
@@ -140,16 +153,19 @@ export function SupplierOrders() {
     "To fulfil"
   );
   const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<number | null>(null);
+  // an alert or email about one order opens it: /merchant/orders?order=12
+  const linked = Number(new URLSearchParams(useSearch()).get("order")) || null;
+  const [selected, setSelected] = useState<number | null>(linked);
+  useEffect(() => {
+    if (linked) setSelected(linked);
+  }, [linked]);
+  const supplier = user?.role === "merchant";
   const query = trpc.storefront.getOrders.useQuery();
   const utils = trpc.useUtils();
-  const update = trpc.storefront.updateOrderStatus.useMutation({
-    onSuccess: () => {
-      void query.refetch();
-      if (user?.role === "merchant")
-        void utils.merchantAuth.getDashboardStats.invalidate();
-    },
-  });
+  const changed = () => {
+    void query.refetch();
+    if (supplier) void utils.merchantAuth.getDashboardStats.invalidate();
+  };
   const orders = (query.data || []).filter(
     o =>
       (tab === "All" ||
@@ -192,13 +208,10 @@ export function SupplierOrders() {
               key={o.id}
               title={`Order #${o.id}`}
               detail={`${o.buyerName || o.buyerEmail || "Customer"} · ${money(o.totalAmountCents, o.currency)}`}
-              onClick={() => {
-                update.reset();
-                setSelected(o.id);
-              }}
+              onClick={() => setSelected(o.id)}
               trailing={
                 <Status tone={o.status === "fulfilled" ? "success" : "neutral"}>
-                  {statusLabel(o.status)}
+                  {orderLabel(o)}
                 </Status>
               }
             />
@@ -224,10 +237,14 @@ export function SupplierOrders() {
               {order.status !== "cancelled" && (
                 <LiveStage
                   className="iosm-detail-stage"
-                  label={`Order #${order.id}: ${statusLabel(order.status)}`}
+                  label={`Order #${order.id}: ${orderLabel(order)}`}
                 >
                   <OrderTrack
-                    steps={["Ordered", "Paid", "Shipped"]}
+                    steps={[
+                      "Ordered",
+                      "Paid",
+                      order.fulfillmentMethod === "delivery" ? "Sent" : "Ready",
+                    ]}
                     reached={
                       order.status === "fulfilled"
                         ? 2
@@ -239,12 +256,16 @@ export function SupplierOrders() {
                   <StageNumber
                     over={order.buyerName || order.buyerEmail || "Customer"}
                     value={money(order.totalAmountCents, order.currency)}
-                    under={`${order.items.reduce((n, i) => n + i.quantity, 0)} items`}
+                    under={(n => `${n} ${n === 1 ? "item" : "items"}`)(
+                      order.items.reduce((n, i) => n + i.quantity, 0)
+                    )}
                   />
                 </LiveStage>
               )}
               <div>
-                <Status>{statusLabel(order.status)}</Status>
+                <Status tone={order.refunded ? "warning" : "neutral"}>
+                  {orderLabel(order)}
+                </Status>
               </div>
               <Section title="Items">
                 {order.items.map(i => (
@@ -262,40 +283,87 @@ export function SupplierOrders() {
                   />
                 ))}
               </Section>
-              <Row
-                title="Total"
-                trailing={
-                  <strong>
-                    {money(order.totalAmountCents, order.currency)}
-                  </strong>
-                }
-              />
-              <Section title={statusLabel(order.fulfillmentMethod)}>
-                <p>{order.buyerName || order.buyerEmail}</p>
-                {order.shippingAddress && (
-                  <p style={{ whiteSpace: "pre-wrap" }}>
-                    {order.shippingAddress}
-                  </p>
+              <OrderMoney order={order} supplier={supplier} />
+              <Section title={methodLabel(order.fulfillmentMethod)}>
+                {order.fulfillmentMethod === "delivery" && (
+                  <DeliveryAddress order={order} />
                 )}
+                <dl className="v3-facts">
+                  {order.buyerName && (
+                    <div>
+                      <dt>Buyer</dt>
+                      <dd>{order.buyerName}</dd>
+                    </div>
+                  )}
+                  {order.buyerEmail && (
+                    <div>
+                      <dt>Email</dt>
+                      <dd>
+                        <a href={`mailto:${order.buyerEmail}`}>
+                          {order.buyerEmail}
+                        </a>
+                      </dd>
+                    </div>
+                  )}
+                  {order.buyerPhone && (
+                    <div>
+                      <dt>Phone</dt>
+                      <dd>
+                        <a href={`tel:${order.buyerPhone}`}>
+                          {order.buyerPhone}
+                        </a>
+                      </dd>
+                    </div>
+                  )}
+                  {order.dispatchedAt && (
+                    <div>
+                      <dt>
+                        {order.fulfillmentMethod === "delivery"
+                          ? "Sent"
+                          : "Ready"}
+                      </dt>
+                      <dd>{bookingDate(order.dispatchedAt, deviceZone())}</dd>
+                    </div>
+                  )}
+                  <TrackingFact
+                    carrier={order.carrier}
+                    trackingNumber={order.trackingNumber}
+                  />
+                </dl>
               </Section>
-              {order.status === "paid" && (
+              {supplier && order.status === "paid" && (
+                <p className="v3-muted">
+                  Tattoi orders don’t appear in Shopify or any other store you
+                  run.
+                </p>
+              )}
+              {(order.status === "paid" || order.status === "fulfilled") && (
                 <>
-                  <p className="v3-muted">
-                    Mark this order fulfilled once it has been dispatched or
-                    collected by the customer.
-                  </p>
-                  <Action
-                    disabled={update.isPending}
-                    onClick={() =>
-                      update.mutate({ orderId: order.id, status: "fulfilled" })
-                    }
-                  >
-                    {update.isPending ? "Saving…" : "Mark fulfilled"}
-                  </Action>
+                  <SendOrder
+                    key={`send-${order.id}`}
+                    order={order}
+                    onSaved={changed}
+                  />
+                  <RefundOrder
+                    key={`refund-${order.id}`}
+                    order={order}
+                    onRefunded={changed}
+                  />
                 </>
               )}
-              {update.error && <p role="alert">{update.error.message}</p>}
-              {update.isSuccess && <p role="status">Order marked fulfilled.</p>}
+              {order.refunded && (
+                <>
+                  <p className="v3-muted">
+                    This order was refunded in full. Don’t send it.
+                  </p>
+                  <RefundOrder
+                    key={`refund-again-${order.id}`}
+                    order={order}
+                    again
+                    onRefunded={changed}
+                  />
+                </>
+              )}
             </div>
           ) : (
             <Feedback empty="Select an order to review its items and delivery details." />
@@ -303,6 +371,72 @@ export function SupplierOrders() {
         </aside>
       </div>
     </Screen>
+  );
+}
+/** What the buyer paid the seller for, what Tattoi takes, and what the seller is left with. */
+function OrderMoney({
+  order,
+  supplier,
+}: {
+  order: {
+    currency: string;
+    totalAmountCents: number;
+    shippingCostCents: number;
+    artistFeeCents: number;
+    refunded?: boolean;
+  };
+  supplier: boolean;
+}) {
+  const show = (cents: number) => money(cents, order.currency);
+  return (
+    <dl className="v3-facts" aria-label="What you receive">
+      {order.shippingCostCents > 0 && (
+        <div>
+          <dt>Delivery</dt>
+          <dd>{show(order.shippingCostCents)}</dd>
+        </div>
+      )}
+      <div>
+        <dt>Order total</dt>
+        <dd>
+          <strong>{show(order.totalAmountCents)}</strong>
+        </dd>
+      </div>
+      {!order.refunded && order.artistFeeCents > 0 && (
+        <div>
+          <dt>
+            {supplier ? `Supplier fee, ${SUPPLIER_FEE_PERCENT}` : "Artist fee"}
+          </dt>
+          <dd>−{show(order.artistFeeCents)}</dd>
+        </div>
+      )}
+      {!order.refunded && Number.isFinite(order.artistFeeCents) && (
+        <div>
+          <dt>You receive</dt>
+          <dd>
+            <strong>
+              {show(order.totalAmountCents - order.artistFeeCents)}
+            </strong>
+          </dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+function DeliveryAddress({
+  order,
+}: {
+  order: { shippingAddress?: string | null; buyerName?: string | null };
+}) {
+  const lines = deliveryLines(order.shippingAddress, order.buyerName);
+  return lines ? (
+    <address style={{ fontStyle: "normal" }}>
+      {lines.map((line, i) => (
+        <div key={i}>{line}</div>
+      ))}
+    </address>
+  ) : (
+    <p>No delivery address was recorded. Ask the buyer before you send it.</p>
   );
 }
 export function SupplierSettings() {
@@ -413,6 +547,12 @@ function SupplierPayments() {
               : "Complete your business verification with Stripe to accept payments."}
           </p>
         )}
+        <p className="v3-muted">
+          Tattoi takes a {SUPPLIER_FEE_PERCENT} Supplier fee from each sale,
+          worked out on products plus delivery. The buyer pays a{" "}
+          {BOOKING_FEE_PERCENT} Booking fee (minimum {BOOKING_FEE_MINIMUM}) on
+          top.
+        </p>
         {!ready && (
           <Action
             disabled={connect.isPending || status.isLoading}

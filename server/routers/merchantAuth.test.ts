@@ -6,6 +6,7 @@ const fixture = vi.hoisted(() => ({
     userId: "merchant",
     businessName: "Test Store",
     country: "AU",
+    shopifyDomain: "test.myshopify.com",
     shopifyToken: "private-shopify-token",
     xeroAccessToken: "private-xero-token",
     xeroRefreshToken: "private-refresh-token",

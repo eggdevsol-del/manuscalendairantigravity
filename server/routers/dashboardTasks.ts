@@ -17,7 +17,26 @@ import {
   type BusinessTask,
 } from "../services/businessTaskGenerator";
 import { summariseConversationState } from "../services/llmEnrichment";
+import { requireConversationAccess } from "../services/access";
+import { withoutContactDetails } from "../services/aiRedaction";
 import { invokeLLM, type InvokeResult } from "../_core/llm";
+
+/** What the AI is told about a task: a first name at most, and no contact details. */
+export function taskBriefPrompt(task: {
+  title: string;
+  taskType: string;
+  context: string;
+  clientName: string | null;
+}): string {
+  const full = withoutContactDetails(task.clientName ?? "");
+  const first = full.split(" ")[0] || "Unknown";
+  // the title and context often repeat the whole name
+  const clean = (text: string) => {
+    const words = withoutContactDetails(text);
+    return full.includes(" ") ? words.split(full).join(first) : words;
+  };
+  return `Task: ${clean(task.title)}\nType: ${task.taskType.replace(/_/g, " ")}\nClient: ${first}\nContext: ${clean(task.context)}`;
+}
 
 export const dashboardTasksRouter = router({
   /**
@@ -697,6 +716,8 @@ export const dashboardTasksRouter = router({
 
       // If task has a conversation, use the conversation summariser
       if (input.conversationId) {
+        // outside the try, so a refusal is never taken for a failed summary
+        await requireConversationAccess(db, input.conversationId, user.id, true);
         try {
           const summary = await summariseConversationState(
             db,
@@ -720,7 +741,7 @@ export const dashboardTasksRouter = router({
             },
             {
               role: "user",
-              content: `Task: ${input.title}\nType: ${input.taskType.replace(/_/g, " ")}\nClient: ${input.clientName || "Unknown"}\nContext: ${input.context}`,
+              content: `${taskBriefPrompt(input)}`,
             },
           ],
           maxTokens: 80,

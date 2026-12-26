@@ -339,5 +339,5 @@ describe("isolated artist screen controls", () => {
     expect(providers.stripe).not.toHaveBeenCalled();
     expect(providers.connect).not.toHaveBeenCalled();
     // Rendering every screen in turn is slow under a full parallel run.
-  }, 20000);
+  }, 60000);
 });

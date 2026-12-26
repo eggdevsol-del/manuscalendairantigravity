@@ -30,8 +30,16 @@ const paymentMode = process.env.STRIPE_SECRET_KEY!.startsWith("sk_test_")
 console.log("Stripe configuration mode:", paymentMode);
 if (paymentMode === "test" && !process.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_test_")) throw new Error("Stripe secret and public keys must both use test mode.");
 if (paymentMode === "live" && !process.env.VITE_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_live_")) throw new Error("Stripe secret and public keys must both use live mode.");
-if (!process.env.VITE_ONESIGNAL_APP_ID) console.warn("OneSignal client app ID is missing; push acceptance is incomplete.");
+// Browser alerts. The server starts without these, so a missing one is only noticed here.
+const missingVapid = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"].filter(key => !process.env[key]);
+if (missingVapid.length) console.warn(`${missingVapid.join(", ")} missing; without both keys, alerts to browsers will not be sent. If keys already exist, reuse them: new keys disconnect everyone who has alerts on.`);
+if (!process.env.VITE_ONESIGNAL_APP_ID) console.warn("VITE_ONESIGNAL_APP_ID is missing; alerts to the iPhone and Android apps will not be sent.");
 if (!process.env.ONESIGNAL_API_KEY) console.warn("ONESIGNAL_API_KEY is missing; alerts to the iPhone and Android apps will not be sent.");
+if (!process.env.STRIPE_CONNECT_WEBHOOK_SECRET) console.warn("STRIPE_CONNECT_WEBHOOK_SECRET is missing; a separate Stripe destination for connected accounts (payouts, account changes) will be refused.");
+if ((process.env.STORE_CREDENTIALS_KEY?.trim().length ?? 0) < 32) console.warn("STORE_CREDENTIALS_KEY is missing or shorter than 32 characters; suppliers cannot connect Shopify. If a key was used before, reuse it: a new one disconnects every supplier.");
+if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) console.warn("Email is off: RESEND_API_KEY and EMAIL_FROM must both be set. Emails queued now are closed and never sent later.");
+if (process.env.SHOPIFY_ORDER_HANDOFF === "true") console.warn("SHOPIFY_ORDER_HANDOFF is on: directory orders create draft orders in suppliers' Shopify stores. The Terms say they do not, so change the Terms first.");
+if (process.env.ENABLE_SHOPIFY_IMPORT_SIMULATOR) console.warn("ENABLE_SHOPIFY_IMPORT_SIMULATOR is no longer used and can be removed.");
 // Nothing here calls Stripe, so its webhook settings are a reminder, not a check.
 console.log("Check by hand: the Stripe webhook endpoint has every event in docs/release/BEFORE_RELEASE.md, including charge.dispute.funds_withdrawn and charge.dispute.funds_reinstated.");
 if (process.env.REQUIRE_STRIPE_TEST_MODE === "true" && paymentMode !== "test")

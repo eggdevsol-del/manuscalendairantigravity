@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { trpc } from "@/lib/trpc";
-import { Action as Button } from "@/app-v3/design/primitives";
+import { Action as Button, ActionLink } from "@/app-v3/design/primitives";
 import { eventDate } from "@/features/workspace/bookingPresentation";
 export type OrderIdentity = { orderId: number; sessionId: string };
 export function returnedOrder(): OrderIdentity | null {
@@ -52,7 +52,7 @@ export function OrderConfirmation({
       </h2>
       <p className="text-sm text-muted-foreground">
         {confirmed
-          ? `Payment for order #${identity.orderId} is recorded. Keep this order number for your records.`
+          ? `Payment for order #${identity.orderId} is recorded. Keep the link below: it shows this order and any tracking.`
           : query.data?.status === "cancelled"
             ? "This checkout has expired or been cancelled. Return to the store to start again."
             : query.error
@@ -81,6 +81,13 @@ export function OrderConfirmation({
               ))}
           </div>
         ))}
+      {confirmed && (
+        <ActionLink
+          href={`/order/${identity.orderId}?session_id=${encodeURIComponent(identity.sessionId)}`}
+        >
+          See your order
+        </ActionLink>
+      )}
       {(query.error || (!confirmed && timedOut)) && (
         <Button tone="secondary" onClick={() => void query.refetch()}>
           Retry confirmation

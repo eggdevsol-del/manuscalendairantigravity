@@ -10,6 +10,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { SupplierAlertsCard } from "@/components/AlertsPrompt";
 import { money } from "@/features/workspace/bookingPresentation";
 import { Avatar, Feedback } from "../design/primitives";
 import { messagePreview } from "../data/messagePresentation";
@@ -113,6 +114,8 @@ export default function SupplierHome() {
           void profile.refetch();
         }}
       />
+
+      {user && <SupplierAlertsCard key={user.id} userId={user.id} />}
 
       <Group
         id="pack"

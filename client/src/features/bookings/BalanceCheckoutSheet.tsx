@@ -101,7 +101,7 @@ export function BalanceCheckoutSheet({
                 <dd>{money(query.data.remainingBalanceCents)}</dd>
               </div>
               <div className="flex justify-between text-sm text-muted-foreground">
-                <dt>Platform fee</dt>
+                <dt>Booking fee</dt>
                 <dd>{money(query.data.platformFeeCents)}</dd>
               </div>
               <div className="flex justify-between border-t pt-3 font-semibold">

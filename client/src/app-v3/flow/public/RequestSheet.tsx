@@ -644,6 +644,7 @@ function RequestForm({
           sender: input.firstName,
           leadToken: result.leadToken,
           email: input.email,
+          ...(result.emailAvailable === false ? { emailOff: true } : {}),
         });
       }
     } catch (e) {

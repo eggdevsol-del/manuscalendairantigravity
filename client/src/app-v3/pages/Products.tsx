@@ -17,6 +17,7 @@ import {
 import { money } from "@/features/workspace/bookingPresentation";
 import { LiveStage } from "../design/live";
 import { Jar, StageFigure } from "../components/DetailStages";
+import { ProductPublisher } from "../components/ProductPublisher";
 import { StockShelf } from "../components/StoreParts";
 
 type ProductDraft = {
@@ -26,11 +27,24 @@ type ProductDraft = {
   price: string;
   stock: string;
   shipping: string;
+  /** Said on purpose. An empty or 0 delivery price does not mean free. */
+  freeDelivery: boolean;
+  /** The counts the page loaded, so a sale made since is not undone. */
+  loadedStock?: number;
+  wasLive: boolean;
   imageUrl: string;
   fulfillmentType: "pickup" | "delivery" | "both" | "digital";
   isActive: boolean;
-  variants?: { id: number; name: string; price: string; stock: string }[];
+  variants?: {
+    id: number;
+    name: string;
+    price: string;
+    stock: string;
+    loadedStock: number;
+  }[];
 };
+
+const PAGE = 50;
 
 export default function Products() {
   const { user } = useAuth();
@@ -41,6 +55,7 @@ export default function Products() {
   });
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<ProductDraft | null>(null);
+  const [shown, setShown] = useState(PAGE);
   const [saved, setSaved] = useState(false);
   const utils = trpc.useUtils();
   const onSaved = () => {
@@ -71,6 +86,9 @@ export default function Products() {
             price: (product.priceCents / 100).toFixed(2),
             stock: String(product.inventoryCount),
             shipping: ((product.shippingCents || 0) / 100).toFixed(2),
+            freeDelivery: product.isActive === 1 && !product.shippingCents,
+            loadedStock: product.inventoryCount,
+            wasLive: product.isActive === 1,
             imageUrl: product.imageUrl || "",
             fulfillmentType: product.fulfillmentType,
             isActive: product.isActive === 1,
@@ -79,6 +97,7 @@ export default function Products() {
               name: v.name,
               price: (v.priceCents / 100).toFixed(2),
               stock: String(v.inventoryCount),
+              loadedStock: v.inventoryCount,
             })),
           }
         : {
@@ -87,6 +106,8 @@ export default function Products() {
             price: "",
             stock: "0",
             shipping: "0",
+            freeDelivery: false,
+            wasLive: false,
             imageUrl: "",
             fulfillmentType: "delivery",
             isActive: true,
@@ -107,10 +128,10 @@ export default function Products() {
       title="Products"
       subtitle="Your catalogue, ready for your customers"
       back={isMerchant ? undefined : "/business"}
-      action={isMerchant ? <ActionLink href="/settings">Import from store</ActionLink> : <Action onClick={() => edit()}>Add product</Action>}
+      action={isMerchant ? <ActionLink href="/merchant/import">Add products</ActionLink> : <Action onClick={() => edit()}>Add product</Action>}
     >
       <p className="v3-muted">
-        Set your Tattoi prices, available stock and publishing status here.
+        Set your prices, delivery, stock and what is on sale here.
       </p>
       {shopUrl ? (
         <a
@@ -119,11 +140,20 @@ export default function Products() {
           target="_blank"
           rel="noreferrer"
         >
-          Edit catalogue in Shopify
+          Open your Shopify products
         </a>
-      ) : isMerchant ? (
-        <ActionLink href="/settings">Review Shopify connection</ActionLink>
       ) : null}
+      {isMerchant && query.data && (
+        <ProductPublisher
+          products={query.data}
+          currency={currency}
+          onChanged={() => {
+            void query.refetch();
+            void utils.merchantAuth.getDashboardStats.invalidate();
+            void utils.storefront.getArtistStorefront.invalidate();
+          }}
+        />
+      )}
       {saved && <p role="status">Product saved.</p>}
       <StockShelf
         products={query.data || []}
@@ -143,6 +173,7 @@ export default function Products() {
               ? Math.min(...p.variants.map(v => v.priceCents))
               : p.priceCents,
             inventoryCount: p.variants.length ? p.inventoryCount : stock[0],
+            expectedStock: p.inventoryCount,
             shippingCents: p.shippingCents || 0,
             fulfillmentType: p.fulfillmentType,
             isActive: p.isActive === 1,
@@ -151,6 +182,7 @@ export default function Products() {
               id: v.id,
               priceCents: v.priceCents,
               inventoryCount: stock[v.id] ?? v.inventoryCount,
+              expectedStock: v.inventoryCount,
             })),
           });
         }}
@@ -166,7 +198,7 @@ export default function Products() {
         onRetry={() => query.refetch()}
       />
       <div className="v3-catalogue-grid">
-        {products.map(p => (
+        {products.slice(0, shown).map(p => (
           <article className="v3-panel" key={p.id}>
             {p.imageUrl ? (
               <img
@@ -213,13 +245,18 @@ export default function Products() {
           </article>
         ))}
       </div>
+      {products.length > shown && (
+        <Action tone="secondary" onClick={() => setShown(shown + PAGE)}>
+          Show more products
+        </Action>
+      )}
       {!query.isLoading && !query.error && !products.length && (
         <Feedback
           empty={
             search
               ? "No matching products."
               : isMerchant
-                ? "Add a product or import your Shopify catalogue in Store settings."
+                ? "Add your first products to start your catalogue."
                 : "Add your first product to start your catalogue."
           }
         />
@@ -252,15 +289,18 @@ export default function Products() {
                 shippingCents: Math.round(Number(draft.shipping) * 100),
                 fulfillmentType: draft.fulfillmentType,
                 isActive: draft.isActive,
-                variants: draft.variants?.map(v => ({
-                  id: v.id,
-                  priceCents: Math.round(Number(v.price) * 100),
-                  inventoryCount: Number(v.stock),
-                })),
               };
               if (draft.id)
                 update.mutate({
                   ...data,
+                  variants: draft.variants?.map(v => ({
+                    id: v.id,
+                    priceCents: Math.round(Number(v.price) * 100),
+                    inventoryCount: Number(v.stock),
+                    expectedStock: v.loadedStock,
+                  })),
+                  expectedStock: draft.loadedStock,
+                  confirmFreeDelivery: draft.freeDelivery,
                   id: draft.id,
                   imageUrl: draft.imageUrl.trim() || null,
                 });
@@ -284,7 +324,7 @@ export default function Products() {
                   ["title", "Product name", "text"],
                   ["price", `Price · ${currency}`, "number"],
                   ["stock", "Available quantity", "number"],
-                  ["shipping", `Delivery charge · ${currency}`, "number"],
+                  ["shipping", `Delivery price for each item · ${currency}`, "number"],
                   ["imageUrl", "Image URL (optional)", "url"],
                 ] as const
               )
@@ -377,6 +417,22 @@ export default function Products() {
                 </select>
               </label>
               <div className="v3-check-list">
+                {isMerchant &&
+                  !draft.wasLive &&
+                  draft.isActive &&
+                  !(Number(draft.shipping) > 0) &&
+                  ["delivery", "both"].includes(draft.fulfillmentType) && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={draft.freeDelivery}
+                        onChange={e =>
+                          setDraft({ ...draft, freeDelivery: e.target.checked })
+                        }
+                      />
+                      Deliver this for free
+                    </label>
+                  )}
                 <label>
                   <input
                     type="checkbox"

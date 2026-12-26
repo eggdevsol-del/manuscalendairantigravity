@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ sendTestPush: vi.fn() }));
-vi.mock("../services/pushService", () => ({ sendTestPush: m.sendTestPush }));
+const m = vi.hoisted(() => ({ sendTestPush: vi.fn(), subscribe: vi.fn() }));
+vi.mock("../services/pushService", () => ({
+  sendTestPush: m.sendTestPush,
+  subscribeToPush: m.subscribe,
+}));
 import { pushRouter } from "./push";
 
 const caller = () =>
@@ -30,5 +33,23 @@ describe("push.test", () => {
       success: false,
       message: expect.stringContaining("No device"),
     });
+  });
+});
+
+describe("push.subscribe", () => {
+  const keys = { p256dh: "p", auth: "a" };
+  it("refuses an address this server should never post to", async () => {
+    await expect(
+      caller().subscribe({ endpoint: "https://10.0.0.1/x", keys })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(m.subscribe).not.toHaveBeenCalled();
+  });
+  it("never repeats the database's words, which hold the private address", async () => {
+    const endpoint = "https://web.push.apple.com/private";
+    m.subscribe.mockRejectedValue(new Error(`insert failed: ${endpoint}`));
+    const error = await caller()
+      .subscribe({ endpoint, keys })
+      .catch(e => e);
+    expect(error.message).not.toContain("private");
   });
 });

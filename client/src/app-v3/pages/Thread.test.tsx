@@ -297,6 +297,11 @@ describe("a request nobody has claimed", () => {
       /saved, but we could not email them.*Contact them yourself\./
     );
     expect(screen.queryByText(/email them a link to read it/)).toBeNull();
+    m.data[key] = { notEmailed: true, emailOff: true };
+    await act(async () => view.rerender(ui()));
+    expect(screen.getByRole("note")).toHaveTextContent(
+      /Tattoi can’t send email right now, so contact them yourself\./
+    );
   });
 
   it("is never asked about once the client has an account", () => {

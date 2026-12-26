@@ -9,6 +9,7 @@ import Dashboard, {
 } from "@/app-v3/pages/Supplier";
 
 import MerchantProducts from "@/app-v3/pages/Products";
+import ProductImport from "@/app-v3/pages/ProductImport";
 import Conversations from "@/app-v3/pages/Inbox";
 import Chat from "@/app-v3/pages/Inbox";
 import NotFound from "@/pages/NotFound";
@@ -28,6 +29,7 @@ export default function MerchantShell() {
           <Route path="/merchant/store" component={Dashboard} />
           <Route path="/merchant/orders" component={MerchantOrders} />
           <Route path="/merchant/products" component={MerchantProducts} />
+          <Route path="/merchant/import" component={ProductImport} />
           <Route path="/settings" component={MerchantSettings} />
           <Route path="/account-settings" component={Settings} />
           <Route path="/onboarding/merchant">

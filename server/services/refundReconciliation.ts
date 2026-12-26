@@ -11,8 +11,6 @@ import {
   sessionPlans,
   sessionPlanItems,
   orders,
-  orderItems,
-  seminars,
 } from "../../drizzle/schema";
 import {
   allocateRefund,
@@ -23,6 +21,8 @@ import {
 import type { getDb } from "./core";
 import { queuePush } from "./notify";
 import { alertSafely, audText, payerName } from "./paymentAlerts";
+import { returnRefundedInventory } from "./storeInventory";
+import { tellStoreOrderRefunded } from "./storeOrderAlerts";
 // ./stripe loads this module too (the webhook): only read inside functions, so the cycle is safe
 import { stripe } from "./stripe";
 
@@ -313,24 +313,15 @@ export async function reconcileChargeRefund(
           .update(orders)
           .set({ status: "cancelled", updatedAt: new Date() })
           .where(eq(orders.id, order.id));
-        const items = await db.query.orderItems.findMany({
-          where: eq(orderItems.orderId, order.id),
-        });
-        for (const item of items) {
-          if (!item.seminarId) continue;
-          const [seminar] = await db
-            .select()
-            .from(seminars)
-            .where(eq(seminars.id, item.seminarId))
-            .for("update");
-          if (seminar)
-            await db
-              .update(seminars)
-              .set({
-                ticketsSold: Math.max(0, seminar.ticketsSold - item.quantity),
-              })
-              .where(eq(seminars.id, seminar.id));
-        }
+        // a paid order the seller had not sent yet still has its products
+        await returnRefundedInventory(db, order.id, order.status === "paid");
+        // only here, where the order first closes, so once however the refund was made
+        await tellStoreOrderRefunded(
+          db,
+          order.id,
+          // only what this refund adds: the buyer already has any earlier part
+          (charge.amount_refunded || 0) - before - previousFees
+        );
       }
     }
     await db.insert(paymentLedger).values({

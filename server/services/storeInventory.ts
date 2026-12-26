@@ -93,6 +93,72 @@ export async function changeOrderInventory(
     }
   }
 }
+/**
+ * Puts back what a fully refunded order had taken. Event places always go back. Products go back only
+ * when the order had not been sent (`unsent`): the seller still has them. Anything deleted since is
+ * skipped, so a refund is never refused for it. Same lock order as changeOrderInventory. The caller holds
+ * the order's row lock and has just closed it, so this runs once.
+ */
+export async function returnRefundedInventory(
+  db: Database,
+  orderId: number,
+  unsent: boolean
+) {
+  const items = await db.query.orderItems.findMany({
+    where: eq(orderItems.orderId, orderId),
+  });
+  for (const item of items.sort(
+    (a, b) =>
+      (a.productId || 0) - (b.productId || 0) ||
+      (a.variantId || 0) - (b.variantId || 0) ||
+      (a.seminarId || 0) - (b.seminarId || 0)
+  )) {
+    if (item.seminarId) {
+      const [seminar] = await db
+        .select()
+        .from(seminars)
+        .where(eq(seminars.id, item.seminarId))
+        .for("update");
+      if (seminar)
+        await db
+          .update(seminars)
+          .set({ ticketsSold: Math.max(0, seminar.ticketsSold - item.quantity) })
+          .where(eq(seminars.id, seminar.id));
+    } else if (item.productId && unsent) {
+      if (item.variantId) {
+        const [variant] = await db
+          .select()
+          .from(productVariants)
+          .where(
+            and(
+              eq(productVariants.id, item.variantId),
+              eq(productVariants.productId, item.productId)
+            )
+          )
+          .for("update");
+        if (variant)
+          await db
+            .update(productVariants)
+            .set({ inventoryCount: variant.inventoryCount + item.quantity })
+            .where(eq(productVariants.id, variant.id));
+      } else {
+        const [product] = await db
+          .select()
+          .from(products)
+          .where(eq(products.id, item.productId))
+          .for("update");
+        if (product)
+          await db
+            .update(products)
+            .set({
+              inventoryCount: product.inventoryCount + item.quantity,
+              updatedAt: new Date(),
+            })
+            .where(eq(products.id, product.id));
+      }
+    }
+  }
+}
 /** New checkouts reserve stock before opening Stripe; duplicate expiry is harmless. */
 export async function releaseExpiredStoreOrder(
   db: Database,

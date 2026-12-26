@@ -59,6 +59,8 @@ export interface SentRequest {
    */
   leadToken?: string;
   email?: string;
+  /** The server cannot send email at all, so no link went out and none will. */
+  emailOff?: boolean;
   /** Ignored: the server no longer says whether the address has an account. Kept for older callers. */
   existingUser?: boolean;
 }
@@ -142,14 +144,23 @@ export function RequestSent({
             <span className="pa-fact-icon" aria-hidden="true">
               <Icon name="send" size={20} />
             </span>
-            <span>
-              We’ve emailed you a link, no password needed. Open it to follow
-              your request and see {first}’s reply. It went to{" "}
-              <strong>{sent.email}</strong>. We’ll email you again when {first}{" "}
-              answers.
-            </span>
+            {sent.emailOff ? (
+              <span>
+                Your request is saved and {first} can see it. We can’t email you
+                a link right now. If you have an account, sign in below to follow
+                it. If not, {first} has your address,{" "}
+                <strong>{sent.email}</strong>.
+              </span>
+            ) : (
+              <span>
+                We’re emailing a link to <strong>{sent.email}</strong>, no
+                password needed. Open it to follow your request and see {first}’s
+                reply. If a new one doesn’t arrive, use the last link we sent
+                you. We’ll email you again when {first} answers.
+              </span>
+            )}
           </p>
-          <SendAgain token={sent.leadToken} />
+          {sent.emailOff ? null : <SendAgain token={sent.leadToken} />}
           <ClaimAccount
             token={sent.leadToken}
             email={sent.email ?? ""}

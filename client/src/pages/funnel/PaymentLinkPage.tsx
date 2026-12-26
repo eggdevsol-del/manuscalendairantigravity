@@ -185,7 +185,7 @@ export function PaymentLinkPage({
                     <dd>{money(amount)}</dd>
                   </div>
                   <div className="flex justify-between gap-3 text-muted-foreground text-sm">
-                    <dt>Card platform fee</dt>
+                    <dt>Booking fee</dt>
                     <dd>{money(data.platformFeeCents)}</dd>
                   </div>
                   <div className="flex justify-between gap-3 border-t pt-4 font-semibold text-lg">

@@ -179,6 +179,8 @@ describe("booking request persistence", () => {
     expect(state.tables.conversations).toHaveLength(1);
   });
   it("saves all guest records and visible messages before acknowledging", async () => {
+    vi.stubEnv("RESEND_API_KEY", "test-key");
+    vi.stubEnv("EMAIL_FROM", "Tattoi <hello@example.com>");
     const saved = await guest();
     expect(saved).toMatchObject({
       success: true,
@@ -200,6 +202,15 @@ describe("booking request persistence", () => {
     expect(state.tables.notification_outbox[1].payloadJson).not.toContain(
       link.nonce
     );
+  });
+  it("saves a guest request without an email link while email is off", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    vi.stubEnv("EMAIL_FROM", "");
+    expect(await guest()).toMatchObject({ success: true, leadId: 1 });
+    expect(state.tables.messages).toHaveLength(2);
+    expect(state.tables.lead_claim_links).toBeUndefined();
+    // Only the artist's notification.
+    expect(state.tables.notification_outbox).toHaveLength(1);
   });
   it("rejects a guest under 18, or with no real date of birth, before saving anything", async () => {
     const submit = (birthdate?: string) =>

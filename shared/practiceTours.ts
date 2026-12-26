@@ -631,8 +631,8 @@ export const PRACTICE_TOURS: Record<
       ),
       review(
         "Check your tray",
-        "^Your tray$|Platform fee",
-        "Each line, delivery and the platform fee before checkout."
+        "^Your tray$|Booking fee",
+        "Each line, delivery and the Booking fee before checkout."
       ),
       action(
         "Open checkout",

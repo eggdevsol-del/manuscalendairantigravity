@@ -340,6 +340,11 @@ export async function sendMorningBalanceReminders(
           body: balanceReminderPush(remaining, byCard),
           url: link,
           dedupeKey,
+          // it says "today", so a phone that is off until later must not get it after the sitting
+          ttlSeconds: Math.max(
+            3600,
+            Math.round((+instant(booking.startTime) - +now) / 1000)
+          ),
         });
         if (!push.success) throw new Error("no device registered");
       });

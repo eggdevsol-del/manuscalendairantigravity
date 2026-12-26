@@ -155,6 +155,10 @@ beforeEach(() => {
   m.stripe.paymentIntents.search.mockReset().mockReturnValue([]);
 });
 
+// every real function still runs (email is off here, so nothing is queued); calls can be read
+vi.mock("./clientEmails", { spy: true });
+import { emailCancelled } from "./clientEmails";
+
 describe("cancelSitting", () => {
   it("closes the payment links, cancels, logs the reason and tells the client on the sitting's clock", async () => {
     m.close.mockResolvedValue(2);
@@ -192,6 +196,10 @@ describe("cancelSitting", () => {
         data: { type: "appointment_cancelled", appointmentId: 1 },
       },
     ]);
+    expect(vi.mocked(emailCancelled).mock.lastCall![1]).toMatchObject({
+      clientId: "client",
+      appointmentIds: [1],
+    });
     expect(fake.tables.appointment_logs).toHaveLength(1);
     expect(
       JSON.parse(String(fake.tables.appointment_logs[0].newValue))
@@ -839,6 +847,10 @@ describe("cancelProjectSittings", () => {
     });
     expect(fake.tables.messages.map(x => x.content)).toEqual([
       "2 sittings cancelled, from Thu 18 Feb.",
+    ]);
+    // one email for both
+    expect(vi.mocked(emailCancelled).mock.lastCall![1].appointmentIds).toEqual([
+      7, 8,
     ]);
     expect(pushes(fake)).toEqual([
       {

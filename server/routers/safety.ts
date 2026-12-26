@@ -5,13 +5,12 @@ import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { getDb } from "../services/core";
 import { userReports } from "../../drizzle/schema";
-import { sendEmail } from "../services/email";
+import { emailSafetyReport } from "../services/clientEmails";
 import * as safety from "../services/safety";
 import {
   MESSAGING_BLOCKED,
   REPORT_DETAILS_MAX,
   REPORT_REASONS,
-  REPORT_REASON_LABELS,
   REPORTS_PER_DAY,
   SAFETY_CONTACT,
 } from "../../shared/safety";
@@ -28,7 +27,7 @@ async function database() {
 
 /** Logged when the alert did not go out: the report is stored but nobody has been told. */
 const alertFailed = (id: number) =>
-  `[Safety] ACTION NEEDED: the alert email for report #${id} was not sent. The report is in user_reports with status "open" and is due for review within 24 hours. Check RESEND_API_KEY, EMAIL_FROM and SUPPORT_EMAIL.`;
+  `[Safety] ACTION NEEDED: the alert email for report #${id} was not queued. The report is in user_reports with status "open" and needs review. Check RESEND_API_KEY, EMAIL_FROM and SUPPORT_EMAIL.`;
 
 const notParticipant = () =>
   new TRPCError({
@@ -134,25 +133,11 @@ export const safetyRouter = router({
         details: input.details || null,
       });
 
-      // The report is already stored; a failed alert must never fail the report.
+      // The report is already stored; a failed alert must never fail the report. The email is queued, so
+      // it is tried again while the email service is down; its words are read from the report.
       try {
-        void sendEmail(
-          {
-            to: process.env.SUPPORT_EMAIL || SAFETY_CONTACT,
-            subject: `Tattoi report #${id}: ${REPORT_REASON_LABELS[input.reason]}`,
-            body: [
-              `Report #${id} needs review within 24 hours.`,
-              `Reason: ${REPORT_REASON_LABELS[input.reason]}`,
-              `Reporter: ${me}`,
-              `Reported user: ${reportedUserId || "not given"}`,
-              `Conversation: ${conversationId || "none"}`,
-              `Message: ${input.messageId || "none"}`,
-              `Artist profile: ${input.artistSlug || "none"}`,
-              `Details: ${input.details || "none given"}`,
-            ].join("\n"),
-          },
-          `user-report-${id}`
-        ).catch(() => console.error(alertFailed(id)));
+        if ((await emailSafetyReport(instance, id)) === "off")
+          console.error(alertFailed(id));
       } catch {
         console.error(alertFailed(id));
       }

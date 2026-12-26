@@ -121,6 +121,8 @@ const say = (content = "Hi Sam") =>
 beforeEach(() => {
   m.removed.mockClear();
   vi.stubEnv("JWT_SECRET", "test-secret-for-this-file-only-0123456789");
+  vi.stubEnv("RESEND_API_KEY", "test");
+  vi.stubEnv("EMAIL_FROM", "Tattoi <hi@x.test>");
 });
 
 describe("an artist's reply", () => {
@@ -147,7 +149,7 @@ describe("an artist's reply", () => {
     world({ lead_claim_links: sent([7, "a1", 1], [8, "b2", 1], [9, "c3", 1]) });
     await expect(say()).resolves.toMatchObject({ clientEmail: "queued" });
     expect(links()).toHaveLength(4);
-    expect(await notEmailed()).toEqual({ notEmailed: false });
+    expect(await notEmailed()).toEqual({ notEmailed: false, emailOff: false });
   });
   it("tells the artist when the address has had its answers for the day, and tries again on the next message", async () => {
     world({
@@ -161,13 +163,13 @@ describe("an artist's reply", () => {
     });
     await expect(say()).resolves.toMatchObject({ clientEmail: "limit" });
     expect(outbox()).toEqual([]);
-    expect(await notEmailed()).toEqual({ notEmailed: true });
+    expect(await notEmailed()).toEqual({ notEmailed: true, emailOff: false });
     // the day has passed for the others: the next message is not held back by the first
     for (const link of links()) link.createdAt = ago(25);
     await expect(say("Hello?")).resolves.toMatchObject({
       clientEmail: "queued",
     });
-    expect(await notEmailed()).toEqual({ notEmailed: false });
+    expect(await notEmailed()).toEqual({ notEmailed: false, emailOff: false });
   });
   it("sends one reply email a day for a request, and none just after its quote email", async () => {
     world({ lead_claim_links: sent([7, "r1", 10]) });
@@ -367,7 +369,13 @@ describe("a reminder about a quote nobody has claimed", () => {
       ),
     });
     await expect(say()).resolves.toMatchObject({ clientEmail: "limit" });
-    expect(await notEmailed()).toEqual({ notEmailed: true });
+    expect(await notEmailed()).toEqual({ notEmailed: true, emailOff: false });
+  });
+  it("says no email went out, and queues none, while the server cannot send email", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    world({ lead_claim_links: [] });
+    await expect(say()).resolves.toMatchObject({ clientEmail: "off" });
+    expect(await notEmailed()).toEqual({ notEmailed: true, emailOff: true });
   });
   it("does not count as an email about a later message that had none", async () => {
     world({
@@ -381,7 +389,7 @@ describe("a reminder about a quote nobody has claimed", () => {
       ),
     });
     await expect(say()).resolves.toMatchObject({ clientEmail: "limit" });
-    expect(await notEmailed()).toEqual({ notEmailed: true });
+    expect(await notEmailed()).toEqual({ notEmailed: true, emailOff: false });
   });
 });
 

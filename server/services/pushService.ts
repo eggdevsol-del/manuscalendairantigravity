@@ -1,9 +1,10 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import webpush from "web-push";
-import { pushSubscriptions } from "../../drizzle/schema";
-import { getDb } from "./core";
+import { pushSubscriptions, users } from "../../drizzle/schema";
+import { getDb, withDatabaseTransaction } from "./core";
 import { sendAppPush } from "../_core/pushNotification";
 import { alertTag } from "./alertTag";
+import { isPushEndpoint, webPushReady } from "./webPushSetup";
 
 /**
  * Push Service - SSOT for Push Notification Operations
@@ -33,14 +34,45 @@ export interface PushNotificationPayload {
   url?: string;
   /** Names this alert, so a retry never sends it twice to the same app (the outbox row, say). */
   dedupeKey?: string;
+  /** How long the browser's push service keeps trying a device that is off. A day unless given. */
+  ttlSeconds?: number;
 }
+
+/** One stuck push service must not hold up everything queued behind it. */
+export const WEB_PUSH_TIMEOUT_MS = 10_000;
+const DAY_SECONDS = 24 * 60 * 60;
+const MAX_USER_AGENT = 255;
 
 export interface PushResult {
   /** The browser's subscription row; null for an iPhone or Android app. */
   id: number | null;
   channel: "web" | "app";
-  status: "sent" | "failed" | "deleted";
+  /**
+   * failed: it may work if tried again. refused: the same alert would be refused again. deleted: the
+   * browser is no longer signed up, and its row is gone.
+   */
+  status: "sent" | "failed" | "refused" | "deleted";
   error?: string;
+}
+
+/**
+ * What became of one alert.
+ *   sent       at least one device's service accepted it
+ *   no_device  the person has no device with alerts on. Not a fault, and never worth a retry
+ *   refused    every device's service turned it down for good (a key or an address it will not take)
+ *   failed     nothing accepted it this time; it may work on a retry
+ */
+export type PushOutcome = "sent" | "no_device" | "refused" | "failed";
+
+export interface PushSendResult {
+  success: boolean;
+  results: PushResult[];
+  outcome: PushOutcome;
+  /**
+   * Set when nothing was sent and a retry cannot help. Finish the job with it instead of retrying:
+   * the words are plain, safe to store, and hold nothing personal.
+   */
+  notSentReason?: string;
 }
 
 /**
@@ -56,58 +88,54 @@ export async function subscribeToPush(
     throw new Error("Database unavailable");
   }
 
+  if (!isPushEndpoint(subscriptionData.endpoint))
+    throw new Error("Not a browser push address.");
+
+  const saved = {
+    userId,
+    keys: JSON.stringify(subscriptionData.keys),
+    userAgent: subscriptionData.userAgent?.slice(0, MAX_USER_AGENT),
+  };
   try {
-    // Find if this exact endpoint is already registered, regardless of the user
-    const existingEndpoint = await db.query.pushSubscriptions.findFirst({
-      where: eq(pushSubscriptions.endpoint, subscriptionData.endpoint),
-    });
-
-    if (existingEndpoint) {
-      if (existingEndpoint.userId === userId) {
-        // Update keys if changed for the SAME user
-        await db
-          .update(pushSubscriptions)
-          .set({
-            keys: JSON.stringify(subscriptionData.keys),
-            userAgent: subscriptionData.userAgent,
-          })
-          .where(eq(pushSubscriptions.id, existingEndpoint.id));
-
-        console.log(`[PushService] Updated subscription for user ${userId}`);
-        return { success: true, subscriptionId: existingEndpoint.id };
-      } else {
-        // The endpoint belongs to a DIFFERENT user (e.g., they logged out and logged in as someone else)
-        // We MUST reassign the hardware token to the new user so the old user stops receiving pushes
-        await db
-          .update(pushSubscriptions)
-          .set({
-            userId: userId,
-            keys: JSON.stringify(subscriptionData.keys),
-            userAgent: subscriptionData.userAgent,
-          })
-          .where(eq(pushSubscriptions.id, existingEndpoint.id));
-
-        console.log(
-          `[PushService] Reassigned subscription from user ${existingEndpoint.userId} to ${userId}`
-        );
-        return { success: true, subscriptionId: existingEndpoint.id };
+    return await withDatabaseTransaction(async tx => {
+      // Turning alerts on and the app's own check can save the same browser at the same moment. The
+      // person's row is held first, so the second one finds what the first one wrote.
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for("update");
+      const rows = await tx
+        .select({ id: pushSubscriptions.id })
+        .from(pushSubscriptions)
+        .where(eq(pushSubscriptions.endpoint, subscriptionData.endpoint));
+      const [kept, ...extra] = rows;
+      if (!kept) {
+        const result = await tx.insert(pushSubscriptions).values({
+          ...saved,
+          endpoint: subscriptionData.endpoint,
+        });
+        return { success: true, subscriptionId: result[0].insertId };
       }
-    } else {
-      // Create new subscription
-      const result = await db.insert(pushSubscriptions).values({
-        userId,
-        endpoint: subscriptionData.endpoint,
-        keys: JSON.stringify(subscriptionData.keys),
-        userAgent: subscriptionData.userAgent,
-      });
-
-      console.log(`[PushService] Created subscription for user ${userId}`);
-      return { success: true, subscriptionId: result[0].insertId };
-    }
+      // A browser belongs to whoever turned alerts on in it last, so the person before them stops
+      // getting alerts there.
+      await tx
+        .update(pushSubscriptions)
+        .set(saved)
+        .where(eq(pushSubscriptions.id, kept.id));
+      if (extra.length)
+        await tx.delete(pushSubscriptions).where(
+          inArray(
+            pushSubscriptions.id,
+            extra.map(row => row.id)
+          )
+        );
+      return { success: true, subscriptionId: kept.id };
+    });
   } catch (error: any) {
+    // the database's own message repeats the browser's private address
     console.error(
-      `[PushService] Subscription failed for user ${userId}:`,
-      error
+      `[PushService] Subscription not saved: ${error?.code ?? "error"}`
     );
     throw error;
   }
@@ -136,7 +164,6 @@ export async function unsubscribeFromPush(
         )
       );
 
-    console.log(`[PushService] Unsubscribed user ${userId} from endpoint`);
     return { success: true };
   } catch (error: any) {
     console.error(
@@ -207,61 +234,124 @@ export function appPath(url?: string): string {
   }
 }
 
-/** Send to the browsers the person turned alerts on in. */
+/** Rejects when a push service has not answered in time, however slowly it trickles. */
+async function inTime<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(Object.assign(new Error("Too slow"), { code: "timed out" })),
+          WEB_PUSH_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Answers that would be the same next time: a key, an address or an alert the service will not take. */
+const REFUSED_FOR_GOOD = new Set([400, 401, 403, 413]);
+
+type SavedSubscription = typeof pushSubscriptions.$inferSelect;
+
+/**
+ * The browsers to send to. Throws when they cannot be read, so a brief database fault is retried and
+ * never taken for a person with no device.
+ */
+async function browsersToAlert(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  userId: string
+): Promise<SavedSubscription[]> {
+  try {
+    return await db.query.pushSubscriptions.findMany({
+      where: eq(pushSubscriptions.userId, userId),
+    });
+  } catch (error: any) {
+    console.error(
+      `[PushService] Subscriptions not read: ${error?.code ?? "error"}`
+    );
+    throw new Error("The person's devices could not be read.");
+  }
+}
+
+/** Send to the browsers the person turned alerts on in, all at once and each browser once. */
 async function sendWebPush(
   userId: string,
+  saved: SavedSubscription[],
   payload: PushNotificationPayload
 ): Promise<PushResult[]> {
-  const subs = await getUserSubscriptions(userId);
-  const results: PushResult[] = [];
+  const subs = [...new Map(saved.map(sub => [sub.endpoint, sub])).values()];
+  if (!subs.length) return [];
+  if (!webPushReady())
+    return subs.map(sub => ({
+      id: sub.id,
+      channel: "web" as const,
+      status: "refused" as const,
+      error: "Browser alerts are not set up on the server.",
+    }));
 
-  for (const sub of subs) {
-    try {
-      const keys = JSON.parse(sub.keys);
-      const pushConfig = {
-        endpoint: sub.endpoint,
-        keys: keys,
-      };
+  const words = JSON.stringify({
+    title: payload.title,
+    body: payload.body,
+    icon: payload.icon || "/icon-192.png",
+    badge: payload.badge || "/icon-192.png",
+    data: {
+      url: payload.url || "/",
+      ...payload.data,
+      tag: alertTag(payload),
+      recipientUserId: userId,
+    },
+  });
 
-      const notificationPayload = JSON.stringify({
-        title: payload.title,
-        body: payload.body,
-        icon: payload.icon || "/icon-192.png",
-        badge: payload.badge || "/icon-192.png",
-        data: {
-          url: payload.url || "/",
-          ...payload.data,
-          tag: alertTag(payload),
-          recipientUserId: userId,
-        },
-      });
-
-      await webpush.sendNotification(pushConfig, notificationPayload, {
-        urgency: "high",
-      });
-      results.push({ id: sub.id, channel: "web", status: "sent" });
-    } catch (error: any) {
-      // the error object itself carries the browser's private push address: log only what went wrong
-      console.error(
-        `[PushService] Push failed for subscription ${sub.id}: ${error?.statusCode ?? error?.code ?? "no answer"}`
-      );
-
-      // Handle expired/invalid subscriptions
-      if (error?.statusCode === 410 || error?.statusCode === 404) {
-        await removeExpiredSubscription(sub.id);
-        results.push({ id: sub.id, channel: "web", status: "deleted" });
-      } else {
-        results.push({
-          id: sub.id,
-          channel: "web",
-          status: "failed",
-          error: "The browser's push service did not accept it.",
-        });
+  return Promise.all(
+    subs.map(async (sub): Promise<PushResult> => {
+      const at = { id: sub.id, channel: "web" as const };
+      if (!isPushEndpoint(sub.endpoint)) {
+        console.error(
+          `[PushService] Subscription ${sub.id} is not at a push service we know`
+        );
+        return {
+          ...at,
+          status: "refused",
+          error: "Not a browser push address.",
+        };
       }
-    }
-  }
-
-  return results;
+      try {
+        await inTime(
+          webpush.sendNotification(
+            { endpoint: sub.endpoint, keys: JSON.parse(sub.keys) },
+            words,
+            {
+              urgency: "high",
+              timeout: WEB_PUSH_TIMEOUT_MS,
+              TTL: payload.ttlSeconds ?? DAY_SECONDS,
+            }
+          )
+        );
+        return { ...at, status: "sent" };
+      } catch (error: any) {
+        // the error object itself carries the browser's private push address: log only what went wrong
+        console.error(
+          `[PushService] Push failed for subscription ${sub.id}: ${error?.statusCode ?? error?.code ?? "no answer"}`
+        );
+        if (error?.statusCode === 410 || error?.statusCode === 404) {
+          await removeExpiredSubscription(sub.id);
+          return { ...at, status: "deleted" };
+        }
+        return {
+          ...at,
+          status: REFUSED_FOR_GOOD.has(error?.statusCode)
+            ? "refused"
+            : "failed",
+          error: "The browser's push service did not accept it.",
+        };
+      }
+    })
+  );
 }
 
 /** Send to the person's iPhone and Android apps, as one result a device. */
@@ -284,33 +374,60 @@ async function sendToApps(
       status: "sent" as const,
     }));
   if (app.status === "failed")
-    return [{ id: null, channel: "app", status: "failed", error: app.error }];
+    return [
+      {
+        id: null,
+        channel: "app",
+        status: app.permanent ? "refused" : "failed",
+        error: app.error,
+      },
+    ];
   return []; // not set up, or no app with alerts on
 }
 
 /**
  * Send an alert to every device a person turned alerts on for: browsers through web push, the iPhone
  * and Android apps through OneSignal. The two never share a device, since OneSignal is only asked for
- * app devices. Success means at least one device's service accepted it.
+ * app devices. Success means at least one device's service accepted it; `outcome` tells a person with
+ * no device apart from a delivery that went wrong.
  */
 export async function sendPushNotification(
   userId: string,
   payload: PushNotificationPayload
-): Promise<{ success: boolean; results: PushResult[] }> {
+): Promise<PushSendResult> {
   const db = await getDb();
   if (!db) {
     console.error("[PushService] Database unavailable");
     throw new Error("Database unavailable");
   }
 
+  // read before anything is sent, so a retry never repeats an alert the apps already got
+  const browsers = await browsersToAlert(db, userId);
   const [web, app] = await Promise.all([
-    sendWebPush(userId, payload),
+    sendWebPush(userId, browsers, payload),
     sendToApps(userId, payload),
   ]);
   const results = [...web, ...app];
-  if (results.length === 0)
-    console.warn(`[PushService] No device has alerts on for user ${userId}`);
-  return { success: results.some(r => r.status === "sent"), results };
+  return { ...settle(results), results };
+}
+
+/** What a set of device results adds up to. */
+function settle(results: PushResult[]): Omit<PushSendResult, "results"> {
+  const any = (status: PushResult["status"]) =>
+    results.some(r => r.status === status);
+  if (any("sent")) return { success: true, outcome: "sent" };
+  if (any("failed")) return { success: false, outcome: "failed" };
+  if (any("refused"))
+    return {
+      success: false,
+      outcome: "refused",
+      notSentReason: "the alert service refused it",
+    };
+  return {
+    success: false,
+    outcome: "no_device",
+    notSentReason: "no device has alerts on",
+  };
 }
 
 /**
@@ -320,7 +437,7 @@ export async function sendTestPush(
   userId: string,
   title?: string,
   body?: string
-): Promise<{ success: boolean; results: PushResult[] }> {
+): Promise<PushSendResult> {
   return sendPushNotification(userId, {
     title: title || "Tattoi",
     body: body || "Notifications are working on this device.",

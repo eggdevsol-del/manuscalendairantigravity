@@ -24,6 +24,48 @@ function codeOf(work: () => unknown): string | undefined {
   }
   return undefined;
 }
+describe("a practice shop order", () => {
+  const order = (s: any) => query(s, "storefront.getOrders", {})[0];
+  it("is sent with its tracking, as the Orders page reads it", () => {
+    let state = seedPractice();
+    expect(order(state)).toMatchObject({
+      status: "paid",
+      totalAmountCents: 10000,
+      items: [{ productName: "Cartridge needles", priceAtPurchaseCents: 3000 }],
+    });
+    state = mutate(state, "storefront.dispatchOrder", {
+      orderId: 1,
+      carrier: "Australia Post",
+      trackingNumber: "33ABC",
+    }).state;
+    expect(order(state)).toMatchObject({
+      status: "fulfilled",
+      carrier: "Australia Post",
+      trackingNumber: "33ABC",
+    });
+  });
+  it("is refunded once, for the amount shown", () => {
+    const start = seedPractice();
+    const due = query(start, "storefront.refundPreview", { orderId: 1 });
+    expect(due).toMatchObject({ amountCents: 10500, sent: false });
+    expect(
+      codeOf(() =>
+        mutate(start, "storefront.refundOrder", {
+          orderId: 1,
+          expectedAmountCents: 1,
+        })
+      )
+    ).toBe("CONFLICT");
+    const { state } = mutate(start, "storefront.refundOrder", {
+      orderId: 1,
+      expectedAmountCents: due.amountCents,
+    });
+    expect(order(state)).toMatchObject({ status: "cancelled", refunded: true });
+    expect(
+      codeOf(() => mutate(state, "storefront.dispatchOrder", { orderId: 1 }))
+    ).toBe("CONFLICT");
+  });
+});
 describe("connected artist practice outcomes", () => {
   it("keeps checkout pending until simulated payment and consumes stock once", () => {
     let state = seedPractice();

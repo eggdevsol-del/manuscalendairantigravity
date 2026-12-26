@@ -34,6 +34,8 @@
  * | products, seminars         | SCRUB: made inactive; kept because past orders refer to them           |
  * | merchants                  | SCRUB: contact details and integration tokens nulled, suspended;       |
  * |                            | business name and tax numbers stay with the order records              |
+ * | suppliers (their listing)  | SCRUB: contact email and logo nulled, taken off Supplies; name and web |
+ * |                            | address stay with the order records                                    |
  * | studios (owned)            | SCRUB: booking link off, logo and description nulled; kept because     |
  * |                            | bookings refer to it (other members block deletion)                    |
  * | artistSettings             | SCRUB: address, email, bank, licence, calendar tokens, location,       |
@@ -70,8 +72,11 @@
  * |                            | artist: KEEP, the client's own record of their healing                 |
  * | supplier_usual_orders, supplier_usual_items                                                       |
  * |                            | DELETE: the artist's own saved usual supply order and its cover hours  |
+ * | notification_outbox        | SCRUB: addresses and wording go from emails and alerts to the person   |
+ * |                            | or about them, and nothing still waiting for them is sent; ids stay so |
+ * |                            | the same event is never announced twice (no foreign key)               |
  */
-import { and, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNull, ne, not, or, sql } from "drizzle-orm";
 import type { MySqlTable } from "drizzle-orm/mysql-core";
 import type { MySql2Database } from "drizzle-orm/mysql2";
 import type { SQL } from "drizzle-orm";
@@ -79,6 +84,7 @@ import { TRPCError } from "@trpc/server";
 import * as schema from "../../drizzle/schema";
 import { assertAccountBillingClosed } from "./accountBilling";
 import { getDb, withDatabaseTransaction } from "./core";
+import { NOT_SENT_PREFIX, OUTBOX_MAX_ATTEMPTS } from "./outboxHandlers";
 import { stripe } from "./stripe";
 
 type Database = MySql2Database<typeof schema>;
@@ -118,9 +124,11 @@ export const SCRUBBED_TABLES: MySqlTable[] = [
   schema.products,
   schema.seminars,
   schema.merchants,
+  schema.suppliers,
   schema.studios,
   schema.artistSettings,
   schema.systemLogs,
+  schema.notificationOutbox,
 ];
 /** Tables where some or all of the person's rows are deleted. */
 export const DELETED_TABLES: MySqlTable[] = [
@@ -178,7 +186,12 @@ export type DeletionSummary = {
   unpaidBalances: number;
   pendingPayouts: number;
   activeSubscription: boolean;
+  /** Supplies checkouts this person has open. */
   openSupplierOrders: number;
+  /** Supplies orders they paid for that have not arrived. */
+  suppliesNotArrived: number;
+  /** Paid Supplies orders placed with their own listing that have not arrived. */
+  suppliesToDeliver: number;
   openStoreOrders: number;
   studioMembersLeftBehind: number;
 };
@@ -187,15 +200,23 @@ export type DeletionBlocker = {
   reason: string;
 };
 
+/**
+ * A supplier cannot mark a Supplies order as arrived: only the artist, or the store's tracking, can, and
+ * tracking stops after this long (TRACK_WINDOW_DAYS in supplierFulfilment.ts). An older order no longer
+ * holds up the supplier's account, or one artist who never marks it would hold it up for good.
+ */
+export const SUPPLIES_WAIT_DAYS = 45;
+
 const plural = (n: number, one: string, many: string) =>
   `${n} ${n === 1 ? one : many}`;
 
 /**
  * Why this account cannot be deleted yet. An empty list means deletion may go ahead.
  *
- * Two of these the person cannot clear themselves, so under block-on-everything they wait on someone
- * else: openStoreOrders counts a buyer's "paid" order until the seller marks it fulfilled, and
- * unpaidBalances counts a client's pending payment request with no expiry until the artist cancels it.
+ * Three of these the person cannot clear themselves, so under block-on-everything they wait on someone
+ * else: openStoreOrders counts a buyer's "paid" order until the seller marks it fulfilled,
+ * unpaidBalances counts a client's pending payment request with no expiry until the artist cancels it,
+ * and suppliesToDeliver counts a supplier's order until it arrives, or for SUPPLIES_WAIT_DAYS at most.
  */
 export function deletionBlockers(summary: DeletionSummary): DeletionBlocker[] {
   // Every open commitment blocks deletion; nothing is cancelled on the person's behalf.
@@ -232,6 +253,16 @@ export function deletionBlockers(summary: DeletionSummary): DeletionBlocker[] {
     blockers.push({
       code: "openSupplierOrders",
       reason: `You have ${plural(summary.openSupplierOrders, "supplier order", "supplier orders")} still being paid for. Finish or abandon checkout first.`,
+    });
+  if (summary.suppliesNotArrived > 0)
+    blockers.push({
+      code: "suppliesNotArrived",
+      reason: `You have ${plural(summary.suppliesNotArrived, "paid Supplies order that has", "paid Supplies orders that have")} not arrived. When ${summary.suppliesNotArrived === 1 ? "it does" : "they do"}, mark ${summary.suppliesNotArrived === 1 ? "it" : "each one"} as arrived in Supplies.`,
+    });
+  if (summary.suppliesToDeliver > 0)
+    blockers.push({
+      code: "suppliesToDeliver",
+      reason: `You have ${plural(summary.suppliesToDeliver, "paid Supplies order", "paid Supplies orders")} from artists still to arrive. Wait until ${summary.suppliesToDeliver === 1 ? "it has" : "they have"} arrived, or ${SUPPLIES_WAIT_DAYS} days have passed since ${summary.suppliesToDeliver === 1 ? "it was" : "they were"} placed.`,
     });
   if (summary.openStoreOrders > 0)
     blockers.push({
@@ -280,9 +311,30 @@ const stripeUnreachable = (what: string) =>
     message: `We could not check your ${what} right now, so your account has not been deleted. Try again shortly.`,
   });
 
+/** The Supplies listings that belong to this person's supplier account. */
+async function ownListingIds(db: Database, userId: string) {
+  const s = schema;
+  const accounts = await db
+    .select({ id: s.merchants.id })
+    .from(s.merchants)
+    .where(eq(s.merchants.userId, userId));
+  if (!accounts.length) return [];
+  const listings = await db
+    .select({ id: s.suppliers.id })
+    .from(s.suppliers)
+    .where(
+      inArray(
+        s.suppliers.merchantId,
+        accounts.map(account => account.id)
+      )
+    );
+  return listings.map(listing => listing.id);
+}
+
 /**
- * Money Stripe still holds for the artist on an account Tattoi controls. A standard account is the
- * artist's own and outlives their Tattoi account, so its balance is not ours to wait for.
+ * Money Stripe still holds for the artist or supplier on an account Tattoi controls. An artist's
+ * standard account is their own and outlives their Tattoi account, so its balance is not ours to wait
+ * for. A supplier's account is always one Tattoi controls (merchantAuth.connectStripe).
  */
 async function stripeBalanceOutstanding(userId: string) {
   const db = await getDb();
@@ -290,16 +342,22 @@ async function stripeBalanceOutstanding(userId: string) {
   const settings = await db.query.artistSettings.findFirst({
     where: eq(schema.artistSettings.userId, userId),
   });
-  if (
-    !settings?.stripeConnectAccountId ||
-    (settings.stripeConnectAccountType ?? "standard") === "standard"
-  )
-    return false;
+  const stores = await db
+    .select({ stripeAccountId: schema.merchants.stripeAccountId })
+    .from(schema.merchants)
+    .where(eq(schema.merchants.userId, userId));
+  const accounts = new Set(stores.map(store => store.stripeAccountId));
+  if ((settings?.stripeConnectAccountType ?? "standard") !== "standard")
+    accounts.add(settings?.stripeConnectAccountId ?? null);
+  for (const account of accounts)
+    if (account && (await holdsMoney(account))) return true;
+  return false;
+}
+
+async function holdsMoney(stripeAccount: string) {
   let balance;
   try {
-    balance = await stripe.balance.retrieve({
-      stripeAccount: settings.stripeConnectAccountId,
-    });
+    balance = await stripe.balance.retrieve({ stripeAccount });
   } catch (error) {
     // A connected account that was deauthorised or removed is out of our hands: there is no
     // balance we could wait for, and waiting would block deletion for good.
@@ -341,6 +399,14 @@ async function summarise(
       .from(s.studios)
       .where(eq(s.studios.ownerId, user.id))
   ).map(studio => studio.id);
+  const listingIds = await ownListingIds(db, user.id);
+  const paidNotArrived = and(
+    eq(s.supplierOrders.status, "paid"),
+    or(
+      isNull(s.supplierOrders.fulfilmentStatus),
+      ne(s.supplierOrders.fulfilmentStatus, "delivered")
+    )
+  );
   const [
     upcomingConfirmedSittings,
     pendingBookingRequests,
@@ -348,6 +414,8 @@ async function summarise(
     balanceCheckouts,
     ledgerInFlight,
     openSupplierOrders,
+    suppliesNotArrived,
+    suppliesToDeliver,
     openStoreOrders,
     studioMembersLeftBehind,
   ] = await Promise.all([
@@ -425,6 +493,25 @@ async function summarise(
     ),
     count(
       db,
+      s.supplierOrders,
+      and(eq(s.supplierOrders.artistId, user.id), paidNotArrived)
+    ),
+    listingIds.length
+      ? count(
+          db,
+          s.supplierOrders,
+          and(
+            inArray(s.supplierOrders.supplierId, listingIds),
+            paidNotArrived,
+            gt(
+              s.supplierOrders.createdAt,
+              new Date(Date.now() - SUPPLIES_WAIT_DAYS * 24 * 60 * 60 * 1000)
+            )
+          )
+        )
+      : 0,
+    count(
+      db,
       s.orders,
       and(
         or(eq(s.orders.artistId, user.id), eq(s.orders.clientId, user.id)),
@@ -452,17 +539,180 @@ async function summarise(
       ledgerInFlight + (external.stripeBalanceOutstanding ? 1 : 0),
     activeSubscription: external.activeSubscription,
     openSupplierOrders,
+    suppliesNotArrived,
+    suppliesToDeliver,
     openStoreOrders,
     studioMembersLeftBehind,
   };
 }
 
+const OUTBOX_BATCH = 500;
+const inBatches = <T>(items: T[]) =>
+  Array.from({ length: Math.ceil(items.length / OUTBOX_BATCH) }, (_, i) =>
+    items.slice(i * OUTBOX_BATCH, (i + 1) * OUTBOX_BATCH)
+  );
+/** The personal parts of a queued email or alert. Everything else in a row is ids. */
+const OUTBOX_WORDS = ["to", "subject", "title", "body", "url"];
+/** Rows that end in an alert on a device, from words in the row (outboxProcessor.ts). */
+const ALERT_EVENTS = [
+  "push_message",
+  "message.created",
+  "appointment.confirmed",
+];
+
+/**
+ * Clears a person's address, name and message words from the queue of emails and alerts. Older rows
+ * hold the address and the wording themselves, sent or not, and nothing else ever removes them.
+ *
+ * The rows are found with a plain read and changed by id, so the queue is not locked end to end while
+ * the account is deleted. Runs before the person's email, bookings and settings are scrubbed.
+ */
+async function clearOutbox(
+  db: Database,
+  user: { id: string; email?: string | null; name?: string | null }
+) {
+  const s = schema;
+  const outbox = s.notificationOutbox;
+  const id = user.id;
+  const field = (path: string) =>
+    sql<string>`IF(JSON_VALID(${outbox.payloadJson}), JSON_UNQUOTE(JSON_EXTRACT(${outbox.payloadJson}, ${path})), NULL)`;
+  const settings = await db
+    .select({ email: s.artistSettings.businessEmail })
+    .from(s.artistSettings)
+    .where(eq(s.artistSettings.userId, id));
+  const conversations = await db
+    .select({ id: s.conversations.id })
+    .from(s.conversations)
+    .where(
+      or(eq(s.conversations.artistId, id), eq(s.conversations.clientId, id))
+    );
+  const bookings = await db
+    .select({ id: s.appointments.id })
+    .from(s.appointments)
+    .where(or(eq(s.appointments.artistId, id), eq(s.appointments.clientId, id)));
+
+  const addresses = [
+    ...new Set(
+      [user.email, ...settings.map(row => row.email)]
+        .map(email => email?.trim().toLowerCase())
+        .filter((email): email is string => !!email)
+    ),
+  ];
+  const toThem = (
+    await db
+      .select({ id: outbox.id })
+      .from(outbox)
+      .where(
+        or(
+          eq(field("$.targetUserId"), id),
+          eq(field("$.toUserId"), id),
+          ...(addresses.length
+            ? [inArray(sql`LOWER(${field("$.to")})`, addresses)]
+            : [])
+        )
+      )
+  ).map(row => row.id);
+
+  // Alerts and emails to the other side of a booking or conversation, which carry this person's name or
+  // words. A first name alone says too little to match on, so only a full name is looked for.
+  const name = user.name?.trim() ?? "";
+  const named = [...addresses, ...(/\s/.test(name) ? [name] : [])];
+  const about = new Set<number>();
+  const look = async (where: SQL | undefined) => {
+    for (const row of await db
+      .select({ id: outbox.id })
+      .from(outbox)
+      .where(where))
+      about.add(row.id);
+  };
+  if (named.length)
+    await look(
+      or(
+        ...named.map(
+          text =>
+            // as it is written inside the payload's JSON
+            sql`INSTR(${outbox.payloadJson}, ${JSON.stringify(text).slice(1, -1)}) > 0`
+        )
+      )
+    );
+  for (const batch of inBatches(conversations))
+    await look(
+      or(
+        inArray(
+          field("$.data.conversationId"),
+          batch.map(row => String(row.id))
+        ),
+        inArray(
+          field("$.url"),
+          batch.map(row => `/chat/${row.id}`)
+        )
+      )
+    );
+  for (const batch of inBatches(bookings))
+    await look(
+      inArray(
+        field("$.data.appointmentId"),
+        batch.map(row => String(row.id))
+      )
+    );
+  for (const rowId of toThem) about.delete(rowId);
+
+  const withoutWords = sql`IF(JSON_VALID(${outbox.payloadJson}), JSON_REMOVE(${outbox.payloadJson}, ${sql.join(
+    OUTBOX_WORDS.map(word => sql`${`$.${word}`}`),
+    sql`, `
+  )}), '{}')`;
+  const finished = or(
+    eq(outbox.status, "sent"),
+    gte(outbox.attemptCount, OUTBOX_MAX_ATTEMPTS)
+  );
+  for (const ids of inBatches(toThem)) {
+    await db
+      .update(outbox)
+      .set({ payloadJson: withoutWords })
+      .where(inArray(outbox.id, ids));
+    await db
+      .update(outbox)
+      .set({
+        status: "failed",
+        attemptCount: OUTBOX_MAX_ATTEMPTS,
+        lastError: `${NOT_SENT_PREFIX}the account was deleted`,
+      })
+      .where(and(inArray(outbox.id, ids), ne(outbox.status, "sent")));
+  }
+  for (const ids of inBatches([...about])) {
+    await db
+      .update(outbox)
+      .set({ payloadJson: withoutWords })
+      .where(and(inArray(outbox.id, ids), finished));
+    // The other person still gets an alert that is waiting, without this person's name or words.
+    await db
+      .update(outbox)
+      .set({
+        payloadJson: sql`IF(JSON_VALID(${outbox.payloadJson}), JSON_SET(${outbox.payloadJson}, '$.title', 'Tattoi', '$.body', 'You have an update in Tattoi.'), '{}')`,
+      })
+      .where(
+        and(
+          inArray(outbox.id, ids),
+          inArray(outbox.eventType, ALERT_EVENTS),
+          not(finished!)
+        )
+      );
+  }
+}
 async function erase(
   db: Database,
-  user: { id: string; role: string; email?: string | null }
+  user: {
+    id: string;
+    role: string;
+    email?: string | null;
+    name?: string | null;
+  }
 ) {
   const s = schema;
   const id = user.id;
+
+  // ── The queue of emails and alerts, while their address and bookings can still be read
+  await clearOutbox(db, user);
 
   // ── Emailed claim links: a sign-in credential for the address, so none outlives the account.
   // Rows sent to the person's address, and rows for any lead that is theirs as client or artist.
@@ -676,6 +926,13 @@ async function erase(
     .update(s.seminars)
     .set({ isActive: 0 })
     .where(eq(s.seminars.artistId, id));
+  // Their Supplies listing: a paid order still waiting must never be emailed to a deleted account.
+  const listingIds = await ownListingIds(db, id);
+  if (listingIds.length)
+    await db
+      .update(s.suppliers)
+      .set({ contactEmail: null, logoUrl: null, isActive: 0 })
+      .where(inArray(s.suppliers.id, listingIds));
   await db
     .update(s.merchants)
     .set({
@@ -743,6 +1000,7 @@ export async function deleteAccount(userId: string) {
         id: schema.users.id,
         role: schema.users.role,
         email: schema.users.email,
+        name: schema.users.name,
       })
       .from(schema.users)
       .where(eq(schema.users.id, userId))

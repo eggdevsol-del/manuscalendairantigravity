@@ -29,7 +29,6 @@ import { getAuthSecret } from "./auth-secret";
 import { startOutboxWorker } from "../workers/outboxProcessor";
 import { registerPublicFunnelRoutes } from "./publicFunnelRoutes";
 import { handleStripeWebhook } from "../services/stripe";
-import "../services/notificationOrchestrator";
 
 // ── Rate Limiters ──────────────────────────────────────────────
 // General API limiter: 100 requests per 15 minutes per IP
@@ -141,7 +140,7 @@ async function startServer() {
       "Content-Security-Policy",
       [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.onesignal.com https://accounts.google.com https://apis.google.com https://js.stripe.com https://*.js.stripe.com https://connect.stripe.com https://connect-js.stripe.com https://b.stripecdn.com",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://accounts.google.com https://apis.google.com https://js.stripe.com https://*.js.stripe.com https://connect.stripe.com https://connect-js.stripe.com https://b.stripecdn.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com https://b.stripecdn.com",
         "font-src 'self' https://fonts.gstatic.com https://b.stripecdn.com",
         "img-src 'self' data: blob: https: http:",

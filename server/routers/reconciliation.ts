@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { adminProcedure, router } from "../_core/trpc";
 import { getDb } from "../services/core";
 import {
@@ -9,6 +9,11 @@ import {
 } from "../../drizzle/schema";
 import { stripe } from "../services/stripe";
 import { fulfillSessionPlan } from "../services/sessionPlanFulfillment";
+import {
+  EMAIL_MAX_AGE_SECONDS,
+  isEmailEvent,
+  NOT_SENT_PREFIX,
+} from "../services/outboxHandlers";
 import { TRPCError } from "@trpc/server";
 export const reconciliationRouter = router({
   overview: adminProcedure.query(async () => {
@@ -92,6 +97,35 @@ export const reconciliationRouter = router({
     .mutation(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new Error("Database unavailable");
+      const [row] = await db
+        .select({
+          eventType: notificationOutbox.eventType,
+          lastError: notificationOutbox.lastError,
+          ageSeconds: sql<
+            number | null
+          >`TIMESTAMPDIFF(SECOND, ${notificationOutbox.createdAt}, NOW())`,
+        })
+        .from(notificationOutbox)
+        .where(eq(notificationOutbox.id, input.id))
+        .limit(1);
+      // closed on purpose: email was off, or it was too late. It never goes out afterwards.
+      if (row?.lastError?.startsWith(NOT_SENT_PREFIX))
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This was closed without being sent, so it cannot be sent now.",
+        });
+      if (
+        row &&
+        isEmailEvent(row.eventType) &&
+        !(
+          row.ageSeconds != null &&
+          Number(row.ageSeconds) < EMAIL_MAX_AGE_SECONDS
+        )
+      )
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This email is more than a day old, so it cannot be sent now.",
+        });
       const [result] = await db
         .update(notificationOutbox)
         .set({

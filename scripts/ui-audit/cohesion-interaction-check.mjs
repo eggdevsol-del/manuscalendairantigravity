@@ -17,6 +17,7 @@ const browser = await chromium.launch({
     : {}),
 });
 const reports = [];
+const sendButton = "Mark as sent";
 const errorResult = message => ({
   error: {
     json: {
@@ -62,7 +63,11 @@ try {
       },
     ];
     const orders = response("storefront.getOrders", role).map(o => ({
+      platformFeeCents: 0,
+      artistFeeCents: 0,
+      shippingCostCents: 0,
       ...o,
+      refunded: false,
       currency: "AUD",
       fulfillmentMethod: "delivery",
       items: o.items.map((i, n) => ({ ...i, id: n + 1 })),
@@ -107,12 +112,12 @@ try {
               variants: input.variants.map(v => ({ ...v, name: "A4" })),
             });
             data = { success: true };
-          } else if (name === "storefront.updateOrderStatus") {
+          } else if (name === "storefront.dispatchOrder") {
             fulfilAttempts++;
             mutations.push({ name, input });
             if (fulfilAttempts === 1)
               return errorResult("Simulated fulfilment failure");
-            orders.find(o => o.id === input.orderId).status = input.status;
+            orders.find(o => o.id === input.orderId).status = "fulfilled";
             data = { success: true };
           } else data = response(name, role);
           if (recipientMode && name === "conversations.getById") {
@@ -154,33 +159,43 @@ try {
     await page.goto(
       base + (role === "artist" ? "/products" : "/merchant/products")
     );
-    await click("Add product");
-    await page.screenshot({ path: join(output, `${role}-product-add.png`) });
-    await click("Save product");
-    assert.equal(createAttempts, 0, "Empty form submitted a mutation");
-    await page
-      .getByLabel("Product name", { exact: true })
-      .fill("Botanical postcard");
-    await page.getByLabel("Price · AUD", { exact: true }).fill("12.50");
-    await page.getByLabel("Available quantity", { exact: true }).fill("8");
-    await page.getByLabel("Delivery charge · AUD", { exact: true }).fill("2");
-    await click("Save product");
-    await page
-      .getByRole("alert")
-      .filter({ hasText: "Simulated product save failure" })
-      .waitFor();
-    assert.equal(
-      await page.getByLabel("Product name", { exact: true }).inputValue(),
-      "Botanical postcard"
-    );
-    await page.screenshot({
-      path: join(output, `${role}-product-save-retry.png`),
-    });
-    await click("Save product");
-    await page.getByText("Product saved.", { exact: true }).waitFor();
-    assert.equal(products[1].priceCents, 1250);
-    assert.equal(products[1].shippingCents, 200);
-    assert.equal(products[1].inventoryCount, 8);
+    // Suppliers add products on their own page; artists add them here.
+    if (role === "merchant")
+      assert.equal(
+        await page
+          .getByRole("link", { name: "Add products", exact: true })
+          .getAttribute("href"),
+        "/merchant/import"
+      );
+    else {
+      await click("Add product");
+      await page.screenshot({ path: join(output, `${role}-product-add.png`) });
+      await click("Save product");
+      assert.equal(createAttempts, 0, "Empty form submitted a mutation");
+      await page
+        .getByLabel("Product name", { exact: true })
+        .fill("Botanical postcard");
+      await page.getByLabel("Price · AUD", { exact: true }).fill("12.50");
+      await page.getByLabel("Available quantity", { exact: true }).fill("8");
+      await page.getByLabel("Delivery price for each item · AUD", { exact: true }).fill("2");
+      await click("Save product");
+      await page
+        .getByRole("alert")
+        .filter({ hasText: "Simulated product save failure" })
+        .waitFor();
+      assert.equal(
+        await page.getByLabel("Product name", { exact: true }).inputValue(),
+        "Botanical postcard"
+      );
+      await page.screenshot({
+        path: join(output, `${role}-product-save-retry.png`),
+      });
+      await click("Save product");
+      await page.getByText("Product saved.", { exact: true }).waitFor();
+      assert.equal(products[1].priceCents, 1250);
+      assert.equal(products[1].shippingCents, 200);
+      assert.equal(products[1].inventoryCount, 8);
+    }
     await click("Edit Botanical print");
     await page.getByLabel("Image URL (optional)", { exact: true }).fill("");
     assert.equal(
@@ -224,7 +239,7 @@ try {
       base + (role === "artist" ? "/store-orders" : "/merchant/orders")
     );
     await page.getByRole("button", { name: /Order #1/ }).click();
-    await click("Mark fulfilled");
+    await click(sendButton);
     await page
       .getByRole("alert")
       .filter({ hasText: "Simulated fulfilment failure" })
@@ -232,12 +247,12 @@ try {
     await page
       .getByRole("heading", { name: "Order #1", exact: true })
       .waitFor();
-    await click("Mark fulfilled");
-    await page.getByText("Order marked fulfilled.", { exact: true }).waitFor();
+    await click(sendButton);
+    await page.getByText("Saved.", { exact: true }).waitFor();
     assert.equal(orders[0].status, "fulfilled");
     assert.equal(
       await page
-        .getByRole("button", { name: "Mark fulfilled", exact: true })
+        .getByRole("button", { name: sendButton, exact: true })
         .count(),
       0
     );
@@ -246,14 +261,14 @@ try {
     });
     if (role === "artist") {
       await page.goto(base + "/chat/12");
-      await page.getByRole("button", { name: "Book", exact: true }).waitFor();
+      await page.getByRole("button", { name: /^Quote / }).waitFor();
       recipientMode = true;
       await page.goto(base + "/chat/12?recipient=true");
       await page
-        .getByRole("heading", { name: "Guest artist", exact: true })
+        .getByRole("button", { name: /^Guest artist, .*Open my booking$/ })
         .waitFor();
       assert.equal(
-        await page.getByRole("button", { name: "Book", exact: true }).count(),
+        await page.getByRole("button", { name: /^Quote / }).count(),
         0
       );
       assert.equal(
@@ -263,10 +278,11 @@ try {
         0
       );
       await page
-        .getByRole("link", { name: "Open booking", exact: true })
+        .getByRole("button", { name: /^Guest artist, .*Open my booking$/ })
         .click();
       await page
-        .getByRole("button", { name: "Request a date change", exact: true })
+        .getByText("Message Guest artist", { exact: true })
+        .first()
         .waitFor();
       assert.equal(
         await page
@@ -288,15 +304,20 @@ try {
       role,
       passed: true,
       assertions: [
-        "Required fields block empty submission",
-        "Create persists price, stock and shipping",
-        "Create/edit failure retains entered data for retry",
+        ...(role === "artist"
+          ? [
+              "Required fields block empty submission",
+              "Create persists price, stock and shipping",
+              "Create failure retains entered data for retry",
+            ]
+          : ["Suppliers are sent to the import page to add products"]),
+        "Edit failure retains entered data for retry",
         "Variant price, quantity and publishing are editable; image removal persists",
         "Artist makes no merchant-only profile request",
         "Paid order fulfilment survives failed-save retry",
         ...(role === "artist"
           ? [
-              "Artist-as-client sees client booking actions; provider-only Book and private records are hidden",
+              "Artist-as-client sees client booking actions; provider-only Quote and private records are hidden",
             ]
           : []),
       ],

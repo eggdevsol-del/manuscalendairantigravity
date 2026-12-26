@@ -6,6 +6,8 @@ import {
 import { requireConversationAccess } from "../services/access";
 import { messagingBlocked } from "../services/safety";
 import { queuePush } from "../services/notify";
+import { emailExtraCharge, emailIfUnread } from "../services/clientEmails";
+import { alertSafely } from "../services/paymentAlerts";
 import { tellPaymentLink } from "../services/paymentLinkSend";
 import {
   emailAnswer,
@@ -19,7 +21,6 @@ import { messages } from "../../drizzle/schema";
 import { declineLegacyProposal } from "../services/declineLegacyProposal";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { eventBus } from "../_core/eventBus";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { notificationOutbox, appointments } from "../../drizzle/schema";
@@ -512,6 +513,18 @@ export const messagesRouter = router({
                 },
               }),
             });
+          // an artist's message still unread in 15 minutes is emailed about, once. Failing to queue it
+          // never stops the message.
+          const clientId = conversation.clientId;
+          if (clientId && message?.id && ctx.user.id === conversation.artistId)
+            await alertSafely("unread message email", () =>
+              emailIfUnread(dbInst, {
+                messageId: message.id,
+                conversationId: input.conversationId,
+                artistId: conversation.artistId,
+                clientId,
+              })
+            );
         }
 
         // Send appointment confirmation notification
@@ -521,7 +534,6 @@ export const messagesRouter = router({
           );
           const firstDate = dates && dates.length > 0 ? dates[0] : "soon";
 
-          // Insert into outbox instead of eventBus.publish
           const dbInst = await db.getDb();
           if (dbInst) {
             try {
@@ -853,7 +865,7 @@ export const messagesRouter = router({
         "https://www.tattoi.app";
       const checkoutLink = `${appUrl}/balance/${fullyPaidAppointment.id}?token=${token}`;
 
-      await db.createMessage({
+      const line = await db.createMessage({
         conversationId: input.conversationId,
         senderId: ctx.user.id,
         content: `Additional charge: ${cardTotalWords(amountCents)}, to pay for ${input.description} by card.`,
@@ -882,6 +894,14 @@ export const messagesRouter = router({
               appointmentId: fullyPaidAppointment.id,
               conversationId: input.conversationId,
             },
+          });
+        if (conversation.clientId && line?.id)
+          await emailExtraCharge(dbInst, {
+            messageId: line.id,
+            appointmentId: fullyPaidAppointment.id,
+            artistId: ctx.user.id,
+            clientId: conversation.clientId,
+            amountCents,
           });
       } catch (err) {
         console.error("[Outbox] Could not queue the additional charge alert:", err);

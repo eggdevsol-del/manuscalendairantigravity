@@ -1,13 +1,39 @@
 import { processOfferDeliveries } from "../services/offerDelivery";
 import { startProjectNamingWorker } from "../services/projectNaming";
 import {
+  getDb,
   withDatabaseTransaction,
   withDatabaseSavepoint,
 } from "../services/core";
-import { notificationOutbox, appointments, users } from "../../drizzle/schema";
-import { eq, lt, and, or, isNull, lte, asc } from "drizzle-orm";
+import { notificationOutbox, users } from "../../drizzle/schema";
+import {
+  eq,
+  lt,
+  and,
+  or,
+  isNull,
+  lte,
+  asc,
+  notInArray,
+  getTableColumns,
+  sql,
+} from "drizzle-orm";
 import { sendPushNotification } from "../services/pushService";
-import { sendEmail } from "../services/email";
+import { EmailSendError, emailAvailable, sendEmail } from "../services/email";
+import { clearedPayload } from "../services/outboxCleanup";
+import {
+  EMAIL_EVENTS,
+  EMAIL_OFF_WAIT_SECONDS,
+  emailRefusal,
+  isEmailEvent,
+  OUTBOX_MAX_ATTEMPTS,
+  OutboxNotSent,
+  runOutboxHandler,
+} from "../services/outboxHandlers";
+import {
+  eventsRunElsewhere,
+  startCatalogueWorker,
+} from "../services/catalogueJobs";
 import {
   fulfilSupplierOrder,
   notifySupplierByEmail,
@@ -30,10 +56,22 @@ async function checkDisputes() {
     console.error("[Disputes] Timed check failed", error instanceof Error ? error.message : "unknown");
   }
 }
+/** Event types that end in one push and write nothing. */
+const PUSH_EVENTS = [
+  "push_message",
+  "message.created",
+  "appointment.confirmed",
+  "balance.requested",
+  "additional.requested",
+  "proposal.accepted",
+];
+/** Sends an email but also marks the order as told, so it needs the queue's transaction. */
+const EMAILS_THAT_WRITE = ["supplier_order_email"];
 const mysql = (date: Date) => date.toISOString().slice(0, 19).replace("T", " ");
 export function startOutboxWorker() {
   startProjectNamingWorker();
   if (timer) return;
+  startCatalogueWorker();
   timer = setInterval(() => { void processOutbox(); void processOfferDeliveries().catch(error=>console.error("[OfferDelivery] Worker failed", error instanceof Error?error.message:"unknown")); }, 5000);
   timer.unref();
   disputeTimer ??= setInterval(() => void checkDisputes(), DISPUTE_CHECK_MS);
@@ -66,33 +104,6 @@ export async function deliverOutboxItem(
         { cancel_at_period_end: true },
         { idempotencyKey: `studio-stop-pro-renewal-${item.id}` }
       );
-    return;
-  }
-  if (item.eventType === "public_catalogue_import") {
-    const { merchants } = await import("../../drizzle/schema");
-    const merchant = await db.query.merchants.findFirst({
-      where: eq(merchants.id, payload.merchantId),
-    });
-    if (!merchant) throw new Error("Merchant no longer exists.");
-    const { scrapeForMerchant } = await import("../services/scraper");
-    await scrapeForMerchant(merchant.id, merchant.userId, payload.storeUrl);
-    return;
-  }
-  if (item.eventType === "shopify_catalogue_sync") {
-    const { merchants } = await import("../../drizzle/schema");
-    const merchant = await db.query.merchants.findFirst({
-      where: eq(merchants.id, payload.merchantId),
-    });
-    if (!merchant?.shopifyDomain || !merchant.shopifyToken)
-      throw new Error("Shopify connection is missing.");
-    const { syncInventoryFromAdmin } =
-      await import("../services/shopifyAdminApi");
-    await syncInventoryFromAdmin(
-      merchant.id,
-      merchant.userId,
-      merchant.shopifyDomain,
-      merchant.shopifyToken
-    );
     return;
   }
   if (item.eventType === "shopify_supplier_order") {
@@ -177,16 +188,7 @@ export async function deliverOutboxItem(
   }
   if (!payload.url && payload.data?.conversationId)
     payload.url = `/chat/${payload.data.conversationId}`;
-  if (
-    [
-      "push_message",
-      "message.created",
-      "appointment.confirmed",
-      "balance.requested",
-      "additional.requested",
-      "proposal.accepted",
-    ].includes(item.eventType)
-  ) {
+  if (PUSH_EVENTS.includes(item.eventType)) {
     if (!payload.targetUserId || !payload.body)
       throw new Error("Push payload is missing its recipient or body.");
     const result = await sendPushNotification(payload.targetUserId, {
@@ -196,42 +198,142 @@ export async function deliverOutboxItem(
       data: payload.data,
       dedupeKey: `outbox-${item.id}`,
     });
+    // no device with alerts on, or refused for good: a retry cannot help, and it is not a fault
+    if (result.notSentReason) throw new OutboxNotSent(result.notSentReason);
     if (!result.success) throw new Error("Push delivery did not succeed.");
-  } else if (["email", "merchant_store_live"].includes(item.eventType)) {
-    if (!payload.to || !payload.subject || !payload.body)
-      throw new Error("Email payload is incomplete.");
+  } else if (item.eventType === "email") {
+    if (!payload.to) throw new OutboxNotSent("there is no email address");
+    if (!payload.subject || !payload.body)
+      throw new OutboxNotSent("the email is incomplete");
     await sendEmail(payload, `outbox-${item.id}`);
-  } else if (item.eventType === "email_confirmation") {
-    if (!payload.appointmentId)
-      throw new Error("Booking notification has no appointment ID.");
-    const appointment = await db.query.appointments.findFirst({
-      where: eq(appointments.id, payload.appointmentId),
-    });
-    if (!appointment || appointment.status === "cancelled")
-      throw new Error("Booking is unavailable.");
-    const client = await db.query.users.findFirst({
-      where: eq(users.id, appointment.clientId),
-    });
-    if (!client?.email) throw new Error("Client has no email address.");
-    await sendEmail(
-      {
-        to: client.email,
-        subject: "Your Tattoi booking is confirmed",
-        body: `Your booking is confirmed. Open All bookings in Tattoi to review the current time, payment details and required forms.`,
-      },
-      `outbox-${item.id}`
-    );
-  } else throw new Error(`Unsupported notification type: ${item.eventType}`);
+  } else if (!(await runOutboxHandler(db, item)))
+    throw new Error(`Unsupported notification type: ${item.eventType}`);
 }
+type OutboxRow = typeof notificationOutbox.$inferSelect & {
+  ageSeconds?: number | null;
+};
+
+/**
+ * How long one server has to deliver a claimed row before another may take it. Longer than any email
+ * (15 seconds) or push takes, so it only runs out when a server stopped half way.
+ */
+export const CLAIM_MS = 5 * 60 * 1000;
+
+/**
+ * Pushes and emails go out with no transaction open, so a slow service holds no lock or connection. The
+ * row is claimed first: its next attempt is moved past CLAIM_MS and the try is counted, both saved before
+ * anything is sent. If the server stops in between, the row comes back after CLAIM_MS and is sent with
+ * the same key, which the email service treats as the same email.
+ */
+const sentOutsideTransaction = (eventType: string) =>
+  PUSH_EVENTS.includes(eventType) ||
+  (isEmailEvent(eventType) && !EMAILS_THAT_WRITE.includes(eventType));
+
+/**
+ * The tries to save after one more. An email is retried for as long as it is worth sending
+ * (emailRefusal), so its count stops one short of the limit; at the limit a row is closed for good.
+ */
+const triesAfter = (item: OutboxRow) => {
+  const tries = (item.attemptCount || 0) + 1;
+  return isEmailEvent(item.eventType)
+    ? Math.min(tries, OUTBOX_MAX_ATTEMPTS - 1)
+    : tries;
+};
+
+const finished = (item: OutboxRow) => {
+  const payloadJson = clearedPayload(item.eventType, item.payloadJson);
+  return payloadJson === null ? {} : { payloadJson };
+};
+
+const sentState = (item: OutboxRow) => ({
+  status: "sent" as const,
+  lastError: null,
+  updatedAt: mysql(new Date()),
+  ...finished(item),
+});
+
+/** What is kept of an error. A database error can repeat the values it was given, addresses included. */
+function storedError(error: unknown): string {
+  if (error instanceof EmailSendError) return error.detail;
+  if (!(error instanceof Error)) return "Delivery failed";
+  return error.message
+    .split(/\nparams:/)[0]
+    .replace(/[^\s@"'<>]+@[^\s@"'<>]+/g, "[address]")
+    .slice(0, 1000);
+}
+
+/** One minute past the next midnight UTC, when the email service's daily count has started again. */
+const nextQuotaDay = (now: Date) =>
+  new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 1)
+  );
+
+function failedState(item: OutboxRow, error: unknown) {
+  const now = new Date();
+  const refused = error instanceof OutboxNotSent;
+  // closed: no attempts are left, so it is never picked up again
+  const closed =
+    refused || (error instanceof EmailSendError && error.kind === "permanent");
+  const tries = closed ? OUTBOX_MAX_ATTEMPTS : triesAfter(item);
+  let next = new Date(+now + Math.min(3600, 30 * 2 ** tries) * 1000);
+  if (isEmailEvent(item.eventType)) {
+    // soon at first, then less often the longer it has waited: one minute up to an hour
+    const wait = Math.min(3600, Math.max(60, Number(item.ageSeconds ?? 0) / 2));
+    next = new Date(+now + wait * 1000);
+    if (error instanceof EmailSendError && error.kind === "quota")
+      next = nextQuotaDay(now);
+  }
+  return {
+    status: "failed" as const,
+    attemptCount: tries,
+    lastError: storedError(error),
+    updatedAt: mysql(now),
+    nextAttemptAt: mysql(next),
+    // an email the service refused keeps its words for a day, for an admin (outboxCleanup.ts)
+    ...(refused ? finished(item) : {}),
+  };
+}
+
+/** Delivers a claimed row, then records what happened, unless the claim ran out and someone else has it. */
+async function deliverClaimed(item: OutboxRow, claimedUntil: string) {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  let state: ReturnType<typeof sentState> | ReturnType<typeof failedState>;
+  try {
+    await deliverOutboxItem(item, db);
+    state = { ...sentState(item) };
+  } catch (error) {
+    state = failedState(item, error);
+  }
+  await db
+    .update(notificationOutbox)
+    .set(state)
+    .where(
+      and(
+        eq(notificationOutbox.id, item.id),
+        eq(notificationOutbox.nextAttemptAt, claimedUntil)
+      )
+    );
+}
+
+/** By the database's clock, whatever time zone the connection reads createdAt in. */
+const ageSeconds = sql<
+  number | null
+>`TIMESTAMPDIFF(SECOND, ${notificationOutbox.createdAt}, NOW())`;
+
 export async function processOutbox() {
   if (running) return;
   running = true;
   try {
     for (let i = 0; i < 10; i++) {
-      const found = await withDatabaseTransaction(async db => {
+      const taken = await withDatabaseTransaction(async db => {
         const now = mysql(new Date());
-        const [item] = await db
-          .select()
+        const elsewhere = eventsRunElsewhere();
+        const [item]: OutboxRow[] = await db
+          .select({
+            ...getTableColumns(notificationOutbox),
+            ageSeconds,
+          })
           .from(notificationOutbox)
           .where(
             and(
@@ -239,7 +341,17 @@ export async function processOutbox() {
                 eq(notificationOutbox.status, "pending"),
                 eq(notificationOutbox.status, "failed")
               ),
-              lt(notificationOutbox.attemptCount, 5),
+              lt(notificationOutbox.attemptCount, OUTBOX_MAX_ATTEMPTS),
+              elsewhere.length
+                ? notInArray(notificationOutbox.eventType, [...elsewhere])
+                : undefined,
+              // email is off here: a new row may belong to a server that can send it
+              emailAvailable()
+                ? undefined
+                : or(
+                    notInArray(notificationOutbox.eventType, [...EMAIL_EVENTS]),
+                    sql`${ageSeconds} >= ${EMAIL_OFF_WAIT_SECONDS}`
+                  ),
               or(
                 isNull(notificationOutbox.nextAttemptAt),
                 lte(notificationOutbox.nextAttemptAt, now)
@@ -249,34 +361,39 @@ export async function processOutbox() {
           .orderBy(asc(notificationOutbox.id))
           .limit(1)
           .for("update", { skipLocked: true });
-        if (!item) return false;
+        if (!item) return null;
+        const save = (values: object) =>
+          db
+            .update(notificationOutbox)
+            .set(values)
+            .where(eq(notificationOutbox.id, item.id));
+        const refusal = isEmailEvent(item.eventType)
+          ? emailRefusal(item)
+          : null;
+        if (refusal) {
+          await save(failedState(item, refusal));
+          return {};
+        }
+        if (sentOutsideTransaction(item.eventType)) {
+          const claimedUntil = mysql(new Date(Date.now() + CLAIM_MS));
+          await save({
+            attemptCount: triesAfter(item),
+            nextAttemptAt: claimedUntil,
+            updatedAt: now,
+          });
+          return { claimed: item, claimedUntil };
+        }
         try {
           await withDatabaseSavepoint(inner => deliverOutboxItem(item, inner));
-          await db
-            .update(notificationOutbox)
-            .set({ status: "sent", lastError: null, updatedAt: now })
-            .where(eq(notificationOutbox.id, item.id));
+          await save(sentState(item));
         } catch (error) {
-          const attempts = (item.attemptCount || 0) + 1;
-          await db
-            .update(notificationOutbox)
-            .set({
-              status: "failed",
-              attemptCount: attempts,
-              lastError:
-                error instanceof Error
-                  ? error.message.slice(0, 1000)
-                  : "Delivery failed",
-              updatedAt: now,
-              nextAttemptAt: mysql(
-                new Date(Date.now() + Math.min(3600, 30 * 2 ** attempts) * 1000)
-              ),
-            })
-            .where(eq(notificationOutbox.id, item.id));
+          await save(failedState(item, error));
         }
-        return true;
+        return {};
       });
-      if (!found) break;
+      if (!taken) break;
+      if ("claimed" in taken && taken.claimed)
+        await deliverClaimed(taken.claimed, taken.claimedUntil);
     }
   } catch {
     console.error("[Outbox] Processing failed; queued items remain retryable.");
